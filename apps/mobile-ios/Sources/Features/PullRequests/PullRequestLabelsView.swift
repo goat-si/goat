@@ -232,20 +232,46 @@ public struct PullRequestLabelsView: View {
                 labels: [item.name],
                 applied: nextApplied
             )
-            let appliedNames = Set(updatedApplied.map(\.name))
-            candidates = candidates.map { entry in
-                PullRequestLabelItem(
-                    name: entry.name,
-                    color: entry.color,
-                    description: entry.description,
-                    isApplied: appliedNames.contains(entry.name)
-                )
-            }
+            candidates = Self.reconciledCandidates(
+                current: candidates,
+                toggledName: item.name,
+                nextApplied: nextApplied,
+                returnedApplied: updatedApplied
+            )
             coordinator.bumpRefresh(for: target)
         } catch {
             actionError = Self.formatError(error, fallback: "Couldn't update this label. Try again.")
         }
         pendingToggle = nil
+    }
+
+    /// Reconciles local label candidates with the host's applied label set without wiping sibling
+    /// applied labels if a response only reflects an empty payload (`P1-21`).
+    static func reconciledCandidates(
+        current: [PullRequestLabelItem],
+        toggledName: String,
+        nextApplied: Bool,
+        returnedApplied: [PullRequestLabelItem]
+    ) -> [PullRequestLabelItem] {
+        let appliedNames = Set(returnedApplied.map(\.name))
+        if nextApplied && !appliedNames.contains(toggledName) {
+            return current.map { entry in
+                PullRequestLabelItem(
+                    name: entry.name,
+                    color: entry.color,
+                    description: entry.description,
+                    isApplied: entry.name == toggledName ? true : entry.isApplied
+                )
+            }
+        }
+        return current.map { entry in
+            PullRequestLabelItem(
+                name: entry.name,
+                color: entry.color,
+                description: entry.description,
+                isApplied: appliedNames.contains(entry.name)
+            )
+        }
     }
 
     private func closeSheet() {

@@ -287,6 +287,7 @@ public extension GoatCoreNotesCalling {
 
 extension LiveGoatCoreClient {
     private static let notesRootCwd = "~/.goat/notes"
+    private static let maxNoteSubfolders = 32
 
     /// The Rust host does not yet expose a standalone notes write `ClientFrame` (`workspace_write_file`
     /// resolves `threadId` to a thread's git worktree, never `~/.goat/notes`). Keep live hosts strictly
@@ -294,49 +295,57 @@ extension LiveGoatCoreClient {
     public var canEditNotes: Bool { false }
 
     public func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot {
-        let envID = try resolveEnvironmentID(explicit: environmentID)
-        _ = try requireAttachedSocket(for: envID)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": Self.notesRootCwd,
-            "directoryPath": "",
-        ])
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
-            method: "workspace_list_entries",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
-        )
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        let listing = (root["workspaceListing"] as? [String: Any]) ?? root
-        let entries = (listing["notes"] as? [[String: Any]])
-            ?? (listing["entries"] as? [[String: Any]])
-            ?? []
-        let rows: [NotesListRow] = entries.compactMap { item in
-            let rawPath = ((item["path"] as? String) ?? (item["relativePath"] as? String) ?? (item["name"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !rawPath.isEmpty, rawPath.lowercased().hasSuffix(".md") else { return nil }
+        let panel = try resolvePanelTransport(for: environmentID)
+        _ = try requireAttachedSocket(for: panel.transportEnvironmentID)
+
+        let rootListing = try await listNotesDirectory(panel: panel, directoryPath: "")
+        var rows: [NotesListRow] = []
+        var seenPaths = Set<String>()
+        var subfolders: [String] = []
+        var seenFolders = Set<String>()
+        var truncated = rootListing.truncated
+
+        for item in rootListing.entries {
+            let rawPath = Self.rawNoteEntryPath(item)
+            guard !rawPath.isEmpty else { continue }
             let kind = ((item["kind"] as? String) ?? "").lowercased()
-            if kind == "directory" || kind == "dir" { return nil }
-            let parts = rawPath.split(separator: "/").map(String.init)
-            let fileName = parts.last ?? rawPath
-            let stem = fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName
-            let title = (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? stem
-            let folder = parts.count > 1 ? parts.dropLast().joined(separator: "/") : nil
-            let status = GoatNoteStatus(wire: item["status"] as? String).label
-            let preview = (item["preview"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let pinned = (item["pinned"] as? Bool) ?? false
-            return NotesListRow(
-                path: rawPath,
-                title: title,
-                preview: preview,
-                folder: folder,
-                status: status,
-                pinned: pinned,
-                sync: .synced
-            )
+            if kind == "directory" || kind == "dir" {
+                let folderName = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if NotesPathValidator.isValidFolder(folderName), seenFolders.insert(folderName).inserted {
+                    subfolders.append(folderName)
+                }
+                continue
+            }
+            if let row = Self.makeNoteListRow(from: item, rawPath: rawPath, folderPrefix: nil),
+               seenPaths.insert(row.path).inserted {
+                rows.append(row)
+            }
         }
-        let truncated = (listing["truncated"] as? Bool) ?? false
-        let botSnap = frames.botSettings.snapshot(for: envID)
+
+        if subfolders.count > Self.maxNoteSubfolders {
+            truncated = true
+        }
+        for folder in subfolders.prefix(Self.maxNoteSubfolders) {
+            do {
+                let subListing = try await listNotesDirectory(panel: panel, directoryPath: folder)
+                if subListing.truncated { truncated = true }
+                for item in subListing.entries {
+                    let rawPath = Self.rawNoteEntryPath(item)
+                    guard !rawPath.isEmpty else { continue }
+                    let kind = ((item["kind"] as? String) ?? "").lowercased()
+                    if kind == "directory" || kind == "dir" { continue }
+                    if let row = Self.makeNoteListRow(from: item, rawPath: rawPath, folderPrefix: folder),
+                       seenPaths.insert(row.path).inserted {
+                        rows.append(row)
+                    }
+                }
+            } catch {
+                // Keep successfully listed folders visible while flagging partial listing.
+                truncated = true
+            }
+        }
+
+        let botSnap = frames.botSettings.snapshot(for: panel.transportEnvironmentID)
         let canOperate = botSnap.canOperate(connected: true)
         return GoatNoteFeedSnapshot(
             notes: rows,
@@ -346,20 +355,87 @@ extension LiveGoatCoreClient {
         )
     }
 
-    public func readNote(environmentID: String, path: String) async throws -> GoatNoteDocument {
-        let envID = try resolveEnvironmentID(explicit: environmentID)
-        _ = try requireAttachedSocket(for: envID)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
+    private func listNotesDirectory(
+        panel: PanelTransportContext,
+        directoryPath: String
+    ) async throws -> (entries: [[String: Any]], truncated: Bool) {
+        var payload: [String: Any] = [
             "cwd": Self.notesRootCwd,
-            "relativePath": path,
-        ])
+            "directoryPath": directoryPath,
+        ]
+        if let remoteMachine = panel.remoteMachine {
+            payload["machine"] = remoteMachine.wireObject
+        }
         let raw = try await performCanonicalRPC(
-            environmentID: envID,
-            method: "workspace_read_file",
-            paramsJSON: params,
+            environmentID: panel.transportEnvironmentID,
+            method: "workspace_list_entries",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
             clientRequestID: UUID().uuidString
         )
-        return Self.parseNoteDocument(environmentID: envID, path: path, rawJSON: raw)
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+        let listing = (root["workspaceListing"] as? [String: Any]) ?? root
+        let entries = (listing["notes"] as? [[String: Any]])
+            ?? (listing["entries"] as? [[String: Any]])
+            ?? []
+        let truncated = (listing["truncated"] as? Bool) ?? false
+        return (entries, truncated)
+    }
+
+    private static func rawNoteEntryPath(_ item: [String: Any]) -> String {
+        ((item["path"] as? String) ?? (item["relativePath"] as? String) ?? (item["name"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func makeNoteListRow(
+        from item: [String: Any],
+        rawPath: String,
+        folderPrefix: String?
+    ) -> NotesListRow? {
+        let normalizedPath: String = {
+            if let folderPrefix, !folderPrefix.isEmpty, !rawPath.contains("/") {
+                return "\(folderPrefix)/\(rawPath)"
+            }
+            return rawPath
+        }()
+        guard normalizedPath.hasSuffix(".md") else { return nil }
+        let parts = normalizedPath.split(separator: "/").map(String.init)
+        guard parts.count == 1 || parts.count == 2 else { return nil }
+        let fileName = parts.last ?? normalizedPath
+        let stem = fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName
+        guard !stem.isEmpty, !fileName.hasPrefix(".") else { return nil }
+        let title = (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? stem
+        let folder = parts.count > 1 ? parts.dropLast().joined(separator: "/") : nil
+        let status = GoatNoteStatus(wire: item["status"] as? String).label
+        let preview = (item["preview"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let pinned = (item["pinned"] as? Bool) ?? false
+        return NotesListRow(
+            path: normalizedPath,
+            title: title,
+            preview: preview,
+            folder: folder,
+            status: status,
+            pinned: pinned,
+            sync: .synced
+        )
+    }
+
+    public func readNote(environmentID: String, path: String) async throws -> GoatNoteDocument {
+        let panel = try resolvePanelTransport(for: environmentID)
+        _ = try requireAttachedSocket(for: panel.transportEnvironmentID)
+        var payload: [String: Any] = [
+            "cwd": Self.notesRootCwd,
+            "relativePath": path,
+        ]
+        if let remoteMachine = panel.remoteMachine {
+            payload["machine"] = remoteMachine.wireObject
+        }
+        let raw = try await performCanonicalRPC(
+            environmentID: panel.transportEnvironmentID,
+            method: "workspace_read_file",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        return Self.parseNoteDocument(environmentID: panel.logicalEnvironmentID, path: path, rawJSON: raw)
     }
 
     public func writeNote(
@@ -430,16 +506,19 @@ extension LiveGoatCoreClient {
         modelID: String?,
         clientRequestID: String
     ) async throws -> GoatThreadRef {
-        let hubEnvID = try resolveEnvironmentID(explicit: environmentID)
+        let hubPanel = try resolvePanelTransport(for: environmentID)
+        let hubEnvID = hubPanel.logicalEnvironmentID
         let targetEnvID = targetEnvironmentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? hubEnvID : targetEnvironmentID
         let noteBody: String
-        if let doc = try? await readNote(environmentID: hubEnvID, path: path) {
-            noteBody = doc.body
-        } else if let draft = GoatNotesOutboxStore.shared.entry(environmentID: hubEnvID, path: path) {
-            noteBody = draft.body
-        } else {
-            noteBody = ""
+        do {
+            noteBody = try await readNote(environmentID: hubEnvID, path: path).body
+        } catch let readError {
+            if let draft = GoatNotesOutboxStore.shared.entry(environmentID: hubEnvID, path: path) {
+                noteBody = draft.body
+            } else {
+                throw readError
+            }
         }
         let prompt = noteBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Work on note `\(path)`."

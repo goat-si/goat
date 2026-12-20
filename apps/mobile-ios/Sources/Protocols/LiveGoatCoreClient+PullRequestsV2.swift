@@ -1,20 +1,108 @@
 import Foundation
 
-/// Live Pull Requests V2 RPC bindings (all 33 methods in `GoatCoreClientProtocol+PullRequestsV2.swift`
-/// plus `PullRequestRoutingVerifying`) on `LiveGoatCoreClient`, aligned with `crates/goat2-contracts`
-/// closed `ClientFrame` schemas (`pull_request_*`, `thread_pull_request`, `forge_providers`).
+/// Live Pull Requests V2 RPC bindings (all 33 methods in `GoatCoreClientProtocol+PullRequestsV2.swift`,
+/// `PullRequestRoutingVerifying`, and `PullRequestCheckLogLoading`) on `LiveGoatCoreClient`, aligned with
+/// `crates/goat2-contracts` closed `ClientFrame` schemas (`pull_request_*`, `thread_pull_request`, `forge_providers`).
 extension LiveGoatCoreClient {
-    // MARK: - Helpers
+    // MARK: - Transport, Remote Machine & Workspace Helpers
 
-    func pullRequestCwd(environmentID: String, projectID: String?) -> String {
+    struct PanelTransportContext: Sendable {
+        let transportEnvironmentID: String
+        let logicalEnvironmentID: String
+        let remoteMachine: RemoteMachineWireTarget?
+    }
+
+    /// Resolves a paired hub or fleet peer target to its active WebSocket transport and optional
+    /// `MachineRef` wire payload (`crates/goat2-host-peer/src/remote_panel.rs:209-269`).
+    func resolvePanelTransport(for environmentID: String?) throws -> PanelTransportContext {
+        let trimmed = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty {
+            let (isPaired, connected) = lock.withLock {
+                (pairedMachines[trimmed] != nil, Set(socketIDByEnv.keys))
+            }
+            if isPaired {
+                return PanelTransportContext(
+                    transportEnvironmentID: trimmed,
+                    logicalEnvironmentID: trimmed,
+                    remoteMachine: nil
+                )
+            }
+            if let peer = frames.catalog.fleetPeer(nodeID: trimmed, connectedTransports: connected) {
+                return PanelTransportContext(
+                    transportEnvironmentID: peer.transportEnvironmentID,
+                    logicalEnvironmentID: peer.nodeID,
+                    remoteMachine: RemoteMachineWireTarget(nodeID: peer.nodeID, name: peer.label)
+                )
+            }
+            let resolved = try resolveEnvironmentID(explicit: trimmed)
+            return PanelTransportContext(
+                transportEnvironmentID: resolved,
+                logicalEnvironmentID: resolved,
+                remoteMachine: nil
+            )
+        }
+        let resolved = try resolveEnvironmentID(explicit: nil)
+        return PanelTransportContext(
+            transportEnvironmentID: resolved,
+            logicalEnvironmentID: resolved,
+            remoteMachine: nil
+        )
+    }
+
+    func pullRequestProjectTargets(
+        environmentID: String,
+        projectID: String?
+    ) -> [(projectID: String, projectName: String?, cwd: String)] {
+        let allProjects = frames.catalog.liveProjects(environmentID: environmentID)
         if let projectID, !projectID.isEmpty,
-           let proj = frames.catalog.liveProjects(environmentID: environmentID).first(where: { $0.id == projectID }) {
-            let root = proj.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !root.isEmpty {
-                return root
+           let match = allProjects.first(where: { $0.id == projectID }) {
+            let root = match.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !root.isEmpty, root != "." {
+                return [(match.id, match.title, root)]
             }
         }
-        return "."
+        let activeProjects = allProjects.filter { !$0.isArchived }
+        let gitProjects = activeProjects.filter(\.isGitRepository)
+        let preferred = gitProjects.isEmpty ? activeProjects : gitProjects
+        var seenRoots = Set<String>()
+        var targets: [(projectID: String, projectName: String?, cwd: String)] = []
+        for proj in preferred {
+            let root = proj.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !root.isEmpty, root != ".", seenRoots.insert(root).inserted else { continue }
+            targets.append((proj.id, proj.title, root))
+        }
+        if targets.isEmpty {
+            for proj in allProjects {
+                let root = proj.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !root.isEmpty, root != ".", seenRoots.insert(root).inserted else { continue }
+                targets.append((proj.id, proj.title, root))
+            }
+        }
+        return targets
+    }
+
+    /// Resolves an absolute workspace root for a pull request RPC; never falls back to `"."`,
+    /// which `validate_cwd_and_thread` (`crates/goat2-host-ports/src/forge/ws.rs:364-374`) rejects.
+    func resolvePullRequestCwd(
+        environmentID: String,
+        projectID: String?,
+        threadID: String? = nil,
+        transportEnvironmentID: String? = nil
+    ) throws -> String {
+        if let first = pullRequestProjectTargets(environmentID: environmentID, projectID: projectID).first {
+            return first.cwd
+        }
+        if let threadID, !threadID.isEmpty {
+            let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+            for candidateEnv in [environmentID, transportEnvironmentID].compactMap({ $0 }) {
+                if let root = frames.threadCardMetadata(environmentID: candidateEnv, rawThreadID: rawThreadID)?
+                    .workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !root.isEmpty, root != "." {
+                    return root
+                }
+            }
+        }
+        throw GoatCoreError.rpcFailure(message: "No project workspace is available on this host for pull requests.")
     }
 
     func pullRequestWireTarget(_ target: GoatPullRequestTarget) -> [String: Any] {
@@ -51,26 +139,66 @@ extension LiveGoatCoreClient {
         }
     }
 
-    private func prTargetEnv(_ target: GoatPullRequestTarget) throws -> String {
-        try resolveEnvironmentID(explicit: target.environmentId.isEmpty ? nil : target.environmentId)
+    private func prTargetContext(
+        _ target: GoatPullRequestTarget
+    ) throws -> (panel: PanelTransportContext, cwd: String) {
+        let panel = try resolvePanelTransport(for: target.environmentId.isEmpty ? nil : target.environmentId)
+        let cwd = try resolvePullRequestCwd(
+            environmentID: panel.logicalEnvironmentID,
+            projectID: target.projectId,
+            threadID: target.threadId,
+            transportEnvironmentID: panel.transportEnvironmentID
+        )
+        return (panel, cwd)
+    }
+
+    private func performPullRequestRPC(
+        panel: PanelTransportContext,
+        method: String,
+        payload: [String: Any]
+    ) async throws -> String? {
+        var wire = payload
+        if let remoteMachine = panel.remoteMachine {
+            wire["machine"] = remoteMachine.wireObject
+        }
+        return try await performCanonicalRPC(
+            environmentID: panel.transportEnvironmentID,
+            method: method,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(wire),
+            clientRequestID: UUID().uuidString
+        )
+    }
+
+    private func scopeCanWritePullRequests(transportEnvironmentID: String) -> Bool {
+        let scopes = frames.botSettings.snapshot(for: transportEnvironmentID).scopes
+        return scopes.map { $0.contains("vcs:write") || $0.contains("orchestration:operate") } ?? true
+    }
+
+    private func resolvedEnvironmentLabel(for panel: PanelTransportContext) -> String {
+        if let remote = panel.remoteMachine {
+            return remote.name
+        }
+        return lock.withLock { pairedMachines[panel.logicalEnvironmentID]?.displayName }
+            ?? frames.hostLabel(for: panel.logicalEnvironmentID)
+            ?? panel.logicalEnvironmentID
     }
 
     // MARK: - List, Stats, Invalidation & Filter Options
 
     public func loadPullRequestList(request: PullRequestListRequest) async throws -> PullRequestListPage {
-        let state: (order: [String], records: [String: PersistedPairedMachineRecord], statuses: [String: MachineConnectionStatus]) = lock.withLock {
-            (machineOrder, pairedMachines, connectionStatusByEnv)
+        let state: (
+            order: [String],
+            records: [String: PersistedPairedMachineRecord],
+            statuses: [String: MachineConnectionStatus],
+            connectedTransports: Set<String>
+        ) = lock.withLock {
+            (machineOrder, pairedMachines, connectionStatusByEnv, Set(socketIDByEnv.keys))
         }
-        let targetEnvs: [String]
-        if let envID = request.environmentId, !envID.isEmpty {
-            targetEnvs = [envID]
-        } else {
-            targetEnvs = state.order.filter { envID in
-                let st = state.statuses[envID] ?? .offline
-                return st == .online || st == .degraded
-            }
+        let fleetPeers = frames.catalog.liveFleetPeers(connectedTransports: state.connectedTransports).filter { peer in
+            !peer.isHidden && peer.isEnabled && state.records[peer.nodeID] == nil
         }
-        let envOptions: [PullRequestEnvironmentOption] = state.order.compactMap { id in
+
+        var envOptions: [PullRequestEnvironmentOption] = state.order.compactMap { id in
             guard let rec = state.records[id] else { return nil }
             let st = state.statuses[id] ?? .offline
             return PullRequestEnvironmentOption(
@@ -79,21 +207,59 @@ extension LiveGoatCoreClient {
                 isConnected: st == .online || st == .degraded
             )
         }
+        for peer in fleetPeers {
+            envOptions.append(PullRequestEnvironmentOption(
+                id: peer.nodeID,
+                label: peer.label,
+                isConnected: peer.isOnline
+            ))
+        }
+
         var projectOptions: [PullRequestProjectOption] = []
-        for id in state.order {
+        for id in state.order + fleetPeers.map(\.nodeID) {
             for proj in frames.catalog.liveProjects(environmentID: id) where !proj.isArchived {
                 projectOptions.append(PullRequestProjectOption(environmentId: id, projectId: proj.id, name: proj.title))
             }
         }
 
-        var items: [PullRequestListEntry] = []
-        var errors: [String] = []
-        var nextCursor: String?
+        let targetEnvs: [String]
+        if let envID = request.environmentId, !envID.isEmpty {
+            targetEnvs = [envID]
+        } else {
+            let connectedPaired = state.order.filter { envID in
+                let st = state.statuses[envID] ?? .offline
+                return st == .online || st == .degraded
+            }
+            let onlinePeers = fleetPeers.filter(\.isOnline).map(\.nodeID)
+            targetEnvs = connectedPaired + onlinePeers
+        }
+
         let envsToQuery = targetEnvs.isEmpty ? [try resolveEnvironmentID(explicit: nil)] : targetEnvs
+        var queryPlans: [(panel: PanelTransportContext, projectID: String, projectName: String?, cwd: String)] = []
+        var errors: [String] = []
         for envID in envsToQuery {
-            let cwd = pullRequestCwd(environmentID: envID, projectID: request.controls.projectId)
+            do {
+                let panel = try resolvePanelTransport(for: envID)
+                let projects = pullRequestProjectTargets(
+                    environmentID: panel.logicalEnvironmentID,
+                    projectID: request.controls.projectId
+                )
+                for proj in projects {
+                    queryPlans.append((panel, proj.projectID, proj.projectName, proj.cwd))
+                }
+            } catch {
+                errors.append(error.localizedDescription)
+            }
+        }
+
+        let isSingleProjectQuery = queryPlans.count == 1
+        var items: [PullRequestListEntry] = []
+        var seenEntryIDs = Set<String>()
+        var nextCursor: String?
+
+        for plan in queryPlans {
             var payload: [String: Any] = [
-                "cwd": cwd,
+                "cwd": plan.cwd,
                 "state": request.controls.state.rawValue,
                 "involvement": request.controls.involvement.rawValue,
                 "limit": max(1, min(50, request.limit)),
@@ -107,29 +273,31 @@ extension LiveGoatCoreClient {
             let labels = request.controls.filters.selectedLabels
             if !labels.isEmpty { payload["labels"] = Array(labels.prefix(10)) }
             if request.refresh { payload["refresh"] = true }
-            if let cursor = request.cursor, !cursor.isEmpty {
-                // `PullRequestListCursor` on the wire is a structured JSON object.
-                if let cursorObj = LiveGoatCoreClientProjections.parseJSONObject(cursor) {
-                    payload["cursor"] = cursorObj
-                }
+            if isSingleProjectQuery, let cursor = request.cursor, !cursor.isEmpty,
+               let cursorObj = LiveGoatCoreClientProjections.parseJSONObject(cursor) {
+                payload["cursor"] = cursorObj
             }
             do {
-                let raw = try await performCanonicalRPC(
-                    environmentID: envID,
+                let raw = try await performPullRequestRPC(
+                    panel: plan.panel,
                     method: "pull_request_list",
-                    paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-                    clientRequestID: UUID().uuidString
+                    payload: payload
                 )
                 let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-                let envLabel = frames.hostLabel(for: envID) ?? state.records[envID]?.displayName ?? envID
+                let envLabel = resolvedEnvironmentLabel(for: plan.panel)
                 let parsed = Self.parsePullRequestListResponse(
                     root,
-                    environmentID: envID,
+                    environmentID: plan.panel.logicalEnvironmentID,
                     environmentLabel: envLabel,
-                    defaultProjectID: request.controls.projectId ?? ""
+                    defaultProjectID: plan.projectID,
+                    defaultProjectName: plan.projectName
                 )
-                items.append(contentsOf: parsed.items)
-                if nextCursor == nil { nextCursor = parsed.nextCursor }
+                for item in parsed.items where seenEntryIDs.insert(item.id).inserted {
+                    items.append(item)
+                }
+                if isSingleProjectQuery && nextCursor == nil {
+                    nextCursor = parsed.nextCursor
+                }
             } catch {
                 errors.append(error.localizedDescription)
             }
@@ -152,11 +320,11 @@ extension LiveGoatCoreClient {
         environmentID: String,
         refs: [PullRequestReference]
     ) async throws -> [String: PullRequestDiffCounts] {
-        let envID = try resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
+        let panel = try resolvePanelTransport(for: environmentID.isEmpty ? nil : environmentID)
         var counts: [String: PullRequestDiffCounts] = [:]
         for ref in refs {
             let target = GoatPullRequestTarget(
-                environmentId: envID,
+                environmentId: panel.logicalEnvironmentID,
                 projectId: ref.projectId,
                 repository: ref.repository,
                 number: ref.number,
@@ -174,9 +342,12 @@ extension LiveGoatCoreClient {
     }
 
     public func invalidatePullRequests(environmentID: String, reference: PullRequestReference?) async throws {
-        let envID = try resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
+        let panel = try resolvePanelTransport(for: environmentID.isEmpty ? nil : environmentID)
         if let reference {
-            let cwd = pullRequestCwd(environmentID: envID, projectID: reference.projectId)
+            let cwd = try resolvePullRequestCwd(
+                environmentID: panel.logicalEnvironmentID,
+                projectID: reference.projectId
+            )
             let resolvedHost = (reference.host?.trimmingCharacters(in: .whitespacesAndNewlines))
                 .flatMap { $0.isEmpty ? nil : $0 } ?? "github.com"
             let prRef: [String: Any] = [
@@ -184,33 +355,40 @@ extension LiveGoatCoreClient {
                 "repository": reference.repository,
                 "number": reference.number,
             ]
-            _ = try await performCanonicalRPC(
-                environmentID: envID,
+            _ = try await performPullRequestRPC(
+                panel: panel,
                 method: "pull_request_get",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["cwd": cwd, "pullRequest": prRef, "refresh": true]),
-                clientRequestID: UUID().uuidString
+                payload: ["cwd": cwd, "pullRequest": prRef, "refresh": true]
             )
         } else {
-            _ = try await performCanonicalRPC(
-                environmentID: envID,
-                method: "pull_request_list",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
-                    "cwd": ".",
-                    "state": "open",
-                    "involvement": "all",
-                    "limit": 1,
-                    "refresh": true,
-                ]),
-                clientRequestID: UUID().uuidString
+            let projectTargets = pullRequestProjectTargets(
+                environmentID: panel.logicalEnvironmentID,
+                projectID: nil
             )
+            for proj in projectTargets {
+                _ = try await performPullRequestRPC(
+                    panel: panel,
+                    method: "pull_request_list",
+                    payload: [
+                        "cwd": proj.cwd,
+                        "state": "open",
+                        "involvement": "all",
+                        "limit": 1,
+                        "refresh": true,
+                    ]
+                )
+            }
         }
     }
 
     public func searchPullRequestFilterOptions(
         request: PullRequestFilterOptionsRequest
     ) async throws -> PullRequestFilterOptionsResult {
-        let envID = try resolveEnvironmentID(explicit: request.environmentIds.first)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: request.projectId)
+        let panel = try resolvePanelTransport(for: request.environmentIds.first)
+        let cwd = try resolvePullRequestCwd(
+            environmentID: panel.logicalEnvironmentID,
+            projectID: request.projectId
+        )
         var payload: [String: Any] = [
             "cwd": cwd,
             // `PullRequestSearchRelation::All` requires `repositories` or `organizations`;
@@ -221,11 +399,10 @@ extension LiveGoatCoreClient {
         ]
         let trimmed = request.query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { payload["query"] = trimmed }
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let raw = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_search",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: UUID().uuidString
+            payload: payload
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let container = (root["pullRequestSearch"] as? [String: Any]) ?? root
@@ -267,22 +444,46 @@ extension LiveGoatCoreClient {
     // MARK: - Detail, Checks, Activity, Diff, Viewed, Stack, Linked Threads & Review Guide
 
     public func loadPullRequestDetailV2(target: GoatPullRequestTarget) async throws -> PullRequestDetailRecord {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
+        try await loadPullRequestDetailV2(target: target, refresh: false)
+    }
+
+    private func loadPullRequestDetailV2(
+        target: GoatPullRequestTarget,
+        refresh: Bool
+    ) async throws -> PullRequestDetailRecord {
+        let (panel, cwd) = try prTargetContext(target)
+        let wirePR = pullRequestWireTarget(target)
+        var getPayload: [String: Any] = [
             "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
+            "pullRequest": wirePR,
             "includeDetail": true,
-        ])
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
-            method: "pull_request_get",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+        ]
+        if refresh { getPayload["refresh"] = true }
+        let capsPayload: [String: Any] = [
+            "cwd": cwd,
+            "pullRequest": wirePR,
+        ]
+
+        async let detailRawTask = performPullRequestRPC(panel: panel, method: "pull_request_get", payload: getPayload)
+        async let capsRawTask: String? = try? await performPullRequestRPC(
+            panel: panel,
+            method: "pull_request_capabilities",
+            payload: capsPayload
         )
+
+        let raw = try await detailRawTask
+        let capsRaw = await capsRawTask
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        let envLabel = lock.withLock { pairedMachines[envID]?.displayName } ?? frames.hostLabel(for: envID) ?? envID
-        return Self.parsePullRequestDetailRecord(root, target: target, environmentLabel: envLabel)
+        let capsRoot = capsRaw.flatMap { LiveGoatCoreClientProjections.parseJSONObject($0) }
+        let envLabel = resolvedEnvironmentLabel(for: panel)
+        let scopeCanWrite = scopeCanWritePullRequests(transportEnvironmentID: panel.transportEnvironmentID)
+        return Self.parsePullRequestDetailRecord(
+            root,
+            target: target,
+            environmentLabel: envLabel,
+            capabilitiesRoot: capsRoot,
+            scopeCanWrite: scopeCanWrite
+        )
     }
 
     public func loadPullRequestChecks(target: GoatPullRequestTarget) async throws -> [PrCheckRunItem] {
@@ -291,17 +492,11 @@ extension LiveGoatCoreClient {
     }
 
     public func loadPullRequestActivity(target: GoatPullRequestTarget) async throws -> PullRequestActivityRecord {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-        ])
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let (panel, cwd) = try prTargetContext(target)
+        let raw = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_timeline",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: ["cwd": cwd, "pullRequest": pullRequestWireTarget(target)]
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         return Self.parsePullRequestActivityRecord(root)
@@ -312,19 +507,17 @@ extension LiveGoatCoreClient {
         commit: String?,
         cursor: String?
     ) async throws -> PullRequestDiffPage {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
+        let (panel, cwd) = try prTargetContext(target)
         var payload: [String: Any] = [
             "cwd": cwd,
             "pullRequest": pullRequestWireTarget(target),
         ]
         if let commit, !commit.isEmpty { payload["commit"] = commit }
         if let cursor, !cursor.isEmpty { payload["cursor"] = cursor }
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let raw = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_diff",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: UUID().uuidString
+            payload: payload
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         return Self.parsePullRequestDiffPage(root)
@@ -335,19 +528,21 @@ extension LiveGoatCoreClient {
         path: String,
         revision: String?
     ) async throws -> DiffFileDetail {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
+        let (panel, cwd) = try prTargetContext(target)
         var payload: [String: Any] = [
             "cwd": cwd,
             "pullRequest": pullRequestWireTarget(target),
             "path": path,
         ]
-        if let revision, !revision.isEmpty { payload["revision"] = revision }
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        // `ClientFrame::PullRequestDiff.revision` is `PullRequestDiffRevision { baseSha, headSha }`
+        // (`crates/goat2-contracts/src/forge_pr.rs:448-455`); never send a bare String.
+        if let revisionObj = Self.parsePullRequestDiffRevisionObject(revision) {
+            payload["revision"] = revisionObj
+        }
+        let raw = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_diff",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: UUID().uuidString
+            payload: payload
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let page = Self.parsePullRequestDiffPage(root)
@@ -375,17 +570,11 @@ extension LiveGoatCoreClient {
     }
 
     public func loadPullRequestFilesViewed(target: GoatPullRequestTarget) async throws -> Set<String> {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-        ])
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let (panel, cwd) = try prTargetContext(target)
+        let raw = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_viewed_files",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: ["cwd": cwd, "pullRequest": pullRequestWireTarget(target)]
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let container = (root["pullRequestViewedFiles"] as? [String: Any]) ?? root
@@ -409,19 +598,16 @@ extension LiveGoatCoreClient {
         target: GoatPullRequestTarget,
         updates: [String: Bool]
     ) async throws -> Set<String> {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
+        let (panel, cwd) = try prTargetContext(target)
         for (path, viewed) in updates {
-            let params = LiveGoatCoreClientProjections.encodeJSON([
-                "cwd": cwd,
-                "pullRequest": pullRequestWireTarget(target),
-                "input": ["path": path, "viewed": viewed],
-            ])
-            _ = try await performCanonicalRPC(
-                environmentID: envID,
+            _ = try await performPullRequestRPC(
+                panel: panel,
                 method: "pull_request_set_file_viewed",
-                paramsJSON: params,
-                clientRequestID: UUID().uuidString
+                payload: [
+                    "cwd": cwd,
+                    "pullRequest": pullRequestWireTarget(target),
+                    "input": ["path": path, "viewed": viewed],
+                ]
             )
         }
         return try await loadPullRequestFilesViewed(target: target)
@@ -453,17 +639,11 @@ extension LiveGoatCoreClient {
     }
 
     public func loadPullRequestLinkedThreads(target: GoatPullRequestTarget) async throws -> [PullRequestLinkedThread] {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-        ])
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let (panel, cwd) = try prTargetContext(target)
+        let raw = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_linked_threads",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: ["cwd": cwd, "pullRequest": pullRequestWireTarget(target)]
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let container = (root["pullRequestLinkedThreads"] as? [String: Any]) ?? root
@@ -475,7 +655,7 @@ extension LiveGoatCoreClient {
                 || (row["isArchived"] as? Bool) ?? (row["archived"] as? Bool) ?? false
             return PullRequestLinkedThread(
                 id: id,
-                environmentId: envID,
+                environmentId: panel.logicalEnvironmentID,
                 title: (row["title"] as? String) ?? "Thread",
                 isSettled: (row["settled"] as? Bool) ?? (row["isSettled"] as? Bool) ?? false,
                 isArchived: isArchived
@@ -486,8 +666,8 @@ extension LiveGoatCoreClient {
     public func loadPullRequestReviewGuide(target: GoatPullRequestTarget) async throws -> PullRequestReviewGuideEnvelope {
         let detail = try await loadPullRequestDetailV2(target: target)
         return PullRequestReviewGuideEnvelope(
-            enabled: detail.capabilities.reviewGuidesEnabled,
-            canWrite: detail.capabilities.canWrite,
+            enabled: false,
+            canWrite: false,
             currentHeadSha: detail.entry.headSha,
             guide: nil,
             runState: .idle
@@ -495,7 +675,8 @@ extension LiveGoatCoreClient {
     }
 
     public func generatePullRequestReviewGuide(target: GoatPullRequestTarget) async throws -> PullRequestReviewGuideEnvelope {
-        try await loadPullRequestReviewGuide(target: target)
+        _ = target
+        throw GoatCoreError.rpcFailure(message: "Review guides are not supported on this host yet.")
     }
 
     // MARK: - Pull Request Mutations
@@ -504,8 +685,7 @@ extension LiveGoatCoreClient {
         target: GoatPullRequestTarget,
         action: PullRequestMutationAction
     ) async throws -> PullRequestDetailRecord {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
+        let (panel, cwd) = try prTargetContext(target)
         let input: [String: Any]
         switch action {
         case .merge(let method):
@@ -533,47 +713,33 @@ extension LiveGoatCoreClient {
         case .updateBranch(let method):
             input = ["action": "update-branch", "updateMethod": method.lowercased()]
         }
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-            "input": input,
-        ])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        _ = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_run_action",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: ["cwd": cwd, "pullRequest": pullRequestWireTarget(target), "input": input]
         )
-        return try await loadPullRequestDetailV2(target: target)
+        return try await loadPullRequestDetailV2(target: target, refresh: true)
     }
 
     public func updatePullRequest(
         target: GoatPullRequestTarget,
         update: PullRequestFieldUpdate
     ) async throws -> PullRequestDetailRecord {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
+        let (panel, cwd) = try prTargetContext(target)
         var input: [String: Any] = [:]
         if let title = update.title { input["title"] = title }
         if let body = update.body { input["body"] = body }
         if let maintainer = update.maintainerCanModify { input["maintainerCanModify"] = maintainer }
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-            "input": input,
-        ])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        _ = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_update",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: ["cwd": cwd, "pullRequest": pullRequestWireTarget(target), "input": input]
         )
-        return try await loadPullRequestDetailV2(target: target)
+        return try await loadPullRequestDetailV2(target: target, refresh: true)
     }
 
     public func submitPullRequestReview(target: GoatPullRequestTarget, submission: PRReviewSubmission) async throws {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
+        let (panel, cwd) = try prTargetContext(target)
         let commentsPayload: [[String: Any]] = submission.comments.map { comment in
             var dict: [String: Any] = [
                 "path": comment.path,
@@ -583,37 +749,28 @@ extension LiveGoatCoreClient {
             if let oldPath = comment.oldPath, !oldPath.isEmpty { dict["oldPath"] = oldPath }
             return dict
         }
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-            "input": [
-                "verdict": submission.verdict.rawValue,
-                "body": submission.body,
-                "comments": commentsPayload,
-                "expectedHeadSha": submission.expectedHeadSHA,
-            ] as [String: Any],
-        ])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        _ = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_submit_review",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "input": [
+                    "verdict": submission.verdict.rawValue,
+                    "body": submission.body,
+                    "comments": commentsPayload,
+                    "expectedHeadSha": submission.expectedHeadSHA,
+                ] as [String: Any],
+            ]
         )
     }
 
     public func postPullRequestComment(target: GoatPullRequestTarget, body: String) async throws {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-            "input": ["body": body],
-        ])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        let (panel, cwd) = try prTargetContext(target)
+        _ = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_comment",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: ["cwd": cwd, "pullRequest": pullRequestWireTarget(target), "input": ["body": body]]
         )
     }
 
@@ -626,22 +783,15 @@ extension LiveGoatCoreClient {
         guard kind == .issueComment || kind == .reviewComment else {
             throw GoatCoreError.rpcFailure(message: "Editing review summaries is not supported by the forge wire contract.")
         }
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-            "input": [
-                "commentId": commentID,
-                "kind": kind.rawValue,
-                "body": body,
-            ],
-        ])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        let (panel, cwd) = try prTargetContext(target)
+        _ = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_update_comment",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "input": ["commentId": commentID, "kind": kind.rawValue, "body": body],
+            ]
         )
     }
 
@@ -650,27 +800,41 @@ extension LiveGoatCoreClient {
         threadID: String,
         body: String
     ) async throws -> ReviewThreadComment {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-            "input": ["threadId": threadID, "body": body],
-        ])
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let (panel, cwd) = try prTargetContext(target)
+        let raw = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_reply_thread",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "input": ["threadId": threadID, "body": body],
+            ]
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let c = (root["comment"] as? [String: Any]) ?? root
-        return ReviewThreadComment(
-            id: (c["id"] as? String) ?? UUID().uuidString,
-            authorLogin: ((c["author"] as? [String: Any])?["login"] as? String) ?? (c["authorLogin"] as? String),
-            body: (c["body"] as? String) ?? body,
-            createdAtMs: LiveGoatCoreClientProjections.uint64Value(c["createdAtMs"]) ?? UInt64(Date().timeIntervalSince1970 * 1000)
-        )
+        if let realID = (c["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !realID.isEmpty {
+            return ReviewThreadComment(
+                id: realID,
+                authorLogin: ((c["author"] as? [String: Any])?["login"] as? String) ?? (c["authorLogin"] as? String),
+                body: (c["body"] as? String) ?? body,
+                createdAtMs: LiveGoatCoreClientProjections.uint64Value(c["createdAtMs"]) ?? UInt64(Date().timeIntervalSince1970 * 1000)
+            )
+        }
+        // Real Rust host returns empty `CommandValue {}` (`pr_writes.rs:550-592`); re-sync the
+        // authoritative timeline to retrieve the host-assigned comment ID and metadata.
+        let activity = try await loadPullRequestActivity(target: target)
+        if let thread = activity.discussions.first(where: { $0.id == threadID })?.thread {
+            let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let exact = thread.comments.last(where: {
+                $0.body.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedBody
+            }) {
+                return exact
+            }
+            if let latest = thread.comments.last {
+                return latest
+            }
+        }
+        throw GoatCoreError.rpcFailure(message: "Reply was posted, but the updated discussion could not be reloaded.")
     }
 
     public func setPullRequestThreadResolution(
@@ -678,22 +842,39 @@ extension LiveGoatCoreClient {
         threadID: String,
         resolved: Bool
     ) async throws -> ReviewThread {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-            "input": ["threadId": threadID, "resolved": resolved],
-        ])
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let (panel, cwd) = try prTargetContext(target)
+        let raw = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_set_thread_resolution",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "input": ["threadId": threadID, "resolved": resolved],
+            ]
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        let t = (root["thread"] as? [String: Any]) ?? root
-        return Self.parseReviewThread(t, fallbackID: threadID, fallbackResolved: resolved)
+        if let threadObj = root["thread"] as? [String: Any] {
+            return Self.parseReviewThread(threadObj, fallbackID: threadID, fallbackResolved: resolved)
+        }
+        if root["comments"] != nil {
+            return Self.parseReviewThread(root, fallbackID: threadID, fallbackResolved: resolved)
+        }
+        // Real Rust host returns empty `CommandValue {}` (`pr_writes.rs:550-592`); reload the
+        // timeline so existing comments and file location are preserved.
+        if let activity = try? await loadPullRequestActivity(target: target),
+           let fresh = activity.discussions.first(where: { $0.id == threadID })?.thread {
+            return ReviewThread(
+                id: fresh.id,
+                path: fresh.path,
+                line: fresh.line,
+                side: fresh.side,
+                isResolved: resolved,
+                isOutdated: fresh.isOutdated,
+                comments: fresh.comments,
+                commentCount: fresh.commentCount
+            )
+        }
+        return Self.parseReviewThread(root, fallbackID: threadID, fallbackResolved: resolved)
     }
 
     public func loadPullRequestThreadComments(
@@ -719,39 +900,29 @@ extension LiveGoatCoreClient {
         content: PullRequestReactionKind,
         reacted: Bool
     ) async throws {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
+        let (panel, cwd) = try prTargetContext(target)
         var input: [String: Any] = [
             "content": content.rawValue,
             "reacted": reacted,
         ]
         if let subjectID, !subjectID.isEmpty { input["subjectId"] = subjectID }
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-            "input": input,
-        ])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        _ = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_set_reaction",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: ["cwd": cwd, "pullRequest": pullRequestWireTarget(target), "input": input]
         )
     }
 
     public func loadPullRequestLabelCandidates(target: GoatPullRequestTarget) async throws -> PullRequestLabelCandidatesResult {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-            "input": [:] as [String: Any],
-        ])
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let (panel, cwd) = try prTargetContext(target)
+        let raw = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_label_candidates",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "input": [:] as [String: Any],
+            ]
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let container = (root["pullRequestLabelCandidates"] as? [String: Any]) ?? root
@@ -773,48 +944,64 @@ extension LiveGoatCoreClient {
         labels: [String],
         applied: Bool
     ) async throws -> [PullRequestLabelItem] {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-            "input": ["labels": labels, "applied": applied],
-        ])
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let (panel, cwd) = try prTargetContext(target)
+        let raw = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_set_labels",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "input": ["labels": labels, "applied": applied],
+            ]
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        let arr = (root["labels"] as? [[String: Any]]) ?? []
-        if !arr.isEmpty {
+        if let arr = root["labels"] as? [[String: Any]] {
             return arr.compactMap { row in
-                guard let name = row["name"] as? String else { return nil }
+                guard let name = row["name"] as? String, !name.isEmpty else { return nil }
                 return PullRequestLabelItem(name: name, color: row["color"] as? String, isApplied: true)
             }
         }
-        return applied ? labels.map { PullRequestLabelItem(name: $0, isApplied: true) } : []
+        // Real Rust host returns empty `CommandValue {}` (`pr_writes.rs:550-592`); re-fetch
+        // authoritative applied labels so toggling one label never wipes sibling applied labels.
+        let refreshRaw = try await performPullRequestRPC(
+            panel: panel,
+            method: "pull_request_get",
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "includeDetail": true,
+                "refresh": true,
+            ]
+        )
+        let refreshRoot = LiveGoatCoreClientProjections.parseJSONObject(refreshRaw) ?? [:]
+        if refreshRoot["pullRequestDetail"] != nil || refreshRoot["pullRequest"] != nil {
+            let envLabel = resolvedEnvironmentLabel(for: panel)
+            let refreshed = Self.parsePullRequestDetailRecord(
+                refreshRoot,
+                target: target,
+                environmentLabel: envLabel
+            )
+            return refreshed.entry.labels
+        }
+        let candidates = try await loadPullRequestLabelCandidates(target: target)
+        return candidates.labels.filter(\.isApplied)
     }
 
     public func loadPullRequestReviewerCandidates(
         target: GoatPullRequestTarget,
         query: String?
     ) async throws -> PullRequestReviewerCandidatesResult {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
+        let (panel, cwd) = try prTargetContext(target)
         var input: [String: Any] = [:]
         if let query, !query.isEmpty { input["query"] = query }
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-            "input": input,
-        ])
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let raw = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_reviewer_candidates",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "input": input,
+            ]
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let container = (root["pullRequestReviewerCandidates"] as? [String: Any]) ?? root
@@ -841,37 +1028,41 @@ extension LiveGoatCoreClient {
         reviewers: [PullRequestReviewerInput],
         requested: Bool
     ) async throws {
-        let envID = try prTargetEnv(target)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "pullRequest": pullRequestWireTarget(target),
-            "input": [
-                "reviewers": reviewers.map { ["id": $0.id, "kind": $0.isTeam ? "team" : "user"] },
-                "requested": requested,
-            ] as [String: Any],
-        ])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        let (panel, cwd) = try prTargetContext(target)
+        _ = try await performPullRequestRPC(
+            panel: panel,
             method: "pull_request_request_reviewers",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "input": [
+                    "reviewers": reviewers.map { ["id": $0.id, "kind": $0.isTeam ? "team" : "user"] },
+                    "requested": requested,
+                ] as [String: Any],
+            ]
         )
     }
 
     // MARK: - Thread Linked Pull Requests V2
 
     public func loadThreadLinkedPullRequests(thread: GoatThreadRef) async throws -> [ThreadLinkedPullRequestRecord] {
-        let (envID, rawThreadID, _) = try resolveGitThreadContext(thread)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID])
+        let ctx = try resolveGitThreadContext(thread)
+        var payload: [String: Any] = ["threadId": ctx.rawThreadID]
+        if let remoteMachine = ctx.remoteMachine {
+            payload["machine"] = remoteMachine.wireObject
+        }
         let raw = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: ctx.transportEnvID,
             method: "thread_pull_request",
-            paramsJSON: params,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        return Self.parseThreadLinkedPullRequests(root, environmentID: envID, projectID: frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)?.projectID ?? "")
+        return Self.parseThreadLinkedPullRequests(
+            root,
+            environmentID: ctx.logicalEnvID,
+            projectID: frames.threadCardMetadata(environmentID: ctx.logicalEnvID, rawThreadID: ctx.rawThreadID)?.projectID ?? ""
+        )
     }
 
     public func linkThreadPullRequest(thread: GoatThreadRef, input: String) async throws -> [ThreadLinkedPullRequestRecord] {
@@ -897,26 +1088,90 @@ extension LiveGoatCoreClient {
     }
 }
 
+// MARK: - PullRequestCheckLogLoading
+
+extension LiveGoatCoreClient: PullRequestCheckLogLoading {
+    public func loadPullRequestCheckLog(
+        target: GoatPullRequestTarget,
+        checkURL: String
+    ) async throws -> PullRequestCheckLogResult {
+        let trimmedURL = checkURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURL.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Check run has no log URL.")
+        }
+        let (panel, cwd) = try prTargetContext(target)
+        let raw = try await performPullRequestRPC(
+            panel: panel,
+            method: "pull_request_check_log",
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "checkUrl": trimmedURL,
+            ]
+        )
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+        return Self.parsePullRequestCheckLog(root)
+    }
+}
+
+extension CutoverGatedGoatCoreClient: PullRequestCheckLogLoading {
+    public func loadPullRequestCheckLog(
+        target: GoatPullRequestTarget,
+        checkURL: String
+    ) async throws -> PullRequestCheckLogResult {
+        try await ensureCutoverAllowed(operation: "loading pull request check log")
+        guard let loader = underlying as? any PullRequestCheckLogLoading else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "pullRequests.checkLog(#\(target.number))")
+        }
+        return try await loader.loadPullRequestCheckLog(target: target, checkURL: checkURL)
+    }
+}
+
+extension DeferredLiveGoatCoreClient: PullRequestCheckLogLoading {
+    func loadPullRequestCheckLog(
+        target: GoatPullRequestTarget,
+        checkURL: String
+    ) async throws -> PullRequestCheckLogResult {
+        guard let loader = resolveForPenPairing() as? any PullRequestCheckLogLoading else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "pullRequests.checkLog(#\(target.number))")
+        }
+        return try await loader.loadPullRequestCheckLog(target: target, checkURL: checkURL)
+    }
+}
+
+extension PullRequestRoutingClient: PullRequestCheckLogLoading {
+    public func loadPullRequestCheckLog(
+        target: GoatPullRequestTarget,
+        checkURL: String
+    ) async throws -> PullRequestCheckLogResult {
+        guard let loader = underlying as? any PullRequestCheckLogLoading else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "pullRequests.checkLog(#\(target.number))")
+        }
+        let outcome = try await executeRoutedRead(target: target) { dispatched in
+            try await loader.loadPullRequestCheckLog(target: dispatched, checkURL: checkURL)
+        }
+        return outcome.result
+    }
+}
+
 // MARK: - PullRequestRoutingVerifying
 
 extension LiveGoatCoreClient: PullRequestRoutingVerifying {
     public var supportsPullRequestRoutingVerification: Bool { true }
 
     public func loadPullRequestRoutingOrigin(target: GoatPullRequestTarget) async throws -> PullRequestRoutingOriginIdentity? {
-        let envID = try resolveEnvironmentID(explicit: target.environmentId.isEmpty ? nil : target.environmentId)
-        let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
-            method: "forge_providers",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["cwd": cwd]),
-            clientRequestID: UUID().uuidString
-        )
+        let panel = try resolvePanelTransport(for: target.environmentId.isEmpty ? nil : target.environmentId)
+        var payload: [String: Any] = [:]
+        if let cwd = pullRequestProjectTargets(environmentID: panel.logicalEnvironmentID, projectID: target.projectId).first?.cwd {
+            payload["cwd"] = cwd
+        }
+        let raw = try await performPullRequestRPC(panel: panel, method: "forge_providers", payload: payload)
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let targetHost = (target.host ?? "github.com").lowercased()
         guard let matched = Self.extractForgeProviderAccount(from: root, targetHost: targetHost, allowFallbackFirst: true) else {
             return nil
         }
-        let proj = frames.catalog.liveProjects(environmentID: envID).first(where: { $0.id == target.projectId })
+        let proj = frames.catalog.liveProjects(environmentID: panel.logicalEnvironmentID).first(where: { $0.id == target.projectId })
         return PullRequestRoutingOriginIdentity(
             provider: matched.provider,
             host: matched.host,
@@ -927,13 +1182,8 @@ extension LiveGoatCoreClient: PullRequestRoutingVerifying {
     }
 
     public func loadPullRequestRoutingIdentity(environmentID: String, host: String) async throws -> PullRequestRoutingAccountIdentity? {
-        let envID = try resolveEnvironmentID(explicit: environmentID)
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
-            method: "forge_providers",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON([:]),
-            clientRequestID: UUID().uuidString
-        )
+        let panel = try resolvePanelTransport(for: environmentID)
+        let raw = try await performPullRequestRPC(panel: panel, method: "forge_providers", payload: [:])
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         guard let matched = Self.extractForgeProviderAccount(from: root, targetHost: host.lowercased(), allowFallbackFirst: false) else {
             return nil
