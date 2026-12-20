@@ -30,10 +30,11 @@ concurrency:
 
 jobs:
   ios:
-    name: Native iOS build and tests
-    # Drafts and Dependabot PRs skip until a maintainer adds ci:run or ci:full (that label event starts the run; no other
-    # label event runs the job), and a Dependabot PR always skips while DEPENDABOT_PAUSED is 'true'.
-    if: ${{ github.event_name == 'workflow_dispatch' || ((github.event.action != 'labeled' || ((github.event.label.name == 'ci:run' || github.event.label.name == 'ci:full') && (github.event.pull_request.draft || github.event.pull_request.user.login == 'dependabot[bot]'))) && (!github.event.pull_request.draft || (contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full'))) && !(github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || !(contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
+    name: Native iOS build and tests (opt-in)
+    # Opt-in on pull requests (matches ci.yml PR Mobile / PR Web / PR Rust tests compression policy):
+    # runs only on workflow_dispatch or when a maintainer opts in with `ci:mobile` or `ci:full`.
+    # Dependabot PRs always skip while DEPENDABOT_PAUSED is 'true'.
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') && ((github.event.action == 'labeled' && (github.event.label.name == 'ci:mobile' || github.event.label.name == 'ci:full')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
     runs-on: xcode-27
     timeout-minutes: 20
     env:
