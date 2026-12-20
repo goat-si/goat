@@ -8,9 +8,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.DiffScope
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.features.devtools.DiffScope
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.devtools.diff.DiffReviewFilter
+import si.goat.mobile.features.devtools.diff.DiffViewerLoadState
+import si.goat.mobile.features.devtools.diff.DiffViewerViewModel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DiffViewerViewModelTest {
@@ -37,7 +40,7 @@ class DiffViewerViewModelTest {
             assertEquals(1, hunkComments.size)
             assertEquals("Reviewer", hunkComments.first().author)
 
-            val boundaryHunk = si.goat.mobile.core.DiffHunkItem(
+            val boundaryHunk = si.goat.mobile.features.devtools.DiffHunkItem(
                 id = "hunk-boundary",
                 header = "@@ -80,4 +80,4 @@",
                 oldStart = 80,

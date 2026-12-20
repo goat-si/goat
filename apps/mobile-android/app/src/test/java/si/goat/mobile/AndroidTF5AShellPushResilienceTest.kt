@@ -26,29 +26,32 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.FleetSelectionStore
-import si.goat.mobile.core.GoatFcmMessagingService
-import si.goat.mobile.core.GoatPushMessageHandler
-import si.goat.mobile.core.HostScopedThreadId
-import si.goat.mobile.core.InMemoryFleetKeyValueStore
-import si.goat.mobile.core.LiveGoatCoreClient
-import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PhoneAlertPoster
-import si.goat.mobile.core.PushRegistrationClient
-import si.goat.mobile.core.PushRegistrationState
-import si.goat.mobile.core.SuggestionTrigger
-import si.goat.mobile.features.cloudprojects.IncomingShareIntentInbox
-import si.goat.mobile.features.settingssuite.AndroidSettingsAppLocaleStore
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.core.push.GoatFcmMessagingService
+import si.goat.mobile.core.push.GoatPushMessageHandler
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.push.PhoneAlertPoster
+import si.goat.mobile.core.push.PushRegistrationClient
+import si.goat.mobile.core.push.PushRegistrationState
+import si.goat.mobile.features.threads.SuggestionTrigger
+import si.goat.mobile.features.library.projects.IncomingShareIntentInbox
+import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
 import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.ui.features.thread.ThreadViewModel
-import si.goat.mobile.ui.features.thread.detectActiveComposerTrigger
-import si.goat.mobile.ui.features.threads.ThreadsTabFilter
-import si.goat.mobile.ui.workspace.WorkspaceTabViewModelsHolder
+import si.goat.mobile.features.threads.detail.ThreadViewModel
+import si.goat.mobile.features.threads.detail.detectActiveComposerTrigger
+import si.goat.mobile.features.threads.list.ThreadsTabFilter
+import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
 import java.util.concurrent.atomic.AtomicInteger
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.app.GoatNativeApplication
+import si.goat.mobile.app.MainActivity
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -264,7 +267,7 @@ class AndroidTF5AShellPushResilienceTest {
                     .put(
                         "entries",
                         org.json.JSONArray().put(
-                            JSONObject().put("path", "src/MainActivity.kt").put("score", 1.0),
+                            JSONObject().put("path", "src/app/MainActivity.kt").put("score", 1.0),
                         ),
                     )
                     .toString()
@@ -294,7 +297,7 @@ class AndroidTF5AShellPushResilienceTest {
             client.sendChatApproval(
                 threadId = scoped,
                 text = "yes",
-                binding = si.goat.mobile.core.ChatApprovalBinding(
+                binding = si.goat.mobile.features.threads.ChatApprovalBinding(
                     requestId = "req-chat-1",
                     approvalContentHash = "sha256-abc",
                     cardRevision = 7L,
@@ -347,7 +350,7 @@ class AndroidTF5AShellPushResilienceTest {
         advanceUntilIdle()
         assertTrue(
             "P1-6: live @mention searchFiles result must re-emit ThreadViewModel.uiState",
-            vm.uiState.value.autocompleteSuggestions.any { it.id == "file:src/MainActivity.kt" },
+            vm.uiState.value.autocompleteSuggestions.any { it.id == "file:src/app/MainActivity.kt" },
         )
         collectJob.cancel()
 

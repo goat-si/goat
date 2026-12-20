@@ -459,7 +459,6 @@ impl SearchIndex {
                     .max(head);
                 continue;
             }
-            tx.execute("DELETE FROM pair_search WHERE rowid IN (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)", [id.as_str()])?;
             tx.execute(
                 "DELETE FROM message_search WHERE rowid IN
                    (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)",
@@ -483,9 +482,10 @@ impl SearchIndex {
                     Some(rowid) => rowid,
                     None => alloc_rowid(&tx, &m.at)?,
                 };
+                let bigrams = m.indexed.then(|| super::cjk_bigrams_opt(&m.text)).flatten();
                 tx.execute(
                     "INSERT INTO messages (rowid, thread_id, message_id, role, created_at, text,
-                       indexed, run_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                       indexed, run_id, cjk_bigrams) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         rowid,
                         id.as_str(),
@@ -494,7 +494,8 @@ impl SearchIndex {
                         m.at,
                         m.text,
                         m.indexed,
-                        m.run
+                        m.run,
+                        bigrams,
                     ],
                 )?;
                 if m.indexed {
@@ -502,7 +503,6 @@ impl SearchIndex {
                         "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
                         params![rowid, m.text],
                     )?;
-                    super::write_pairs(&tx, rowid, &m.text)?;
                 }
             }
             let indexed_seq = row.as_ref().map_or(read_to, |r| r.indexed_seq.max(read_to));

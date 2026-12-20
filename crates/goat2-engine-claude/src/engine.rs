@@ -367,6 +367,8 @@ struct Inner {
     usage_cache: ClaudeUsageCache,
     /// Shared per-instance canonical->wire model routes (Bedrock / Vertex).
     model_routes: ClaudeModelRoutes,
+    /// Shared per-instance failure latch for `precomputeCompactionEnabled`.
+    pre_compaction_latch: Arc<crate::pre_compaction::PreCompactionLatch>,
     /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
     strict_mcp_only_tools: Option<Vec<String>>,
     /// Bot API confinement: zero tools, no MCP registration, and every control request declined.
@@ -582,6 +584,7 @@ async fn start_session(
     spec: SessionSpec,
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
+    pre_compaction_latch: Arc<crate::pre_compaction::PreCompactionLatch>,
     session_gate: Option<Arc<dyn SendGate>>,
 ) -> Result<EngineHandle, EngineError> {
     start_session_with_mode(
@@ -589,6 +592,7 @@ async fn start_session(
         spec,
         usage_cache,
         model_routes,
+        pre_compaction_latch,
         session_gate,
         ClaudeOpenMode::Normal,
     )
@@ -600,6 +604,7 @@ async fn start_session_with_strict(
     spec: SessionSpec,
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
+    pre_compaction_latch: Arc<crate::pre_compaction::PreCompactionLatch>,
     session_gate: Option<Arc<dyn SendGate>>,
     strict_mcp_only_tools: Vec<String>,
 ) -> Result<EngineHandle, EngineError> {
@@ -608,6 +613,7 @@ async fn start_session_with_strict(
         spec,
         usage_cache,
         model_routes,
+        pre_compaction_latch,
         session_gate,
         ClaudeOpenMode::StrictMcp(strict_mcp_only_tools),
     )
@@ -619,6 +625,7 @@ async fn start_session_bot_api(
     spec: SessionSpec,
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
+    pre_compaction_latch: Arc<crate::pre_compaction::PreCompactionLatch>,
     session_gate: Option<Arc<dyn SendGate>>,
 ) -> Result<EngineHandle, EngineError> {
     start_session_with_mode(
@@ -626,6 +633,7 @@ async fn start_session_bot_api(
         spec,
         usage_cache,
         model_routes,
+        pre_compaction_latch,
         session_gate,
         ClaudeOpenMode::BotApiConfined,
     )
@@ -637,12 +645,20 @@ async fn start_session_with_mode(
     spec: SessionSpec,
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
+    pre_compaction_latch: Arc<crate::pre_compaction::PreCompactionLatch>,
     session_gate: Option<Arc<dyn SendGate>>,
     mode: ClaudeOpenMode,
 ) -> Result<EngineHandle, EngineError> {
-    let (session, events, engine_ref) =
-        start_session_parts_with_mode(options, spec, usage_cache, model_routes, session_gate, mode)
-            .await?;
+    let (session, events, engine_ref) = start_session_parts_with_mode(
+        options,
+        spec,
+        usage_cache,
+        model_routes,
+        pre_compaction_latch,
+        session_gate,
+        mode,
+    )
+    .await?;
     Ok(EngineHandle {
         session: Box::new(session),
         events,
@@ -655,6 +671,7 @@ async fn start_session_parts(
     spec: SessionSpec,
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
+    pre_compaction_latch: Arc<crate::pre_compaction::PreCompactionLatch>,
     session_gate: Option<Arc<dyn SendGate>>,
 ) -> Result<
     (
@@ -669,6 +686,7 @@ async fn start_session_parts(
         spec,
         usage_cache,
         model_routes,
+        pre_compaction_latch,
         session_gate,
         ClaudeOpenMode::Normal,
     )
@@ -680,6 +698,7 @@ async fn start_session_parts_with_mode(
     spec: SessionSpec,
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
+    pre_compaction_latch: Arc<crate::pre_compaction::PreCompactionLatch>,
     session_gate: Option<Arc<dyn SendGate>>,
     mode: ClaudeOpenMode,
 ) -> Result<
@@ -848,6 +867,7 @@ async fn start_session_parts_with_mode(
         home_from_instance,
         usage_cache,
         model_routes,
+        pre_compaction_latch,
         prompt_suggestions: spec.prompt_suggestions
             && strict_mcp_only_tools.is_none()
             && !bot_api_confined,
@@ -950,6 +970,8 @@ mod bot_api_confinement_tests;
 mod external_mcp_tests;
 #[cfg(test)]
 mod parity_2026_12_06_tests;
+#[cfg(all(test, unix))]
+mod pre_compaction_tests;
 #[cfg(test)]
 mod subagent_trace_tests;
 #[cfg(test)]

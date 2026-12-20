@@ -5,9 +5,13 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.NewTaskBranch
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.NewTaskWorkspaceMode
+import si.goat.mobile.core.models.NewTaskBranch
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskWorkspaceMode
+import si.goat.mobile.features.threads.newtask.BranchPick
+import si.goat.mobile.features.threads.newtask.NewTaskDraftController
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.planNewTaskBranchPick
 
 /** Pass 6 N7-203: a fleet machine keeps its checkout (use-new-task-fleet.ts:227-229, NewTaskContextPickerScreens.tsx:372-425). */
 class NewTaskFleetBranchTest {

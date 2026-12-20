@@ -43,7 +43,7 @@ final class ThreadsPassTenTests: XCTestCase {
         XCTAssertEqual(ThreadRowAccessibility.actionNames(pullRequest: nil), [])
 
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources/Features/Threads/ThreadRowView.swift")
+            .deletingLastPathComponent().appendingPathComponent("Sources/Features/Threads/List/ThreadRowView.swift")
         let source = try String(contentsOf: root, encoding: .utf8)
         XCTAssertFalse(source.contains("Button(action: onOpen)"), "the row opens on tap, so the badge's Button is not nested")
         XCTAssertTrue(source.contains("accessibilityAction(named:"))

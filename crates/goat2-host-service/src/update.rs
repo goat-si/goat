@@ -2,6 +2,7 @@
 pub mod activation;
 pub mod pq;
 pub mod release_source;
+pub mod relocation;
 mod server_archive;
 pub use server_archive::{required_entries, required_entries_here, write_test_server_pieces};
 mod publish;

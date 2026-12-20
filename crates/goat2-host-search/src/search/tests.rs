@@ -1264,13 +1264,13 @@ fn cjk_old_corpus() {
                     3 => "かな文字 kestrel",
                     _ => "ordinary filler",
                 };
-                tx.execute("INSERT INTO messages (rowid, thread_id, message_id, role, created_at, text, indexed) VALUES (?1, ?2, ?3, 'user', '2026-01-01T00:00:00Z', ?4, 1)", rusqlite::params![rowid, id, format!("m{k}"), body]).unwrap();
+                let bigrams = super::cjk_bigrams_opt(body);
+                tx.execute("INSERT INTO messages (rowid, thread_id, message_id, role, created_at, text, indexed, cjk_bigrams) VALUES (?1, ?2, ?3, 'user', '2026-01-01T00:00:00Z', ?4, 1, ?5)", rusqlite::params![rowid, id, format!("m{k}"), body, bigrams]).unwrap();
                 tx.execute(
                     "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
                     rusqlite::params![rowid, body],
                 )
                 .unwrap();
-                super::write_pairs(&tx, rowid, body).unwrap();
             }
         }
         tx.commit().unwrap();
@@ -1326,11 +1326,10 @@ fn cjk_old_corpus() {
             };
             tx.execute("DELETE FROM message_search WHERE rowid = ?1", [rowid])
                 .unwrap();
-            tx.execute("DELETE FROM pair_search WHERE rowid = ?1", [rowid])
-                .unwrap();
+            let bigrams = super::cjk_bigrams_opt(body);
             tx.execute(
-                "UPDATE messages SET text = ?2 WHERE rowid = ?1",
-                rusqlite::params![rowid, body],
+                "UPDATE messages SET text = ?2, cjk_bigrams = ?3 WHERE rowid = ?1",
+                rusqlite::params![rowid, body, bigrams],
             )
             .unwrap();
             tx.execute(
@@ -1338,7 +1337,6 @@ fn cjk_old_corpus() {
                 rusqlite::params![rowid, body],
             )
             .unwrap();
-            super::write_pairs(&tx, rowid, body).unwrap();
         }
         tx.commit().unwrap();
     }
@@ -1525,11 +1523,10 @@ fn bench_10k_threads() {
         let body = "결제 q9raremixedmarker";
         tx.execute("DELETE FROM message_search WHERE rowid = ?1", [rowid])
             .unwrap();
-        tx.execute("DELETE FROM pair_search WHERE rowid = ?1", [rowid])
-            .unwrap();
+        let bigrams = super::cjk_bigrams_opt(body);
         tx.execute(
-            "UPDATE messages SET text = ?2 WHERE rowid = ?1",
-            rusqlite::params![rowid, body],
+            "UPDATE messages SET text = ?2, cjk_bigrams = ?3 WHERE rowid = ?1",
+            rusqlite::params![rowid, body, bigrams],
         )
         .unwrap();
         tx.execute(
@@ -1537,7 +1534,6 @@ fn bench_10k_threads() {
             rusqlite::params![rowid, body],
         )
         .unwrap();
-        super::write_pairs(&tx, rowid, body).unwrap();
         tx.commit().unwrap();
     }
     let started = std::time::Instant::now();
@@ -3028,7 +3024,7 @@ fn cjk_pair_migration_resumes_and_preserves_writes_and_rebuild() {
     w.close();
     {
         let conn = rusqlite::Connection::open(w.dir.path().join("search.sqlite")).unwrap();
-        conn.execute_batch("DROP TABLE pair_search; DELETE FROM meta WHERE key IN ('pairs_complete', 'pairs_cursor'); UPDATE meta SET value = '5' WHERE key = 'schema';").unwrap();
+        conn.execute_batch("DROP TRIGGER IF EXISTS messages_pair_ai; DROP TRIGGER IF EXISTS messages_pair_ad; DROP TRIGGER IF EXISTS messages_pair_au_del; DROP TRIGGER IF EXISTS messages_pair_au_ins; DROP TABLE pair_search; DELETE FROM meta WHERE key IN ('pairs_complete', 'pairs_cursor'); UPDATE meta SET value = '5' WHERE key = 'schema';").unwrap();
         conn.execute("INSERT INTO messages(rowid, thread_id, message_id, role, created_at, text, indexed) VALUES (?1, 'migration', 'pending', 'user', '2026-01-01T00:00:00Z', 'pending text', 0)", [i64::MIN + 1]).unwrap();
     }
     let index = w.open();
@@ -3042,7 +3038,7 @@ fn cjk_pair_migration_resumes_and_preserves_writes_and_rebuild() {
                 r.get::<_, String>(0)
             })
             .unwrap(),
-        "7"
+        super::SCHEMA_VERSION
     );
     assert!(!index.migrate_pairs_batch(1).unwrap());
     assert_eq!(
@@ -3091,7 +3087,7 @@ fn cjk_upgrade_migrates_cached_messages_when_thread_backfill_stalls() {
     w.close();
     {
         let conn = rusqlite::Connection::open(w.dir.path().join("search.sqlite")).unwrap();
-        conn.execute_batch("DROP TABLE pair_search; UPDATE meta SET value='5' WHERE key='schema'; UPDATE meta SET value='0' WHERE key='complete';").unwrap();
+        conn.execute_batch("DROP TRIGGER IF EXISTS messages_pair_ai; DROP TRIGGER IF EXISTS messages_pair_ad; DROP TRIGGER IF EXISTS messages_pair_au_del; DROP TRIGGER IF EXISTS messages_pair_au_ins; DROP TABLE pair_search; UPDATE meta SET value='5' WHERE key='schema'; UPDATE meta SET value='0' WHERE key='complete';").unwrap();
     }
     let index = SearchIndex::open(w.dir.path()).unwrap();
     let counting = Arc::new(Counting::new(inner));

@@ -5,6 +5,17 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.adaptive.palette.SearchMatchHint
+import si.goat.mobile.features.adaptive.palette.SearchRange
+import si.goat.mobile.features.adaptive.palette.ThreadOpenStats
+import si.goat.mobile.features.adaptive.palette.ThreadSearchOptions
+import si.goat.mobile.features.adaptive.palette.ThreadSearchPick
+import si.goat.mobile.features.adaptive.palette.ThreadSearchPullRequest
+import si.goat.mobile.features.adaptive.palette.ThreadSearchSubject
+import si.goat.mobile.features.adaptive.palette.foldSearchQuery
+import si.goat.mobile.features.adaptive.palette.rankSearchItems
+import si.goat.mobile.features.adaptive.palette.scoreSearchTerms
+import si.goat.mobile.features.adaptive.palette.scoreThreadSearch
 
 /**
  * Unit tests for `scoreThreadSearch` (word starts, recency, picks, branches, typos, and hints).

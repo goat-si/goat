@@ -4,6 +4,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import si.goat.mobile.features.threads.list.ThreadsSearchBack
+import si.goat.mobile.features.threads.list.showThreadFilterReset
+import si.goat.mobile.features.threads.list.threadsSearchBack
+import si.goat.mobile.features.threads.list.usesProjectSheet
 
 class ThreadsProjectPickerTest {
     @Test

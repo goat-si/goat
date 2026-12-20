@@ -4,9 +4,9 @@ import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.voiceinput.VoiceDraftSnapshot
-import si.goat.mobile.features.voiceinput.VoiceTranscriptCommit
-import si.goat.mobile.features.voiceinput.resolveVoiceTranscriptCommit
+import si.goat.mobile.features.voice.VoiceDraftSnapshot
+import si.goat.mobile.features.voice.VoiceTranscriptCommit
+import si.goat.mobile.features.voice.resolveVoiceTranscriptCommit
 
 /** Guards Android ART startup against JVM-only java.util.regex inline flags. */
 class AndroidIcuRegexSafetyTest {

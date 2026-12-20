@@ -459,7 +459,7 @@ final class ThreadReviewTests: XCTestCase {
             .deletingLastPathComponent() // GoatMobileiOSTests
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // apps/mobile-ios
-            .appendingPathComponent("Sources/Features/Review", isDirectory: true)
+            .appendingPathComponent("Sources/Features/DevTools/Diff", isDirectory: true)
 
         let forbidden = [
             "Diff Viewer",
@@ -506,7 +506,7 @@ final class ThreadReviewTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Review/ThreadReviewScreen.swift")
+            .appendingPathComponent("Sources/Features/DevTools/Diff/ThreadReviewScreen.swift")
         let source = try String(contentsOf: screenURL, encoding: .utf8)
         XCTAssertFalse(source.contains("compactChangedFilesPresented"))
     }

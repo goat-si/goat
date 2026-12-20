@@ -22,13 +22,13 @@ import java.time.Duration
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowTrace
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
+import si.goat.mobile.app.MainActivity
 import si.goat.mobile.contactsheet.ComposeWindowDriver
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.features.wave11f.Wave11FServices
-import si.goat.mobile.features.wave11f.Wave11FShowcase
-import si.goat.mobile.features.wave11f.wave11fServicesFor
-import si.goat.mobile.features.wave11f.preview.PreviewVoiceTranscriber
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.liveview.overlay.Wave11FServices
+import si.goat.mobile.features.liveview.overlay.Wave11FShowcase
+import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
+import si.goat.mobile.preview.liveview.PreviewVoiceTranscriber
 
 /**
  * N5-201: every Wave 11F surface is reachable from a thread in the running app (debug demo launch, Preview client):

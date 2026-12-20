@@ -171,7 +171,7 @@ final class S12PullRequestsPass8Tests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/PullRequests", isDirectory: true)
+            .appendingPathComponent("Sources/Features/PRs", isDirectory: true)
     }
 
     /// P8B2-01: Stack layers with `state == .draft` report draft-ready copy instead of closed-layer copy.

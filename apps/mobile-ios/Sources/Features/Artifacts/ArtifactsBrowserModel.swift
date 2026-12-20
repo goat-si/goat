@@ -20,6 +20,8 @@ public final class ArtifactsBrowserModel {
     public var kind: String = "all"
     /// Artifacts this phone has seen with a pinned version (RN `pinnedIds`).
     public private(set) var pinnedIDs: Set<String> = []
+    /// Live invalidation epoch incremented whenever `artifact_updated`/`artifact_changed` or a write occurs.
+    public private(set) var cacheEpoch: UInt64 = 0
     private let client: any GoatArtifactsClientProtocol
     private var listGeneration: UInt64 = 0
 
@@ -45,6 +47,7 @@ public final class ArtifactsBrowserModel {
         do {
             let records = try await client.listArtifacts(machineID: machineID)
             guard generation == listGeneration else { return }
+            cacheEpoch = client.artifactCacheEpoch(machineID: machineID)
             listState = .ready(records: records, source: .live)
         } catch is CancellationError {
             return
@@ -57,6 +60,70 @@ public final class ArtifactsBrowserModel {
                 listState = .error(message: classified.hostMessage ?? "")
             }
         }
+    }
+
+    /// Subscribes to live `artifact_updated` / `artifact_changed` frames for `machineID`, bumping `cacheEpoch`
+    /// and reconciling the visible list immediately; cancels cleanly when the owning view disappears.
+    public func observeLiveChanges(connected: Bool) async {
+        guard connected, canLoad else { return }
+        for await event in client.subscribeArtifactChanges(machineID: machineID) {
+            if Task.isCancelled { break }
+            cacheEpoch = max(cacheEpoch &+ 1, event.cacheEpoch)
+            applyLiveChange(event)
+        }
+    }
+
+    public func applyLiveChange(_ event: ArtifactChangeEvent) {
+        guard case .ready(var records, _) = listState else { return }
+        if event.deleted {
+            records.removeAll { $0.artifactId == event.artifact.artifactId }
+            pinnedIDs.remove(event.artifact.artifactId)
+        } else if let idx = records.firstIndex(where: { $0.artifactId == event.artifact.artifactId }) {
+            records[idx] = event.artifact
+        } else {
+            records.insert(event.artifact, at: 0)
+        }
+        listState = .ready(records: records, source: .live)
+    }
+
+    @discardableResult
+    public func createArtifact(
+        title: String,
+        kind: String,
+        text: String,
+        projectID: String? = nil,
+        threadID: String? = nil
+    ) async throws -> ArtifactWrite {
+        let write = try await client.createArtifact(
+            machineID: machineID,
+            title: title,
+            kind: kind,
+            text: text,
+            projectID: projectID,
+            threadID: threadID
+        )
+        cacheEpoch = max(cacheEpoch &+ 1, client.artifactCacheEpoch(machineID: machineID))
+        applyLiveChange(ArtifactChangeEvent(machineID: machineID, artifact: write.artifact, deleted: false, cacheEpoch: cacheEpoch))
+        return write
+    }
+
+    @discardableResult
+    public func promoteArtifact(
+        threadID: String,
+        path: String,
+        title: String? = nil,
+        kind: String? = nil
+    ) async throws -> ArtifactWrite {
+        let write = try await client.promoteArtifact(
+            machineID: machineID,
+            threadID: threadID,
+            path: path,
+            title: title,
+            kind: kind
+        )
+        cacheEpoch = max(cacheEpoch &+ 1, client.artifactCacheEpoch(machineID: machineID))
+        applyLiveChange(ArtifactChangeEvent(machineID: machineID, artifact: write.artifact, deleted: false, cacheEpoch: cacheEpoch))
+        return write
     }
 
     public func groups(query: String) -> ArtifactListGroups? {

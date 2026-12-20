@@ -29,12 +29,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.core.ScopedLedgerResultStatus
-import si.goat.mobile.core.UsageMachineLedgerStatus
-import si.goat.mobile.core.UsageProviderKind
-import si.goat.mobile.ui.theme.GoatColorTokens
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
  * Recessed concentric full-capsule segmented control matching RN SettingsUsage--default.png

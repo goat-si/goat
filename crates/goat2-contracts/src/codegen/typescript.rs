@@ -46,6 +46,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadStartMcpResult>(&cfg)?;
         export::<ThreadLaunchMcpInput>(&cfg)?;
         export::<ThreadLaunchMcpResult>(&cfg)?;
+        export::<ThreadListMcpInput>(&cfg)?;
         export::<ThreadReplyWait>(&cfg)?;
         export::<ThreadReplyOutcome>(&cfg)?;
         export::<ThreadRepliesSnapshot>(&cfg)?;

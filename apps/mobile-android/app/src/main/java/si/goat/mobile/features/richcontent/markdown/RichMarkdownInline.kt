@@ -67,6 +67,14 @@ fun inlineMarkdown(
     canOpenThreadLink: (threadId: String) -> Boolean = { false },
     mathEnabled: Boolean = false,
 ): AnnotatedString {
+    RustRichMarkdownBridge.parseInlineToAnnotatedStringOrNull(
+        text = text,
+        colors = colors,
+        allowFileLinks = allowFileLinks,
+        canOpenAppLink = canOpenAppLink,
+        canOpenThreadLink = canOpenThreadLink,
+        mathEnabled = mathEnabled,
+    )?.let { return it }
     val builder = AnnotatedString.Builder()
     appendInline(builder, text, colors, LinkRules(allowFileLinks, canOpenAppLink, canOpenThreadLink, mathEnabled))
     return builder.toAnnotatedString()
@@ -268,20 +276,6 @@ private fun String.countRun(start: Int, char: Char): Int {
     var n = 0
     while (start + n < length && this[start + n] == char) n++
     return n
-}
-
-private fun findClosingBackticks(text: String, startAfterOpen: Int, ticks: Int): Int {
-    var i = startAfterOpen
-    while (i < text.length) {
-        if (text[i] == '`') {
-            val run = text.countRun(i, '`')
-            if (run == ticks) return i
-            i += run
-        } else {
-            i++
-        }
-    }
-    return -1
 }
 
 private fun wordBoundaryBefore(text: String, index: Int): Boolean =

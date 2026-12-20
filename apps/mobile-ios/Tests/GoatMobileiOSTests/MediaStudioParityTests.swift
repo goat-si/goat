@@ -399,7 +399,7 @@ final class MediaStudioParityTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/MediaStudio", isDirectory: true)
+            .appendingPathComponent("Sources/Features/Media/Studio", isDirectory: true)
         let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" }
         XCTAssertGreaterThanOrEqual(files.count, 5)

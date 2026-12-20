@@ -11,6 +11,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.features.adaptive.AdaptiveDragDropGuard
+import si.goat.mobile.features.adaptive.AdaptiveDropCandidate
+import si.goat.mobile.features.adaptive.AdaptiveDropPayload
+import si.goat.mobile.features.adaptive.AdaptiveDropRejectionReason
+import si.goat.mobile.features.adaptive.extractDropCandidatesFromClipData
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])

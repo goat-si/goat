@@ -9,7 +9,22 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.features.settingssuite.*
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.SettingsAccountDeletion
+import si.goat.mobile.features.settings.pages.SettingsControl
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.SettingsDeletionForm
+import si.goat.mobile.features.settings.SettingsEnvironmentCache
+import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.pages.SettingsPageUi
+import si.goat.mobile.features.settings.pages.SettingsPages
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.preview.SettingsSuiteFixtures
+import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.account.account
+import si.goat.mobile.features.settings.pages.page
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12FSettingsSuiteDeletionTest {

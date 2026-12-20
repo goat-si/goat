@@ -1,25 +1,25 @@
 package si.goat.mobile
 
-import si.goat.mobile.core.FfiBoundaryMetricsSnapshot
-import si.goat.mobile.core.NativeActivityItemRecord
-import si.goat.mobile.core.NativeChangeBatch
-import si.goat.mobile.core.NativeClientBridge
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.NativeClientSurface
-import si.goat.mobile.core.NativeLifecycleReport
-import si.goat.mobile.core.NativeOutboxEntryRecord
-import si.goat.mobile.core.NativeOutboxKind
-import si.goat.mobile.core.NativeQuiesceReport
-import si.goat.mobile.core.NativeRpcOutboundFrame
-import si.goat.mobile.core.NativeShellCardRecord
-import si.goat.mobile.core.NativeTrimReport
-import si.goat.mobile.core.OutboxStatus
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PenOpenSocketRequest
-import si.goat.mobile.core.PenPairingDialRequest
-import si.goat.mobile.core.PenPairingHttpResponse
-import si.goat.mobile.core.PenPairingOpenedRecord
-import si.goat.mobile.core.PenPhoneIdentityRecord
+import si.goat.mobile.core.ffi.FfiBoundaryMetricsSnapshot
+import si.goat.mobile.core.ffi.NativeActivityItemRecord
+import si.goat.mobile.core.ffi.NativeChangeBatch
+import si.goat.mobile.core.ffi.NativeClientBridge
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeClientSurface
+import si.goat.mobile.core.ffi.NativeLifecycleReport
+import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
+import si.goat.mobile.core.ffi.NativeOutboxKind
+import si.goat.mobile.core.ffi.NativeQuiesceReport
+import si.goat.mobile.core.ffi.NativeRpcOutboundFrame
+import si.goat.mobile.core.ffi.NativeShellCardRecord
+import si.goat.mobile.core.ffi.NativeTrimReport
+import si.goat.mobile.features.threads.OutboxStatus
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.ffi.PenOpenSocketRequest
+import si.goat.mobile.core.ffi.PenPairingDialRequest
+import si.goat.mobile.core.ffi.PenPairingHttpResponse
+import si.goat.mobile.core.ffi.PenPairingOpenedRecord
+import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -95,7 +95,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     }
 
     fun emitInboundFrame(environmentId: String, socketId: String, rawJson: String) {
-        val pong = si.goat.mobile.core.UniFFIPenSocketProxy.buildPongReplyIfPing(rawJson)
+        val pong = si.goat.mobile.core.ffi.UniFFIPenSocketProxy.buildPongReplyIfPing(rawJson)
         if (pong != null) {
             sentRawTextFrames.add(socketId to pong)
         }
@@ -172,7 +172,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
             val (ok, json) = responder(sent)
             emitChange(
                 NativeClientChange(
-                    kind = si.goat.mobile.core.NativeChangeKind.RPC_RESPONSE_RECEIVED,
+                    kind = si.goat.mobile.core.ffi.NativeChangeKind.RPC_RESPONSE_RECEIVED,
                     environmentId = environmentId,
                     requestId = reqId,
                     method = method,

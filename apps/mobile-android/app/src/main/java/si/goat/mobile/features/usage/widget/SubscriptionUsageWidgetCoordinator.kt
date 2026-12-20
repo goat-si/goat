@@ -19,11 +19,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import si.goat.mobile.core.AppPreferences
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.UsageRange
+import si.goat.mobile.core.auth.AppPreferences
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.usage.UsageRange
 import si.goat.mobile.features.usage.usageRangeWindow
 
 /** Foreground refresh cadence mirroring RN `widgets/useSubscriptionUsage.ts` (5 minutes). */

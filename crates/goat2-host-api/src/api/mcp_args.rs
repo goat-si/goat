@@ -449,6 +449,8 @@ pub struct ThreadListArgs {
     pub include_subagents: Option<bool>,
     #[serde(default)]
     pub detail: Option<ListDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
 }
 
 /// `thread.wait`.
@@ -652,6 +654,16 @@ pub struct TaskReadArgs {
     pub task_id: ThreadId,
     #[serde(default)]
     pub host: Option<String>,
+}
+
+/// MCP `tasks/list`: lists delegated child and launched tasks owned by the calling thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskListArgs {
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
 }
 
 /// `task.cancel` / `goat_task_cancel`.

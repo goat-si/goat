@@ -11,11 +11,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import si.goat.mobile.core.ArtifactDetail
-import si.goat.mobile.core.ArtifactKeyValueStore
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallResult
+import si.goat.mobile.core.media.ArtifactDetail
+import si.goat.mobile.core.media.ArtifactKeyValueStore
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallResult
 
 /** RN `ARTIFACT_PREFIX` (artifactsCache.ts:11). */
 const val ARTIFACT_PREFIX: String = "artifacts:v1"
@@ -45,6 +45,7 @@ data class CachedEntry<T>(
 interface ArtifactCache {
     fun current(): Boolean
     fun remove(artifactId: String)
+    fun removeDetail(artifactId: String) = Unit
     fun clear()
     fun readList(): CachedEntry<List<ArtifactRecord>>?
     fun writeList(list: List<ArtifactRecord>, now: Long, complete: Boolean = false)
@@ -143,6 +144,15 @@ fun createArtifactCache(
                         listed.savedAtMs,
                     ),
                 )
+            }
+        }
+
+        override fun removeDetail(artifactId: String) = safe {
+            kv.remove(detailKey(artifactId))
+            val known = readDetailIds()
+            val kept = known.filterNot { it == artifactId }
+            if (kept.size != known.size) {
+                kv.write(detailsIndexKey, ArtifactCacheCodec.encodeStringList(kept))
             }
         }
 

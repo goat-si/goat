@@ -26,7 +26,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.BuildConfig
-import si.goat.mobile.core.McpAppHostDisplayMode
+import si.goat.mobile.core.media.McpAppHostDisplayMode
 import si.goat.mobile.features.richcontent.livehtml.LocalThreadWidgetVisibility
 import si.goat.mobile.features.richcontent.livehtml.MobileWidgetVisibility
 import si.goat.mobile.features.richcontent.livehtml.mobileHtmlRenderTheme
@@ -34,8 +34,14 @@ import si.goat.mobile.features.richcontent.livehtml.mobileWidgetWebViewLru
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.devtools.mcpapp.MCP_APP_INLINE_MAX_HEIGHT_DP
+import si.goat.mobile.features.devtools.mcpapp.McpAppFullscreenScreen
+import si.goat.mobile.features.devtools.mcpapp.McpAppInlineHeightCache
+import si.goat.mobile.features.devtools.mcpapp.ThreadMcpAppInline
+import si.goat.mobile.features.devtools.mcpapp.mcpAppStyleVariables
+import si.goat.mobile.features.devtools.mcpapp.mcpAppUserAgent
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w480dp-h900dp")
@@ -336,7 +342,7 @@ class McpAppHostContextAndCallbacksTest {
 
     @Test
     fun mcpAppActiveSessionBodyHasNoDefaultCallbacks() {
-        val surfaceClass = Class.forName("si.goat.mobile.features.mcpapp.McpAppSessionSurfaceKt")
+        val surfaceClass = Class.forName("si.goat.mobile.features.devtools.mcpapp.McpAppSessionSurfaceKt")
         val bodyMethods = surfaceClass.declaredMethods.filter { it.name == "McpAppActiveSessionBody" }
         assertEquals("Expected one McpAppActiveSessionBody method", 1, bodyMethods.size)
         val paramTypes = bodyMethods.single().parameterTypes

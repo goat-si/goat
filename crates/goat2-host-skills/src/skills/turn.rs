@@ -107,7 +107,7 @@ impl GlobalSkills {
         self.read_for_turn_with_policy(names, ctx, listed, true)
     }
 
-    fn read_for_turn_with_policy(
+    pub(crate) fn read_for_turn_with_policy(
         &self,
         names: &[String],
         ctx: &TurnSkillContext<'_>,
@@ -198,12 +198,17 @@ impl GlobalSkills {
             }
 
             if !personal_skills {
+                let allowed_named = builtin::parse_built_in_skill(raw)
+                    .filter(|s| builtin::is_named_built_in_skill(*s))
+                    .map(builtin::built_in_skill_str)
+                    .or_else(|| {
+                        builtin::is_extra_named_built_in_skill(raw).then_some(raw.as_str())
+                    });
                 if builtin_slots < MAX_BUILTIN_SKILLS_PER_TURN
-                    && let Some(skill) = builtin::parse_built_in_skill(raw)
-                    && builtin::is_named_built_in_skill(skill)
-                    && !disabled_builtin.contains(builtin::built_in_skill_str(skill))
-                    && in_scope(&[builtin::built_in_skill_str(skill)])
-                    && let Some(body) = builtin::named_built_in_skill_body(skill, &listed)
+                    && let Some(slug) = allowed_named
+                    && !disabled_builtin.contains(slug)
+                    && in_scope(&[slug])
+                    && let Some(body) = builtin::named_built_in_skill_body_by_name(slug, &listed)
                 {
                     builtin_slots += 1;
                     resolved.push(ResolvedSource::BuiltIn {

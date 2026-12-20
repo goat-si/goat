@@ -51,7 +51,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.ByteArrayInputStream
 import kotlin.math.abs
 import si.goat.mobile.R
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 private const val CHART_RUNTIME_ASSET_PATH = "live_visual/chart_runtime.js"
 

@@ -1,7 +1,7 @@
 package si.goat.mobile.features.artifacts
 
-import si.goat.mobile.core.ArtifactDetail
-import si.goat.mobile.core.ArtifactRecord
+import si.goat.mobile.core.media.ArtifactDetail
+import si.goat.mobile.core.media.ArtifactRecord
 
 /** RN `ListState` (ArtifactsBrowser.tsx:76-79). */
 sealed interface ArtifactListState {

@@ -21,6 +21,10 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+use super::account_routing::{
+    AccountRouteMatch, AccountRouteScope, AccountRouteSelector, AccountRoutingError,
+    resolve_effective_choice,
+};
 use super::credentials::{
     CredentialError, CredentialMetadata, CredentialSnapshot, CredentialSource,
 };
@@ -151,6 +155,7 @@ pub struct CliCredentials {
     config: CliCredentialConfig,
     accounts: Mutex<HashMap<[u8; 32], String>>,
     choices: Mutex<Option<AccountChoicesGetter>>,
+    repo_routes: Mutex<Option<AccountChoicesGetter>>,
 }
 
 impl std::fmt::Debug for CliCredentials {
@@ -165,72 +170,108 @@ impl CliCredentials {
             config,
             accounts: Mutex::new(HashMap::new()),
             choices: Mutex::new(None),
+            repo_routes: Mutex::new(None),
         })
     }
 
     /// A source that reads the login again on every snapshot.
     pub fn source(self: &Arc<Self>, host: &str) -> CliCredentialSource {
+        self.source_for_repository(host, None)
+    }
+
+    /// A source scoped to `(host, repository)` that re-resolves account routes on every snapshot.
+    pub fn source_for_repository(
+        self: &Arc<Self>,
+        host: &str,
+        repository: Option<&str>,
+    ) -> CliCredentialSource {
         CliCredentialSource {
             credentials: self.clone(),
             host: host.to_owned(),
+            repository: repository.map(str::to_owned),
         }
     }
 
     /// One fresh snapshot for 'host', or the reason none can be made. Dropping the future kills the
     /// gh child it is waiting on (process group guard and kill_on_drop in 'run').
     pub async fn resolve(self: &Arc<Self>, host: &str) -> Resolution {
-        let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
-        let choice = self.choice(&host)?;
-        self.read(&host, choice.as_deref()).await
+        self.resolve_for_repository(host, None).await
     }
 
-    fn choice(&self, host: &str) -> Result<Option<String>, CliCredentialProblem> {
-        let getter = self
+    /// One fresh snapshot for `(host, repository)`. When an opt-in owner/repo route matches, the
+    /// mapped account is resolved explicitly via `gh auth token --user <login>` (never hijacked by
+    /// ambient `GH_TOKEN`) and fails closed on mismatch or unavailability.
+    pub async fn resolve_for_repository(
+        self: &Arc<Self>,
+        host: &str,
+        repository: Option<&str>,
+    ) -> Resolution {
+        let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
+        match self.effective_route(&host, repository)? {
+            Some(matched) if matched.scope != AccountRouteScope::Host => {
+                self.read_explicit_account(&host, &matched.login).await
+            }
+            matched => {
+                self.read(&host, matched.as_ref().map(|m| m.login.as_str()))
+                    .await
+            }
+        }
+    }
+
+    fn effective_route(
+        &self,
+        host: &str,
+        repository: Option<&str>,
+    ) -> Result<Option<AccountRouteMatch>, CliCredentialProblem> {
+        let routes_map = self
+            .repo_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .map(|get| get());
+        let legacy_map = self
             .choices
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let choice = if let Some(getter) = getter {
-            let choices = getter();
-            let matches: Vec<_> = choices
-                .iter()
-                .filter(|(key, _)| normalize_host(key).as_deref() == Some(host))
-                .collect();
-            if matches.len() > 1 {
-                return Err(CliCredentialProblem::Failed {
+            .clone()
+            .map(|get| get());
+        resolve_effective_choice(routes_map.as_ref(), legacy_map.as_ref(), host, repository)
+            .map_err(|err| match err {
+                AccountRoutingError::InvalidHost => CliCredentialProblem::InvalidHost,
+                AccountRoutingError::InvalidRepository
+                | AccountRoutingError::InvalidRule
+                | AccountRoutingError::AmbiguousRule
+                | AccountRoutingError::InvalidAccount => CliCredentialProblem::Failed {
                     host: host.to_owned(),
-                });
-            }
-            matches.first().map(|(_, login)| (*login).clone())
-        } else {
-            None
-        };
-        Ok(choice)
+                },
+            })
     }
 
-    /// Resolve a configured gh account specifically for a child process. No ambient token is used.
-    pub async fn selected_snapshot(
-        self: &Arc<Self>,
+    /// Return the configured routed GitHub login for `(host, repository)` without running `gh`.
+    pub fn routed_account_for(
+        &self,
         host: &str,
-    ) -> Result<Option<CredentialSnapshot>, CliCredentialProblem> {
+        repository: Option<&str>,
+    ) -> Result<Option<String>, CliCredentialProblem> {
         let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
-        let Some(login) = self.choice(&host)? else {
-            return Ok(None);
-        };
+        Ok(self.effective_route(&host, repository)?.map(|m| m.login))
+    }
+
+    async fn read_explicit_account(&self, host: &str, login: &str) -> Resolution {
         let unavailable = || CliCredentialProblem::ChosenAccountUnavailable {
-            host: host.clone(),
-            login: login.clone(),
+            host: host.to_owned(),
+            login: login.to_owned(),
         };
-        if !valid_account(&login) {
+        if !valid_account(login) {
             return Err(unavailable());
         }
         let gh = self.find_gh().ok_or_else(unavailable)?;
         let token = self
-            .gh_token(&gh, &host, Some(&login))
+            .gh_token(&gh, host, Some(login))
             .await
             .map_err(|_| unavailable())?;
-        let account = self.account(&gh, &host, &token).await?;
-        if account != login {
+        let account = self.account(&gh, host, &token).await?;
+        if !account.eq_ignore_ascii_case(login) {
             return Err(unavailable());
         }
         CredentialSnapshot::external(
@@ -242,16 +283,55 @@ impl CliCredentials {
             },
             SecretValue::new(token),
         )
-        .map(Some)
         .map_err(|_| unavailable())
+    }
+
+    /// Resolve a configured gh account specifically for a child process. No ambient token is used.
+    pub async fn selected_snapshot(
+        self: &Arc<Self>,
+        host: &str,
+    ) -> Result<Option<CredentialSnapshot>, CliCredentialProblem> {
+        self.selected_snapshot_for_repository(host, None).await
+    }
+
+    /// Resolve a configured gh account for `(host, repository)` for a child process. No ambient
+    /// token is used.
+    pub async fn selected_snapshot_for_repository(
+        self: &Arc<Self>,
+        host: &str,
+        repository: Option<&str>,
+    ) -> Result<Option<CredentialSnapshot>, CliCredentialProblem> {
+        let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
+        let Some(matched) = self.effective_route(&host, repository)? else {
+            return Ok(None);
+        };
+        self.read_explicit_account(&host, &matched.login)
+            .await
+            .map(Some)
     }
 
     pub fn set_choices_getter(&self, getter: AccountChoicesGetter) {
         *self.choices.lock().unwrap_or_else(|e| e.into_inner()) = Some(getter);
     }
 
+    pub fn set_repo_account_routes_getter(&self, getter: AccountChoicesGetter) {
+        *self.repo_routes.lock().unwrap_or_else(|e| e.into_inner()) = Some(getter);
+    }
+
+    pub fn set_repo_account_routes(&self, routes: HashMap<String, String>) {
+        self.set_repo_account_routes_getter(Arc::new(move || routes.clone()));
+    }
+
     pub fn has_account_choices(&self) -> bool {
         self.choices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .is_some_and(|get| !get().is_empty())
+    }
+
+    pub fn has_account_routing(&self) -> bool {
+        self.repo_routes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -274,6 +354,18 @@ impl CliCredentials {
             .clone();
         if let Some(getter) = getter {
             hosts.extend(getter().keys().filter_map(|h| normalize_host(h)));
+        }
+        if let Some(getter) = self
+            .repo_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            hosts.extend(
+                getter()
+                    .keys()
+                    .filter_map(|k| AccountRouteSelector::parse(k).map(|s| s.host().to_owned())),
+            );
         }
         if let Some(gh) = self.find_gh() {
             let result = run(
@@ -422,7 +514,7 @@ impl CliCredentials {
                 .map_err(|e| if choice.is_some() { unavailable() } else { e })?,
         };
         let account = self.account(&gh, host, &token).await?;
-        if choice.is_some_and(|login| login != account) {
+        if choice.is_some_and(|login| !login.eq_ignore_ascii_case(&account)) {
             return Err(unavailable());
         }
         CredentialSnapshot::external(
@@ -630,17 +722,18 @@ impl CliCredentials {
     }
 }
 
-/// 'CredentialSource' over the user's CLI login for one host.
+/// 'CredentialSource' over the user's CLI login for one host (and optional repository).
 pub struct CliCredentialSource {
     credentials: Arc<CliCredentials>,
     host: String,
+    repository: Option<String>,
 }
 
 #[async_trait]
 impl CredentialSource for CliCredentialSource {
     async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError> {
         self.credentials
-            .resolve(&self.host)
+            .resolve_for_repository(&self.host, self.repository.as_deref())
             .await
             .map_err(|_| CredentialError::Unavailable)
     }
@@ -688,7 +781,7 @@ fn valid_token(token: &str) -> bool {
         && !token.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-fn valid_account(login: &str) -> bool {
+pub(super) fn valid_account(login: &str) -> bool {
     login
         .as_bytes()
         .first()

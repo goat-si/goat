@@ -16,12 +16,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.pullrequests.data.PendingReviewComment
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffSide
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewPosition
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.ReviewDraft
+import si.goat.mobile.features.prs.data.PendingReviewComment
+import si.goat.mobile.features.prs.data.PullRequestDiffSide
+import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.prs.data.PullRequestReviewPosition
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.ReviewDraft
+import si.goat.mobile.features.prs.sheets.FileReviewDraftPersistence
+import si.goat.mobile.features.prs.sheets.PullRequestReviewDraftHolder
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

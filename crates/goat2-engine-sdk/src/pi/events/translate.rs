@@ -32,6 +32,7 @@ impl Translator {
                         fields.insert("outputTokens".into(), n.into());
                     }
                     self.message_usage = Some(Value::Object(fields));
+                    self.latest_used_tokens = Some(used);
                     if self.last_live != Some(used)
                         && let Some(max) = self.context_window
                     {
@@ -286,7 +287,9 @@ impl Translator {
             }
             "compaction_end" => {
                 if !record["result"].is_null() {
-                    self.compact_after = number(&record["result"], "estimatedTokensAfter");
+                    let after = number(&record["result"], "estimatedTokensAfter");
+                    self.compact_after = after;
+                    self.record_pre_compaction_after(after);
                 }
                 let id = self
                     .compaction

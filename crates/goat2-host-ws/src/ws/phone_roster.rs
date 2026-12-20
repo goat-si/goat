@@ -80,6 +80,77 @@ pub(super) fn phone_model_change(frame: &ClientFrame) -> bool {
         )
 }
 
+/// Whether `frame` is a remote Hub bot action (`BotChatTab`, `ResetBotMemory`, `ClearSession`
+/// naming a machine) routed through [PhoneSession::relay_hub_bot_action].
+pub(in crate::ws) fn is_hub_relay_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::BotChatTab {
+            machine: Some(_),
+            ..
+        } | ClientFrame::ResetBotMemory {
+            machine: Some(_),
+            ..
+        } | ClientFrame::ClearSession {
+            machine: Some(_),
+            ..
+        }
+    )
+}
+
+/// Live trust & scope admission for a relayed Hub bot action on a listed owner phone.
+/// Preserves local scope requirements (`orchestration:operate` for `BotChatTab` and `ClearSession`,
+/// `memory:write` for `ResetBotMemory`), `Owner` + `orchestration:read` Hub reader trust, and
+/// requires `expected_pool_owner` on `BotChatTab` and `ResetBotMemory`.
+pub(in crate::ws) fn hub_relay_admitted(
+    frame: &ClientFrame,
+    trust: PhoneTrustLevel,
+    scopes: &[String],
+) -> bool {
+    if !reader(trust, scopes) {
+        return false;
+    }
+    match frame {
+        ClientFrame::BotChatTab {
+            machine: Some(_),
+            expected_pool_owner: Some(_),
+            ..
+        }
+        | ClientFrame::ClearSession {
+            machine: Some(_), ..
+        } => scopes.iter().any(|s| s == "orchestration:operate"),
+        ClientFrame::ResetBotMemory {
+            machine: Some(_),
+            expected_pool_owner: Some(_),
+            ..
+        } => scopes.iter().any(|s| s == "memory:write"),
+        _ => false,
+    }
+}
+
+/// Fails closed unless `thread_id` is a known Pool-mapped Hub bot thread on `hub_node_id`.
+fn is_hub_bot_thread(
+    host: &dyn WsHost,
+    hub_node_id: &str,
+    thread_id: &goat2_contracts::ThreadId,
+    owner: &PoolOwner,
+) -> bool {
+    let Some(remote_cards) = host.remote_cards() else {
+        return false;
+    };
+    let mut matched = false;
+    remote_cards.visit_cards(Some(hub_node_id), |_machine, card| {
+        if card.id == *thread_id {
+            matched = card.kind == goat2_contracts::ThreadKind::Bot
+                && card
+                    .bot_id
+                    .as_ref()
+                    .is_some_and(|id| owner.roster.values().any(|mapped| mapped == id.as_str()));
+        }
+    });
+    matched
+}
+
 pub(crate) fn same_owner(owner: &PoolOwner, expected: &ExpectedPoolOwner) -> bool {
     owner.node_id == expected.node_id
         && owner.cluster_id == expected.cluster_id
@@ -451,6 +522,164 @@ impl PhoneSession {
             send(&tx, frame);
         });
     }
+
+    /// Relays an admitted owner-phone Hub bot action (`BotChatTab`, `ResetBotMemory`, or
+    /// `ClearSession`) to the active Ready Pool Hub, re-verifying the phone's live grant,
+    /// `FleetHubGrant`, applied `PoolOwner`, and (for `ClearSession`) the Hub bot-thread invariant.
+    pub(in crate::ws) fn relay_hub_bot_action(
+        &self,
+        host: &Arc<dyn WsHost>,
+        tx: &Tx,
+        alive: &Arc<AtomicBool>,
+        slots: &Arc<tokio::sync::Semaphore>,
+        conn_id: u64,
+        frame: ClientFrame,
+    ) {
+        #[derive(Clone, Copy)]
+        enum RelayScope {
+            Operate,
+            MemoryWrite,
+        }
+        let (req_id, required_scope) = match &frame {
+            ClientFrame::BotChatTab {
+                req_id,
+                machine: Some(_),
+                expected_pool_owner: Some(_),
+                ..
+            }
+            | ClientFrame::ClearSession {
+                req_id,
+                machine: Some(_),
+                ..
+            } => (req_id.clone(), RelayScope::Operate),
+            ClientFrame::ResetBotMemory {
+                req_id,
+                machine: Some(_),
+                expected_pool_owner: Some(_),
+                ..
+            } => (req_id.clone(), RelayScope::MemoryWrite),
+            ClientFrame::BotChatTab { req_id, .. }
+            | ClientFrame::ResetBotMemory { req_id, .. }
+            | ClientFrame::ClearSession { req_id, .. } => {
+                send(tx, HostFrame::command_err(req_id.clone(), denied()));
+                return;
+            }
+            _ => return,
+        };
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            send(
+                tx,
+                HostFrame::command_err(
+                    req_id,
+                    crate::api::command_error(
+                        crate::api::Reason::NotAvailable,
+                        "Too many pending Hub requests",
+                    ),
+                ),
+            );
+            return;
+        };
+        let (host, tx, alive_check, conn_alive) =
+            (host.clone(), tx.clone(), alive.clone(), alive.clone());
+        let (client, phones, gate) = (self.client.clone(), self.phones.clone(), self.gate.clone());
+        let allowed = move || {
+            alive_check.load(Ordering::Acquire)
+                && !*gate.borrow()
+                && matches!(client.as_ref(), PhoneDeliveryClient::Client(c) if !c.account_verified
+                && phones.session_grant(&c.id, &c.noise_pub).is_some_and(|(trust, scopes)| {
+                    reader(trust, &scopes)
+                        && match required_scope {
+                            RelayScope::Operate => {
+                                scopes.iter().any(|s| s == "orchestration:operate")
+                            }
+                            RelayScope::MemoryWrite => {
+                                scopes.iter().any(|s| s == "memory:write")
+                            }
+                        }
+                }))
+        };
+        tokio::spawn(async move {
+            let _permit = permit;
+            let result = match &frame {
+                ClientFrame::BotChatTab {
+                    machine: Some(machine),
+                    ..
+                }
+                | ClientFrame::ResetBotMemory {
+                    machine: Some(machine),
+                    ..
+                } => {
+                    let machine = machine.clone();
+                    CallerAuthority::new(allowed)
+                        .scope(crate::ws::remote_settings::hub_bot::relay(
+                            host, machine, frame,
+                        ))
+                        .await
+                }
+                ClientFrame::ClearSession {
+                    machine: Some(machine),
+                    thread_id,
+                    ..
+                } => {
+                    let machine = machine.clone();
+                    let thread_id = thread_id.clone();
+                    relay_hub_clear_session(
+                        host, conn_id, conn_alive, machine, thread_id, frame, allowed,
+                    )
+                    .await
+                }
+                _ => Err(denied()),
+            };
+            let reply = match result {
+                Ok(value) => HostFrame::command_ok(req_id, value),
+                Err(error) => HostFrame::command_err(req_id, error),
+            };
+            send(&tx, reply);
+        });
+    }
+}
+
+async fn relay_hub_clear_session(
+    host: Arc<dyn WsHost>,
+    conn_id: u64,
+    conn_alive: Arc<AtomicBool>,
+    machine: MachineRef,
+    thread_id: goat2_contracts::ThreadId,
+    frame: ClientFrame,
+    allowed: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<CommandValue, CommandError> {
+    let view = remote_owner(host.as_ref(), &machine.node_id)
+        .filter(|(owner, _)| is_hub_bot_thread(host.as_ref(), &machine.node_id, &thread_id, owner))
+        .ok_or_else(denied)?;
+    let grant = FleetHubGrant::for_device(host.as_ref(), &machine.node_id)
+        .await
+        .ok_or_else(denied)?;
+    let check_host = host.clone();
+    let check_grant = grant.clone();
+    let check_view = view.clone();
+    let current = move || {
+        allowed()
+            && check_grant.current(check_host.as_ref())
+            && remote_owner(check_host.as_ref(), &check_view.0.node_id).as_ref()
+                == Some(&check_view)
+    };
+    if !current() {
+        return Err(denied());
+    }
+    CallerAuthority::new(current)
+        .scope(async {
+            let value = host
+                .command_from_phone_connection(conn_id, conn_alive, frame)
+                .await?;
+            if grant.verified(host.as_ref()).await
+                && goat2_host_mesh::caller_authority::still_allowed()
+            {
+                Ok(value)
+            } else {
+                Err(denied())
+            }
+        })
+        .await
 }
 
 async fn read_roster(

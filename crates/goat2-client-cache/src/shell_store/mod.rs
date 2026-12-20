@@ -9,9 +9,9 @@
 
 mod query;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::error::CacheError;
 use crate::model::{ShellCardKey, ShellCardRecord};
@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS shell_cards (
     parent_thread_id TEXT,
     title TEXT NOT NULL,
     title_folded TEXT NOT NULL,
+    cjk_bigrams TEXT,
     status TEXT NOT NULL,
     running INTEGER NOT NULL DEFAULT 0,
     needs_you INTEGER NOT NULL DEFAULT 0,
@@ -79,6 +80,37 @@ WHEN old.title IS NOT new.title BEGIN
     INSERT INTO shell_cards_fts(rowid, title) VALUES (new.rowid, new.title);
 END;
 
+CREATE VIRTUAL TABLE IF NOT EXISTS shell_cards_cjk_bigram_fts USING fts5(
+    cjk_bigrams,
+    content='shell_cards',
+    content_rowid='rowid',
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS shell_cards_cjk_bigram_ai AFTER INSERT ON shell_cards
+WHEN new.cjk_bigrams IS NOT NULL BEGIN
+    INSERT INTO shell_cards_cjk_bigram_fts(rowid, cjk_bigrams)
+    VALUES (new.rowid, new.cjk_bigrams);
+END;
+
+CREATE TRIGGER IF NOT EXISTS shell_cards_cjk_bigram_ad AFTER DELETE ON shell_cards
+WHEN old.cjk_bigrams IS NOT NULL BEGIN
+    INSERT INTO shell_cards_cjk_bigram_fts(shell_cards_cjk_bigram_fts, rowid, cjk_bigrams)
+    VALUES ('delete', old.rowid, old.cjk_bigrams);
+END;
+
+CREATE TRIGGER IF NOT EXISTS shell_cards_cjk_bigram_au_del AFTER UPDATE OF cjk_bigrams ON shell_cards
+WHEN old.cjk_bigrams IS NOT NULL AND old.cjk_bigrams IS NOT new.cjk_bigrams BEGIN
+    INSERT INTO shell_cards_cjk_bigram_fts(shell_cards_cjk_bigram_fts, rowid, cjk_bigrams)
+    VALUES ('delete', old.rowid, old.cjk_bigrams);
+END;
+
+CREATE TRIGGER IF NOT EXISTS shell_cards_cjk_bigram_au_ins AFTER UPDATE OF cjk_bigrams ON shell_cards
+WHEN new.cjk_bigrams IS NOT NULL AND old.cjk_bigrams IS NOT new.cjk_bigrams BEGIN
+    INSERT INTO shell_cards_cjk_bigram_fts(rowid, cjk_bigrams)
+    VALUES (new.rowid, new.cjk_bigrams);
+END;
+
 CREATE TABLE IF NOT EXISTS shell_machine_counts (
     machine_id TEXT PRIMARY KEY NOT NULL,
     total_count INTEGER NOT NULL DEFAULT 0,
@@ -88,6 +120,178 @@ CREATE TABLE IF NOT EXISTS shell_machine_counts (
     latest_updated_at_ms INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 ";
+
+const SHELL_CJK_BIGRAM_DDL: &str = "
+CREATE VIRTUAL TABLE IF NOT EXISTS shell_cards_cjk_bigram_fts USING fts5(
+    cjk_bigrams,
+    content='shell_cards',
+    content_rowid='rowid',
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS shell_cards_cjk_bigram_ai AFTER INSERT ON shell_cards
+WHEN new.cjk_bigrams IS NOT NULL BEGIN
+    INSERT INTO shell_cards_cjk_bigram_fts(rowid, cjk_bigrams)
+    VALUES (new.rowid, new.cjk_bigrams);
+END;
+
+CREATE TRIGGER IF NOT EXISTS shell_cards_cjk_bigram_ad AFTER DELETE ON shell_cards
+WHEN old.cjk_bigrams IS NOT NULL BEGIN
+    INSERT INTO shell_cards_cjk_bigram_fts(shell_cards_cjk_bigram_fts, rowid, cjk_bigrams)
+    VALUES ('delete', old.rowid, old.cjk_bigrams);
+END;
+
+CREATE TRIGGER IF NOT EXISTS shell_cards_cjk_bigram_au_del AFTER UPDATE OF cjk_bigrams ON shell_cards
+WHEN old.cjk_bigrams IS NOT NULL AND old.cjk_bigrams IS NOT new.cjk_bigrams BEGIN
+    INSERT INTO shell_cards_cjk_bigram_fts(shell_cards_cjk_bigram_fts, rowid, cjk_bigrams)
+    VALUES ('delete', old.rowid, old.cjk_bigrams);
+END;
+
+CREATE TRIGGER IF NOT EXISTS shell_cards_cjk_bigram_au_ins AFTER UPDATE OF cjk_bigrams ON shell_cards
+WHEN new.cjk_bigrams IS NOT NULL AND old.cjk_bigrams IS NOT new.cjk_bigrams BEGIN
+    INSERT INTO shell_cards_cjk_bigram_fts(rowid, cjk_bigrams)
+    VALUES (new.rowid, new.cjk_bigrams);
+END;
+";
+
+/// Algorithmically composes decomposed Hangul Jamo sequences (`L + V [+ T]`, Unicode §3.12) into
+/// precomposed Hangul syllables (`U+AC00..=U+D7A3`) so macOS APFS NFD titles match NFC queries.
+pub(crate) fn compose_hangul_nfc(text: &str) -> String {
+    const S_BASE: u32 = 0xAC00;
+    const L_BASE: u32 = 0x1100;
+    const V_BASE: u32 = 0x1161;
+    const T_BASE: u32 = 0x11A7;
+    const L_COUNT: u32 = 19;
+    const V_COUNT: u32 = 21;
+    const T_COUNT: u32 = 28;
+    const N_COUNT: u32 = V_COUNT * T_COUNT;
+
+    let mut out = String::with_capacity(text.len());
+    let mut iter = text.chars().peekable();
+    while let Some(ch) = iter.next() {
+        let code = ch as u32;
+        if (L_BASE..L_BASE + L_COUNT).contains(&code)
+            && let Some(&next) = iter.peek()
+            && (V_BASE..V_BASE + V_COUNT).contains(&(next as u32))
+        {
+            let l_idx = code - L_BASE;
+            let v_idx = (next as u32) - V_BASE;
+            iter.next();
+            let t_idx = if let Some(&trail) = iter.peek() {
+                let tc = trail as u32;
+                if (T_BASE + 1..T_BASE + T_COUNT).contains(&tc) {
+                    iter.next();
+                    tc - T_BASE
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            let composed = S_BASE + l_idx * N_COUNT + v_idx * T_COUNT + t_idx;
+            if let Some(syllable) = char::from_u32(composed) {
+                out.push(syllable);
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub(crate) fn is_cjk_or_hangul(c: char) -> bool {
+    let code = c as u32;
+    (0x1100..=0x11FF).contains(&code)
+        || (0x3040..=0x30FF).contains(&code)
+        || (0x3130..=0x318F).contains(&code)
+        || (0x3400..=0x4DBF).contains(&code)
+        || (0x4E00..=0x9FFF).contains(&code)
+        || (0xAC00..=0xD7AF).contains(&code)
+        || (0xF900..=0xFAFF).contains(&code)
+        || (0xFF65..=0xFF9F).contains(&code)
+        || (0x20000..=0x2FA1F).contains(&code)
+}
+
+fn encode_bigram_token(a: char, b: char) -> String {
+    format!("b{:06x}{:06x}", a as u32, b as u32)
+}
+
+/// Extracts deduplicated FTS5-safe CJK bigram tokens for `text`, or `None` when `text` contains no
+/// CJK-bearing character pairs (leaving English/ASCII rows `NULL` with zero bigram index entries).
+pub(crate) fn extract_cjk_bigrams(text: &str) -> Option<String> {
+    let folded = compose_hangul_nfc(text).to_lowercase();
+    let mut tokens = BTreeSet::new();
+    let mut prev: Option<char> = None;
+    for ch in folded.chars() {
+        if let Some(before) = prev
+            && !before.is_whitespace()
+            && !ch.is_whitespace()
+            && (is_cjk_or_hangul(before) || is_cjk_or_hangul(ch))
+        {
+            tokens.insert(encode_bigram_token(before, ch));
+        }
+        prev = Some(ch);
+    }
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.into_iter().collect::<Vec<_>>().join(" "))
+    }
+}
+
+/// Encodes a 2-character CJK query term into its FTS5 bigram token, or `None` if the term should
+/// use the trigram index or short substring filter instead.
+pub(crate) fn cjk_bigram_query_token(term: &str) -> Option<String> {
+    let folded = compose_hangul_nfc(term).to_lowercase();
+    let mut chars = folded.chars();
+    let a = chars.next()?;
+    let b = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    if is_cjk_or_hangul(a) || is_cjk_or_hangul(b) {
+        Some(encode_bigram_token(a, b))
+    } else {
+        None
+    }
+}
+
+/// Upgrades a v2 `shell_cards` table to v3 by adding `cjk_bigrams`, creating the conditional FTS5
+/// bigram side index & triggers, and backfilling existing CJK-bearing rows (leaving ASCII rows
+/// `NULL`).
+pub(crate) fn migrate_v2_to_v3(tx: &Transaction<'_>) -> Result<(), CacheError> {
+    let mut has_col = false;
+    {
+        let mut stmt = tx.prepare("PRAGMA table_info(shell_cards)")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if name == "cjk_bigrams" {
+                has_col = true;
+                break;
+            }
+        }
+    }
+    if !has_col {
+        tx.execute_batch("ALTER TABLE shell_cards ADD COLUMN cjk_bigrams TEXT;")?;
+    }
+    tx.execute_batch(SHELL_CJK_BIGRAM_DDL)?;
+    let existing: Vec<(i64, String, String)> = {
+        let mut stmt = tx.prepare("SELECT rowid, title, title_folded FROM shell_cards")?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    let mut update =
+        tx.prepare("UPDATE shell_cards SET title_folded = ?2, cjk_bigrams = ?3 WHERE rowid = ?1")?;
+    for (rowid, title, old_folded) in existing {
+        let bigrams = extract_cjk_bigrams(&title);
+        let folded = compose_hangul_nfc(&title).to_lowercase();
+        if bigrams.is_some() || folded != old_folded {
+            update.execute(params![rowid, folded, bigrams])?;
+        }
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 struct MachineDelta {
@@ -185,21 +389,23 @@ pub(crate) fn upsert_shell_cards(
                 // Identical row: skip completely so no WAL frames or FTS5 work are written.
                 continue;
             }
-            let title_folded = card.title.to_lowercase();
+            let title_folded = compose_hangul_nfc(&card.title).to_lowercase();
+            let cjk_bigrams = extract_cjk_bigrams(&card.title);
             conn.prepare_cached(
                 "UPDATE shell_cards SET
                      project_id = ?3,
                      parent_thread_id = ?4,
                      title = ?5,
                      title_folded = ?6,
-                     status = ?7,
-                     running = ?8,
-                     needs_you = ?9,
-                     archived = ?10,
-                     updated_at_ms = ?11,
-                     card_seq = ?12,
-                     payload = ?13,
-                     generation = ?14
+                     cjk_bigrams = ?7,
+                     status = ?8,
+                     running = ?9,
+                     needs_you = ?10,
+                     archived = ?11,
+                     updated_at_ms = ?12,
+                     card_seq = ?13,
+                     payload = ?14,
+                     generation = ?15
                  WHERE machine_id = ?1 AND thread_id = ?2",
             )?
             .execute(params![
@@ -209,6 +415,7 @@ pub(crate) fn upsert_shell_cards(
                 card.parent_thread_id,
                 card.title,
                 title_folded,
+                cjk_bigrams,
                 card.status,
                 i64::from(card.running),
                 i64::from(card.needs_you),
@@ -232,13 +439,14 @@ pub(crate) fn upsert_shell_cards(
                 card.updated_at_ms,
             );
         } else {
-            let title_folded = card.title.to_lowercase();
+            let title_folded = compose_hangul_nfc(&card.title).to_lowercase();
+            let cjk_bigrams = extract_cjk_bigrams(&card.title);
             conn.prepare_cached(
                 "INSERT INTO shell_cards (
                      machine_id, thread_id, project_id, parent_thread_id,
-                     title, title_folded, status, running, needs_you, archived,
+                     title, title_folded, cjk_bigrams, status, running, needs_you, archived,
                      updated_at_ms, card_seq, payload, generation
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             )?
             .execute(params![
                 card.machine_id,
@@ -247,6 +455,7 @@ pub(crate) fn upsert_shell_cards(
                 card.parent_thread_id,
                 card.title,
                 title_folded,
+                cjk_bigrams,
                 card.status,
                 i64::from(card.running),
                 i64::from(card.needs_you),

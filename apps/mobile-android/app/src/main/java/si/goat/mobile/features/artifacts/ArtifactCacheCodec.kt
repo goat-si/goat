@@ -1,8 +1,8 @@
 package si.goat.mobile.features.artifacts
 
-import si.goat.mobile.core.ArtifactDetail
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.ArtifactVersionRecord
+import si.goat.mobile.core.media.ArtifactDetail
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.ArtifactVersionRecord
 
 /**
  * Pure-Kotlin JSON codec for [ArtifactCache] entries. Matches ECMAScript `JSON.stringify` escaping so

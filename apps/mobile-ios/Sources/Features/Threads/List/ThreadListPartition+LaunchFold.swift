@@ -1,0 +1,432 @@
+import Foundation
+
+extension ThreadListPartition {
+
+    // MARK: - O(N) Single-Pass Parent-Child Folding
+
+    struct ThreadLookupIndex {
+        let byID: [String: ThreadSummary]
+        let byMachineAndRaw: [String: String]
+        /// Maps raw thread ID -> unique scoped thread ID, or `nil` when ambiguous across machines.
+        let uniqueIDByRaw: [String: String?]
+
+        init(_ threads: [ThreadSummary]) {
+            var idMap: [String: ThreadSummary] = [:]
+            idMap.reserveCapacity(threads.count)
+            var machineRawMap: [String: String] = [:]
+            machineRawMap.reserveCapacity(threads.count)
+            var rawMap: [String: String?] = [:]
+            rawMap.reserveCapacity(threads.count)
+            for thread in threads {
+                idMap[thread.id] = thread
+                let raw = HostScopedThreadID.rawThreadID(from: thread.id)
+                let mk = "\(thread.machineID)\u{0000}\(raw)"
+                if machineRawMap[mk] == nil {
+                    machineRawMap[mk] = thread.id
+                }
+                if let existing = rawMap[raw] {
+                    if existing != thread.id {
+                        rawMap[raw] = .some(nil)
+                    }
+                } else {
+                    rawMap[raw] = .some(thread.id)
+                }
+            }
+            self.byID = idMap
+            self.byMachineAndRaw = machineRawMap
+            self.uniqueIDByRaw = rawMap
+        }
+
+        func resolveCandidateParentID(for thread: ThreadSummary) -> String? {
+            guard !thread.isPinned else { return nil }
+            switch thread.organizedParent {
+            case .detached:
+                return nil
+            case .parent(let targetRaw):
+                return resolveSameMachine(machineID: thread.machineID, rawID: targetRaw, excluding: thread.id)
+            case .unspecified:
+                break
+            }
+
+            if let origin = thread.launchOrigin {
+                let isSubagent = thread.parentThreadID != nil
+                if foldsUnderLauncherRow(
+                    launchedByKind: origin.kind,
+                    via: origin.via,
+                    launcherEnvironmentID: origin.environmentID,
+                    isSubagentLineage: isSubagent,
+                    pinned: thread.isPinned
+                ) {
+                    if let targetEnv = origin.environmentID, !targetEnv.isEmpty {
+                        if let exact = resolveSameMachine(machineID: targetEnv, rawID: origin.threadID, excluding: thread.id) {
+                            return exact
+                        }
+                        if let unique = uniqueIDByRaw[origin.threadID] ?? nil, unique != thread.id {
+                            return unique
+                        }
+                        return nil
+                    }
+                    return resolveSameMachine(machineID: thread.machineID, rawID: origin.threadID, excluding: thread.id)
+                }
+            }
+
+            // Local `parent.threadId` child threads (`task.create` / `thread.start`) collapse cleanly
+            // under their parent row whenever that parent is present. Forks (`lineageRelationship == "fork"`,
+            // `parentThreadID == nil`) never fold.
+            if let directParent = thread.parentThreadID, !directParent.isEmpty {
+                return resolveSameMachine(machineID: thread.machineID, rawID: directParent, excluding: thread.id)
+            }
+            return nil
+        }
+
+        private func resolveSameMachine(machineID: String, rawID: String, excluding selfID: String) -> String? {
+            if let direct = byID[rawID], direct.id != selfID, direct.machineID == machineID {
+                return direct.id
+            }
+            if let match = byMachineAndRaw["\(machineID)\u{0000}\(rawID)"], match != selfID {
+                return match
+            }
+            return nil
+        }
+    }
+
+    static func joinFoldableDescendants(
+        scoped: [ThreadSummary],
+        allLive: [ThreadSummary],
+        hasScopeFilter: Bool
+    ) -> (listed: [ThreadSummary], joinedIDs: Set<String>) {
+        guard hasScopeFilter, !scoped.isEmpty, allLive.count > scoped.count else {
+            return (scoped, [])
+        }
+        let allIndex = ThreadLookupIndex(allLive)
+        var childrenByParent: [String: [ThreadSummary]] = [:]
+        for thread in allLive {
+            if let parentID = allIndex.resolveCandidateParentID(for: thread) {
+                childrenByParent[parentID, default: []].append(thread)
+            }
+        }
+        guard !childrenByParent.isEmpty else { return (scoped, []) }
+
+        var listed = scoped
+        var listedSet = Set(scoped.map(\.id))
+        var joinedIDs = Set<String>()
+        var queue = scoped.map(\.id)
+        var cursor = 0
+        while cursor < queue.count {
+            let parentID = queue[cursor]
+            cursor += 1
+            guard let kids = childrenByParent[parentID] else { continue }
+            for child in kids where listedSet.insert(child.id).inserted {
+                joinedIDs.insert(child.id)
+                listed.append(child)
+                queue.append(child.id)
+            }
+        }
+        return (listed, joinedIDs)
+    }
+
+    static func foldChildren(
+        listed: [ThreadSummary],
+        state: (ThreadSummary) -> (snoozed: Bool, settled: Bool, caps: ThreadListCapabilities),
+        lifecycle: ThreadListLifecycleSnapshot
+    ) -> FoldResult {
+        guard !listed.isEmpty else {
+            return FoldResult(roots: [], childrenByParentID: [:], parentByChildID: [:], liftByID: [:], stateByID: [:], unseenChildIDs: [])
+        }
+        let index = ThreadLookupIndex(listed)
+        var positionByID: [String: Int] = [:]
+        positionByID.reserveCapacity(listed.count)
+        for (offset, thread) in listed.enumerated() {
+            positionByID[thread.id] = offset
+        }
+
+        // Pass 1: O(N) candidate parent mapping
+        var candidateParent: [String: String] = [:]
+        for thread in listed {
+            if let parentID = index.resolveCandidateParentID(for: thread) {
+                candidateParent[thread.id] = parentID
+            }
+        }
+
+        // Fast path: no parent-child edges at all -> skip cycle detection & DFS
+        guard !candidateParent.isEmpty else {
+            return FoldResult(roots: listed, childrenByParentID: [:], parentByChildID: [:], liftByID: [:], stateByID: [:], unseenChildIDs: [])
+        }
+
+        // Pass 2: O(N) cycle detection — any thread on a cycle stays a top-level root.
+        var walked = Set<String>()
+        walked.reserveCapacity(candidateParent.count)
+        var onLoop = Set<String>()
+        for start in candidateParent.keys where !walked.contains(start) {
+            var path: [String] = []
+            var onPath = Set<String>()
+            var current: String? = start
+            while let key = current, !onPath.contains(key), !walked.contains(key) {
+                path.append(key)
+                onPath.insert(key)
+                current = candidateParent[key]
+            }
+            if let cycleEntry = current, onPath.contains(cycleEntry),
+               let idx = path.firstIndex(of: cycleEntry) {
+                for key in path[idx...] {
+                    onLoop.insert(key)
+                }
+            }
+            for key in path {
+                walked.insert(key)
+            }
+        }
+        for key in onLoop {
+            candidateParent.removeValue(forKey: key)
+        }
+
+        // Pass 3: O(N) adjacency lists
+        var candidateChildren: [String: [String]] = [:]
+        for (childID, parentID) in candidateParent {
+            candidateChildren[parentID, default: []].append(childID)
+        }
+
+        // Pass 4: O(N) bottom-up lift & staysFoldedUnderLauncher decision
+        var parentByChildID: [String: String] = [:]
+        var liftByID: [String: LaunchLift] = [:]
+        var stateByID: [String: LaunchChildState] = [:]
+        var unseenChildIDs = Set<String>()
+        stateByID.reserveCapacity(listed.count)
+
+        func ownLift(of thread: ThreadSummary, canFold: Bool, snoozed: Bool) -> LaunchLift? {
+            let life = lifecycle.lifecycle(for: thread.id)
+            if thread.status == .approval { return .approval }
+            if thread.status == .input || life.needsInput { return .input }
+            if life.hasChildAttention { return .approval }
+            if thread.status == .working || thread.status == .waiting
+                || (life.isWaiting && thread.status == .ready) || life.isWorking {
+                return .working
+            }
+            if canFold && !snoozed && (thread.unreadCount > 0 || life.isWoke) {
+                return .unseen
+            }
+            return nil
+        }
+
+        func decide(_ id: String) -> LaunchLift? {
+            guard let thread = index.byID[id] else { return nil }
+            let parentState = state(thread)
+            var below: LaunchLift?
+            if let kids = candidateChildren[id] {
+                for childID in kids {
+                    guard let child = index.byID[childID] else { continue }
+                    let childLift = decide(childID)
+                    let childState = state(child)
+                    let isRemoteTask = child.organizedParent == .unspecified
+                        && isRemoteDelegatedChild(
+                            launchedByKind: child.launchOrigin?.kind,
+                            via: child.launchOrigin?.via,
+                            launcherEnvironmentID: child.launchOrigin?.environmentID,
+                            isSubagentLineage: child.parentThreadID != nil
+                        )
+                    // C-Gate P1-3: local `parent.threadId` workers are never settled individually;
+                    // settling their parent must keep finished workers folded under it instead of
+                    // exploding them into the top-level Active list (matching RN's remoteTask rule).
+                    let isLocalSubagent = child.organizedParent == .unspecified
+                        && child.parentThreadID != nil
+                        && child.launchOrigin == nil
+                    let effectiveLift: LaunchLift? = isRemoteTask
+                        ? ((childLift == .approval || childLift == .input) ? childLift : nil)
+                        : childLift
+                    let stays = staysFoldedUnderLauncher(
+                        childLift: effectiveLift,
+                        childSettled: isRemoteTask || isLocalSubagent || childState.settled,
+                        launcherSnoozed: parentState.snoozed,
+                        launcherSettled: parentState.settled
+                    )
+                    guard stays else { continue }
+                    parentByChildID[childID] = id
+                    below = moreUrgentLaunchLift(below, effectiveLift)
+                }
+            }
+            if let below {
+                liftByID[id] = below
+            }
+            let own = ownLift(of: thread, canFold: candidateParent[id] != nil, snoozed: parentState.snoozed)
+            if own == .unseen {
+                unseenChildIDs.insert(id)
+            }
+            let combined = moreUrgentLaunchLift(own, below)
+            stateByID[id] = launchStateOfLift(combined)
+            return combined
+        }
+
+        for thread in listed where candidateParent[thread.id] == nil {
+            _ = decide(thread.id)
+        }
+
+        // Pass 5: O(N) grouping + per-group sort (attention -> working -> finished, newest first)
+        var grouped: [String: [ThreadSummary]] = [:]
+        for (childID, parentID) in parentByChildID {
+            if let child = index.byID[childID] {
+                grouped[parentID, default: []].append(child)
+            }
+        }
+        func childStateRank(_ id: String) -> Int {
+            switch stateByID[id] ?? .finished {
+            case .attention: return 0
+            case .working: return 1
+            case .finished: return 2
+            }
+        }
+        var childrenByParentID: [String: [ThreadSummary]] = [:]
+        childrenByParentID.reserveCapacity(grouped.count)
+        for (parentID, siblings) in grouped {
+            if siblings.count < 2 {
+                childrenByParentID[parentID] = siblings
+            } else {
+                childrenByParentID[parentID] = siblings.sorted { lhs, rhs in
+                    let lRank = childStateRank(lhs.id)
+                    let rRank = childStateRank(rhs.id)
+                    if lRank != rRank { return lRank < rRank }
+                    let lDate = lhs.updatedAt ?? .distantPast
+                    let rDate = rhs.updatedAt ?? .distantPast
+                    if lDate != rDate { return lDate > rDate }
+                    return (positionByID[lhs.id] ?? .max) < (positionByID[rhs.id] ?? .max)
+                }
+            }
+        }
+
+        let roots = listed.filter { parentByChildID[$0.id] == nil }
+        let foldedUnseen = unseenChildIDs.filter { parentByChildID[$0] != nil }
+        return FoldResult(
+            roots: roots,
+            childrenByParentID: childrenByParentID,
+            parentByChildID: parentByChildID,
+            liftByID: liftByID,
+            stateByID: stateByID,
+            unseenChildIDs: foldedUnseen
+        )
+    }
+
+    static func collectFoldedUnseenIDs(under parentID: String, fold: FoldResult) -> [String] {
+        var found: [String] = []
+        var queue = [parentID]
+        var cursor = 0
+        while cursor < queue.count {
+            let current = queue[cursor]
+            cursor += 1
+            for child in fold.childrenByParentID[current] ?? [] {
+                if fold.unseenChildIDs.contains(child.id) {
+                    found.append(child.id)
+                }
+                queue.append(child.id)
+            }
+        }
+        return found
+    }
+
+    /// Resolves foldable descendants in `candidates` whose ancestor is already present in `roots` via O(N) BFS
+    /// (used by `ThreadsViewModel.listedThreads` so orphaned/detached children never bypass host pagination).
+    static func collectFoldableDescendants(of roots: [ThreadSummary], from candidates: [ThreadSummary]) -> [ThreadSummary] {
+        guard !roots.isEmpty, !candidates.isEmpty else { return [] }
+        let liveCandidates = candidates.filter { !$0.isArchived && $0.sideChatOfThreadID == nil }
+        var combined: [ThreadSummary] = roots
+        var seenCombined = Set(roots.map(\.id))
+        for thread in liveCandidates where seenCombined.insert(thread.id).inserted {
+            combined.append(thread)
+        }
+        let index = ThreadLookupIndex(combined)
+        var childrenByParent: [String: [ThreadSummary]] = [:]
+        for thread in liveCandidates {
+            if let parentID = index.resolveCandidateParentID(for: thread) {
+                childrenByParent[parentID, default: []].append(thread)
+            }
+        }
+        guard !childrenByParent.isEmpty else { return [] }
+        var known = Set(roots.map(\.id))
+        var result: [ThreadSummary] = []
+        var queue = roots.map(\.id)
+        var cursor = 0
+        while cursor < queue.count {
+            let parentID = queue[cursor]
+            cursor += 1
+            for child in childrenByParent[parentID] ?? [] where known.insert(child.id).inserted {
+                result.append(child)
+                queue.append(child.id)
+            }
+        }
+        return result
+    }
+
+    static func ancestorIDs(of threadID: String?, parentByChildID: [String: String]) -> [String] {
+        guard let threadID else { return [] }
+        var ancestors: [String] = []
+        var visited = Set<String>([threadID])
+        var current = parentByChildID[threadID]
+        while let parent = current, visited.insert(parent).inserted {
+            ancestors.append(parent)
+            current = parentByChildID[parent]
+        }
+        return ancestors
+    }
+
+    /// RN `projectThreadWindow`: ordinary idle roots (unread Priority rows and active rows) and, with the Settled
+    /// shelf open, ordinary settled roots share `limit` rows in host order; the selected row always shows.
+    static func window(
+        unread: [ThreadSummary], active: [ThreadSummary], settled: [ThreadSummary], expanded: Bool, limit: Int,
+        order: [ThreadSummary], isSelected: (ThreadSummary) -> Bool, isOrdinary: (ThreadSummary) -> Bool
+    ) -> (hidden: Set<String>, hiddenIdle: Int, idleCount: Int) {
+        let position = Dictionary(order.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let idle = (unread + active).filter(isOrdinary)
+        let candidates = (expanded ? idle + settled.filter(isOrdinary) : idle)
+            .sorted { (position[$0.id] ?? .max) < (position[$1.id] ?? .max) }
+        let hidden = Set(candidates.dropFirst(max(0, limit)).filter { !isSelected($0) }.map(\.id))
+        return (hidden, idle.filter { hidden.contains($0.id) }.count, idle.count)
+    }
+
+    /// Searching lists every match flat, each row keeping its shelf's look (`threadListV2.ts:567-610`).
+    static func searchLayout(
+        scoped: [ThreadSummary],
+        query: String,
+        input: ThreadListPartitionInput,
+        section: (ThreadSummary) -> Section,
+        hasAny: Bool
+    ) -> ThreadListLayout {
+        // `scoped` is the host's search page. RN ranks that page with the command palette's scoring, typos included,
+        // keeps the page when the scoring matches nothing, and lists threads matched only by their messages after
+        // the ranked rows in the host's order (`threadListV2.ts:556-568,621-670`).
+        let ranked = ThreadsSearchRanking.rank(scoped, query: query, now: input.now)
+        var seen = Set(ranked.map(\.id))
+        let results = ranked.isEmpty ? scoped : ranked + scoped.filter { seen.insert($0.id).inserted }
+        let items: [ThreadListItem] = results.map { thread in
+            let kind = section(thread)
+            let slim: Bool
+            let snoozed: Bool
+            var pinned = thread.isPinned
+            switch kind {
+            case .snoozed: slim = true; snoozed = true; pinned = false
+            case .settled: slim = true; snoozed = false; pinned = false
+            default: slim = false; snoozed = false
+            }
+            return .row(ThreadListRowModel(
+                thread: thread,
+                lifecycle: input.lifecycle.lifecycle(for: thread.id),
+                variant: slim ? .slim : .card,
+                snoozed: snoozed,
+                pinned: pinned,
+                canMoveUp: false,
+                canMoveDown: false
+            ))
+        }
+        return ThreadListLayout(
+            items: items,
+            priorityThreadIDs: [],
+            workingCount: 0,
+            snoozedCount: 0,
+            settledCount: 0,
+            hiddenSettledCount: 0,
+            hiddenIdleCount: 0,
+            idleCount: 0,
+            hasAnyThreads: hasAny,
+            launchRouteAncestorIDs: [],
+            launchRevealParentIDs: [],
+            foldedUnseenByParentID: [:]
+        )
+    }
+}

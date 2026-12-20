@@ -98,43 +98,13 @@ public final class GitConfirmViewModel {
         guard canContinueOnDefaultBranch, let confirmAction else { return nil }
         isBusy = true
         defer { isBusy = false }
-        let stackedAction = ThreadGitStackedAction(confirmAction)
-        let token = feedbackStore.beginRunning(
-            label: ThreadGitActionFeedbackStore.runningLabel(for: stackedAction),
-            for: thread
+        let outcome = await feedbackStore.runTrackedAction(
+            client: client,
+            thread: thread,
+            input: ThreadGitActionRequest(action: ThreadGitStackedAction(confirmAction))
         )
-
-        let request = ThreadGitActionRequest(action: stackedAction)
-        do {
-            let outcome = try await client.runThreadGitAction(
-                thread: thread,
-                input: request,
-                onProgress: { [feedbackStore, thread] event in
-                    feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
-                }
-            )
-            status = outcome.updatedStatus
-            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-            feedbackStore.recordSuccess(
-                title: title.isEmpty ? "Source control updated" : title,
-                description: outcome.description,
-                prUrl: outcome.prURL,
-                for: thread,
-                actionToken: token
-            )
-            return outcome
-        } catch is CancellationError {
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            return nil
-        } catch {
-            feedbackStore.recordFailure(
-                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                description: error.localizedDescription,
-                for: thread,
-                actionToken: token
-            )
-            return nil
-        }
+        if let outcome { status = outcome.updatedStatus }
+        return outcome
     }
 
     /// Creates or switches to a feature branch and runs the confirmed action there.
@@ -144,50 +114,33 @@ public final class GitConfirmViewModel {
         isBusy = true
         defer { isBusy = false }
         let stackedAction = ThreadGitStackedAction(confirmAction)
+
+        if includesCommit {
+            let outcome = await feedbackStore.runTrackedAction(
+                client: client,
+                thread: thread,
+                input: ThreadGitActionRequest(action: stackedAction, featureBranch: true)
+            )
+            if let outcome { status = outcome.updatedStatus }
+            return outcome
+        }
+
         let token = feedbackStore.beginRunning(
             label: ThreadGitActionFeedbackStore.runningLabel(for: stackedAction),
             for: thread
         )
-
-        if includesCommit {
-            let request = ThreadGitActionRequest(action: stackedAction, featureBranch: true)
-            do {
-                let outcome = try await client.runThreadGitAction(
-                    thread: thread,
-                    input: request,
-                    onProgress: { [feedbackStore, thread] event in
-                        feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
-                    }
-                )
-                status = outcome.updatedStatus
-                let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-                feedbackStore.recordSuccess(
-                    title: title.isEmpty ? "Source control updated" : title,
-                    description: outcome.description,
-                    prUrl: outcome.prURL,
-                    for: thread,
-                    actionToken: token
-                )
-                return outcome
-            } catch is CancellationError {
-                feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-                return nil
-            } catch {
-                feedbackStore.recordFailure(
-                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                    description: error.localizedDescription,
-                    for: thread,
-                    actionToken: token
-                )
-                return nil
-            }
-        }
-
         do {
             let localNames = try await loadAllLocalBranchNames()
             let newBranchName = ThreadGitActionsLogic.resolveAutoFeatureBranchName(
                 existingBranchNames: localNames
             )
+            let writeStore = RustGitWriteStoreBridge(
+                environmentID: thread.environmentId,
+                repoPath: status?.worktreePath ?? "."
+            )
+            let branchEntries = localNames.map { ThreadGitBranchEntry(name: $0, current: $0 == status?.refName, isDefault: false, isRemote: false) }
+            writeStore.applySnapshot(status: status, branches: branchEntries)
+            _ = try writeStore.validateCreateBranch(name: newBranchName, baseRef: nil, checkout: true)
             status = try await client.createThreadGitBranch(thread: thread, branchName: newBranchName)
             let outcome = try await client.runThreadGitAction(
                 thread: thread,

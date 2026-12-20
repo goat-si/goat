@@ -6,16 +6,37 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.pullrequests.data.ChangeRequestTerminology
-import si.goat.mobile.features.pullrequests.data.PendingReviewComment
-import si.goat.mobile.features.pullrequests.data.PullRequestActor
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffResult
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffRevision
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffSide
-import si.goat.mobile.features.pullrequests.data.PullRequestOmittedFileStat
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewPosition
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewThread
-import si.goat.mobile.features.pullrequests.data.PullRequestThreadComment
+import si.goat.mobile.features.prs.data.ChangeRequestTerminology
+import si.goat.mobile.features.prs.data.PendingReviewComment
+import si.goat.mobile.features.prs.data.PullRequestActor
+import si.goat.mobile.features.prs.data.PullRequestDiffResult
+import si.goat.mobile.features.prs.data.PullRequestDiffRevision
+import si.goat.mobile.features.prs.data.PullRequestDiffSide
+import si.goat.mobile.features.prs.data.PullRequestOmittedFileStat
+import si.goat.mobile.features.prs.data.PullRequestReviewPosition
+import si.goat.mobile.features.prs.data.PullRequestReviewThread
+import si.goat.mobile.features.prs.data.PullRequestThreadComment
+import si.goat.mobile.features.prs.files.ChangedFileKind
+import si.goat.mobile.features.prs.files.PullRequestDiffPage
+import si.goat.mobile.features.prs.files.PullRequestDiffRow
+import si.goat.mobile.features.prs.files.PullRequestFileSheetItem
+import si.goat.mobile.features.prs.files.PullRequestParsedDiff
+import si.goat.mobile.features.prs.files.annotatePullRequestDiff
+import si.goat.mobile.features.prs.files.buildPullRequestDiffRows
+import si.goat.mobile.features.prs.files.classifyChangedFile
+import si.goat.mobile.features.prs.files.combinePullRequestDiffPages
+import si.goat.mobile.features.prs.files.discussionCommentCountLabel
+import si.goat.mobile.features.prs.files.fileDirectory
+import si.goat.mobile.features.prs.files.filterPullRequestTestFiles
+import si.goat.mobile.features.prs.files.groupByDirectory
+import si.goat.mobile.features.prs.files.isPullRequestTestFile
+import si.goat.mobile.features.prs.files.orderDiffFilesForReview
+import si.goat.mobile.features.prs.files.parsePullRequestUnifiedPatch
+import si.goat.mobile.features.prs.files.retainPullRequestDiffPage
+import si.goat.mobile.features.prs.files.reviewPosition
+import si.goat.mobile.features.prs.files.reviewPositionLabel
+import si.goat.mobile.features.prs.files.shownPatchIndices
+import si.goat.mobile.features.prs.files.withWithheldFiles
 
 class PullRequestFilesLogicTest {
 

@@ -96,6 +96,12 @@ const GENERATED_SUFFIXES: &[&str] = &[
     ".d.ts.map",
 ];
 
+/// Whether a directory component names a credential or repository-internal folder.
+pub(crate) fn sensitive_dir_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    SENSITIVE_DIRS.contains(&lower.as_str())
+}
+
 /// Whether a path component names a credential, key or repository-internal location.
 pub(crate) fn sensitive_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();

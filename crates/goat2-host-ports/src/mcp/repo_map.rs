@@ -28,7 +28,8 @@ pub struct RepoMapArgs {
     pub project_id: Option<ProjectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
-    /// Folder or file to map, workspace-relative or absolute inside the workspace.
+    /// Folder or file to map: workspace-relative inside the target thread/project, or an explicit
+    /// absolute path to an external repository when permitted by the caller's mode and policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,6 +47,23 @@ pub struct RepoMapArgs {
 impl RepoMapArgs {
     /// The input schema's bounds; the message names the argument.
     pub fn validate(&self) -> Result<(), String> {
+        if self.thread_id.is_some() && self.project_id.is_some() {
+            return Err("pass either threadId or projectId, not both".into());
+        }
+        if self
+            .thread_id
+            .as_ref()
+            .is_some_and(|t| t.as_str().trim().is_empty())
+        {
+            return Err("threadId must not be empty".into());
+        }
+        if self
+            .project_id
+            .as_ref()
+            .is_some_and(|p| p.as_str().trim().is_empty())
+        {
+            return Err("projectId must not be empty".into());
+        }
         if self
             .budget_tokens
             .is_some_and(|b| !(MIN_BUDGET_TOKENS..=MAX_BUDGET_TOKENS).contains(&b))
@@ -103,6 +121,9 @@ mod tests {
         assert_eq!(ok.validate(), Ok(()));
         assert!(serde_json::from_value::<RepoMapArgs>(json!({"unknown": 1})).is_err());
         for bad in [
+            json!({"threadId": "t1", "projectId": "p1"}),
+            json!({"threadId": "   "}),
+            json!({"projectId": ""}),
             json!({"budgetTokens": 255}),
             json!({"budgetTokens": 8193}),
             json!({"maxFiles": 0}),

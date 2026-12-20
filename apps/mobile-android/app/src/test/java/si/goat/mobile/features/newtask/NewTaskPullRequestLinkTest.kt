@@ -4,17 +4,27 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.NewTaskConnectionPhase
-import si.goat.mobile.core.NewTaskEnvironment
-import si.goat.mobile.core.NewTaskProject
-import si.goat.mobile.core.NewTaskPullRequestHead
-import si.goat.mobile.core.NewTaskWorkspaceMode
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.core.models.NewTaskPullRequestHead
+import si.goat.mobile.core.models.NewTaskWorkspaceMode
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.newtask.LinkedPrompt
+import si.goat.mobile.features.threads.newtask.LinkedThreadDraftAction
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.PromptLinkResolution
+import si.goat.mobile.features.threads.newtask.PullRequestLinkPlan
+import si.goat.mobile.features.threads.newtask.fillThreadDraft
+import si.goat.mobile.features.threads.newtask.linkedThreadDraftAction
+import si.goat.mobile.features.threads.newtask.newTaskBranchLabel
+import si.goat.mobile.features.threads.newtask.planPullRequestLink
+import si.goat.mobile.features.threads.newtask.resolvePromptLink
 
 /** Review finding 10: a pull-request link uses the host lookups (usePromptLinkResolver.ts:116-185, 293-323). */
 class NewTaskPullRequestLinkTest {

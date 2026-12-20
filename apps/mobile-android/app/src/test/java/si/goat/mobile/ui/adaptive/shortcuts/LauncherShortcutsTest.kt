@@ -7,7 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.ThreadSummary
+import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -16,7 +16,20 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
-import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.features.adaptive.shortcuts.LauncherShortcutAction
+import si.goat.mobile.features.adaptive.shortcuts.MAX_RECENT_THREAD_SHORTCUTS
+import si.goat.mobile.features.adaptive.shortcuts.NEW_TASK_SHORTCUT_HREF
+import si.goat.mobile.features.adaptive.shortcuts.NEW_TASK_SHORTCUT_ID
+import si.goat.mobile.features.adaptive.shortcuts.NEW_TASK_SHORTCUT_TITLE
+import si.goat.mobile.features.adaptive.shortcuts.RecentThreadShortcut
+import si.goat.mobile.features.adaptive.shortcuts.activeThreadShortcut
+import si.goat.mobile.features.adaptive.shortcuts.buildShortcutActions
+import si.goat.mobile.features.adaptive.shortcuts.openLauncherShortcut
+import si.goat.mobile.features.adaptive.shortcuts.reconcileRecentThreadShortcuts
+import si.goat.mobile.features.adaptive.shortcuts.shortcutHref
+import si.goat.mobile.features.adaptive.shortcuts.threadShortcutHref
+import si.goat.mobile.features.adaptive.shortcuts.withRecentThreadShortcut
 
 /**
  * Unit tests porting `apps/mobile/src/features/shortcuts/appShortcuts.test.ts` plus native

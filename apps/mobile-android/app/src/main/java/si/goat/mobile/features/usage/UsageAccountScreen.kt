@@ -49,16 +49,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.time.ZoneId
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.UsageLimitAccount
-import si.goat.mobile.core.UsageLimitWindow
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsageResetCreditOption
-import si.goat.mobile.core.UsageResetCredits
-import si.goat.mobile.core.UsageTab
-import si.goat.mobile.ui.components.GoatProviderGlyph
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatProviderGlyph
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 internal sealed interface UsageAccountDisplayState {
     data object Loading : UsageAccountDisplayState

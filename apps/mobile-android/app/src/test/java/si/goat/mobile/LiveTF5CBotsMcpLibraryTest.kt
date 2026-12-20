@@ -19,37 +19,37 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.BotRosterEntry
-import si.goat.mobile.core.BotRosterPhase
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ConnectionRouteKind
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.InlineApprovalPayload
-import si.goat.mobile.core.InlineAskPayload
-import si.goat.mobile.core.LiveBotRosterFrames
-import si.goat.mobile.core.LiveGoatBotFullSupport
-import si.goat.mobile.core.LiveGoatCoreClient
-import si.goat.mobile.core.LivePenHttp
-import si.goat.mobile.core.McpAppBridge
-import si.goat.mobile.core.McpAppHostContext
-import si.goat.mobile.core.McpAppHostDisplayMode
-import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PenPhoneIdentityRecord
-import si.goat.mobile.core.PersistedPairedHost
-import si.goat.mobile.core.ThreadDetailSnapshot
-import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.WorkspaceSnapshot
-import si.goat.mobile.core.avatarPath
-import si.goat.mobile.cutover.CutoverPairedMachineRecord
-import si.goat.mobile.cutover.CutoverPairedMachineStore
-import si.goat.mobile.cutover.SecureSecretStore
-import si.goat.mobile.features.goatbotfull.GoatBotEntry
-import si.goat.mobile.features.goatbotfull.GoatBotRoutineSchedule
+import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.features.bots.BotRosterPhase
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.features.threads.InlineApprovalPayload
+import si.goat.mobile.features.threads.InlineAskPayload
+import si.goat.mobile.features.bots.LiveBotRosterFrames
+import si.goat.mobile.features.bots.LiveGoatBotFullSupport
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.ffi.LivePenHttp
+import si.goat.mobile.core.media.McpAppBridge
+import si.goat.mobile.core.media.McpAppHostContext
+import si.goat.mobile.core.media.McpAppHostDisplayMode
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.bots.avatarPath
+import si.goat.mobile.core.storage.CutoverPairedMachineRecord
+import si.goat.mobile.core.storage.CutoverPairedMachineStore
+import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
 import si.goat.mobile.features.settings.M4CResult
 import java.io.File
 import java.time.DayOfWeek
@@ -165,7 +165,7 @@ class LiveTF5CBotsMcpLibraryTest {
     fun s3_07_omittedPhoneHelloScopesTreatedAsLegacyOperate() {
         val ws = MutableStateFlow(
             WorkspaceSnapshot(
-                connectionState = si.goat.mobile.core.CoreConnectionState.Disconnected,
+                connectionState = si.goat.mobile.core.models.CoreConnectionState.Disconnected,
                 activeEnvironmentName = "Studio",
                 accountInitial = "G",
                 needsYouCount = 0,
@@ -669,7 +669,7 @@ class LiveTF5CBotsMcpLibraryTest {
 
     @Test
     fun p0_18_loopbackServerEnforcesHostPinAndCsp() {
-        val server = si.goat.mobile.features.mcpapp.McpAppLoopbackServer()
+        val server = si.goat.mobile.features.devtools.mcpapp.McpAppLoopbackServer()
         try {
             val urlStr = server.register(
                 bytes = "<html><body>OK</body></html>".toByteArray(),
@@ -1000,20 +1000,20 @@ class LiveTF5CBotsMcpLibraryTest {
     fun build5_pinnedBotRowsCenteringAndBotFaceIdHashing() {
         fun bot(id: String, name: String) = BotRosterEntry(id = id, name = name, isMain = id == "goat")
 
-        val r1 = si.goat.mobile.ui.features.bots.pinnedBotRows(listOf(bot("goat", "GOAT")))
+        val r1 = si.goat.mobile.features.bots.tab.pinnedBotRows(listOf(bot("goat", "GOAT")))
         assertEquals(listOf(1), r1.map { it.size })
 
-        val r2 = si.goat.mobile.ui.features.bots.pinnedBotRows(listOf(bot("goat", "GOAT"), bot("b1", "B1")))
+        val r2 = si.goat.mobile.features.bots.tab.pinnedBotRows(listOf(bot("goat", "GOAT"), bot("b1", "B1")))
         assertEquals(listOf(2), r2.map { it.size })
 
-        val r4 = si.goat.mobile.ui.features.bots.pinnedBotRows((1..4).map { bot("b$it", "Bot $it") })
+        val r4 = si.goat.mobile.features.bots.tab.pinnedBotRows((1..4).map { bot("b$it", "Bot $it") })
         assertEquals(listOf(2, 2), r4.map { it.size })
 
-        val r5 = si.goat.mobile.ui.features.bots.pinnedBotRows((1..5).map { bot("b$it", "Bot $it") })
+        val r5 = si.goat.mobile.features.bots.tab.pinnedBotRows((1..5).map { bot("b$it", "Bot $it") })
         assertEquals(listOf(3, 2), r5.map { it.size })
 
         // GoatBotFaceMark must hash botId, NOT botName
-        val entry = si.goat.mobile.features.goatbotfull.goatBotFaceEntry(
+        val entry = si.goat.mobile.features.bots.chat.goatBotFaceEntry(
             botId = "bot-stable-id-9",
             botName = "Renamed Display Name",
             isMember = true,
@@ -1025,11 +1025,11 @@ class LiveTF5CBotsMcpLibraryTest {
     @Test
     fun build5_offlineColdStartBotRosterPersistenceShowsCachedBotsAndSummariesOnFrame0() {
         val kvData = LinkedHashMap<String, String>()
-        val kvStore = object : si.goat.mobile.core.FleetKeyValueStore {
+        val kvStore = object : si.goat.mobile.core.transport.FleetKeyValueStore {
             override fun get(key: String) = kvData[key]
             override fun put(key: String, value: String) { kvData[key] = value }
         }
-        val persistence = si.goat.mobile.core.BotRosterPersistence(clockMs = { 1_700_000_000_000L })
+        val persistence = si.goat.mobile.features.bots.BotRosterPersistence(clockMs = { 1_700_000_000_000L })
         persistence.attachStore(kvStore)
         persistence.save(
             environmentId = "env-studio",
@@ -1046,7 +1046,7 @@ class LiveTF5CBotsMcpLibraryTest {
         )
 
         // Fresh process instance reading from durable store on Frame 0 before any socket connects
-        val coldStart = si.goat.mobile.core.BotRosterPersistence(clockMs = { 1_700_000_010_000L })
+        val coldStart = si.goat.mobile.features.bots.BotRosterPersistence(clockMs = { 1_700_000_010_000L })
         coldStart.attachStore(kvStore)
         val cached = coldStart.load("env-studio")
         assertNotNull("Cold-start persistence must restore cached bot roster", cached)
@@ -1060,13 +1060,13 @@ class LiveTF5CBotsMcpLibraryTest {
             id = "failed-msg-1",
             text = "Deploy staging",
             createdAtMillis = 1_700_000_000_000L,
-            delivery = si.goat.mobile.features.goatbotfull.GoatBotDelivery.FAILED,
-            failureReason = si.goat.mobile.features.goatbotfull.GoatBotFailureReason.CONNECTION,
+            delivery = si.goat.mobile.features.bots.chat.GoatBotDelivery.FAILED,
+            failureReason = si.goat.mobile.features.bots.chat.GoatBotFailureReason.CONNECTION,
         )
-        val initialSnap = si.goat.mobile.features.goatbotfull.GoatBotFullFixtures.snapshot(1_700_000_000_000L)
+        val initialSnap = si.goat.mobile.features.bots.chat.GoatBotFullFixtures.snapshot(1_700_000_000_000L)
             .copy(entries = listOf(failedEntry))
-        val service = si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService(initialSnap)
-        val vm = si.goat.mobile.features.goatbotfull.GoatBotFullViewModel(service = service)
+        val service = si.goat.mobile.features.bots.chat.PreviewGoatBotFullService(initialSnap)
+        val vm = si.goat.mobile.features.bots.chat.GoatBotFullViewModel(service = service)
         vm.load()
         runCurrent()
 
@@ -1117,7 +1117,7 @@ class LiveTF5CBotsMcpLibraryTest {
         var remoteRejected = false
         try {
             client.memoryListFiles("peer-remote")
-        } catch (ex: si.goat.mobile.core.MemoryClientException) {
+        } catch (ex: si.goat.mobile.features.library.MemoryClientException) {
             remoteRejected = ex.code == "not_available"
         }
         assertTrue("Remote peer memory_list_files must fail cleanly as 1-hop only", remoteRejected)
@@ -1129,7 +1129,7 @@ class LiveTF5CBotsMcpLibraryTest {
         // Read populates tracked revision; write automatically forwards baseRevision with no machine field
         client.memoryReadFile("env-hub-1", "notes/today.md")
         val surfacesField = LiveGoatCoreClient::class.java.getDeclaredField("surfaces").apply { isAccessible = true }
-        val surfaces = surfacesField.get(client) as si.goat.mobile.core.LiveGoatCoreClientSurfaces
+        val surfaces = surfacesField.get(client) as si.goat.mobile.core.rpc.LiveGoatCoreClientSurfaces
         surfaces.libraryAndMemory.memoryWriteFile(
             environmentId = "env-hub-1",
             path = "notes/today.md",
@@ -1159,7 +1159,7 @@ class LiveTF5CBotsMcpLibraryTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
         val (client, _) = attachLiveClient(bridge, dispatcher)
-        val holder = si.goat.mobile.features.goatbotfull.GoatBotViewModelHolder()
+        val holder = si.goat.mobile.features.bots.chat.GoatBotViewModelHolder()
         var firstCalls = 0
         var secondCalls = 0
         val firstAuth = si.goat.mobile.features.settings.M4CBiometricAuthorizer {
@@ -1175,7 +1175,7 @@ class LiveTF5CBotsMcpLibraryTest {
         org.junit.Assert.assertSame("Same ViewModel instance should be retained across Activity recreation", vm1, vm2)
 
         // Invoke the biometric authorizer attached to vm1/vm2 — must hit secondAuth, NOT firstAuth
-        val authField = si.goat.mobile.features.goatbotfull.GoatBotFullViewModel::class.java
+        val authField = si.goat.mobile.features.bots.chat.GoatBotFullViewModel::class.java
             .getDeclaredField("biometricAuthorizer")
             .apply { isAccessible = true }
         val activeAuth = authField.get(vm2) as si.goat.mobile.features.settings.M4CBiometricAuthorizer

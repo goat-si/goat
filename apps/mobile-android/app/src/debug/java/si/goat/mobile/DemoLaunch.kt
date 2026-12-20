@@ -1,15 +1,15 @@
 package si.goat.mobile
 
 import android.content.Intent
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /**
  * Debug builds only: boot the app on preview fixture data without a paired host, for screenshots
  * and contact sheets.
  *
- *     adb shell am start -S -n si.goat.goat2.native/si.goat.mobile.MainActivity --ez si.goat.mobile.DEMO true
+ *     adb shell am start -S -n si.goat.goat2.native/si.goat.mobile.app.MainActivity --ez si.goat.mobile.DEMO true
  *
  * The release source set has a twin of this object that ignores the extra, so release builds
  * carry neither the switch nor the fixtures (see verifyPreviewReleaseExcludesDemoLaunch).

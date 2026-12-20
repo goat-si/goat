@@ -4,10 +4,14 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import org.junit.*
 import org.junit.Assert.*
-import si.goat.mobile.features.settingssuite.*
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledListController
+import si.goat.mobile.features.settings.scheduledtasks.SettingsScheduledTaskEditorViewModel
+import si.goat.mobile.features.settings.scheduledtasks.TaskOperation
+import si.goat.mobile.features.settings.scheduledtasks.canManageTasks
 import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.features.goatbotfull.*
-import si.goat.mobile.core.PreviewFixtures
+import si.goat.mobile.features.bots.chat.*
+import si.goat.mobile.preview.PreviewFixtures
 import si.goat.mobile.navigation.GoatRoute
 
 @OptIn(ExperimentalCoroutinesApi::class)

@@ -630,7 +630,7 @@ impl HcClient {
         bytes: &[u8],
         allow: Option<FrameGuard>,
     ) -> Result<(), HcError> {
-        for chunk in bytes.chunks(1 << 20) {
+        for chunk in super::conpty_dec9001::split_input_preserving_sequences(bytes, 1 << 20) {
             self.send_frame_confirmed(channel, frame::DATA, chunk, allow.clone())
                 .await?;
         }

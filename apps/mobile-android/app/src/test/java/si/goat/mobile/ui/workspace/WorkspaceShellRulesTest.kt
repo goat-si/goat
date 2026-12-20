@@ -5,15 +5,29 @@ import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.ConnectionRouteKind
-import si.goat.mobile.core.HostConnectionSummary
-import si.goat.mobile.core.BotRunStatus
-import si.goat.mobile.core.BotSummary
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.models.BotRunStatus
+import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.AccountMenuRow
+import si.goat.mobile.navigation.DockComposer
+import si.goat.mobile.navigation.MachineStatus
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.accountMenuRows
+import si.goat.mobile.navigation.androidFallbackBackTab
+import si.goat.mobile.navigation.botCardAction
+import si.goat.mobile.navigation.dictationPillFloor
+import si.goat.mobile.navigation.machineStatus
+import si.goat.mobile.navigation.mediaStudioBadge
+import si.goat.mobile.navigation.mediaStudioTarget
+import si.goat.mobile.navigation.phoneOrientation
+import si.goat.mobile.navigation.resolveDockComposer
+import si.goat.mobile.navigation.workspaceDockClearance
 
 /** RN Android shell rules (WorkspaceMuseDock.tsx, AccountMenuPopover.tsx, workspace-tabs-state.ts). */
 class WorkspaceShellRulesTest {

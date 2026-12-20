@@ -237,6 +237,76 @@ public final class ThreadGitActionFeedbackStore {
 
     // MARK: - RN Copy Helpers
 
+    /// Runs a stacked Git action with unified progress, cancellation, and toast handling.
+    public func runTrackedAction(
+        client: any GoatCoreClientProtocol,
+        thread: GoatThreadRef,
+        input: ThreadGitActionRequest,
+        fallbackSuccessTitle: String = "Source control updated"
+    ) async -> ThreadGitActionOutcome? {
+        let token = beginRunning(label: Self.runningLabel(for: input.action), for: thread)
+        do {
+            let outcome = try await client.runThreadGitAction(
+                thread: thread,
+                input: input,
+                onProgress: { [weak self] event in
+                    self?.applyProgressEvent(event, for: thread, actionToken: token)
+                }
+            )
+            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            recordSuccess(
+                title: title.isEmpty ? fallbackSuccessTitle : title,
+                description: outcome.description,
+                prUrl: outcome.prURL,
+                for: thread,
+                actionToken: token
+            )
+            return outcome
+        } catch is CancellationError {
+            dismissIfCurrent(for: thread, actionToken: token)
+            return nil
+        } catch {
+            recordFailure(
+                title: Self.defaultFailureTitle,
+                description: error.localizedDescription,
+                for: thread,
+                actionToken: token
+            )
+            return nil
+        }
+    }
+
+    /// Runs `pullThreadGitBranch` with unified progress, cancellation, and toast handling.
+    public func runTrackedPull(
+        client: any GoatCoreClientProtocol,
+        thread: GoatThreadRef
+    ) async -> ThreadGitActionOutcome? {
+        let token = beginRunning(label: "Pulling latest changes", for: thread)
+        do {
+            let outcome = try await client.pullThreadGitBranch(thread: thread)
+            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            recordSuccess(
+                title: title.isEmpty ? "Pulled latest" : title,
+                description: outcome.description,
+                prUrl: outcome.prURL,
+                for: thread,
+                actionToken: token
+            )
+            return outcome
+        } catch is CancellationError {
+            dismissIfCurrent(for: thread, actionToken: token)
+            return nil
+        } catch {
+            recordFailure(
+                title: Self.defaultFailureTitle,
+                description: error.localizedDescription,
+                for: thread,
+                actionToken: token
+            )
+            return nil
+        }
+    }
+
     public static func runningLabel(for action: ThreadGitStackedAction) -> String {
         switch action {
         case .commit:

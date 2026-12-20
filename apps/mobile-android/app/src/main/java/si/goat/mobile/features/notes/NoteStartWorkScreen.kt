@@ -33,23 +33,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NoteModelOption
-import si.goat.mobile.core.NoteModelSelection
-import si.goat.mobile.core.NoteRemoteHostKind
-import si.goat.mobile.core.NoteRemoteProject
-import si.goat.mobile.core.NoteStartWorkOutcome
-import si.goat.mobile.core.NoteWorkTarget
-import si.goat.mobile.core.NoteWorkTargetsSnapshot
-import si.goat.mobile.features.domainkit.DomainButton
-import si.goat.mobile.features.domainkit.DomainButtonTone
-import si.goat.mobile.features.domainkit.DomainHeader
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.DomainButton
+import si.goat.mobile.designsystem.components.DomainButtonTone
+import si.goat.mobile.designsystem.components.DomainHeader
 import si.goat.mobile.navigation.GoatBeforeRemove
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.components.GoatFeedbackBanner
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.components.GoatFeedbackBanner
+import si.goat.mobile.designsystem.theme.GoatTheme
 import java.util.UUID
 
 /**

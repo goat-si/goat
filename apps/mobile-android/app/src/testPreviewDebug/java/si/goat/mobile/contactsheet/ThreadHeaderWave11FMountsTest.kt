@@ -14,13 +14,13 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowTrace
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.features.thread.ThreadDetailScreen
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.threads.detail.ThreadDetailScreen
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /**
  * Verifies Wave 11F mounts in [ThreadDetailScreen] (per N5-201 devlog table) in its own Robolectric JVM:

@@ -45,13 +45,13 @@ export const GOAT2_SERVER_NODE_PINS: Readonly<Record<TargetKey, PinnedDownload>>
   "win-arm64": { url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-win-arm64.zip", sha256: "34567581ee63967b37afb6b7a0cc63a2d550a43d5d838adb75982d7e356f2e2c" },
 };
 
-/** herdr-core `hc` (https://releases.herdr.dev/core/0.1.22/manifest.json); must equal goat2-host-terminal HC_PINNED_VERSION. Windows ships x64 hc.exe + conpty/ (runs natively on x64 and under Windows 11 ARM64 emulation). */
-export const GOAT2_HC_VERSION = "0.1.22";
-const GOAT2_HC_WIN_X64_PIN: PinnedDownload = { url: "https://releases.herdr.dev/core/0.1.22/herdr-core-windows-x86_64.zip", sha256: "37cae9d6c522e205efcdb55a42d354285f41b8cbb4c6e60fb505b73b151966c9" };
+/** herdr-core `hc` (https://releases.herdr.dev/core/0.1.23/manifest.json); must equal goat2-host-terminal HC_PINNED_VERSION. Windows ships x64 hc.exe + conpty/ (runs natively on x64 and under Windows 11 ARM64 emulation). */
+export const GOAT2_HC_VERSION = "0.1.23";
+const GOAT2_HC_WIN_X64_PIN: PinnedDownload = { url: "https://releases.herdr.dev/core/0.1.23/herdr-core-windows-x86_64.zip", sha256: "453e31fdb4827b087ae0e8e596e73882fe66be0d6c9e9d27afe4a90f8b31d723" };
 export const GOAT2_HC_PINS: Readonly<Record<TargetKey, PinnedDownload>> = {
-  "mac-arm64": { url: "https://releases.herdr.dev/core/0.1.22/herdr-core-macos-aarch64.tar.gz", sha256: "90798daadefa8d126b90ef0bcdbe9c7dda9c6cfbf011a247065ab5da348f350e" },
-  "linux-x64": { url: "https://releases.herdr.dev/core/0.1.22/herdr-core-linux-x86_64.tar.gz", sha256: "3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df" },
-  "linux-arm64": { url: "https://releases.herdr.dev/core/0.1.22/herdr-core-linux-aarch64.tar.gz", sha256: "98757985245d45f8d73dd85e68b139b7f167c28488bb89edd9834c3f5a5cf4cf" },
+  "mac-arm64": { url: "https://releases.herdr.dev/core/0.1.23/herdr-core-macos-aarch64.tar.gz", sha256: "42627cb9328d181b80aaa82f64e4f404fd7df12f9f8c723269d7208d5ea76d09" },
+  "linux-x64": { url: "https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz", sha256: "c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d" },
+  "linux-arm64": { url: "https://releases.herdr.dev/core/0.1.23/herdr-core-linux-aarch64.tar.gz", sha256: "7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d" },
   "win-x64": GOAT2_HC_WIN_X64_PIN,
   "win-arm64": GOAT2_HC_WIN_X64_PIN,
 };

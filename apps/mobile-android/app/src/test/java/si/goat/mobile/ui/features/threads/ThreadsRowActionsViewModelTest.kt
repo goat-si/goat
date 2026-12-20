@@ -12,10 +12,14 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.core.ThreadListActionCall
-import si.goat.mobile.core.ThreadsListActionsClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.threads.ThreadListActionCall
+import si.goat.mobile.features.threads.ThreadsListActionsClient
+import si.goat.mobile.features.threads.list.ThreadListV2Entry
+import si.goat.mobile.features.threads.list.ThreadRowAction
+import si.goat.mobile.features.threads.list.ThreadsRowActionsController
+import si.goat.mobile.features.threads.list.ThreadsViewModel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThreadsRowActionsViewModelTest {

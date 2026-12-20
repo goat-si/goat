@@ -25,12 +25,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NoteOutboxRow
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.PreviewNotesHostCalls
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.notes.NoteOutboxRow
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.notes.PreviewNotesHostCalls
 import si.goat.mobile.features.notes.NoteConflictDestination
 import si.goat.mobile.features.notes.NoteDestination
 import si.goat.mobile.features.notes.NoteStartWorkDestination
@@ -43,7 +43,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /**
  * Headless Light and Dark render evidence for every Lane A8 Notes screen and state.

@@ -32,18 +32,18 @@ import org.robolectric.shadows.ShadowChoreographer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.newtask.DelayedNewTaskClient
-import si.goat.mobile.features.newtask.NO_PROJECT_START_LOCATION_ID
-import si.goat.mobile.features.newtask.NewTaskFlowHolder
-import si.goat.mobile.features.newtask.startNewTask
+import si.goat.mobile.features.threads.newtask.NO_PROJECT_START_LOCATION_ID
+import si.goat.mobile.features.threads.newtask.NewTaskFlowHolder
+import si.goat.mobile.features.threads.newtask.startNewTask
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -52,10 +52,10 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.open
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.features.threads.ThreadsScreen
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.list.ThreadsScreen
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.registerWorkspaceDestinations
 
 /**
  * Lane A9 headless renders and flow: New thread's draft, Choose project, Environment, Branch, Folder path and

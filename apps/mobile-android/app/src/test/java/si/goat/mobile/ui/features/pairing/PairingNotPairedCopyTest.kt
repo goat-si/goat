@@ -3,10 +3,15 @@ package si.goat.mobile.ui.features.pairing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
-import si.goat.mobile.core.pairing.PairingDiagnosis
-import si.goat.mobile.core.pairing.PairingDiagnosticStep
-import si.goat.mobile.core.pairing.PairingDiagnosticStepId
-import si.goat.mobile.core.pairing.PairingDiagnosticStepState
+import si.goat.mobile.features.pairing.pairing.PairingDiagnosis
+import si.goat.mobile.features.pairing.pairing.PairingDiagnosticStep
+import si.goat.mobile.features.pairing.pairing.PairingDiagnosticStepId
+import si.goat.mobile.features.pairing.pairing.PairingDiagnosticStepState
+import si.goat.mobile.features.pairing.flow.PenNotPairedReasons
+import si.goat.mobile.features.pairing.flow.formatNotPairedReason
+import si.goat.mobile.features.pairing.flow.formatPairingCode
+import si.goat.mobile.features.pairing.flow.pairingDiagnosticStepTitle
+import si.goat.mobile.features.pairing.flow.pairingDiagnosticsCopy
 
 class PairingNotPairedCopyTest {
 

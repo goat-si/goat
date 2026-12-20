@@ -1199,6 +1199,10 @@
         "host": {
           "type": "string",
           "description": "Optional remote host target (local host when omitted)."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "description": "Optional idempotency key from an earlier thread.launch/thread.start/task.create call by this caller; filters read-only to the matching thread if it landed."
         }
       },
       "required": [],
@@ -2903,19 +2907,23 @@
     "path": "code.run",
     "listing": "code_mode",
     "name": "goat_run",
-    "summary": "Run a sandboxed JavaScript cell chaining GOAT tools",
-    "description": "Run a sandboxed JS cell chaining GOAT tools: goat.call(path,args), goat.describe(q), goat.parallel([...]) (read-only), goat.task(args) (async). Example: const t=await goat.call('thread.list',{limit:5});return await goat.call('thread.read',{threadId:t.threads[0].id})",
+    "summary": "Default JS cell for >=2 GOAT calls, parallel fan-outs, and filtered pipelines",
+    "description": "Default for >=2 GOAT calls, parallel fan-out, or filtered chains: goat.call(path,args), goat.parallel([...]) (<=32 read-only), goat.describe(q), goat.task(args).",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Routes every inner goat.call through the calling thread's normal MCP capability, approval, and idempotency checks; adds no permission.",
     "requires": "thread",
     "examples": [
       {
-        "title": "Chain calls",
-        "args": {"code": "return 1"}
+        "title": "Parallel read fan-out across independent tools",
+        "args": {"code": "const [h, p] = await goat.parallel([{path:'host.status',args:{placement:{}}}, {path:'provider.list',args:{}}]); return {hosts: h.hosts?.length ?? 0, providers: p.providers?.length ?? 0};"}
+      },
+      {
+        "title": "Read -> filter -> read pipeline returning compact summary",
+        "args": {"code": "const list = await goat.call('thread.list', {limit: 20}); const active = (list.threads ?? []).filter((t) => t.status === 'running').slice(0, 5); const statuses = await goat.parallel(active.map((t) => ({path:'thread.status', args:{threadId: t.id}}))); return statuses.map((s, i) => ({id: active[i].id, status: s.status}));"}
       }
     ],
-    "guide": "Execute a bounded async JavaScript function body against GOAT tools via goat.call(path, args), goat.describe(queryOrArgs), goat.parallel([{path, args}, ...]) (read-only tools only, up to 32 concurrent), and goat.task(args) (async task.create, up to 4/cell and 8/turn). Blocking *.wait calls and mode:'wait' are forbidden inside cells. If a call returns needs_human, the cell aborts immediately and returns handoff + cellAbort with lineageId; after the person approves, resume with the same lineageId so completed steps replay deterministically without re-executing.",
+    "guide": "Prefer goat_run over sequential single goat_call invocations whenever calling 2+ independent reads (use goat.parallel([{path, args}, ...], read-only, up to 32 concurrent), e.g., checking multiple hosts, PRs, threads, providers, or projects in one turn), running a multi-step read->filter->act pipeline (filter and project fields in JS so only compact distilled JSON enters context), or fanning out status checks / sends across multiple remote lanes with per-target try/catch isolation. Runtime API: goat.call(path, args), goat.describe(queryOrArgs), goat.parallel(calls), goat.task(args) (async task.create, up to 4/cell and 8/turn), goat.store/load/delete, and goat.notify(msg). Blocking *.wait calls and mode:'wait' are forbidden inside cells. If a call returns needs_human, the cell aborts immediately and returns handoff + cellAbort with lineageId; after the person approves, resume with the same lineageId so completed steps replay deterministically without re-executing.",
     "idempotencyReason": "Multi-step cell with host-authoritative lineageId journal and deterministic step replay on resume.",
     "annotations": {"idempotentHint": false, "openWorldHint": true}
   }

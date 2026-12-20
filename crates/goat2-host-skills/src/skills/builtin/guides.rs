@@ -177,12 +177,45 @@ its pinned ones.
 /// Contains no currency-sigil mentions.
 pub const CODE_MODE_SKILL_MD: &str = r#"---
 name: code-mode
-description: Chain GOAT MCP tools in one sandboxed JavaScript cell via goat_run (`goat.call`, `goat.parallel`, `goat.describe`, `goat.task`). Read before the first cell.
+description: Default to goat_run whenever chaining >=2 GOAT calls, fanning out parallel reads (`goat.parallel`), or filtering/summarizing large tool outputs in one JavaScript cell (`goat.call`, `goat.parallel`, `goat.describe`, `goat.task`). Read before the first cell.
 ---
 
 # Code Mode (GOAT built-in skill)
 
-`goat_run` executes one bounded async JavaScript cell against GOAT's MCP tools. Use it whenever a workflow needs dependent tool chains, concurrent read fan-outs, or filtering/summarizing large responses before returning compact results to the turn.
+`goat_run` executes one bounded async JavaScript cell against GOAT's MCP tools. **Proactively reach for `goat_run` first** instead of issuing sequential single `goat_call` turns whenever a task touches more than one tool call or produces large responses.
+
+## Default to `goat_run` First
+
+Use a single `goat_run` cell (rather than sequential `goat_call`s) whenever you are:
+1. **Calling 2+ independent read tools** — run them together in one turn with `goat.parallel([...])` (e.g., checking multiple hosts, pull requests, threads, providers, or projects at once).
+2. **Running a read -> filter -> act pipeline** — fetch a list (`thread.list`, `pull_request.list`, `project.list`, `memory.search`), filter/rank in JS, then call `read`/`send`/`update` and return only the compact distilled result to save context tokens.
+3. **Fanning out or broadcasting across multiple remote lanes** — check status or send targeted follow-ups across several threads/hosts in one cell with per-target `try / catch` isolation.
+
+Reserve single `goat_call` calls for one standalone tool invocation whose response is already compact.
+
+```js
+// 1. Parallel read fan-out (hosts + providers + open PRs in one turn)
+const [hosts, providers, prs] = await goat.parallel([
+  { path: "host.status", args: { placement: {} } },
+  { path: "provider.list", args: {} },
+  { path: "pull_request.list", args: { states: ["open"], limit: 20 } },
+]);
+return {
+  hosts: hosts.hosts?.map((h) => ({ name: h.name, state: h.state })),
+  providerCount: providers.providers?.length ?? 0,
+  openPrs: prs.pullRequests?.map((p) => ({ number: p.number, title: p.title, headSha: p.headSha })),
+};
+```
+
+```js
+// 2. Read -> filter -> act pipeline (return only compact summary)
+const list = await goat.call("thread.list", { limit: 30 });
+const stale = (list.threads ?? []).filter((t) => t.status === "waiting" && t.title?.includes("lane"));
+const details = await goat.parallel(
+  stale.slice(0, 8).map((t) => ({ path: "thread.status", args: { threadId: t.id } }))
+);
+return details.map((d, i) => ({ id: stale[i].id, title: stale[i].title, status: d.status }));
+```
 
 ## Runtime API
 
@@ -216,6 +249,12 @@ description: Chain GOAT MCP tools in one sandboxed JavaScript cell via goat_run 
 - `await goat.load(key)`: returns the stored JSON value, or `undefined` when missing.
 - `await goat.delete(key)`: deletes `key` and returns `true` if it existed, else `false`.
 - `goat.notify(message)`: synchronous non-empty status/progress notice emitted to the host timeline while a longer cell runs (never put secrets in `message`).
+
+### Scoped Budgets (`await goat.withBudget(options, fn)`)
+- `await goat.withBudget({ maxCalls?, maxWallMs?, maxBytes? }, async (scoped) => { ... })` enforces strict lowering-only ceilings on call count, cooperative boundary/completion wall time (`maxWallMs`, also forwarded as clamped `deadlineMs`), and cumulative host response payload bytes (`maxBytes`, capped by cell `returnBytes`, default 512 KiB).
+- Ceilings may only stay equal or lower across nested scopes and can never exceed parent or outer host cell limits (`code: "invalid_argument"`, `reason: "budget_exceeds_parent"`).
+- Exceeding any ceiling throws a catchable `goat.BudgetExceeded` error (`err.code === "budget_exceeded"`, `err.resource` in `"calls" | "wall_ms" | "bytes"`, `err.limit`, `err.used`) so speculative work can gracefully degrade in `try / catch` without poisoning the cell.
+- Sequential nested scopes work with ambient `goat.*`; for concurrent `Promise.all` branches, call methods on the frozen `scoped` handle passed to `fn(scoped)`.
 
 ## Error Isolation (`try / catch`)
 

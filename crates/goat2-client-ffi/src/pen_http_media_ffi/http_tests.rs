@@ -6,7 +6,7 @@ use super::*;
 use crate::PenChannel;
 use goat2_mobile_transport::pen::identity::PenIdentity;
 use goat2_mobile_transport::pen::wire::close_code;
-use goat2_mobile_transport::svc::http_pool::PoolError;
+use goat2_mobile_transport::svc::http_pool::{MAX_HTTP_TIMEOUT_MS, PoolError};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -86,7 +86,7 @@ fn refused_requests_answer_once_on_the_calling_thread_without_secrets() {
     v["noiseKey"] = "short".into();
     cases.push(v);
     let mut v = base();
-    v["timeoutMs"] = 120_001.into();
+    v["timeoutMs"] = (MAX_HTTP_TIMEOUT_MS + 1).into();
     cases.push(v);
     for v in cases {
         let f = refused(v);
@@ -97,6 +97,14 @@ fn refused_requests_answer_once_on_the_calling_thread_without_secrets() {
         }
     }
     assert!(prepare(&serde_json::from_value::<FetchFields>(base()).unwrap().node).is_ok());
+    for ok_timeout in [180_000_u64, MAX_HTTP_TIMEOUT_MS] {
+        let mut ok = base();
+        ok["timeoutMs"] = ok_timeout.into();
+        assert!(
+            prepare(&serde_json::from_value::<FetchFields>(ok).unwrap().node).is_ok(),
+            "timeoutMs {ok_timeout} should be accepted up to MAX_HTTP_TIMEOUT_MS ({MAX_HTTP_TIMEOUT_MS})"
+        );
+    }
 }
 
 #[test]

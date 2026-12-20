@@ -7,6 +7,7 @@
 //! ([`history`], port of GOAT v1 `BoundedTerminalHistory.ts`) to fan output out to UI subscribers.
 
 pub mod client;
+pub mod conpty_dec9001;
 pub mod frame;
 pub mod history;
 pub mod lease;
@@ -27,6 +28,10 @@ mod osc7501_tests;
 mod tests;
 
 pub use client::{HcClient, HcError, HcVersionStatus, StreamEvent};
+pub use conpty_dec9001::{
+    Dec9001Event, Dec9001InputSegment, Dec9001Snapshot, Dec9001Tracker,
+    partition_dec9001_input_segments, split_input_preserving_sequences,
+};
 pub use frame::FrameWriteFate;
 pub use history::{BoundedHistory, HistoryRead};
 pub use lease::{
@@ -46,4 +51,4 @@ pub use service::{
 };
 
 /// The herdr-core release GOAT 2 is built and tested against (lane G bundles this version).
-pub const HC_PINNED_VERSION: &str = "0.1.22";
+pub const HC_PINNED_VERSION: &str = "0.1.23";

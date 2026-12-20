@@ -150,7 +150,7 @@ final class Wave12AGoatBotFullRulesTests: XCTestCase {
 
     // T17
     func testGoatBotFullSourcesPassNativeDesignGate() throws {
-        let folder = NativeDesignGateTests.sourcesDirectory.appendingPathComponent("Features/GoatBotFull", isDirectory: true)
+        let folder = NativeDesignGateTests.sourcesDirectory.appendingPathComponent("Features/Bots/Chat", isDirectory: true)
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" }
         XCTAssertGreaterThanOrEqual(files.count, 15)

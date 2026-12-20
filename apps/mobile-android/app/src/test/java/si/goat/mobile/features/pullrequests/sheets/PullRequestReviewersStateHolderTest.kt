@@ -11,14 +11,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewerCandidate
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewerCandidateList
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewerKind
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestReviewerCandidate
+import si.goat.mobile.features.prs.data.PullRequestReviewerCandidateList
+import si.goat.mobile.features.prs.data.PullRequestReviewerKind
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.sheets.PullRequestReviewersStateHolder
+import si.goat.mobile.features.prs.sheets.ReviewerTruncation
+import si.goat.mobile.features.prs.sheets.reviewerCandidateView
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestReviewersStateHolderTest {

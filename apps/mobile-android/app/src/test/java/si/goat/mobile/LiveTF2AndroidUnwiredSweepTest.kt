@@ -16,78 +16,78 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.ComposerSelection
-import si.goat.mobile.core.ConnectionRouteKind
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.CutoverGatedGoatCoreClient
-import si.goat.mobile.core.GitRefKind
-import si.goat.mobile.core.GitStackedAction
-import si.goat.mobile.core.GitStackedActionRequest
-import si.goat.mobile.core.HOST_CALL_NOT_ATTACHED
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.InboxHandoffAction
-import si.goat.mobile.core.InboxQueueClient
-import si.goat.mobile.core.InboxRequestRef
-import si.goat.mobile.core.InboxSecretReply
-import si.goat.mobile.core.LiveGoatCoreClient
-import si.goat.mobile.core.LivePenHttp
-import si.goat.mobile.core.MediaLibraryQuery
-import si.goat.mobile.core.MediaLibraryUpdateArgs
-import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.NewTaskFleetStartRequest
-import si.goat.mobile.core.NewTaskStartRequest
-import si.goat.mobile.core.NewTaskWorkspaceMode
-import si.goat.mobile.core.NoteModelSelection
-import si.goat.mobile.core.NoteOutboxRow
-import si.goat.mobile.core.NoteStartWorkRequest
-import si.goat.mobile.core.NoteStatus
-import si.goat.mobile.core.NoteWorkTarget
-import si.goat.mobile.core.NoteWriteRequest
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PenPhoneIdentityRecord
-import si.goat.mobile.core.PersistedPairedHost
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ProjectMetadataUpdate
-import si.goat.mobile.core.ThreadsListActionsClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.core.UsageScopedTarget
-import si.goat.mobile.features.devicepreview.DeviceInput
-import si.goat.mobile.features.devicepreview.DevicePreviewKey
-import si.goat.mobile.features.goatbotfull.GoatBotDraftAttachment
-import si.goat.mobile.features.goatbotfull.UnconfiguredGoatBotFullService
-import si.goat.mobile.features.pullrequests.data.PullRequestAction
-import si.goat.mobile.features.pullrequests.data.PullRequestActionInput
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffSide
-import si.goat.mobile.features.pullrequests.data.PullRequestFileViewedChange
-import si.goat.mobile.features.pullrequests.data.PullRequestListInput
-import si.goat.mobile.features.pullrequests.data.PullRequestListState
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewCommentDraft
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewPosition
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewVerdict
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewerCandidate
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewerKind
-import si.goat.mobile.features.pullrequests.data.PullRequestSubmitReviewInput
-import si.goat.mobile.features.remotebrowser.RemoteBrowserInput
-import si.goat.mobile.features.remotebrowser.RemoteBrowserMouseButton
-import si.goat.mobile.features.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.features.git.GitRefKind
+import si.goat.mobile.features.git.GitStackedAction
+import si.goat.mobile.features.git.GitStackedActionRequest
+import si.goat.mobile.core.rpc.HOST_CALL_NOT_ATTACHED
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.features.inbox.InboxHandoffAction
+import si.goat.mobile.features.inbox.InboxQueueClient
+import si.goat.mobile.features.inbox.InboxRequestRef
+import si.goat.mobile.features.inbox.InboxSecretReply
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.ffi.LivePenHttp
+import si.goat.mobile.core.media.MediaLibraryQuery
+import si.goat.mobile.core.media.MediaLibraryUpdateArgs
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.models.NewTaskFleetStartRequest
+import si.goat.mobile.core.models.NewTaskStartRequest
+import si.goat.mobile.core.models.NewTaskWorkspaceMode
+import si.goat.mobile.features.notes.NoteModelSelection
+import si.goat.mobile.features.notes.NoteOutboxRow
+import si.goat.mobile.features.notes.NoteStartWorkRequest
+import si.goat.mobile.features.notes.NoteStatus
+import si.goat.mobile.features.notes.NoteWorkTarget
+import si.goat.mobile.features.notes.NoteWriteRequest
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.auth.ProjectMetadataUpdate
+import si.goat.mobile.features.threads.ThreadsListActionsClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.usage.UsageScopedTarget
+import si.goat.mobile.features.liveview.devicepreview.DeviceInput
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewKey
+import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
+import si.goat.mobile.features.bots.chat.UnconfiguredGoatBotFullService
+import si.goat.mobile.features.prs.data.PullRequestAction
+import si.goat.mobile.features.prs.data.PullRequestActionInput
+import si.goat.mobile.features.prs.data.PullRequestDiffSide
+import si.goat.mobile.features.prs.data.PullRequestFileViewedChange
+import si.goat.mobile.features.prs.data.PullRequestListInput
+import si.goat.mobile.features.prs.data.PullRequestListState
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestReviewCommentDraft
+import si.goat.mobile.features.prs.data.PullRequestReviewPosition
+import si.goat.mobile.features.prs.data.PullRequestReviewVerdict
+import si.goat.mobile.features.prs.data.PullRequestReviewerCandidate
+import si.goat.mobile.features.prs.data.PullRequestReviewerKind
+import si.goat.mobile.features.prs.data.PullRequestSubmitReviewInput
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserInput
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserMouseButton
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
 import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.features.settingssuite.ScheduledTaskModelSelection
-import si.goat.mobile.features.settingssuite.ScheduledTaskRuntimeMode
-import si.goat.mobile.features.settingssuite.ScheduledTaskSchedule
-import si.goat.mobile.features.settingssuite.ScheduledTaskUpsertRequest
-import si.goat.mobile.features.settingssuite.ScheduledTaskWorkspaceStrategy
-import si.goat.mobile.features.settingssuite.SettingsAgentAlertScope
-import si.goat.mobile.features.settingssuite.SettingsControlIds
-import si.goat.mobile.features.settingssuite.SettingsMutation
-import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
-import si.goat.mobile.features.settingssuite.WorktreeCleanupPatch
-import si.goat.mobile.features.wave11f.Wave11FServices
-import si.goat.mobile.features.wave11f.wave11fServicesFor
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskModelSelection
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRuntimeMode
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskWorkspaceStrategy
+import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService
+import si.goat.mobile.features.settings.machines.WorktreeCleanupPatch
+import si.goat.mobile.features.liveview.overlay.Wave11FServices
+import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import java.io.File
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatFilesScope
@@ -96,8 +96,9 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.navigation.registerWorkspaceDestinations
+import si.goat.mobile.app.CutoverMigrationState
 
 /**
  * Red-first contract suite for the Android TF2-B Full Unwired-Surface Sweep:
@@ -395,7 +396,7 @@ class LiveTF2AndroidUnwiredSweepTest {
         assertEquals(CoreActionResult.Accepted, live.loadOlderThreadHistory("env-hub-1::thr-1"))
 
         // InboxQueueClient + ThreadsListActionsClient (incl. CustomSnooze)
-        val liveAsCore: si.goat.mobile.core.GoatCoreClient = live
+        val liveAsCore: si.goat.mobile.core.models.GoatCoreClient = live
         assertTrue("LiveGoatCoreClient must implement InboxQueueClient", liveAsCore is InboxQueueClient)
         val inboxClient = liveAsCore as InboxQueueClient
         val inboxRef = InboxRequestRef("item-1", "env-hub-1", "env-hub-1", "thr-1", "req-1")
@@ -466,7 +467,7 @@ class LiveTF2AndroidUnwiredSweepTest {
         assertTrue(gated.loadNewTaskModels("env-studio", "proj-goat") is CoreValueResult.Success ||
             gated.loadNewTaskModels("host-mac-lan", "proj-goat") is CoreValueResult.Success ||
             gated.supportsNewTaskCatalog)
-        val gatedAsCore: si.goat.mobile.core.GoatCoreClient = gated
+        val gatedAsCore: si.goat.mobile.core.models.GoatCoreClient = gated
         assertTrue("CutoverGatedGoatCoreClient must implement InboxQueueClient", gatedAsCore is InboxQueueClient)
         assertTrue("CutoverGatedGoatCoreClient must implement ThreadsListActionsClient", gatedAsCore is ThreadsListActionsClient)
         assertNotNull("wave11fServicesFor(gated) must expose live/preview services", wave11fServicesFor(gated).remoteBrowserSource)

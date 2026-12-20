@@ -44,14 +44,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import si.goat.mobile.R
-import si.goat.mobile.features.mediaviewer.ImageLightboxView
-import si.goat.mobile.features.mediaviewer.LightboxImageItem
-import si.goat.mobile.features.mediaviewer.LightboxImageSource
+import si.goat.mobile.features.media.viewer.ImageLightboxView
+import si.goat.mobile.features.media.viewer.LightboxImageItem
+import si.goat.mobile.features.media.viewer.LightboxImageSource
 import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.features.richcontent.code.CodeBlockFrame
 import si.goat.mobile.features.richcontent.code.CodeBlockHeaderButton
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 import java.io.ByteArrayOutputStream
 import kotlin.math.min
 

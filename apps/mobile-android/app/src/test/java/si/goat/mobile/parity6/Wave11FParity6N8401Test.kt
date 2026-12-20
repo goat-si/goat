@@ -10,13 +10,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.features.threadboard.BoardMembership
-import si.goat.mobile.features.threadboard.BoardPlanInput
-import si.goat.mobile.features.threadboard.BoardPostInput
-import si.goat.mobile.features.threadboard.BoardReceiptState
-import si.goat.mobile.features.threadboard.BoardWriteResult
-import si.goat.mobile.features.threadboard.ThreadBoardClient
-import si.goat.mobile.features.threadboard.ThreadBoardViewModel
+import si.goat.mobile.features.threads.board.BoardMembership
+import si.goat.mobile.features.threads.board.BoardPlanInput
+import si.goat.mobile.features.threads.board.BoardPostInput
+import si.goat.mobile.features.threads.board.BoardReceiptState
+import si.goat.mobile.features.threads.board.BoardWriteResult
+import si.goat.mobile.features.threads.board.ThreadBoardClient
+import si.goat.mobile.features.threads.board.ThreadBoardViewModel
 
 /**
  * Pass 7 N8-401: RN MobileBoardRescue.tsx:54-63 always opens the member's thread from "Open thread". Without a host

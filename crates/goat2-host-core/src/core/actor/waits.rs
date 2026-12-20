@@ -180,6 +180,7 @@ impl Actor {
         let was_shown = run.wait.shown();
         let recovered = match signal {
             Signal::Retry(failure, retry) => {
+                run.retry_recovery.on_provider_retry();
                 run.wait.on_retry(now, failure.clone(), retry.clone());
                 let episode = run.wait.episode();
                 let row = run
@@ -333,6 +334,32 @@ impl Actor {
         self.publish_wait(view);
         self.host.runtime_update(&self.id, |rt| rt.stopping = true);
         self.interrupt_or_fence(&turn).await;
+    }
+
+    pub(super) fn stream_delta(
+        &mut self,
+        turn_id: &str,
+        item_id: &ItemId,
+        kind: ContentStreamKind,
+        text: &str,
+    ) {
+        let Phase::Running(run) = &mut self.phase else {
+            return;
+        };
+        if run.turn_id != turn_id {
+            return;
+        }
+        if kind != ContentStreamKind::AssistantText {
+            self.host.stream_text(&self.id, item_id, kind, text);
+            return;
+        }
+        let plan = run.retry_recovery.on_assistant_delta(item_id, text);
+        for stale in plan.retire_streams {
+            self.host.stream_done(&self.id, &stale);
+        }
+        if let Some(delta) = plan.emit_text {
+            self.host.stream_text(&self.id, item_id, kind, &delta);
+        }
     }
 
     // ------------------------------------------------------------------ engine events

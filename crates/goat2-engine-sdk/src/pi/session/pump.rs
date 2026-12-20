@@ -332,6 +332,19 @@ pub(super) async fn pump(
                     continue;
                 }
                 if state.turn.is_none()
+                    && record_type == "compaction_end"
+                    && !record["result"].is_null()
+                {
+                    let tokens_after = record
+                        .pointer("/result/estimatedTokensAfter")
+                        .and_then(Value::as_f64)
+                        .map(|n| n.trunc().max(0.0))
+                        .filter(|n| *n <= 9_007_199_254_740_991.0)
+                        .map(|n| n as u64);
+                    state.translator.record_pre_compaction_after(tokens_after);
+                    continue;
+                }
+                if state.turn.is_none()
                     && record.get("type").and_then(Value::as_str) == Some("extension_ui_request")
                     && record.get("method").and_then(Value::as_str) == Some("setWidget")
                     && let Some(turn) = state.last_turn.clone()

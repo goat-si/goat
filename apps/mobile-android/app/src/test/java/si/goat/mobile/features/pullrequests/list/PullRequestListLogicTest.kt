@@ -3,18 +3,28 @@ package si.goat.mobile.features.pullrequests.list
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.features.pullrequests.data.PullRequestActor
-import si.goat.mobile.features.pullrequests.data.PullRequestChecksState
-import si.goat.mobile.features.pullrequests.data.PullRequestDraftFilter
-import si.goat.mobile.features.pullrequests.data.PullRequestInvolvement
-import si.goat.mobile.features.pullrequests.data.PullRequestLabel
-import si.goat.mobile.features.pullrequests.data.PullRequestListEntry
-import si.goat.mobile.features.pullrequests.data.PullRequestListFilters
-import si.goat.mobile.features.pullrequests.data.PullRequestListResult
-import si.goat.mobile.features.pullrequests.data.PullRequestListState
-import si.goat.mobile.features.pullrequests.data.PullRequestMergeability
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewDecision
-import si.goat.mobile.features.pullrequests.data.PullRequestState
+import si.goat.mobile.features.prs.data.PullRequestActor
+import si.goat.mobile.features.prs.data.PullRequestChecksState
+import si.goat.mobile.features.prs.data.PullRequestDraftFilter
+import si.goat.mobile.features.prs.data.PullRequestInvolvement
+import si.goat.mobile.features.prs.data.PullRequestLabel
+import si.goat.mobile.features.prs.data.PullRequestListEntry
+import si.goat.mobile.features.prs.data.PullRequestListFilters
+import si.goat.mobile.features.prs.data.PullRequestListResult
+import si.goat.mobile.features.prs.data.PullRequestListState
+import si.goat.mobile.features.prs.data.PullRequestMergeability
+import si.goat.mobile.features.prs.data.PullRequestReviewDecision
+import si.goat.mobile.features.prs.data.PullRequestState
+import si.goat.mobile.features.prs.list.DEFAULT_PR_LIST_CONTROLS
+import si.goat.mobile.features.prs.list.EnvironmentPullRequestListEntry
+import si.goat.mobile.features.prs.list.EnvironmentPullRequestListError
+import si.goat.mobile.features.prs.list.PullRequestEnvironmentTarget
+import si.goat.mobile.features.prs.list.PullRequestFallbackEnvironmentInfo
+import si.goat.mobile.features.prs.list.PullRequestFallbackMatch
+import si.goat.mobile.features.prs.list.PullRequestListLogic
+import si.goat.mobile.features.prs.list.PullRequestListSort
+import si.goat.mobile.features.prs.list.PullRequestProjectOption
+import si.goat.mobile.features.prs.list.pullRequestFallbackEnvironment
 
 /**
  * Red-first unit tests for list filtering, sorting, deduplication, pagination, stats cache,

@@ -21,12 +21,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import androidx.activity.ComponentActivity
-import si.goat.mobile.core.FleetMachine
-import si.goat.mobile.core.FleetStatus
-import si.goat.mobile.ui.components.fleet.FleetSwitcherSheet
-import si.goat.mobile.ui.components.fleet.MachinePill
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.workspace.WorkspaceTabHeader
+import si.goat.mobile.core.transport.FleetMachine
+import si.goat.mobile.core.transport.FleetStatus
+import si.goat.mobile.designsystem.components.fleet.FleetSwitcherSheet
+import si.goat.mobile.designsystem.components.fleet.MachinePill
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.WorkspaceTabHeader
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")

@@ -13,7 +13,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import si.goat.mobile.core.HostMediaPayload
+import si.goat.mobile.core.media.HostMediaPayload
 import java.io.File
 import java.net.URI
 import java.net.URLDecoder

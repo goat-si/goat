@@ -8,9 +8,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskConnectionPhase
 import si.goat.mobile.features.newtask.DelayedNewTaskClient
-import si.goat.mobile.features.newtask.startNewTask
+import si.goat.mobile.features.threads.newtask.startNewTask
 import si.goat.mobile.navigation.GoatRoute
 
 /**

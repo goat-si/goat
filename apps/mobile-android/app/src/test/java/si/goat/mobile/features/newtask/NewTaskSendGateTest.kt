@@ -2,16 +2,21 @@ package si.goat.mobile.features.newtask
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import si.goat.mobile.core.ComposerModelOption
-import si.goat.mobile.core.ComposerSelection
-import si.goat.mobile.core.NewTaskBranch
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.NewTaskConnectionPhase
-import si.goat.mobile.core.NewTaskEnvironment
-import si.goat.mobile.core.NewTaskFleetMachine
-import si.goat.mobile.core.NewTaskFleetStatus
-import si.goat.mobile.core.NewTaskProject
-import si.goat.mobile.core.NewTaskWorkspaceMode
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.core.models.NewTaskBranch
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskFleetMachine
+import si.goat.mobile.core.models.NewTaskFleetStatus
+import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.core.models.NewTaskWorkspaceMode
+import si.goat.mobile.features.threads.newtask.NewTaskDraftState
+import si.goat.mobile.features.threads.newtask.NewTaskLoad
+import si.goat.mobile.features.threads.newtask.NewTaskSendGate
+import si.goat.mobile.features.threads.newtask.defaultSelection
+import si.goat.mobile.features.threads.newtask.newTaskSendGate
 
 /** Pass 6 N7-201: the draft's Send follows RN canSend (ThreadComposer.tsx:433-444) and the draft's block reason. */
 class NewTaskSendGateTest {

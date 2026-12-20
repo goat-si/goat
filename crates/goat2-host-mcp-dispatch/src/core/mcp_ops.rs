@@ -30,9 +30,10 @@ use crate::api::{
     AskKind, Caller, DecisionRequestArgs, ErrorCode, Handoff, HandoffObservation,
     HandoffWithdrawArgs, HtmlListArgs, HtmlRenderArgs, ListDetail, McpGrant, McpHost, NextCall,
     ProjectListArgs, QueuedRunStartArgs, ReportResultArgs, RequestAskArgs, SurfaceError,
-    SurfaceResult, TaskCancelArgs, TaskReadArgs, ThreadListArgs, ThreadReadArgs, ThreadSearchArgs,
-    ThreadSendArgs, ThreadStartMcpInput, ThreadStopArgs, ThreadUnwatchArgs, ThreadWaitArgs,
-    UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs, WorkspaceWriteArgs,
+    SurfaceResult, TaskCancelArgs, TaskListArgs, TaskReadArgs, ThreadListArgs, ThreadReadArgs,
+    ThreadSearchArgs, ThreadSendArgs, ThreadStartMcpInput, ThreadStopArgs, ThreadUnwatchArgs,
+    ThreadWaitArgs, UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs,
+    WorkspaceWriteArgs,
 };
 use crate::mcp::outbound::MCP_LIST_PAGE_MAX_BYTES;
 use crate::skills::builtin::{code_mode_off, effective_code_mode};
@@ -2171,6 +2172,10 @@ impl McpHost for McpSurface {
         self.mcp_task_read(caller, args).await
     }
 
+    async fn task_list(&self, caller: &Caller, args: TaskListArgs) -> SurfaceResult {
+        self.mcp_task_list(caller, args).await
+    }
+
     async fn task_cancel(&self, caller: &Caller, args: TaskCancelArgs) -> SurfaceResult {
         self.mcp_task_cancel(caller, args).await
     }
@@ -2208,6 +2213,18 @@ impl McpHost for McpSurface {
             return crate::mcp::thread_groups::handle_host(self, caller, path, args).await;
         }
         crate::mcp::extra_dispatch::handle_host(self, caller, path, args).await
+    }
+
+    async fn peer_repo_map(&self, peer_id: &str, args: serde_json::Value) -> SurfaceResult {
+        self.mcp_peer_repo_map(peer_id, args).await
+    }
+
+    async fn authorize_remote_repo_map(
+        &self,
+        caller: &Caller,
+        target: &goat2_host_ports::remote_symmetry::RemoteRepoMapTarget,
+    ) -> Result<(), SurfaceResult> {
+        self.mcp_authorize_remote_repo_map(caller, target).await
     }
 
     async fn authorize_device_open(&self, caller: &Caller) -> Result<(), SurfaceResult> {
@@ -2301,6 +2318,9 @@ mod mcp3b_contract_tests;
 
 #[cfg(test)]
 pub(crate) mod task_cancel_pending_start_tests;
+
+#[cfg(test)]
+mod task_list_scoping_tests;
 
 #[cfg(test)]
 mod held_start_stop_tests;

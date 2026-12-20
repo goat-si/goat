@@ -1,7 +1,7 @@
 package si.goat.mobile.navigation
 
 // Hook for Wave 11F (N5-203/N5-205): ThreadBrowserPreview surface type.
-import si.goat.mobile.features.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
 
 /**
  * One case per React Navigation root route (`GoatRouteName`), with the params RN routes carry. Params RN

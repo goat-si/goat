@@ -1,7 +1,7 @@
 package si.goat.mobile.features.pullrequests
 
 import kotlinx.coroutines.runBlocking
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** The Preview machine these tests take offline (the workspace's cc-03 builder). */
 const val OFFLINE_MACHINE = "host-cc03-ts"
