@@ -17,6 +17,7 @@ import {
   isToolOutputKind,
   keepTail as sharedKeepTail,
   mergeLines,
+  mergeReplayGap,
   newestRunId,
   newestSeqGapBefore,
   nextFoldedTurnBefore,
@@ -495,7 +496,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         // In order (the live stream and a replay): append; only an out-of-order line pays for the merge and sort.
         const last = v.lines[v.lines.length - 1];
         const appended = !last || line.seq > last.seq ? [...v.lines, line] : mergeLines(v.lines, [line]);
-        const windowed = v.loadedOlder || v.pageReqId !== null ? { lines: appended, trimmed: false } : trimLiveLines(appended);
+        const windowed = v.loadedOlder || v.pageReqId !== null || v.backfillReqId != null ? { lines: appended, trimmed: false } : trimLiveLines(appended);
         const next: ThreadView = {
           ...v,
           lines: windowed.lines,
@@ -573,7 +574,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       }
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
-      const canTrim = !t.loadedOlder && t.pageReqId === null;
+      const canTrim = !t.loadedOlder && t.pageReqId === null && t.backfillReqId == null;
       let lines: LogLine[] = [...t.lines];
       let hasOlder = t.hasOlder;
       let childHasOlder = t.childHasOlder;
@@ -711,7 +712,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const inherited = frame.inheritedHistory;
       return none(withThread(state, frame.threadId, (v) => {
         const folded = frame.foldedTurns !== undefined && frame.foldedTurns.length > 0 ? frame.foldedTurns : v.foldedTurns;
-        const replayGap = frame.replayGap !== undefined ? frame.replayGap : (v.replayGap ?? null);
+        const replayGap = mergeReplayGap(v.replayGap, frame.replayGap);
         const hasGap = replayGap !== null || newestSeqGapBefore(v.lines, folded, v.clearedGapBefores) !== null;
         return {
           ...v, caughtUp: true, subscriptionError: null, subscriptionErrorCode: null, cursor: frame.cursor,
@@ -751,13 +752,25 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
             ? (v.pageBeforeSeq ?? newestSeqGapBefore(v.lines, v.foldedTurns, v.clearedGapBefores) ?? undefined)
             : undefined;
         const clearedGapBefores = recordResolvedGapBefore(merged, requestedBefore, v.clearedGapBefores, frame.hasMore);
-        const hasGap = newestSeqGapBefore(merged, v.foldedTurns, clearedGapBefores) !== null;
         // For an internal gap, hasMore can refer to lines we already hold below it.
         const internal = requestedBefore !== undefined && v.lines[0] !== undefined && requestedBefore > v.lines[0].seq;
+        let replayGap = v.replayGap ?? null;
+        if (replayGap !== null && prior === undefined) {
+          if (requestedBefore === replayGap.toSeq + 1) {
+            replayGap = advanceReplayGap(replayGap, frame.lines, frame.hasMore);
+          } else if (
+            (!frame.hasMore && !internal) ||
+            (frame.lines[0] !== undefined && frame.lines[0].seq <= replayGap.fromSeq)
+          ) {
+            replayGap = null;
+          }
+        }
+        const hasGap = replayGap !== null || newestSeqGapBefore(merged, v.foldedTurns, clearedGapBefores) !== null;
         const childStuck = !internal && prior === undefined && frame.hasMore && frame.lines.length === 0 && !hasGap;
         const childMore = hasGap || (!internal && !childStuck && frame.hasMore);
         return {
           ...v, lines: merged,
+          replayGap,
           ...(clearedGapBefores !== undefined ? { clearedGapBefores } : {}),
           ...(page && !stuck ? { inherited: mergeInherited(v.inherited, page), inheritedStatus: inheritedStatus(page) } : stuck ? { inheritedStatus: "error" as const } : {}),
           childHasOlder: childMore || page?.status === "pending",

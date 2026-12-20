@@ -299,7 +299,7 @@ pub(super) fn local_history_backfill(
     let effective_max_bytes = max_bytes
         .map(|b| (b as usize).clamp(BACKFILL_MIN_BYTES, limits::REPLAY_MAX_BYTES))
         .unwrap_or(limits::REPLAY_MAX_BYTES);
-    let page_size = limit.clamp(1, 256);
+    let page_size = limit.saturating_add(1).clamp(2, 256);
 
     let mut cursor = before_seq;
     let mut rev_lines: Vec<LogLine> = Vec::new();

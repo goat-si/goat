@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   FINISHED_OUTPUTS_KEPT,
   FOLDED_TURN_PAGE_LINES,
+  advanceReplayGap,
   appendStream,
   applyTextAppendUpdate,
   completedInNewestRun,
@@ -13,6 +14,7 @@ import {
   isToolOutputKind,
   keepTail,
   mergeLines,
+  mergeReplayGap,
   newestRunId,
   nextFoldedTurnBefore,
   outputPersisted,
@@ -21,6 +23,7 @@ import {
   type ToolOutput,
 } from "./threadSync.ts";
 import { threadKey } from "./threadIdentity.ts";
+import { apply, emptyState, emptyThread } from "./hostStore.ts";
 
 const runStarted = (seq: number, runId: string): LogLine =>
   ({ v: 1, seq, at: "2026-12-08T00:00:00Z", type: "run.started", runId, inputIds: [] }) as unknown as LogLine;
@@ -468,4 +471,64 @@ describe("thread-stream golden vectors (shared with crates/goat2-client-core)", 
     expect(states).toBeGreaterThan(100);
   });
 });
+
+describe("replayGap helpers and hostStore page clearing", () => {
+  it("merges consecutive same-epoch replayGaps and guards non-advancing advanceReplayGap responses", () => {
+    const first = { fromSeq: 5, toSeq: 12, omittedCount: 8, cursor: { epoch: "ep-1", seq: 12 } };
+    const second = { fromSeq: 16, toSeq: 26, omittedCount: 11, cursor: { epoch: "ep-1", seq: 26 } };
+    expect(mergeReplayGap(first, second)).toEqual({
+      fromSeq: 5,
+      toSeq: 26,
+      omittedCount: 22,
+      cursor: { epoch: "ep-1", seq: 26 },
+    });
+    // Non-advancing nextBeforeSeq (> toSeq) terminates cleanly as null instead of looping.
+    expect(advanceReplayGap(first, [], true, 13)).toBeNull();
+    expect(advanceReplayGap(first, [{ seq: 13 }], true)).toBeNull();
+    // Advancing slice shrinks the upper bound deterministically.
+    expect(advanceReplayGap(first, [{ seq: 9 }, { seq: 10 }, { seq: 11 }, { seq: 12 }], true, 9)).toEqual({
+      fromSeq: 5,
+      toSeq: 8,
+      omittedCount: 4,
+      cursor: { epoch: "ep-1", seq: 8 },
+    });
+  });
+
+  it("clears replayGap on hostStore read_page scroll-back so subsequent reconnects do not resurrect hasOlder", () => {
+    let state = emptyState();
+    state = {
+      ...state,
+      threads: {
+        t1: {
+          ...emptyThread("t1", "sub-1"),
+          lines: [runStarted(10, "r1")],
+          hasOlder: true,
+          childHasOlder: true,
+          pageReqId: "p-1",
+          pageBeforeSeq: 10,
+          replayGap: { fromSeq: 1, toSeq: 9, omittedCount: 9, cursor: { epoch: "ep-1", seq: 9 } },
+        },
+      },
+    };
+    const paged = apply(state, {
+      type: "page",
+      reqId: "p-1",
+      threadId: "t1",
+      lines: [runStarted(1, "r0"), runStarted(9, "r0")],
+      hasMore: false,
+    }).state;
+    expect(paged.threads.t1?.replayGap).toBeNull();
+    expect(paged.threads.t1?.hasOlder).toBe(false);
+
+    const caughtUp = apply(paged, {
+      type: "thread_caught_up",
+      subId: "sub-1",
+      threadId: "t1",
+      cursor: { epoch: "ep-1", seq: 10 },
+    }).state;
+    expect(caughtUp.threads.t1?.replayGap).toBeNull();
+    expect(caughtUp.threads.t1?.hasOlder).toBe(false);
+  });
+});
+
 

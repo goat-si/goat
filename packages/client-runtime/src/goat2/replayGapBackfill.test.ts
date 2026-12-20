@@ -255,4 +255,74 @@ describe("WS replayGap latest-first & bounded historyBackfill", () => {
     expect(outcome.snapshots).toBeGreaterThanOrEqual(2);
     expect(outcome.latestMessageCount).toBe(11);
   });
+
+  it("merges consecutive over-budget replayGaps on the same epoch and fills all missed lines without orphaning earlier gaps", async () => {
+    const fullLog = buildLog(THREAD, 30);
+    // Client held 1..=4; 1st over-budget reconnect delivers 13..=15 + gap 5..=12;
+    // before backfilling, 2nd over-budget reconnect delivers 27..=30 + gap 16..=26.
+    let state = emptyThreadState(THREAD);
+    state = applyThreadEvents(state, THREAD, fullLog.slice(0, 4));
+    state = applyThreadEvents(state, THREAD, fullLog.slice(12, 15));
+    state = applyThreadCaughtUp(state, {
+      type: "thread_caught_up",
+      subId: "sub-1",
+      threadId: THREAD,
+      cursor: { epoch: "ep-1", seq: 15 },
+      replayGap: { fromSeq: 5, toSeq: 12, omittedCount: 8, cursor: { epoch: "ep-1", seq: 12 } },
+    });
+    state = applyThreadEvents(state, THREAD, fullLog.slice(26, 30));
+    state = applyThreadCaughtUp(state, {
+      type: "thread_caught_up",
+      subId: "sub-2",
+      threadId: THREAD,
+      cursor: { epoch: "ep-1", seq: 30 },
+      replayGap: { fromSeq: 16, toSeq: 26, omittedCount: 11, cursor: { epoch: "ep-1", seq: 26 } },
+    });
+
+    // Merged gap spans 5..=26 so 5..=12 is never orphaned.
+    expect(state.replayGap).toEqual({
+      fromSeq: 5,
+      toSeq: 26,
+      omittedCount: 22,
+      cursor: { epoch: "ep-1", seq: 26 },
+    });
+
+    const host = makeHostDouble({
+      read: (frame) => {
+        if (frame.type !== "history_backfill") return undefined;
+        const inRange = fullLog.filter((l) => l.seq >= frame.fromSeq && l.seq < frame.beforeSeq);
+        const slice = inRange.slice(-frame.limit);
+        const earliest = slice[0]?.seq;
+        const hasMore = earliest !== undefined && inRange.length > slice.length && earliest > frame.fromSeq;
+        return {
+          type: "history_backfill",
+          reqId: frame.reqId,
+          threadId: frame.threadId,
+          lines: slice,
+          hasMore,
+          ...(hasMore && earliest !== undefined ? { nextBeforeSeq: earliest } : {}),
+        };
+      },
+    });
+
+    const filled = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          let cur = state;
+          let rounds = 0;
+          while (cur.replayGap != null) {
+            rounds += 1;
+            expect(rounds).toBeLessThanOrEqual(8);
+            const res = yield* backfillGoat2ReplayGap(wire, cur, { limit: 6 });
+            cur = res.state;
+          }
+          return cur;
+        }),
+      ),
+    );
+
+    expect(filled.replayGap).toBeNull();
+    expect(filled.lines.map((l) => l.seq)).toEqual(Array.from({ length: 30 }, (_, i) => i + 1));
+  });
 });

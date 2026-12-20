@@ -87,6 +87,7 @@ import {
   isBotNoReplyPlaceholder,
   keepTail,
   mergeLines,
+  mergeReplayGap,
   newestRunId,
   newestSeqGapBefore,
   outputPersisted,
@@ -783,7 +784,7 @@ export function applyThreadCaughtUp(state: Goat2ThreadState, frame: FrameOf<Host
   const checkpointFoldSeq =
     frame.fold !== undefined ? frame.cursor.seq : (state.checkpointFoldSeq ?? null);
   const nativeAgents = frame.nativeAgents !== undefined ? frame.nativeAgents : state.nativeAgents;
-  const replayGap = frame.replayGap !== undefined ? frame.replayGap : (state.replayGap ?? null);
+  const replayGap = mergeReplayGap(state.replayGap, frame.replayGap);
   return {
     ...state,
     caughtUp: true,

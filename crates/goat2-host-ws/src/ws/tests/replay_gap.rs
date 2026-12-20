@@ -269,6 +269,10 @@ async fn legacy_over_budget_resume_preserves_thread_reset_and_emits_additive_rep
     let caught_up = frames.last().unwrap();
     assert_eq!(caught_up["replayGap"]["fromSeq"], 1);
     assert_eq!(caught_up["replayGap"]["toSeq"], seqs[0] - 1);
+    assert!(
+        caught_up["card"].is_object() && caught_up["fold"].is_object(),
+        "trimmed TooFarBehind reset without base line must attach card and fold snapshot: {caught_up}"
+    );
 }
 
 #[tokio::test]

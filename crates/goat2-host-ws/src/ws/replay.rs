@@ -718,28 +718,29 @@ pub(super) fn replay_once(
             goat2_contracts::LogEvent::Checkpoint(_) | goat2_contracts::LogEvent::ThreadCreated(_)
         )
     });
-    let (snapshot_card, snapshot_fold, native) = if budget.compact && !has_base_line {
-        if let Some((card, fold)) = card_fold {
-            let native = NativeAgents {
-                agents: fold.native_agents.clone(),
-                truncated: fold.native_agents_truncated,
-                from: fold.native_agents_from,
-            };
-            (Some(Box::new(card)), Some(Box::new(fold)), native)
+    let (snapshot_card, snapshot_fold, native) =
+        if (budget.compact || replay_gap.is_some()) && !has_base_line {
+            if let Some((card, fold)) = card_fold {
+                let native = NativeAgents {
+                    agents: fold.native_agents.clone(),
+                    truncated: fold.native_agents_truncated,
+                    from: fold.native_agents_from,
+                };
+                (Some(Box::new(card)), Some(Box::new(fold)), native)
+            } else {
+                let native = match native_agents_from_tail(id, &epoch, &lines, upto) {
+                    Some(native) => native,
+                    None => native_agents_at_seq(store, id, &epoch, upto)?,
+                };
+                (None, None, native)
+            }
         } else {
             let native = match native_agents_from_tail(id, &epoch, &lines, upto) {
                 Some(native) => native,
                 None => native_agents_at_seq(store, id, &epoch, upto)?,
             };
             (None, None, native)
-        }
-    } else {
-        let native = match native_agents_from_tail(id, &epoch, &lines, upto) {
-            Some(native) => native,
-            None => native_agents_at_seq(store, id, &epoch, upto)?,
         };
-        (None, None, native)
-    };
     // Folding runs after the native agents and the base line were read from the whole tail.
     // Disabled on branched threads so active-branch ancestors and branch points stay intact.
     let (lines, folded) = if budget.fold_settled && !is_branched {

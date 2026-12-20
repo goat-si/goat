@@ -569,6 +569,14 @@ export function loadEarlierGoat2ThreadHistory(
             }
             controller.endPageLoad(token.loadId);
             if (controller.isClosed()) return { _tag: "noop" };
+            const nonAdvancing =
+              scoped.hasMore &&
+              (scoped.nextBeforeSeq !== undefined
+                ? scoped.nextBeforeSeq > gap.toSeq
+                : scoped.lines.length === 0 || scoped.lines.every((l) => l.seq > gap.toSeq));
+            if (nonAdvancing) {
+              return { _tag: "error", message: "History did not advance." };
+            }
             return controller.applyLoadedBackfill(token.generation, scoped) ? { _tag: "loaded" } : { _tag: "noop" };
           }),
           Effect.catch((error): Effect.Effect<ThreadHistoryLoadEarlierResult> => {
