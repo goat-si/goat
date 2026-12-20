@@ -600,27 +600,31 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
             ]
         } else {
             let shell = handle.shellCache()
-            let shellGen = shell.generation()
-            envBuckets = counts.byEnvironment.map { env in
+            var mapped: [ShellCardEnvironmentBuckets] = []
+            mapped.reserveCapacity(counts.byEnvironment.count)
+            for env in counts.byEnvironment {
                 let filter = FfiShellCardCountFilter(
                     environmentId: env.key,
                     kind: nil,
                     ownedOnly: false
                 )
-                let envCounts = try? shell.cardsCounts(
-                    generation: shellGen,
+                guard let envCounts = try? shell.cardsCounts(
+                    generation: shell.generation(),
                     class: .required,
                     filter: filter
-                )
-                let statusBuckets = (envCounts?.byStatus ?? []).map {
+                ) else {
+                    return nil
+                }
+                let statusBuckets = envCounts.byStatus.map {
                     ShellCardStatusBucket(key: $0.key, count: $0.count)
                 }
-                return ShellCardEnvironmentBuckets(
+                mapped.append(ShellCardEnvironmentBuckets(
                     environmentID: env.key,
                     total: env.count,
                     byStatus: statusBuckets
-                )
+                ))
             }
+            envBuckets = mapped
         }
         return Self.buildShellSummary(
             total: counts.total,
@@ -658,27 +662,39 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
 
     /// Runs Rust's idempotent one-time legacy SQLite import into `shell-store.sqlite` (passing
     /// `conversationsDbPath` into `FfiLegacyImportSources`) if not already complete.
-    func runLegacyShellImportIfNeeded(sources: SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor) {
+    /// Returns `true` once import reaches `.complete` or `.importedPendingCleanup`, or `false` if
+    /// paused/suspended/interrupted so the caller can retry on the next foreground transition.
+    @discardableResult
+    func runLegacyShellImportIfNeeded(sources: SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor) -> Bool {
         let shell = handle.shellCache()
-        let shellGen = shell.generation()
-        let nowMs = Int64(Self.nowMs())
-        if let status = try? shell.legacyImportStatus(generation: shellGen, class: .required, nowMs: nowMs),
-           status.phase == .complete || status.phase == .importedPendingCleanup {
-            return
+        do {
+            let status = try shell.legacyImportStatus(
+                generation: shell.generation(),
+                class: .required,
+                nowMs: Int64(Self.nowMs())
+            )
+            if status.phase == .complete || status.phase == .importedPendingCleanup {
+                return true
+            }
+        } catch {
+            GoatCoreLog.warning("Legacy shell import status check deferred: \(error)")
+            return false
         }
         let ffiSources = sources.makeFfiLegacyImportSources()
         do {
             let report = try shell.legacyImportRun(
-                generation: shellGen,
+                generation: shell.generation(),
                 sources: ffiSources,
-                nowMs: nowMs
+                nowMs: Int64(Self.nowMs())
             )
             GoatCoreLog.info(
                 "Legacy shell import completed phase=\(String(describing: report.phase)) " +
                     "kv=\(report.importedKvEntries) cards=\(report.importedShellCards)"
             )
+            return report.phase == .complete || report.phase == .importedPendingCleanup
         } catch {
-            GoatCoreLog.warning("Legacy shell import skipped/failed: \(error)")
+            GoatCoreLog.warning("Legacy shell import deferred/failed: \(error)")
+            return false
         }
     }
 
@@ -818,8 +834,10 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         _ = handler
     }
 
-    func runLegacyShellImportIfNeeded(sources: SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor) {
+    @discardableResult
+    func runLegacyShellImportIfNeeded(sources: SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor) -> Bool {
         _ = sources
+        return true
     }
     #endif
 }

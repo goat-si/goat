@@ -237,10 +237,6 @@ extension UniFFINativeClientBridge {
         }
     }
 
-    static func directHintCachePath(channel: PenChannel) -> String? {
-        Self.directHintsPath(channel: channel == .dev ? .dev : .release)
-    }
-
     private func ensurePenHttpMedia() -> PenHttpMedia {
         lock.withLock {
             if let existing = penHttpMediaStorage {

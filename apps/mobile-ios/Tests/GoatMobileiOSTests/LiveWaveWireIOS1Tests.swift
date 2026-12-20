@@ -390,4 +390,113 @@ final class LiveWaveWireIOS1Tests: XCTestCase {
         XCTAssertTrue(bridgeSource.contains("handle.trimMemory(keepActiveSurface:"))
         XCTAssertTrue(bridgeSource.contains("handle.shutdown(nowMs:"))
     }
+
+    func testRS1AndRS5LegacyShellImportDefersDuringBackgroundRunsAfterRegistrationAndRetriesOnForeground() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("goat-rs1-rs5-bg-import-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        final class ImportSpy: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _attempts: [(conversationsDBPath: String?, coordinatorState: SuspensionLifecycleState)] = []
+            var failFirstAttempt = true
+            var attempts: [(conversationsDBPath: String?, coordinatorState: SuspensionLifecycleState)] {
+                lock.withLock { _attempts }
+            }
+            func run(
+                descriptor: SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor,
+                coordinator: SerialSuspensionCoordinator
+            ) -> Bool {
+                lock.withLock {
+                    _attempts.append((descriptor.conversationsDBPath, coordinator.currentState))
+                    if failFirstAttempt && _attempts.count == 1 {
+                        return false
+                    }
+                    return true
+                }
+            }
+        }
+
+        let spyBridge = LifecycleSpyBridge()
+        let importSpy = ImportSpy()
+        let suspensionQueue = DispatchQueue(label: "test.wave-wire-ios-1.bg-suspension")
+        let importQueue = DispatchQueue(label: "test.wave-wire-ios-1.bg-import")
+        let coordinator = SerialSuspensionCoordinator(queue: suspensionQueue)
+
+        let bootstrap = GoatAppBootstrap(
+            identity: .preview,
+            protectedDataGate: ProtectedDataGate(provider: FakeProtectedDataProvider(available: true)),
+            taskRunner: NoOpTaskRunner(),
+            keychainBackend: InMemoryKeychainBackend(),
+            localCatalogMetadataProvider: SQLiteHotShellCatalogMetadataProvider(
+                conversationsDatabasePath: dir.appendingPathComponent("conversations.sqlite").path
+            ),
+            suspensionCoordinator: coordinator,
+            cacheDirectoryOverride: dir,
+            bridgeFactory: { _, _, _ in spyBridge },
+            legacyShellImportRunner: { _, descriptor in
+                importSpy.run(descriptor: descriptor, coordinator: coordinator)
+            },
+            legacyImportQueue: importQueue
+        )
+
+        // Launch in BACKGROUND (0xdead10cc safety): suspension participant must register and quiesce
+        // immediately, while legacy SQLite import MUST NOT open any SQLite files while backgrounded.
+        bootstrap.suspensionDriver.handleDidFinishLaunching(inBackground: true)
+        defer { bootstrap.suspensionDriver.stopObservingLifecycle() }
+
+        func flushQueues() async {
+            await withCheckedContinuation { cont in
+                coordinator.afterQueuedCalls { cont.resume() }
+            }
+            await withCheckedContinuation { cont in
+                importQueue.async { cont.resume() }
+            }
+        }
+
+        _ = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
+        _ = try await bootstrap.coreClient.loadWorkspaceSnapshot()
+        await flushQueues()
+
+        XCTAssertEqual(
+            spyBridge.quiesceCalls.count,
+            1,
+            "Registration during background launch must immediately quiesce the participant"
+        )
+        XCTAssertEqual(
+            spyBridge.quiesceCalls[0].deadlineMs,
+            0,
+            "Background registration must quiesce with deadlineMs == 0"
+        )
+        XCTAssertEqual(
+            importSpy.attempts.count,
+            0,
+            "Legacy SQLite import must NOT run while launched in .background (0xdead10cc)"
+        )
+
+        // Foreground transition #1: deferred import runs off-initLock on importQueue with conversationsDBPath;
+        // first attempt simulates interruption (`false`), so it remains pending for retry.
+        bootstrap.handleScenePhaseTransition(.active)
+        await flushQueues()
+        XCTAssertEqual(importSpy.attempts.count, 1)
+        XCTAssertEqual(importSpy.attempts[0].coordinatorState, .active)
+        XCTAssertEqual(
+            importSpy.attempts[0].conversationsDBPath,
+            dir.appendingPathComponent("conversations.sqlite").path
+        )
+
+        // Cycle background -> foreground #2: retries once and succeeds (`true`).
+        bootstrap.handleScenePhaseTransition(.background)
+        bootstrap.handleScenePhaseTransition(.active)
+        await flushQueues()
+        XCTAssertEqual(importSpy.attempts.count, 2)
+        XCTAssertEqual(importSpy.attempts[1].coordinatorState, .active)
+
+        // Cycle background -> foreground #3: completed import MUST NOT re-run.
+        bootstrap.handleScenePhaseTransition(.background)
+        bootstrap.handleScenePhaseTransition(.active)
+        await flushQueues()
+        XCTAssertEqual(importSpy.attempts.count, 2, "Completed legacy import must unregister and not re-run")
+    }
 }
