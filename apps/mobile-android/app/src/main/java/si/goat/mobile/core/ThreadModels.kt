@@ -210,6 +210,7 @@ data class ThreadFeedItem(
     val hasInlineApp: Boolean = false,
     val revision: String? = null,
     val phase: ThreadFeedAnswerPhase? = null,
+    val seq: Long? = null,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"

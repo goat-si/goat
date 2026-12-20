@@ -545,26 +545,35 @@ internal class LiveGoatCoreClientRuntime(
                     val base = current ?: defaultThreadSnapshot(scopedId)
                     val itemId = change.itemId.ifBlank { "stream-${change.revision}" }
                     val existingIdx = base.items.indexOfLast { it.id == itemId }
-                    val updatedItem = ThreadFeedItem(
-                        id = itemId,
-                        kind = ThreadMessageKind.ASSISTANT,
-                        authorLabel = base.modelLabel,
-                        body = assembled,
-                        timestampLabel = "now",
-                        isStreaming = false,
-                        createdAtEpochMs = clockMs(),
-                    )
-                    val nextItems = if (existingIdx >= 0) {
-                        base.items.toMutableList().apply { set(existingIdx, updatedItem) }
+                    val existing = if (existingIdx >= 0) base.items[existingIdx] else null
+                    // Never clobber an authoritative finalized item (with server seq/attachments/artifacts)
+                    // if a coalesced VISIBLE_THREAD_DELTA(isFinal=true) drains after item.completed.
+                    val nextItems = if (existing != null && existing.seq != null && !existing.isStreaming) {
+                        base.items.filterNot { it.id.startsWith("stream-") && it.id != existing.id }
+                    } else if (existingIdx >= 0 && existing != null) {
+                        val merged = existing.copy(
+                            body = assembled,
+                            isStreaming = false,
+                        )
+                        base.items.toMutableList().apply { set(existingIdx, merged) }
                     } else {
-                        listOf(updatedItem) + base.items
+                        val updatedItem = ThreadFeedItem(
+                            id = itemId,
+                            kind = ThreadMessageKind.ASSISTANT,
+                            authorLabel = base.modelLabel,
+                            body = assembled,
+                            timestampLabel = "now",
+                            isStreaming = false,
+                            createdAtEpochMs = clockMs(),
+                        )
+                        listOf(updatedItem) + base.items.filterNot { it.id.startsWith("stream-") }
                     }
                     base.copy(isStreaming = false, items = nextItems)
                 }
             } else {
                 threadFlows[scopedId]?.update { current -> current?.copy(isStreaming = false) }
             }
-        } else {
+        } else if (change.text.isNotEmpty()) {
             deltaFlow.update { it + change.text }
             threadFlows[scopedId]?.update { current -> current?.copy(isStreaming = true) }
         }
@@ -639,6 +648,26 @@ internal class LiveGoatCoreClientRuntime(
                         transportEnvironmentId = peer.hubEnvironmentId,
                         status = if (peer.isOnline) NewTaskFleetStatus.ONLINE else NewTaskFleetStatus.OFFLINE,
                     ),
+                ),
+            )
+        }
+        val activeConn = workspaceFlow.value.connectionState as? CoreConnectionState.Connected
+        for (envId in attachedSockets.keys) {
+            if (envId in knownIds) continue
+            knownIds.add(envId)
+            val localFleet = localFleetByHub[envId]
+            val label = localFleet?.name?.takeIf { it.isNotBlank() }
+                ?: activeConn?.takeIf { it.environmentId == envId }?.environmentName
+                ?: envId
+            summaries.add(
+                HostConnectionSummary(
+                    id = envId,
+                    name = label,
+                    routeKind = activeConn?.takeIf { it.environmentId == envId }?.routeKind ?: ConnectionRouteKind.PEN_RELAY,
+                    endpointSummary = localFleet?.endpointSummary.orEmpty(),
+                    isActive = envId == activeId,
+                    isOnline = true,
+                    activeThreadCount = localFleet?.activeThreadCount ?: 0,
                 ),
             )
         }

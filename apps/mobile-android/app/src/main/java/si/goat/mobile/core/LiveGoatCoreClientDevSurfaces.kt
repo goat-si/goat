@@ -39,6 +39,7 @@ internal class LiveGoatCoreClientDevSurfaces(
         environmentId: String?,
         frame: JSONObject,
     ) -> Boolean,
+    private val terminalsStore: LiveThreadsTerminalsStore? = null,
 ) {
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -178,9 +179,12 @@ internal class LiveGoatCoreClientDevSurfaces(
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
         val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
             ?: return CoreValueResult.Failure("Thread ID is required for terminal_list.")
+        val envId = parsed.environmentId.ifBlank { null }
         val params = JSONObject().apply { put("threadId", rawTid) }
-        return mapRpc(parsed.environmentId.ifBlank { null }, METHOD_TERMINAL_LIST, params, cid = freshCid()) {
-            parseTerminalSnapshot(it)
+        return mapRpc(envId, METHOD_TERMINAL_LIST, params, cid = freshCid()) { raw ->
+            parseTerminalSnapshot(raw).also { snap ->
+                terminalsStore?.recordListedForThread(envId.orEmpty(), rawTid, snap.sessions)
+            }
         }
     }
 
@@ -211,14 +215,17 @@ internal class LiveGoatCoreClientDevSurfaces(
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
         val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
             ?: return CoreValueResult.Failure("Thread ID is required for terminal_open.")
+        val envId = parsed.environmentId.ifBlank { null }
         val params = JSONObject().apply {
             put("threadId", rawTid)
             put("cols", DEFAULT_TERMINAL_COLS)
             put("rows", DEFAULT_TERMINAL_ROWS)
             if (!cwd.isNullOrBlank()) put("cwd", cwd)
         }
-        return mapRpc(parsed.environmentId.ifBlank { null }, METHOD_TERMINAL_OPEN, params, cid = freshCid()) {
-            parseTerminalSession(it, cwd ?: "~", title ?: "Shell")
+        return mapRpc(envId, METHOD_TERMINAL_OPEN, params, cid = freshCid()) { raw ->
+            parseTerminalSession(raw, cwd ?: "~", title ?: "Shell").also { item ->
+                terminalsStore?.recordOpened(envId.orEmpty(), rawTid, item)
+            }
         }
     }
 
@@ -258,14 +265,18 @@ internal class LiveGoatCoreClientDevSurfaces(
             put("cols", DEFAULT_TERMINAL_COLS)
             put("rows", DEFAULT_TERMINAL_ROWS)
         }
-        return mapRpc(null, METHOD_TERMINAL_RESTART, params, cid = freshCid()) {
-            parseTerminalSession(it, "~", sessionId)
+        return mapRpc(null, METHOD_TERMINAL_RESTART, params, cid = freshCid()) { raw ->
+            parseTerminalSession(raw, "~", sessionId).also { item ->
+                if (item.sessionId != sessionId) terminalsStore?.recordClosed(null, sessionId)
+                terminalsStore?.recordOpened(item.environmentId, item.threadId, item)
+            }
         }
     }
 
     suspend fun closeTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> {
         val params = JSONObject().apply { put("terminalId", sessionId) }
         return mapRpc(null, METHOD_TERMINAL_CLOSE, params, cid = freshCid()) {
+            terminalsStore?.recordClosed(null, sessionId)
             TerminalSnapshot(revision = 1L, activeSessionId = null, sessions = emptyList())
         }
     }

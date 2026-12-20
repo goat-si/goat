@@ -40,6 +40,9 @@ class ThreadsViewModel(
     )
     private val seams = MutableStateFlow(ThreadsSeamSnapshot())
     private val listClient: ThreadsListClient? = coreClient as? ThreadsListClient
+    private val terminalClient: ThreadsTerminalClient? = coreClient as? ThreadsTerminalClient
+    private val liveTerminalsFlow: StateFlow<List<si.goat.mobile.core.ThreadsTerminalSummary>?> =
+        terminalClient?.threadsTerminals ?: MutableStateFlow(null)
     private val actionsController = ThreadsRowActionsController(
         actionsClient = coreClient as? ThreadsListActionsClient,
         scope = scope,
@@ -77,8 +80,10 @@ class ThreadsViewModel(
         draftsFlow,
         seams,
         actionsController.state,
-    ) { metadata, drafts, seam, rowActions ->
-        ThreadsListSeamInputs(metadata, drafts, seam, rowActions)
+        liveTerminalsFlow,
+    ) { metadata, drafts, seam, rowActions, liveTerminals ->
+        val mergedSeam = if (liveTerminals != null) seam.copy(terminals = liveTerminals) else seam
+        ThreadsListSeamInputs(metadata, drafts, mergedSeam, rowActions)
     }
 
     val uiState: StateFlow<ThreadsUiState> = combine(
@@ -104,7 +109,7 @@ class ThreadsViewModel(
             seamInputs = ThreadsListSeamInputs(
                 metadataFlow.value,
                 draftsFlow.value,
-                seams.value,
+                liveTerminalsFlow.value?.let { seams.value.copy(terminals = it) } ?: seams.value,
                 actionsController.state.value,
             ),
         ),
@@ -267,7 +272,17 @@ class ThreadsViewModel(
         }
     }
 
-    fun toggleTerminals() = tabFilterState.toggle()
+    fun toggleTerminals() {
+        tabFilterState.toggle()
+        if (tabFilterState.current == ThreadsTabFilter.TERMINALS && terminalClient != null) {
+            scope.launch {
+                val loaded = (terminalClient.loadThreadsTerminals() as? CoreValueResult.Success)?.value
+                if (loaded != null) {
+                    seams.update { it.copy(terminals = loaded) }
+                }
+            }
+        }
+    }
 
     fun resetThreadFilters() {
         fleetSelectionStore.select(null)

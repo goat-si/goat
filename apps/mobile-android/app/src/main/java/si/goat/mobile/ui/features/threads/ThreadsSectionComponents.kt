@@ -1,6 +1,8 @@
 package si.goat.mobile.ui.features.threads
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -168,10 +170,10 @@ internal fun ThreadListV2LaunchGroupRow(
 ) {
     val colors = GoatTheme.colors
     val startPad = ((entry.depth + 1) * LAUNCH_GROUP_INDENT_DP + 4).dp
-    Row(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 36.dp)
+            .heightIn(min = GoatTokens.MinTouchTarget)
             .alpha(if (entry.disabled) 0.5f else 1f)
             .clickable(
                 enabled = !entry.disabled,
@@ -184,39 +186,49 @@ internal fun ThreadListV2LaunchGroupRow(
                 stateDescription = if (entry.expanded) "Expanded" else "Collapsed"
             }
             .padding(start = startPad, end = 20.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
-        Icon(
-            imageVector = if (entry.expanded) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            tint = colors.foregroundMuted,
-            modifier = Modifier.size(14.dp),
-        )
-        Text(
-            text = entry.label,
-            style = GoatTokens.TabularNumericStyle.copy(fontSize = 12.sp),
-            color = colors.foregroundMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(modifier = Modifier.weight(1f))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(colors.groupedCard)
+                .border(BorderStroke(GoatTokens.BorderWidth, colors.border), CircleShape)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            entry.states.forEach { state ->
-                val dotColor = when (state) {
-                    ThreadListV2LaunchChildState.WORKING -> colors.foregroundMuted
-                    ThreadListV2LaunchChildState.ATTENTION -> colors.focus
-                    ThreadListV2LaunchChildState.FINISHED -> colors.foregroundTertiary
+            Icon(
+                imageVector = if (entry.expanded) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.foregroundMuted,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = entry.label,
+                style = GoatTokens.TabularNumericStyle.copy(fontSize = 12.sp),
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (entry.states.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    entry.states.forEach { state ->
+                        val dotColor = when (state) {
+                            ThreadListV2LaunchChildState.WORKING -> colors.foregroundMuted
+                            ThreadListV2LaunchChildState.ATTENTION -> colors.focus
+                            ThreadListV2LaunchChildState.FINISHED -> colors.foregroundTertiary
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
             }
         }
     }

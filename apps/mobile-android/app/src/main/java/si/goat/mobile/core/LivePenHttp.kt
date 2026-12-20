@@ -68,14 +68,22 @@ internal class LivePenHttp(
     suspend fun fetchBytes(
         id: String, path: String, maxBytes: Long = MAX_MEDIA_BYTES,
     ): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
+        require(isValidMediaPath(path)) { "Invalid host asset path." }
         val file = File.createTempFile("pen-media-", ".bin")
         try {
             val response = request(id, path, null) {
+                put("method", "GET")
                 put("sinkPath", file.absolutePath)
                 put("maxBytes", maxBytes)
             }
             val status = response.optInt("status", 0)
-            check(status in 200..299 && file.length() in 0L..maxBytes) { "HTTP $status reading $path" }
+            val bytesWritten = response.optLong("bytesWritten", -1L)
+            check(
+                status in 200..299 &&
+                    file.exists() &&
+                    file.length() in 0L..maxBytes &&
+                    (bytesWritten < 0L || file.length() == bytesWritten),
+            ) { "HTTP $status reading $path" }
             val mime = response.optString("contentType").ifBlank { "application/octet-stream" }
             file.readBytes() to mime
         } finally {
@@ -115,6 +123,7 @@ internal class LivePenHttp(
         val file = File.createTempFile("goat-asset-", ".bin")
         try {
             val response = request(id, requestPath, null) {
+                put("method", "GET")
                 put("sinkPath", file.absolutePath)
                 put("maxBytes", maxBytes)
             }
@@ -182,6 +191,14 @@ internal class LivePenHttp(
             if (path.any { it.isWhitespace() || it.code < 0x20 }) return false
             if (".." in path || "\\" in path) return false
             return path.startsWith("/api/assets/") || avatarPath.matches(path)
+        }
+
+        internal fun isValidMediaPath(path: String): Boolean {
+            if (!path.startsWith("/") || path.startsWith("//")) return false
+            if (path.length > 4096 || path.any { it.isISOControl() || it.isWhitespace() }) return false
+            val withoutQuery = path.substringBefore('?').substringBefore('#')
+            if (withoutQuery.split('/').any { it == ".." || it == "." }) return false
+            return true
         }
     }
 }

@@ -48,7 +48,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -724,39 +723,31 @@ fun PhotoAttachmentPickerSheet(
         scope.launch {
             isProcessing = true
             localError = null
-            val candidates = uris.map { uri ->
-                ImageScalingHelper.buildDraftAttachmentFromUri(
-                    context = context,
-                    uri = uri,
-                    maxFileBytes = draftState.maxFileBytes,
-                ) ?: DraftPhotoAttachment(
-                    id = "unreadable-${UUID.randomUUID()}",
-                    displayName = "photo.jpg",
-                    uriString = uri.toString(),
-                    mimeType = "image/jpeg",
-                    sizeBytes = 0L,
-                )
+            try {
+                val candidates = uris.map { uri ->
+                    ImageScalingHelper.buildDraftAttachmentFromUri(
+                        context = context,
+                        uri = uri,
+                        maxFileBytes = draftState.maxFileBytes,
+                    ) ?: DraftPhotoAttachment(
+                        id = "unreadable-${UUID.randomUUID()}",
+                        displayName = "photo.jpg",
+                        uriString = uri.toString(),
+                        mimeType = "image/jpeg",
+                        sizeBytes = 0L,
+                    )
+                }
+                deliverValidatedCandidates(candidates)
+            } finally {
+                isProcessing = false
             }
-            isProcessing = false
-            deliverValidatedCandidates(candidates)
         }
     }
 
-    val singlePhotoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri != null) ingestUris(listOf(uri))
-    }
-
-    // Re-key the multi-picker contract on remaining slots so the system Photo Picker enforces
-    // exact remaining capacity without silent post-pick truncation.
-    val multiPickerCap = draftState.remainingSlots.coerceAtLeast(2)
-    val multiPhotoLauncher = key(multiPickerCap) {
-        rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = multiPickerCap),
-        ) { uris ->
-            if (uris.isNotEmpty()) ingestUris(uris)
-        }
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = si.goat.mobile.features.composerattach.DynamicPickVisualMediaContract,
+    ) { uris ->
+        if (uris.isNotEmpty()) ingestUris(uris)
     }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
@@ -882,8 +873,18 @@ fun PhotoAttachmentPickerSheet(
                     runCatching {
                         when (launchMode) {
                             PhotoPickerLaunchMode.Disabled -> Unit
-                            PhotoPickerLaunchMode.Single -> singlePhotoLauncher.launch(request)
-                            is PhotoPickerLaunchMode.Multiple -> multiPhotoLauncher.launch(request)
+                            PhotoPickerLaunchMode.Single -> photoPickerLauncher.launch(
+                                si.goat.mobile.features.composerattach.DynamicPickVisualMediaInput(
+                                    request = request,
+                                    maxItems = 1,
+                                ),
+                            )
+                            is PhotoPickerLaunchMode.Multiple -> photoPickerLauncher.launch(
+                                si.goat.mobile.features.composerattach.DynamicPickVisualMediaInput(
+                                    request = request,
+                                    maxItems = launchMode.maxItems,
+                                ),
+                            )
                         }
                     }.onFailure {
                         localError = "Photo library picker is unavailable on this device."

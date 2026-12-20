@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Live [GoatRichContentHost] implementation over canonical GOAT 2 `artifact_*`, `mcp_app_request`,
- * `workspace_asset_url` RPCs and [LivePenHttp] asset downloads.
+ * `create_asset_url`, `workspace_asset_url` RPCs and [LivePenHttp] asset downloads.
  */
 internal class LiveRichContentHost(
     private val runtime: LiveGoatCoreClientRuntime,
@@ -23,6 +23,53 @@ internal class LiveRichContentHost(
     private val caches = ConcurrentHashMap<String, ArtifactKeyValueStore>()
     private val linkFlows = ConcurrentHashMap<String, StateFlow<EnvironmentLinkPhase>>()
     private val awaitingFlows = ConcurrentHashMap<String, StateFlow<Boolean>>()
+    private val attachmentThreadByKey = ConcurrentHashMap<String, String>()
+    private val optimisticLock = Any()
+    private val optimisticAttachments = LinkedHashMap<String, HostMediaPayload>(16, 0.75f, true)
+    private var optimisticTotalBytes: Long = 0L
+
+    fun recordAttachmentThread(environmentId: String, threadId: String, attachmentId: String) {
+        val env = environmentId.trim()
+        val tid = HostScopedThreadId.parse(threadId, env).threadId.trim()
+        val aid = attachmentId.trim()
+        if (env.isNotEmpty() && tid.isNotEmpty() && aid.isNotEmpty()) {
+            attachmentThreadByKey["$env::$aid"] = tid
+        }
+    }
+
+    fun cacheOptimisticAttachment(
+        environmentId: String,
+        threadId: String,
+        attachmentId: String,
+        name: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ) {
+        recordAttachmentThread(environmentId, threadId, attachmentId)
+        if (bytes.isEmpty() || bytes.size.toLong() > MAX_OPTIMISTIC_ENTRY_BYTES) return
+        val key = "${environmentId.trim()}::${attachmentId.trim()}"
+        val payload = HostMediaPayload(
+            name = name.ifBlank { attachmentId },
+            mimeType = mimeType.ifBlank { "application/octet-stream" },
+            bytes = bytes.copyOf(),
+            sourceUrl = "local://optimistic/$attachmentId",
+        )
+        synchronized(optimisticLock) {
+            optimisticAttachments.remove(key)?.let { prev -> optimisticTotalBytes -= prev.bytes.size.toLong() }
+            optimisticAttachments[key] = payload
+            optimisticTotalBytes += payload.bytes.size.toLong()
+            val iter = optimisticAttachments.entries.iterator()
+            while (iter.hasNext() && (optimisticAttachments.size > MAX_OPTIMISTIC_ENTRIES || optimisticTotalBytes > MAX_OPTIMISTIC_TOTAL_BYTES)) {
+                val eldest = iter.next()
+                if (eldest.key == key) break
+                optimisticTotalBytes -= eldest.value.bytes.size.toLong()
+                iter.remove()
+            }
+        }
+    }
+
+    private fun getOptimisticAttachment(environmentId: String, attachmentId: String): HostMediaPayload? =
+        synchronized(optimisticLock) { optimisticAttachments["${environmentId.trim()}::${attachmentId.trim()}"] }
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -169,7 +216,10 @@ internal class LiveRichContentHost(
         threadId: String?,
         source: String,
     ): HostCallResult<HostMediaPayload> {
-        val path = resolveAssetUrl(environmentId, threadId, source) ?: source
+        val path = resolveAssetUrl(environmentId, threadId, source)
+            ?: return HostCallResult.Failure(
+                HostCallError(code = HostCallError.NOT_CONNECTED, message = "Could not resolve host image asset URL."),
+            )
         return fetchMedia(environmentId, path)
     }
 
@@ -178,8 +228,36 @@ internal class LiveRichContentHost(
         threadId: String?,
         attachmentId: String,
     ): HostCallResult<HostMediaPayload> {
-        val path = "/api/attachments/$attachmentId"
-        return fetchMedia(environmentId, path)
+        val cleanAttachmentId = attachmentId.trim()
+        val optimistic = getOptimisticAttachment(environmentId, cleanAttachmentId)
+        val rawTid = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it, environmentId).threadId }
+            ?: attachmentThreadByKey["${environmentId.trim()}::$cleanAttachmentId"]
+            ?: runtime.workspaceFlow.value.threads.firstOrNull { it.environmentId == environmentId }
+                ?.let { HostScopedThreadId.parse(it.id, environmentId).threadId }
+        if (cleanAttachmentId.isEmpty() || rawTid.isNullOrBlank()) {
+            return optimistic?.let { HostCallResult.Success(it) }
+                ?: HostCallResult.Failure(
+                    HostCallError(code = HostCallError.NOT_CONNECTED, message = "Thread context is unavailable for attachment."),
+                )
+        }
+        val params = JSONObject()
+            .put("threadId", rawTid)
+            .put("attachmentId", cleanAttachmentId)
+        val minted = runtime.performCanonicalRpc(environmentId, "create_asset_url", params, freshCid())
+        val relativeUrl = (minted as? CoreValueResult.Success)?.let { ok ->
+            extractValidatedAssetPath(ok.value)
+        }
+        if (relativeUrl == null) {
+            if (optimistic != null) return HostCallResult.Success(optimistic)
+            val errMsg = (minted as? CoreValueResult.Failure)?.message ?: "Host returned an invalid attachment asset URL."
+            return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED, message = errMsg))
+        }
+        val fetched = fetchMedia(environmentId, relativeUrl)
+        return if (fetched is HostCallResult.Failure && optimistic != null) {
+            HostCallResult.Success(optimistic)
+        } else {
+            fetched
+        }
     }
 
     override suspend fun resolveMcpApp(
@@ -310,20 +388,45 @@ internal class LiveRichContentHost(
         }
 
     private suspend fun resolveAssetUrl(environmentId: String, threadId: String?, relativePath: String): String? {
-        if (relativePath.startsWith("/api/") || relativePath.startsWith("http://") || relativePath.startsWith("https://")) {
-            return relativePath
+        val trimmed = relativePath.trim()
+        if (isValidHostAssetPath(trimmed) || (trimmed.startsWith("/api/media-gen/") && LivePenHttp.isValidMediaPath(trimmed))) {
+            return trimmed
         }
+        val rawTid = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it, environmentId).threadId }
+        val scopedId = rawTid?.let { HostScopedThreadId.format(environmentId, it) }
+        val cwd = runtime.workspaceFlow.value.threads
+            .firstOrNull { it.id == scopedId || it.id == threadId }
+            ?.let { it.threadCwd?.takeIf(String::isNotBlank) ?: it.workspaceRoot?.takeIf(String::isNotBlank) }
+            ?: "."
         val params = JSONObject().apply {
-            put("cwd", ".")
-            put("relativePath", relativePath)
-            threadId?.takeIf { it.isNotBlank() }?.let {
-                put("threadId", HostScopedThreadId.parse(it, environmentId).threadId)
-            }
+            put("cwd", cwd)
+            put("relativePath", trimmed)
+            rawTid?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
         }
         val res = runtime.performCanonicalRpc(environmentId, "workspace_asset_url", params, freshCid())
-        return (res as? CoreValueResult.Success)?.let { ok ->
-            runCatching { JSONObject(ok.value).optString("url").ifBlank { null } }.getOrNull()
-        }
+        return (res as? CoreValueResult.Success)?.let { ok -> extractValidatedAssetPath(ok.value) }
+    }
+
+    private fun extractValidatedAssetPath(rawJson: String): String? {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val candidate = root.optJSONObject("assetUrl")?.optString("relativeUrl").orEmpty().trim()
+            .ifEmpty { root.optString("relativeUrl").trim() }
+            .ifEmpty { root.optString("url").trim() }
+        return candidate.takeIf { isValidHostAssetPath(it) }
+    }
+
+    private fun isValidHostAssetPath(path: String): Boolean {
+        if (!path.startsWith("/api/assets/")) return false
+        if ('?' in path || '#' in path || '\\' in path) return false
+        if (!LivePenHttp.isValidMediaPath(path)) return false
+        val segments = path.removePrefix("/api/assets/").split('/')
+        return segments.size == 2 && segments.all(String::isNotBlank)
+    }
+
+    companion object {
+        private const val MAX_OPTIMISTIC_ENTRIES: Int = 24
+        private const val MAX_OPTIMISTIC_ENTRY_BYTES: Long = 10L * 1024L * 1024L
+        private const val MAX_OPTIMISTIC_TOTAL_BYTES: Long = 24L * 1024L * 1024L
     }
 
     private suspend fun fetchMedia(environmentId: String, path: String): HostCallResult<HostMediaPayload> = try {

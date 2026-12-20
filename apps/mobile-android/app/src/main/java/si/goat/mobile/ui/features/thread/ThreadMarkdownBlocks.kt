@@ -80,6 +80,45 @@ internal const val USER_BUBBLE_MAX_WIDTH_FRACTION = 0.85f
 internal const val THREAD_REF_CHIP_KEY_PREFIX = "goat_thread_ref_"
 internal const val THREAD_REF_MAX_LABEL_CHARS = 28
 
+/**
+ * Bounded LRU cache for parsed Markdown blocks so 120Hz LazyColumn recycling across 10+ history
+ * pages hits memory in O(1) instead of re-parsing Markdown on scroll frames.
+ */
+internal object ThreadMarkdownBlockCache {
+    private const val MAX_ENTRIES: Int = 256
+    private const val MAX_CACHED_CHARS: Int = 32_768
+    private val lock = Any()
+    private val lru = object : LinkedHashMap<String, List<MarkdownBlock>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean =
+            size > MAX_ENTRIES
+    }
+    var parseCount: Long = 0L
+        private set
+
+    fun getOrParse(markdown: String): List<MarkdownBlock> {
+        if (markdown.length > MAX_CACHED_CHARS) {
+            synchronized(lock) { parseCount += 1L }
+            return parseMarkdownBlocks(markdown)
+        }
+        synchronized(lock) {
+            lru[markdown]?.let { return it }
+        }
+        val parsed = parseMarkdownBlocks(markdown)
+        synchronized(lock) {
+            parseCount += 1L
+            lru[markdown] = parsed
+        }
+        return parsed
+    }
+
+    internal fun clearForTests() {
+        synchronized(lock) {
+            lru.clear()
+            parseCount = 0L
+        }
+    }
+}
+
 @Composable
 internal fun MarkdownMessageBody(
     markdown: String,
@@ -90,7 +129,7 @@ internal fun MarkdownMessageBody(
 ) {
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
-    val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val blocks = remember(markdown) { ThreadMarkdownBlockCache.getOrParse(markdown) }
     val proseColor = if (mutedProse) colors.foregroundMuted else colors.foreground
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

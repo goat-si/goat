@@ -57,7 +57,8 @@ class LiveGoatCoreClient private constructor(
     Wave12GCloudCoreCalls by surfaces,
     ComposerAttachHostCalls by surfaces,
     InboxQueueClient by surfaces,
-    ThreadsListActionsClient by surfaces {
+    ThreadsListActionsClient by surfaces,
+    ThreadsTerminalClient by surfaces {
 
     constructor(
         penChannel: PenChannel,
@@ -165,7 +166,11 @@ class LiveGoatCoreClient private constructor(
     private val botAvatarCache = LiveBotAvatarCache()
     private val attachmentUploaderFactory: ((String) -> LiveAttachmentUpload)? =
         (openAttachmentStream ?: applicationContext?.let { ctx -> ctx.contentResolver::openInputStream })
-            ?.let { streamOpener -> runtime.attachmentUploader(streamOpener, penHttp) }
+            ?.let { streamOpener ->
+                runtime.attachmentUploader(streamOpener, penHttp) { envId, tid, attId, name, mime, bytes ->
+                    surfaces.richContent.cacheOptimisticAttachment(envId, tid, attId, name, mime, bytes)
+                }
+            }
     private val roster = LiveBotRoster(runtime, workspace, { pairingController.getHost(it) != null },
         ::reconnectHostById, penHttp, botAvatarCache)
 
@@ -206,10 +211,13 @@ class LiveGoatCoreClient private constructor(
         },
     )
 
+    private val terminalsStore = LiveThreadsTerminalsStore(runtime)
+
     private val devSurfaces = LiveGoatCoreClientDevSurfaces(
         performRpc = { envId, method, params, cid -> runtime.performCanonicalRpc(envId, method, params, cid) },
         subscribeTopic = { scopeId, envId, topic, params -> runtime.subscribeOnHost(scopeId, envId, topic, params) },
         sendFireAndForget = { envId, frame -> runtime.sendFireAndForgetFrame(envId, frame) },
+        terminalsStore = terminalsStore,
     )
 
     private val liveSettingsSuite = LiveSettingsSuiteService(
@@ -241,6 +249,10 @@ class LiveGoatCoreClient private constructor(
         surfaces.media = LiveMediaHostCalls(penHttp)
         surfaces.pullRequests = LivePullRequestCoreCalls(runtime)
         surfaces.richContent = LiveRichContentHost(runtime, penHttp)
+        surfaces.terminals = terminalsStore
+        runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
+        runtime.frames.onRecordAttachmentThread = surfaces.richContent::recordAttachmentThread
+        runtime.frames.onCardsCaughtUp = { runtime.scope.launch { terminalsStore.loadThreadsTerminals() } }
         surfaces.cloudAndNewTask = LiveCloudAndNewTaskCalls(
             runtime = runtime,
             actions = actions,
@@ -432,6 +444,7 @@ class LiveGoatCoreClient private constructor(
         phoneKeyProblems.remove(hostId)
         botAvatarCache.clearEnvironment(hostId)
         runtime.frames.clearEnvironment(hostId)
+        terminalsStore.clearEnvironment(hostId)
         if (runtime.activeEnvironmentId == hostId) {
             runtime.activeEnvironmentId = pairingController.allHosts().firstOrNull()?.environmentId
         }

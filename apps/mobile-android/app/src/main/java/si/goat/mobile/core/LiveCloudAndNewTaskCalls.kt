@@ -1,6 +1,7 @@
 package si.goat.mobile.core
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -41,6 +42,7 @@ internal class LiveCloudAndNewTaskCalls(
     private val persistenceByThread = ConcurrentHashMap<String, Boolean>()
     private val pendingShares = ConcurrentHashMap<String, IncomingShareDraft>()
     private val oldestLoadedSeqByThread = ConcurrentHashMap<String, Long>()
+    private val inFlightOlderHistoryThreads = ConcurrentHashMap.newKeySet<String>()
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -435,44 +437,91 @@ internal class LiveCloudAndNewTaskCalls(
 
     suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)
-        val beforeSeq = oldestLoadedSeqByThread[scoped.compositeId]
-            ?: runtime.latestSeqForThread(scoped.compositeId).takeIf { it > 0L }
-            ?: 9_007_199_254_740_991L
-        val params = JSONObject()
-            .put("threadId", scoped.threadId)
-            .put("before", beforeSeq)
-            .put("limit", 50)
-        return when (val res = runtime.performCanonicalRpc(scoped.environmentId.ifBlank { null }, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
-            is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message)
-            is CoreValueResult.Success -> {
-                val root = runCatching { JSONObject(res.value) }.getOrNull()
-                val lines = root?.optJSONArray("lines") ?: root?.optJSONObject("page")?.optJSONArray("lines")
-                var minSeq = Long.MAX_VALUE
-                if (lines != null) {
-                    for (i in 0 until lines.length()) {
-                        val seq = lines.optJSONObject(i)?.optLong("seq", -1L) ?: -1L
-                        if (seq in 1L until minSeq) minSeq = seq
+        if (!inFlightOlderHistoryThreads.add(scoped.compositeId)) {
+            return CoreActionResult.Accepted
+        }
+        try {
+            val minExistingSeq = runtime.threadFlows[scoped.compositeId]?.value?.items
+                ?.mapNotNull { it.seq?.takeIf { s -> s > 0L } }
+                ?.minOrNull()
+            val trackedOldest = oldestLoadedSeqByThread[scoped.compositeId]
+            val beforeSeq = listOfNotNull(trackedOldest, minExistingSeq).minOrNull()
+                ?: runtime.latestSeqForThread(scoped.compositeId).takeIf { it > 0L }
+                ?: 9_007_199_254_740_991L
+            if (beforeSeq <= 1L) {
+                runtime.threadFlows[scoped.compositeId]?.update { it?.copy(hasMoreHistory = false) }
+                return CoreActionResult.Accepted
+            }
+            val params = JSONObject()
+                .put("threadId", scoped.threadId)
+                .put("before", beforeSeq)
+                .put("limit", 50)
+            return when (val res = runtime.performCanonicalRpc(scoped.environmentId.ifBlank { null }, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
+                is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message)
+                is CoreValueResult.Success -> {
+                    val root = runCatching { JSONObject(res.value) }.getOrNull()
+                    val pageObj = root?.optJSONObject("page") ?: root
+                    val lines = root?.optJSONArray("lines") ?: pageObj?.optJSONArray("lines")
+                    var minSeq = Long.MAX_VALUE
+                    val lineCount = lines?.length() ?: 0
+                    if (lines != null) {
+                        for (i in 0 until lineCount) {
+                            val seq = lines.optJSONObject(i)?.optLong("seq", -1L) ?: -1L
+                            if (seq in 1L until minSeq) minSeq = seq
+                        }
                     }
-                }
-                if (minSeq < Long.MAX_VALUE) {
-                    oldestLoadedSeqByThread.merge(scoped.compositeId, minSeq, ::minOf)
-                }
-                val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
-                if (page.items.isNotEmpty()) {
+                    val cursorAdvanced = minSeq < Long.MAX_VALUE && minSeq < beforeSeq
+                    if (minSeq < Long.MAX_VALUE) {
+                        oldestLoadedSeqByThread.merge(scoped.compositeId, minSeq, ::minOf)
+                    }
+                    val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
+                    page.items.forEach { item ->
+                        item.attachments.forEach { att ->
+                            runtime.frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, att.id)
+                        }
+                    }
+                    val explicitHasMore = if (pageObj != null && pageObj.has("hasMore")) pageObj.optBoolean("hasMore") else null
+                    val nextHasMore = when {
+                        explicitHasMore == false -> false
+                        lineCount == 0 && page.items.isEmpty() -> false
+                        minSeq <= 1L -> false
+                        minSeq < Long.MAX_VALUE && !cursorAdvanced -> false
+                        explicitHasMore != null -> explicitHasMore
+                        else -> lineCount >= 50 || page.items.size >= 50
+                    }
                     val flow = runtime.threadFlows.getOrPut(scoped.compositeId) {
                         MutableStateFlow(runtime.defaultThreadSnapshot(scoped.compositeId))
                     }
-                    val current = flow.value ?: runtime.defaultThreadSnapshot(scoped.compositeId)
-                    val existingIds = current.items.mapTo(HashSet()) { it.id }
-                    val olderUnique = page.items.filterNot { it.id in existingIds }
-                    if (olderUnique.isNotEmpty()) {
-                        // Feed items are stored newest-first (index 0 renders at the bottom of
-                        // LazyColumn(reverseLayout = true)), so older history appends at the tail.
-                        flow.value = current.copy(items = current.items + olderUnique)
+                    flow.update { current ->
+                        val base = current ?: runtime.defaultThreadSnapshot(scoped.compositeId)
+                        val existingIds = base.items.mapTo(HashSet()) { it.id }
+                        val olderUnique = page.items.filterNot { it.id in existingIds }
+                        val nextItems = if (olderUnique.isNotEmpty()) {
+                            // Preserve strict newest-first order (index 0 at bottom of reverseLayout LazyColumn)
+                            // while deduplicating across pages.
+                            val hasSeq = base.items.any { (it.seq ?: 0L) > 0L } && olderUnique.any { (it.seq ?: 0L) > 0L }
+                            if (hasSeq) {
+                                LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(
+                                    existingNewestFirst = base.items,
+                                    incomingChronological = olderUnique.asReversed(),
+                                    evictStreamingPlaceholders = false,
+                                )
+                            } else {
+                                base.items + olderUnique
+                            }
+                        } else {
+                            base.items
+                        }
+                        base.copy(
+                            items = nextItems,
+                            hasMoreHistory = nextHasMore,
+                        )
                     }
+                    CoreActionResult.Accepted
                 }
-                CoreActionResult.Accepted
             }
+        } finally {
+            inFlightOlderHistoryThreads.remove(scoped.compositeId)
         }
     }
 

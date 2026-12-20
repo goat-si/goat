@@ -206,11 +206,12 @@ internal object LiveGoatCoreClientDevParsers {
         environmentId = obj.optString("environmentId", ""),
         threadId = obj.optString("threadId", ""),
         cwd = obj.optString("cwd", fallbackCwd),
-        status = when (obj.optString("status", "running").lowercase()) {
+        status = when (obj.optString("status", "").trim().lowercase()) {
             "exited" -> TerminalStatus.EXITED
             "closed" -> TerminalStatus.CLOSED
             "error" -> TerminalStatus.ERROR
-            else -> TerminalStatus.RUNNING
+            "starting", "running" -> TerminalStatus.RUNNING
+            else -> if (obj.has("live") && !obj.optBoolean("live", true)) TerminalStatus.EXITED else TerminalStatus.RUNNING
         },
         metadata = TerminalMetadata(
             title = obj.optString("title", fallbackTitle),

@@ -111,7 +111,7 @@ internal fun ThreadFeedList(
         rows.filterIsInstance<ThreadFeedRow.Message>().filter { it.showsAssistantMeta }.map { it.message.item.id }
     }
     val artifacts = rememberTurnArtifacts(terminalIds)
-    val reversed = remember(rows) { rows.asReversed() }
+    val keyedReversed = remember(rows) { deduplicateFeedRowKeys(rows.asReversed()) }
     LazyColumn(
         state = listState,
         reverseLayout = true,
@@ -121,7 +121,7 @@ internal fun ThreadFeedList(
         verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = modifier.goatChatColumn().fillMaxSize().then(tapToDismiss),
     ) {
-        items(items = reversed, key = { it.key }, contentType = { it::class }) { row ->
+        items(items = keyedReversed, key = { it.first }, contentType = { it.second::class }) { (_, row) ->
             ThreadFeedRowView(
                 row = row,
                 artifacts = if (row is ThreadFeedRow.Message) artifacts[row.message.item.id].orEmpty() else emptyList(),
@@ -316,3 +316,19 @@ private fun ThreadFeedPlaceholder(
 
 /** RN floating-working-control.tsx:39-43,71-72. The overlay consumes 44 + 8 - 6 + 8 dp. */
 internal fun threadFeedBottomPadding(hasFloatingChips: Boolean): Int = 12 + if (hasFloatingChips) 54 else 0
+
+/**
+ * Guarantees strictly unique `LazyColumn` item keys across multi-page history loads so Compose
+ * never throws `IllegalArgumentException: Key "..." was already used` while scrolling up.
+ */
+internal fun deduplicateFeedRowKeys(rows: List<ThreadFeedRow>): List<Pair<String, ThreadFeedRow>> {
+    if (rows.isEmpty()) return emptyList()
+    val seen = HashMap<String, Int>(rows.size)
+    return rows.map { row ->
+        val base = row.key
+        val count = seen[base] ?: 0
+        seen[base] = count + 1
+        val uniqueKey = if (count == 0) base else "$base#$count"
+        uniqueKey to row
+    }
+}
