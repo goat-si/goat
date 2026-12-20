@@ -47,6 +47,7 @@ pub mod pending_request;
 pub mod private_inference_guard;
 pub mod process_supervisor;
 pub mod safety_gate;
+pub mod stdio_pool;
 pub mod storage_ops;
 pub mod thread_search;
 pub mod tool_approval_policy;
