@@ -21,6 +21,7 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.core.openApprovals
 import si.goat.mobile.features.agentawareness.ComposerTriggerAction
 import si.goat.mobile.features.composerattach.ComposerAttachText
 import si.goat.mobile.features.composerattach.providerAttachmentLimitError
@@ -165,6 +166,7 @@ class ThreadViewModel(
             showAttachPickerSheet = chromeState.showAttachPickerSheet,
             feedbackMessage = chromeState.feedbackMessage,
             hasSnapshot = effectiveSnapshot != null,
+            hasPendingApproval = effectiveSnapshot?.openApprovals()?.isNotEmpty() == true,
             localWorkspaceAvailable = threadLocalWorkspaceAvailable(effectiveSnapshot),
             projectName = effectiveSnapshot?.projectName.orEmpty(),
             inFlightActionIds = draft.inFlightActionIds,

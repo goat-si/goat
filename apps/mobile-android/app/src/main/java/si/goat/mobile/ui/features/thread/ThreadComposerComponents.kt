@@ -2,40 +2,44 @@ package si.goat.mobile.ui.features.thread
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,11 +52,18 @@ import si.goat.mobile.core.ComposerSuggestion
 import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.OutboxMessageItem
 import si.goat.mobile.core.OutboxStatus
+import si.goat.mobile.ui.adaptive.adaptiveComposerInput
+import si.goat.mobile.ui.components.GoatComposerAttachButton
+import si.goat.mobile.ui.components.GoatComposerCapsule
+import si.goat.mobile.ui.components.GoatComposerFieldText
+import si.goat.mobile.ui.components.GoatComposerSendButton
 import si.goat.mobile.ui.components.GoatGlyphRenderingMode
 import si.goat.mobile.ui.components.GoatProviderGlyph
 import si.goat.mobile.ui.components.GoatProviderKind
-import si.goat.mobile.ui.components.GoatSemanticBadge
-import si.goat.mobile.ui.adaptive.adaptiveComposerInput
+import si.goat.mobile.ui.components.goatDropShadow
+import si.goat.mobile.ui.theme.GoatComposerStyle
+import si.goat.mobile.ui.theme.GoatLayout
+import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -181,11 +192,15 @@ internal fun ComposerAutocompletePanel(
     }
 }
 
-internal fun composerPlaceholderText(state: ThreadUiState): String = when {
+internal fun composerPlaceholderText(
+    state: ThreadUiState,
+    hasPendingApproval: Boolean = false,
+): String = when {
     !state.hasSnapshot -> "Connect a host to message"
-    state.items.any { it.approval?.decisionState == InlineDecisionState.PENDING } -> "Decline with feedback"
-    state.isOffline -> "Queue message for reconnect..."
-    else -> "Message GOAT 2 (@mention, /slash)"
+    hasPendingApproval ||
+        state.hasPendingApproval ||
+        state.items.any { it.approval?.decisionState == InlineDecisionState.PENDING } -> "Decline with feedback"
+    else -> "Ask anything"
 }
 
 @Composable
@@ -207,145 +222,196 @@ internal fun ThreadComposerBar(
     // the button's label.
     sendAllowed: Boolean = true,
     sendBlockedReason: String? = null,
-    // Lane A9 hook: the draft's own placeholder (RN draft "Ask anything", NewTaskDraftScreen.tsx:1187-1194); a draft
-    // has no @mention or /slash autocomplete yet, so it must not advertise them.
+    // Lane A9 hook: explicit placeholder override when needed.
     placeholder: String? = null,
+    hasPendingApproval: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val canSend = state.canSend && sendAllowed && sendBlockedReason == null
-    Column(
+    val expanded = state.attachments.isNotEmpty() || state.draftText.contains('\n')
+    val fieldPlaceholder = placeholder ?: composerPlaceholderText(state, hasPendingApproval = hasPendingApproval)
+    val selectedModel = state.availableModels.singleOrNull { it.matchesSelection(state.composerSelection) }
+    val showModelTrigger = state.hasSnapshot && state.availableModels.isNotEmpty()
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.screen)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = GoatLayout.ComposerScreenInset)
+            .padding(top = 4.dp, bottom = 10.dp),
     ) {
-        if (state.attachments.isNotEmpty()) {
-            if (attachmentsStrip != null) {
-                attachmentsStrip()
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    state.attachments.forEach { attachment ->
-                        AttachmentChip(
-                            attachment = attachment,
-                            enabled = !state.isSending,
-                            onRemove = { onRemoveAttachment(attachment.id) },
-                        )
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (dictation != null && dictationActive) dictation(Modifier.weight(1f)) else { // Hook for Wave 11F (N5-201)
-            if (state.hasSnapshot && state.availableModels.isNotEmpty()) {
-                ComposerModelChip(
-                    selection = state.composerSelection,
-                    model = state.availableModels.singleOrNull { it.matchesSelection(state.composerSelection) },
-                    onClick = onOpenModelPicker,
-                )
-            }
-
-            if (state.isOffline) {
-                GoatSemanticBadge(
-                    label = "Outbox mode",
-                    containerColor = colors.warningSurface,
-                    contentColor = colors.warning,
-                )
-            }
-            if (dictation != null) { androidx.compose.foundation.layout.Spacer(Modifier.weight(1f)); dictation(Modifier) } } // Hook for Wave 11F (N5-201)
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (attachButton != null) {
-                attachButton()
-            } else if (onOpenAttachPicker != null) {
-                IconButton(
-                    onClick = onOpenAttachPicker,
-                    enabled = state.hasSnapshot && !state.isSending,
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AttachFile,
-                        contentDescription = "Add attachment",
-                        tint = if (state.hasSnapshot) colors.foregroundMuted else colors.foregroundTertiary,
-                        modifier = Modifier.size(20.dp),
+        if (dictation != null && dictationActive) {
+            val shape = RoundedCornerShape(GoatRadius.ComposerCompact)
+            val surface = GoatComposerStyle.surface(colors)
+            val borderAlpha = if (colors.isDark) GoatComposerStyle.BorderAlphaDark else GoatComposerStyle.BorderAlphaLight
+            val shadowAlpha = if (colors.isDark) GoatComposerStyle.ShadowAlphaDark else GoatComposerStyle.ShadowAlphaLight
+            val shadowRadius = if (colors.isDark) GoatComposerStyle.ShadowRadiusDark else GoatComposerStyle.ShadowRadiusLight
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .goatDropShadow(
+                        shape = shape,
+                        color = Color.Black.copy(alpha = shadowAlpha),
+                        radius = shadowRadius,
+                        offsetY = GoatComposerStyle.ShadowOffsetY,
                     )
-                }
+                    .clip(shape)
+                    .background(surface, shape)
+                    .border(
+                        width = GoatLayout.BorderWidth,
+                        color = colors.border.copy(alpha = borderAlpha),
+                        shape = shape,
+                    )
+                    .padding(horizontal = 6.dp, vertical = GoatLayout.ComposerVerticalPadding),
+            ) {
+                dictation(Modifier.fillMaxWidth())
             }
-
-            OutlinedTextField(
-                value = state.draftText,
-                onValueChange = onDraftChange,
-                enabled = state.hasSnapshot && !state.isSending,
-                placeholder = {
-                    Text(
-                        placeholder ?: composerPlaceholderText(state),
+        } else {
+            GoatComposerCapsule(
+                modifier = Modifier.fillMaxWidth(),
+                expanded = expanded,
+                leading = {
+                    when {
+                        attachButton != null -> attachButton()
+                        onOpenAttachPicker != null -> GoatComposerAttachButton(
+                            onClick = onOpenAttachPicker,
+                            enabled = state.hasSnapshot && !state.isSending,
+                        )
+                        else -> Spacer(Modifier.width(14.dp))
+                    }
+                },
+                accessory = if (state.attachments.isEmpty()) {
+                    null
+                } else {
+                    {
+                        if (attachmentsStrip != null) {
+                            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                attachmentsStrip()
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                state.attachments.forEach { attachment ->
+                                    AttachmentChip(
+                                        attachment = attachment,
+                                        enabled = !state.isSending,
+                                        onRemove = { onRemoveAttachment(attachment.id) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                field = {
+                    GoatComposerFieldText(
+                        value = state.draftText,
+                        onValueChange = onDraftChange,
+                        placeholder = fieldPlaceholder,
+                        enabled = state.hasSnapshot && !state.isSending,
+                        // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
+                        modifier = Modifier.adaptiveComposerInput(),
                     )
                 },
-                maxLines = 4,
-                shape = RoundedCornerShape(GoatTokens.CardRadius),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.focus,
-                    unfocusedBorderColor = colors.border,
-                    focusedContainerColor = colors.card,
-                    unfocusedContainerColor = colors.card,
-                    focusedTextColor = colors.foreground,
-                    unfocusedTextColor = colors.foreground,
-                ),
-                // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
-                modifier = Modifier.weight(1f).adaptiveComposerInput(),
-            )
-
-            if (state.isStreaming) {
-                Surface(
-                    onClick = onStop,
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
-                    color = colors.dangerSurface,
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.dangerBorder),
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = "Stop run",
-                            tint = colors.danger,
-                            modifier = Modifier.size(20.dp),
-                        )
+                rail = if (!showModelTrigger && dictation == null) {
+                    null
+                } else {
+                    {
+                        if (showModelTrigger) {
+                            if (expanded) {
+                                ComposerModelChip(
+                                    selection = state.composerSelection,
+                                    model = selectedModel,
+                                    onClick = onOpenModelPicker,
+                                )
+                            } else {
+                                ComposerCompactModelTrigger(
+                                    selection = state.composerSelection,
+                                    model = selectedModel,
+                                    enabled = state.hasSnapshot && !state.isSending,
+                                    onClick = onOpenModelPicker,
+                                )
+                            }
+                        }
+                        if (dictation != null) {
+                            dictation(Modifier)
+                        }
                     }
-                }
-            }
-
-            Surface(
-                onClick = onSend,
-                enabled = canSend,
-                shape = RoundedCornerShape(GoatTokens.CardRadius),
-                color = if (canSend) colors.primary else colors.groupedCard,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = sendBlockedReason ?: if (state.isOffline) "Queue message" else "Send message",
-                        tint = if (canSend) colors.onPrimary else colors.foregroundTertiary,
-                        modifier = Modifier.size(20.dp),
+                },
+                action = {
+                    GoatComposerSendButton(
+                        canSend = canSend,
+                        isRunning = state.isStreaming,
+                        onSend = onSend,
+                        onStop = onStop,
+                        sendContentDescription = sendBlockedReason ?: if (state.isOffline) "Queue message" else "Send message",
+                        stopContentDescription = "Stop run",
+                        sendIcon = if (state.isOffline) Icons.Rounded.MoveToInbox else Icons.Rounded.ArrowUpward,
                     )
-                }
-            }
+                },
+            )
         }
+    }
+}
+
+/**
+ * Compact monochrome `[bolt?] [provider glyph] [infinity?] ⌄` model trigger shared across
+ * single-row [GoatComposerCapsule] composers (ThreadDetail, BotChat, NewTaskDraft).
+ */
+@Composable
+internal fun ComposerCompactModelTrigger(
+    selection: ComposerSelection,
+    model: ComposerModelOption?,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val indicators = composerChipIndicators(selection, model)
+    val description = composerChipAccessibilityLabel(selection, indicators)
+    val tint = if (enabled) colors.foreground else colors.foregroundTertiary
+    Row(
+        modifier = modifier
+            .height(GoatLayout.MinTouchTarget)
+            .clip(RoundedCornerShape(12.dp))
+            .semantics(mergeDescendants = true) { contentDescription = description }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        repeat(indicators.speedBolts) {
+            Icon(
+                imageVector = Icons.Rounded.Bolt,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+        GoatProviderGlyph(
+            provider = model?.provider,
+            modelId = selection.modelId,
+            size = 18.dp,
+            renderingMode = GoatGlyphRenderingMode.MONOCHROME,
+            tint = tint,
+        )
+        if (indicators.persistent) {
+            Icon(
+                imageVector = Icons.Rounded.AllInclusive,
+                contentDescription = null,
+                tint = colors.foregroundMuted,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.KeyboardArrowDown,
+            contentDescription = null,
+            tint = colors.foregroundMuted,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 

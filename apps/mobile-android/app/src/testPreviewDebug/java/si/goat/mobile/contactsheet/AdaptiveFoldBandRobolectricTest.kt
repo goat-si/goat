@@ -86,7 +86,7 @@ class AdaptiveFoldBandRobolectricTest {
     }
 
     private companion object {
-        /** ThreadComposerBar's placeholder while a connected thread is open. */
-        const val COMPOSER_PLACEHOLDER = "Message GOAT 2 (@mention, /slash)"
+        /** ThreadComposerBar's placeholder while a connected thread has a pending approval. */
+        const val COMPOSER_PLACEHOLDER = "Decline with feedback"
     }
 }

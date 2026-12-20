@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.zIndex
 import si.goat.mobile.R
 import si.goat.mobile.ui.components.GoatAccountAvatarButton
 import si.goat.mobile.ui.components.GoatHeaderCircleButton
@@ -32,7 +33,7 @@ fun WorkspaceTabHeader(
     modifier: Modifier = Modifier,
     titleSlot: (@Composable () -> Unit)? = null,
 ) {
-    Column(modifier.fillMaxWidth().background(GoatTheme.colors.screen)) {
+    Column(modifier.zIndex(1f).fillMaxWidth().background(GoatTheme.colors.screen)) {
         GoatTabHeader(
             leading = {
                 // RN shows one initial (AccountMenuPopover.tsx:25-56).

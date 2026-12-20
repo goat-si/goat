@@ -1,13 +1,11 @@
 package si.goat.mobile.features.newtask
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,9 +15,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.rounded.AllInclusive
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -29,11 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.ComposerAttachHostCalls
@@ -49,10 +40,7 @@ import si.goat.mobile.ui.adaptive.adaptiveComposerInput
 import si.goat.mobile.ui.components.GoatComposerCapsule
 import si.goat.mobile.ui.components.GoatComposerFieldText
 import si.goat.mobile.ui.components.GoatComposerSendButton
-import si.goat.mobile.ui.components.GoatGlyphRenderingMode
-import si.goat.mobile.ui.components.GoatProviderGlyph
-import si.goat.mobile.ui.features.thread.composerChipAccessibilityLabel
-import si.goat.mobile.ui.features.thread.composerChipIndicators
+import si.goat.mobile.ui.features.thread.ComposerCompactModelTrigger
 import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -131,7 +119,7 @@ internal fun NewTaskDraftComposerBar(
                 null
             } else {
                 {
-                    DraftComposerModelTrigger(
+                    ComposerCompactModelTrigger(
                         selection = selection,
                         model = model,
                         enabled = !submitting,
@@ -148,60 +136,6 @@ internal fun NewTaskDraftComposerBar(
                     sendContentDescription = sendBlockedReason ?: if (!connected) "Queue message" else "Send message",
                 )
             },
-        )
-    }
-}
-
-/** Compact monochrome `[bolt?] [provider glyph] [infinity?] ⌄` model trigger inside the draft capsule. */
-@Composable
-private fun DraftComposerModelTrigger(
-    selection: ComposerSelection,
-    model: ComposerModelOption?,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = GoatTheme.colors
-    val indicators = composerChipIndicators(selection, model)
-    val description = composerChipAccessibilityLabel(selection, indicators)
-    val tint = if (enabled) colors.foreground else colors.foregroundTertiary
-    Row(
-        modifier = Modifier
-            .height(GoatLayout.MinTouchTarget)
-            .clip(RoundedCornerShape(12.dp))
-            .semantics(mergeDescendants = true) { contentDescription = description }
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        repeat(indicators.speedBolts) {
-            Icon(
-                imageVector = Icons.Rounded.Bolt,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(13.dp),
-            )
-        }
-        GoatProviderGlyph(
-            provider = model?.provider,
-            modelId = selection.modelId,
-            size = 18.dp,
-            renderingMode = GoatGlyphRenderingMode.MONOCHROME,
-            tint = tint,
-        )
-        if (indicators.persistent) {
-            Icon(
-                imageVector = Icons.Rounded.AllInclusive,
-                contentDescription = null,
-                tint = colors.foregroundMuted,
-                modifier = Modifier.size(14.dp),
-            )
-        }
-        Icon(
-            imageVector = Icons.Rounded.KeyboardArrowDown,
-            contentDescription = null,
-            tint = colors.foregroundMuted,
-            modifier = Modifier.size(16.dp),
         )
     }
 }

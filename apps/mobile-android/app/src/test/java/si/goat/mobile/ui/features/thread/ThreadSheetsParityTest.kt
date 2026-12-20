@@ -333,7 +333,17 @@ class ThreadSheetsParityTest {
                 ),
             ),
         )
-        assertEquals("Message GOAT 2 (@mention, /slash)", composerPlaceholderText(approvedState))
+        assertEquals("Ask anything", composerPlaceholderText(approvedState))
+        assertEquals(
+            "Decline with feedback",
+            composerPlaceholderText(approvedState.copy(hasPendingApproval = true)),
+        )
+        assertEquals(
+            "Decline with feedback",
+            composerPlaceholderText(approvedState, hasPendingApproval = true),
+        )
+        assertEquals("Ask anything", composerPlaceholderText(approvedState.copy(isOffline = true)))
+        assertEquals("Connect a host to message", composerPlaceholderText(approvedState.copy(hasSnapshot = false)))
     }
 
     @Test

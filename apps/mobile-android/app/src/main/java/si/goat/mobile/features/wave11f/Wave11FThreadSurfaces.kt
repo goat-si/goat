@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -84,11 +83,6 @@ private val EMPTY_BROWSER_TABS: StateFlow<List<Wave11FBrowserTab>> = MutableStat
 private val EMPTY_AUTOMATION_FEED: StateFlow<List<AutomationFeedEntry>> = MutableStateFlow(emptyList())
 private val EMPTY_BOARD: StateFlow<Wave11FBoardBinding?> = MutableStateFlow(null)
 private val EMPTY_DEVICES: StateFlow<List<DevicePreview>?> = MutableStateFlow(null)
-
-/** RN ThreadBrowserFloat.tsx:31 (`PLAYER_LONG_SIDE = 184`). */
-private val BROWSER_FLOAT_WIDTH = 184.dp
-
-/** Room at the end of the floating preview buttons for the feed's jump-to-latest button. */
 
 /**
  * Thread-scoped state holder connecting `ThreadDetailScreen` to the Wave 11F surfaces (automation
@@ -338,10 +332,12 @@ fun Wave11FAutomationStripSlot(surfaces: Wave11FThreadSurfaces) {
 
 /**
  * Overlays over the thread feed:
- * (a) Floating browser cards at TopEnd (RN ThreadBrowserFloat.tsx:60-100,118-140), gated on
- *     `navigator.canOpen(ThreadBrowserPreview)` and non-empty tabs.
- * (b) `ConversationFindBar` at TopCenter when Find is open, searching chronological USER/ASSISTANT
- *     items and scrolling the `reverseLayout` LazyListState to revealed matches.
+ * `ConversationFindBar` at TopCenter when Find is open, searching chronological USER/ASSISTANT
+ * items and scrolling the `reverseLayout` LazyListState to revealed matches.
+ *
+ * Active browser live-view and device/browser preview actions render in normal flow via
+ * [Wave11FPreviewDockStrip] below the feed so they never overlay feed text or clip into
+ * phantom empty pills.
  */
 @Composable
 fun BoxScope.Wave11FFeedOverlays(
@@ -352,30 +348,6 @@ fun BoxScope.Wave11FFeedOverlays(
     indexForMessage: (String) -> Int = { wave11fFindScrollIndex(items, it) },
 ) {
     val navigator = LocalGoatNavigator.current
-    val browserTabs by surfaces.browserTabs.collectAsStateWithLifecycle()
-    val floatCards = wave11fBrowserFloatCards(
-        environmentId = surfaces.environmentId,
-        threadId = surfaces.threadId,
-        tabs = browserTabs,
-        canOpenBrowserPreview = navigator.canOpen(GoatRouteName.ThreadBrowserPreview),
-    ).filter { navigator.canDraw(it.route) }
-
-    if (floatCards.isNotEmpty()) {
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 8.dp, end = 12.dp)
-                .width(BROWSER_FLOAT_WIDTH),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (card in floatCards) {
-                Wave11FBrowserFloatCard(
-                    card = card,
-                    onOpen = { navigator.navigate(card.route) },
-                )
-            }
-        }
-    }
 
     if (surfaces.isFindOpen) {
         val entries = remember(items) { wave11fFindEntries(items) }
@@ -427,14 +399,53 @@ fun BoxScope.Wave11FFeedOverlays(
         )
     }
 
-    // Preview chips render in ThreadDetailScreen's dedicated non-overlapping Wave11FPreviewChipsBar
-    // below the feed Box so they never cover feed cards or Wave11FBrowserFloatCard.
+    // Preview chips and active browser live-view strip render in ThreadDetailScreen's normal-flow
+    // Wave11FPreviewDockStrip below the feed Box so they never cover feed text.
     @Suppress("UNUSED_EXPRESSION")
     chips
 }
 
+/**
+ * Normal-flow docked preview strip below the thread feed: renders a single compact browser
+ * live-view row (when active browser tabs exist, never stacking duplicate cards or clipping into
+ * phantom pills) and the device/browser preview pills without overlaying feed content.
+ */
 @Composable
-private fun Wave11FBrowserFloatCard(
+fun Wave11FPreviewDockStrip(
+    surfaces: Wave11FThreadSurfaces,
+    chips: List<Wave11FPreviewChipModel>,
+    modifier: Modifier = Modifier,
+) {
+    val navigator = LocalGoatNavigator.current
+    val browserTabs by surfaces.browserTabs.collectAsStateWithLifecycle()
+    val primaryBrowserCard = wave11fBrowserFloatCards(
+        environmentId = surfaces.environmentId,
+        threadId = surfaces.threadId,
+        tabs = browserTabs,
+        canOpenBrowserPreview = navigator.canOpen(GoatRouteName.ThreadBrowserPreview),
+    ).firstOrNull { navigator.canDraw(it.route) }
+
+    if (primaryBrowserCard == null && chips.isEmpty()) return
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (primaryBrowserCard != null) {
+            Wave11FBrowserLiveDockRow(
+                card = primaryBrowserCard,
+                onOpen = { navigator.navigate(primaryBrowserCard.route) },
+            )
+        }
+        Wave11FPreviewChipsBar(
+            chips = chips,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun Wave11FBrowserLiveDockRow(
     card: Wave11FBrowserFloatCardModel,
     onOpen: () -> Unit,
 ) {
@@ -450,26 +461,34 @@ private fun Wave11FBrowserFloatCard(
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
             .defaultMinSize(minHeight = GoatTokens.MinTouchTarget),
     ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Public,
-                    contentDescription = null,
-                    tint = colors.foreground,
-                    modifier = Modifier.size(16.dp),
-                )
+            Icon(
+                imageVector = Icons.Rounded.Public,
+                contentDescription = null,
+                tint = colors.foreground,
+                modifier = Modifier.size(16.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.w11f_remote_browser),
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -480,32 +499,13 @@ private fun Wave11FBrowserFloatCard(
                 border = BorderStroke(GoatTokens.BorderWidth, colors.border),
             ) {
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    text = stringResource(R.string.w11f_mount_open_live_view),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 )
-            }
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = colors.groupedCard,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Box(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.w11f_mount_open_live_view),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
     }

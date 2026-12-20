@@ -321,7 +321,7 @@ internal class WorkspaceShellScenarios(
     private fun anUnsentDraftSurvivesRecreation() {
         val controller = launch("goat2-preview://threads/env-office/thread-m3b")
         ui.assertShows("Open Files")
-        val field = "Message GOAT 2 (@mention, /slash)"
+        val field = "Decline with feedback"
         ui.typeInto(field, "keep this draft")
         controller.recreate()
         removeWindowsExcept(controller.get().window.decorView)

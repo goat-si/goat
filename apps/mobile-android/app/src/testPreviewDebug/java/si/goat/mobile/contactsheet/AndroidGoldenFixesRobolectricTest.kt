@@ -130,27 +130,51 @@ class AndroidGoldenFixesRobolectricTest {
             )
             assertTrue("Header pill must fit within viewport width", gitRect.right <= viewportWidth + 1f)
 
-            // Preview pills must not overlap the browser float card ("Open live view").
+            // Docked browser live-view strip and preview pills must not overlap feed text or each other.
+            val feedTextRect = requireBounds("Streaming live verification summary")
             val browserCardRect = requireBounds("Open live view")
             val deviceChipRect = requireBounds("View device")
             val browserChipRect = requireBounds("View 2 browser tabs")
             assertFalse(
-                "Device preview chip ($deviceChipRect) must not overlap browser float card ($browserCardRect)",
+                "Browser live-view strip ($browserCardRect) must not overlap feed text ($feedTextRect)",
+                browserCardRect.overlaps(feedTextRect),
+            )
+            assertFalse(
+                "Device preview chip ($deviceChipRect) must not overlap feed text ($feedTextRect)",
+                deviceChipRect.overlaps(feedTextRect),
+            )
+            assertFalse(
+                "Device preview chip ($deviceChipRect) must not overlap browser live-view strip ($browserCardRect)",
                 deviceChipRect.overlaps(browserCardRect),
             )
             assertFalse(
-                "Browser preview chip ($browserChipRect) must not overlap browser float card ($browserCardRect)",
+                "Browser preview chip ($browserChipRect) must not overlap browser live-view strip ($browserCardRect)",
                 browserChipRect.overlaps(browserCardRect),
             )
+            assertEquals(
+                "Only one docked Open live view action should render (no stacked clipped cards)",
+                1,
+                allLabels().count { it == "Open live view" },
+            )
 
-            // Composer stays pinned and visible within viewport while both approval and question are present.
+            // Unified single-row composer stays pinned and visible within viewport while approval & question coexist.
             driver.assertShows("Allow once")
             driver.assertShows("Add attachment")
-            driver.assertShows("Send message")
-            val sendRect = requireBounds("Send message")
+            driver.assertShows("Decline with feedback")
+            driver.assertShows("Stop run")
             assertTrue(
-                "Composer Send button (${sendRect.bottom}) must stay visible within viewport height $viewportHeight",
-                sendRect.bottom <= viewportHeight + 1f && sendRect.top >= 0f,
+                "Legacy Message GOAT 2 placeholder must not appear",
+                allLabels().none { it.contains("Message GOAT 2") },
+            )
+            val stopRect = requireBounds("Stop run")
+            assertTrue(
+                "Composer action button (${stopRect.bottom}) must stay visible within viewport height $viewportHeight",
+                stopRect.bottom <= viewportHeight + 1f && stopRect.top >= 0f,
+            )
+            val feedBottom = minOf(browserCardRect.top, deviceChipRect.top)
+            assertTrue(
+                "Feed must retain visible space above docked preview strip (feed text bottom=${feedTextRect.bottom}, strip top=$feedBottom)",
+                feedTextRect.top >= 0f && feedTextRect.bottom <= feedBottom + 1f,
             )
             activity.onBackPressedDispatcher.onBackPressed()
             driver.settle()

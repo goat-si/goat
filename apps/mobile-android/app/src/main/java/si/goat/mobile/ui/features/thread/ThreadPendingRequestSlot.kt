@@ -18,10 +18,20 @@ import si.goat.mobile.ui.adaptive.goatChatColumn
 import si.goat.mobile.ui.theme.GoatTheme
 
 /**
+ * Caps the pending request container height so both the feed above and the composer below remain
+ * visible even when an approval card and a question card coexist on phone viewports.
+ */
+internal fun pendingRequestSlotMaxHeightDp(screenHeightDp: Int, bothPresent: Boolean): Int {
+    val fraction = if (bothPresent) 0.30f else 0.40f
+    val maxDp = if (bothPresent) 268 else 340
+    return (screenHeightDp * fraction).toInt().coerceIn(220, maxDp)
+}
+
+/**
  * The pending request cards between the feed and the composer (RN `ThreadDetailScreen.tsx:1785-1860`): the active
  * approval with its "Pending approvals" pager, then the active question with its "Pending questions" pager. The
- * container is height-capped and vertically scrollable so both cards stay reachable while the composer remains
- * pinned and visible below.
+ * container is height-capped and vertically scrollable so both cards stay reachable while the feed above and the
+ * composer below remain visible.
  */
 @Composable
 internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: ThreadFeedController, environmentId: String, hostCalls: ComposerAttachHostCalls, onStop: () -> Unit) {
@@ -31,7 +41,7 @@ internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: Threa
     val colors = GoatTheme.colors
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val bothPresent = approval != null && question != null
-    val maxSlotHeight = (screenHeightDp * if (bothPresent) 0.44f else 0.50f).dp.coerceAtLeast(220.dp)
+    val maxSlotHeight = pendingRequestSlotMaxHeightDp(screenHeightDp, bothPresent).dp
     val maxQuestionHeight = maxSlotHeight
     Column(
         modifier = Modifier
@@ -39,11 +49,11 @@ internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: Threa
             .heightIn(max = maxSlotHeight)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
-            .padding(bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(bottom = if (bothPresent) 8.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (bothPresent) 8.dp else 12.dp),
     ) {
         if (approval != null && feed.approvalPresentation != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ThreadPendingRequestPager(
                     index = feed.approvalIndex,
                     count = feed.approvalCount,
@@ -57,6 +67,7 @@ internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: Threa
                     canOperateThread = feed.canOperateThread,
                     responding = feed.respondingRequestId == approval.requestId,
                     closed = feed.approvalClosed,
+                    compact = bothPresent,
                     onRespond = { decision -> controller.respondToApproval(approval.requestId, decision) },
                 )
             }

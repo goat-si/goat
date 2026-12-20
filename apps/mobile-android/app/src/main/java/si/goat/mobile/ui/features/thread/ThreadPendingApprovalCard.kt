@@ -112,13 +112,14 @@ internal fun ThreadPendingApprovalCard(
     responding: Boolean,
     closed: Boolean,
     onRespond: (ProviderApprovalDecision) -> Unit,
+    compact: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val canRespond = approval.responseCapability == RequestResponseCapability.LIVE
     val disabled = !canRespond || responding || closed || !canOperateThread
     val warning = presentation.options.firstNotNullOfOrNull { it.warning }
     GoatCard(radius = PendingCardRadius, modifier = Modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Outlined.Shield, null, tint = colors.warning, modifier = Modifier.size(13.dp))
@@ -127,8 +128,8 @@ internal fun ThreadPendingApprovalCard(
                 Text(presentation.title, style = PendingTitleStyle, color = colors.foreground)
             }
             Column(
-                modifier = Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.heightIn(max = if (compact) 100.dp else 200.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
             ) {
                 approval.detail?.takeIf { it.isNotBlank() }?.let { detail ->
                     SelectionContainer { Text(detail, style = PendingBodyStyle, color = colors.foregroundMuted) }

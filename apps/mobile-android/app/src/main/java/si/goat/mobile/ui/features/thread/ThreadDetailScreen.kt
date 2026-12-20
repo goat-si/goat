@@ -5,7 +5,7 @@ import si.goat.mobile.features.wave11f.Wave11FBoardSheetHost
 import si.goat.mobile.features.wave11f.Wave11FComputerUseHistoryDialog
 import si.goat.mobile.features.wave11f.Wave11FDictationControl
 import si.goat.mobile.features.wave11f.Wave11FFeedOverlays
-import si.goat.mobile.features.wave11f.Wave11FPreviewChipsBar
+import si.goat.mobile.features.wave11f.Wave11FPreviewDockStrip
 import si.goat.mobile.features.wave11f.visiblePreviewChips
 import si.goat.mobile.features.wave11f.wave11fDictationActive
 import si.goat.mobile.features.wave11f.rememberWave11FThreadSurfaces
@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +39,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -173,18 +173,20 @@ fun ThreadDetailScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        ThreadRouteHeader(
-            ref = ref,
-            state = state,
-            workspace = workspace,
-            presentation = feed.presentation,
-            surfaces = wave11f,
-            onBack = onNavigateBack,
-            destinations = destinations,
-            onCopyThreadFeedback = viewModel::showFeedback,
-            onOpenSideChat = viewModel::prepareSideChat,
-            onOpenComputerUseHistory = { showComputerUseHistory = true },
-        )
+        Box(modifier = Modifier.fillMaxWidth().zIndex(1f)) {
+            ThreadRouteHeader(
+                ref = ref,
+                state = state,
+                workspace = workspace,
+                presentation = feed.presentation,
+                surfaces = wave11f,
+                onBack = onNavigateBack,
+                destinations = destinations,
+                onCopyThreadFeedback = viewModel::showFeedback,
+                onOpenSideChat = viewModel::prepareSideChat,
+                onOpenComputerUseHistory = { showComputerUseHistory = true },
+            )
+        }
         Wave11FAutomationStripSlot(wave11f)
 
         val navigator = si.goat.mobile.navigation.LocalGoatNavigator.current
@@ -277,7 +279,8 @@ fun ThreadDetailScreen(
                 }
             }
 
-            Wave11FPreviewChipsBar(
+            Wave11FPreviewDockStrip(
+                surfaces = wave11f,
                 chips = chips,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -315,8 +318,6 @@ fun ThreadDetailScreen(
             }
         }
 
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-
         ThreadComposerBar(
             state = state,
             onDraftChange = viewModel::updateDraftText,
@@ -343,6 +344,7 @@ fun ThreadDetailScreen(
             },
             dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, viewModel::sendMessage, m) }, // Hook for Wave 11F (N5-201)
             dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
+            hasPendingApproval = feed.approval != null && !feed.approvalClosed,
         )
     }
     Wave11FBoardSheetHost(wave11f) // Hook for Wave 11F (N5-201): RN MobileBoardHost.tsx

@@ -179,7 +179,12 @@ private fun ThreadHeaderUnifiedPill(
             modifier = Modifier
                 .matchParentSize()
                 .padding(vertical = HeaderSlotInset)
-                .goatFloatingSurface(colors = colors, shape = CircleShape),
+                .goatFloatingSurface(
+                    colors = colors,
+                    shape = CircleShape,
+                    shadowRadius = si.goat.mobile.ui.components.HeaderCircleShadowRadius,
+                    shadowOffsetY = si.goat.mobile.ui.components.HeaderCircleShadowOffsetY,
+                ),
         )
         Row(
             modifier = Modifier.padding(horizontal = 4.dp),

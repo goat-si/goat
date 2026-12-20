@@ -279,6 +279,7 @@ data class ThreadUiState(
     val showAttachPickerSheet: Boolean = false,
     val feedbackMessage: String? = null,
     val hasSnapshot: Boolean = false,
+    val hasPendingApproval: Boolean = false,
     val localWorkspaceAvailable: Boolean = false,
     val projectName: String = "",
     val inFlightActionIds: Set<String> = emptySet(),
