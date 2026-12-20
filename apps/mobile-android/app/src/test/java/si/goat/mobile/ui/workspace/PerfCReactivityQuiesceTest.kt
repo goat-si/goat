@@ -5,20 +5,26 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -31,11 +37,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -90,6 +102,83 @@ import si.goat.mobile.ui.theme.GoatTokens
 @Config(sdk = [34])
 class PerfCReactivityQuiesceTest {
 
+    private class PerfCManualFrameClock : MonotonicFrameClock {
+        private val waiters = ArrayDeque<Pair<(Long) -> Any?, CancellableContinuation<Any?>>>()
+        private var frameTimeNanos: Long = 0L
+
+        override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R =
+            suspendCancellableCoroutine { continuation ->
+                @Suppress("UNCHECKED_CAST")
+                val entry = (onFrame as (Long) -> Any?) to (continuation as CancellableContinuation<Any?>)
+                waiters.addLast(entry)
+                continuation.invokeOnCancellation { waiters.remove(entry) }
+            }
+
+        fun dispatchFrame(stepNanos: Long = 16_000_000L) {
+            frameTimeNanos += stepNanos
+            val count = waiters.size
+            repeat(count) {
+                val (onFrame, continuation) = waiters.removeFirst()
+                if (continuation.isActive) {
+                    runCatching { onFrame(frameTimeNanos) }
+                        .onSuccess { continuation.resume(it) }
+                        .onFailure { continuation.cancel(it) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Per-test Recomposer + manual frame clock so Compose tests stay deterministic even after earlier
+     * Robolectric classes leave Compose's process-wide AndroidUiDispatcher.Main wedged.
+     */
+    private class PerfCTestComposeHost {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity: ComponentActivity get() = controller.get()
+        private val frameClock = PerfCManualFrameClock()
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + frameClock)
+        private val recomposer = Recomposer(scope.coroutineContext)
+
+        init {
+            scope.launch { recomposer.runRecomposeAndApplyChanges() }
+        }
+
+        fun setContent(content: @Composable () -> Unit) {
+            val view = ComposeView(activity).apply {
+                setParentCompositionContext(recomposer)
+                setContent(content)
+            }
+            activity.setContentView(view)
+        }
+
+        @OptIn(ExperimentalComposeUiApi::class)
+        fun pumpFrames(cycles: Int = 8) {
+            val looper = shadowOf(Looper.getMainLooper())
+            repeat(cycles) {
+                Snapshot.sendApplyNotifications()
+                looper.idle()
+                frameClock.dispatchFrame()
+                looper.idle()
+                findComposeRoots(activity.window.decorView).forEach { it.measureAndLayoutForTest() }
+            }
+            Snapshot.sendApplyNotifications()
+            looper.idle()
+        }
+
+        fun dispose() {
+            recomposer.cancel()
+            scope.cancel()
+            controller.pause().stop().destroy()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+        }
+
+        private fun findComposeRoots(view: View): List<ViewRootForTest> = when (view) {
+            is ViewRootForTest -> listOf(view)
+            is ViewGroup -> (0 until view.childCount).flatMap { findComposeRoots(view.getChildAt(it)) }
+            else -> emptyList()
+        }
+    }
+
     private class TestLifecycleOwner(initial: Lifecycle.State = Lifecycle.State.RESUMED) : LifecycleOwner {
         val registry = LifecycleRegistry(this).apply { currentState = initial }
         override val lifecycle: Lifecycle get() = registry
@@ -117,9 +206,9 @@ class PerfCReactivityQuiesceTest {
 
     @Test
     fun workspaceShellDoesNotRecomposeThreadDetailOrOccludedHomeOnBackgroundFrames() {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val host = PerfCTestComposeHost()
         try {
-            val activity = controller.get()
+            val activity = host.activity
             val core = SpyWorkspaceCoreClient()
             val navState = GoatNavigationState()
             val holder = ViewModelProvider(activity)[WorkspaceTabViewModelsHolder::class.java]
@@ -132,7 +221,7 @@ class PerfCReactivityQuiesceTest {
                 Box(Modifier.size(100.dp))
             }
 
-            activity.setContent {
+            host.setContent {
                 GoatNativeTheme(darkTheme = false) {
                     GoatWorkspaceApp(
                         coreClient = core,
@@ -141,7 +230,7 @@ class PerfCReactivityQuiesceTest {
                     )
                 }
             }
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+            host.pumpFrames()
 
             // Navigate to ThreadDetail over Home.
             assertTrue(
@@ -149,7 +238,7 @@ class PerfCReactivityQuiesceTest {
                     GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("host-mac-lan", "thread-m3b"))),
                 ),
             )
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+            host.pumpFrames()
             val baselineDetailRecompositions = detailRecompositions.get()
             assertTrue("ThreadDetail must mount at least once", baselineDetailRecompositions >= 1)
 
@@ -172,7 +261,7 @@ class PerfCReactivityQuiesceTest {
             // Emit 10 background workspace frames (unrelated thread updates).
             repeat(10) { frame ->
                 core.bumpWorkspace(frame + 1)
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
+                host.pumpFrames(cycles = 2)
             }
 
             assertEquals(
@@ -181,15 +270,14 @@ class PerfCReactivityQuiesceTest {
                 detailRecompositions.get(),
             )
         } finally {
-            controller.pause().stop().destroy()
+            host.dispose()
         }
     }
 
     @Test
     fun goatNavigationHostClampsOccludedHomeToCreatedAndRestoresOnPop() {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val host = PerfCTestComposeHost()
         try {
-            val activity = controller.get()
             val navState = GoatNavigationState()
             val registry = GoatDestinationRegistry().apply {
                 register(GoatRouteName.Settings) { Box(Modifier.size(100.dp)) }
@@ -200,7 +288,7 @@ class PerfCReactivityQuiesceTest {
             var homeOwner: LifecycleOwner? = null
             var lastCollectedPulse = -1
 
-            activity.setContent {
+            host.setContent {
                 GoatNativeTheme(darkTheme = false) {
                     GoatNavigationHost(navigator = navigator) {
                         homeOwner = LocalLifecycleOwner.current
@@ -210,16 +298,16 @@ class PerfCReactivityQuiesceTest {
                     }
                 }
             }
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+            host.pumpFrames()
             assertNotNull("home() must mount with a LocalLifecycleOwner", homeOwner)
             assertEquals(Lifecycle.State.RESUMED, homeOwner!!.lifecycle.currentState)
             pulseFlow.value = 1
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
+            host.pumpFrames(cycles = 4)
             assertEquals(1, lastCollectedPulse)
 
             // Push opaque Card route -> home() must clamp to CREATED and stop collecting.
             assertTrue(navigator.navigate(GoatRoute.Settings))
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+            host.pumpFrames()
             assertEquals(
                 "Occluded home() under Card must clamp lifecycle to CREATED",
                 Lifecycle.State.CREATED,
@@ -228,7 +316,7 @@ class PerfCReactivityQuiesceTest {
 
             pulseFlow.value = 2
             pulseFlow.value = 3
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            host.pumpFrames(cycles = 4)
             assertEquals(
                 "Occluded home() must not collect lifecycle-aware flows while clamped to CREATED",
                 1,
@@ -237,25 +325,24 @@ class PerfCReactivityQuiesceTest {
 
             // Pop Card -> home() must restore to RESUMED and observe latest value.
             assertTrue(navigator.goBack())
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+            host.pumpFrames()
             assertEquals(Lifecycle.State.RESUMED, homeOwner!!.lifecycle.currentState)
             assertEquals(3, lastCollectedPulse)
 
             // FormSheet alone over Home does not occlude Home below STARTED.
             assertTrue(navigator.navigate(GoatRoute.Pair()))
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+            host.pumpFrames()
             assertEquals(Lifecycle.State.RESUMED, homeOwner!!.lifecycle.currentState)
         } finally {
-            controller.pause().stop().destroy()
+            host.dispose()
         }
     }
 
     @Test
     @Config(qualifiers = "w1280dp-h900dp-land")
     fun adaptiveSplitHostClampsOccludedSplitHomeDetailToCreatedAndRestoresOnPop() {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val host = PerfCTestComposeHost()
         try {
-            val activity = controller.get()
             val navState = GoatNavigationState()
             val registry = GoatDestinationRegistry().apply {
                 register(GoatRouteName.Settings) { Box(Modifier.size(100.dp)) }
@@ -266,7 +353,7 @@ class PerfCReactivityQuiesceTest {
             var homeDetailOwner: LifecycleOwner? = null
             var lastCollectedPulse = -1
 
-            activity.setContent {
+            host.setContent {
                 GoatNativeTheme(darkTheme = false) {
                     val adaptiveController = rememberAdaptiveWorkspaceController()
                     AdaptiveWorkspaceLayout(
@@ -286,17 +373,17 @@ class PerfCReactivityQuiesceTest {
                     )
                 }
             }
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+            host.pumpFrames()
             assertNotNull("SplitHomeDetail must have mounted in tablet layout", homeDetailOwner)
             assertEquals(Lifecycle.State.RESUMED, homeDetailOwner!!.lifecycle.currentState)
 
             pulseFlow.value = 1
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
+            host.pumpFrames(cycles = 4)
             assertEquals(1, lastCollectedPulse)
 
             // Push detail card over SplitHomeDetail -> must clamp to CREATED and pause collection.
             assertTrue(navigator.navigate(GoatRoute.Settings))
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+            host.pumpFrames()
             assertEquals(
                 "Occluded SplitHomeDetail must clamp lifecycle to CREATED",
                 Lifecycle.State.CREATED,
@@ -304,7 +391,7 @@ class PerfCReactivityQuiesceTest {
             )
 
             pulseFlow.value = 5
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            host.pumpFrames(cycles = 4)
             assertEquals(
                 "Occluded SplitHomeDetail must not collect flows while clamped to CREATED",
                 1,
@@ -313,11 +400,11 @@ class PerfCReactivityQuiesceTest {
 
             // Pop detail card -> restores to RESUMED and observes latest value.
             assertTrue(navigator.goBack())
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+            host.pumpFrames()
             assertEquals(Lifecycle.State.RESUMED, homeDetailOwner!!.lifecycle.currentState)
             assertEquals(5, lastCollectedPulse)
         } finally {
-            controller.pause().stop().destroy()
+            host.dispose()
         }
     }
 
@@ -463,13 +550,13 @@ class PerfCReactivityQuiesceTest {
 
     @Test
     fun webViewHostsWireOnPauseAndOnResumeToLifecycle() {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val host = PerfCTestComposeHost()
         val owner = TestLifecycleOwner(Lifecycle.State.RESUMED)
         try {
-            val activity = controller.get()
+            val activity = host.activity
             val mcpController = McpAppWebViewController()
 
-            activity.setContent {
+            host.setContent {
                 GoatNativeTheme(darkTheme = false) {
                     CompositionLocalProvider(LocalLifecycleOwner provides owner) {
                         Box(Modifier.size(200.dp)) {
@@ -521,13 +608,13 @@ class PerfCReactivityQuiesceTest {
                     }
                 }
             }
-            // Do not advance Choreographer across infinite CircularProgressIndicator animations;
-            // initial composition + AndroidView factory already ran synchronously in setContent().
+            host.pumpFrames(cycles = 2)
             val webViews = findAllWebViews(activity.window.decorView)
             assertEquals("Expected all 4 WebView hosts to mount", 4, webViews.size)
 
             // Pause lifecycle -> all 4 WebViews must receive onPause().
             owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            host.pumpFrames(cycles = 2)
             webViews.forEachIndexed { idx, view ->
                 assertTrue(
                     "WebView #$idx (${view.javaClass.simpleName}) must call onPause() on ON_PAUSE",
@@ -537,6 +624,7 @@ class PerfCReactivityQuiesceTest {
 
             // Resume lifecycle -> all 4 WebViews must receive onResume().
             owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            host.pumpFrames(cycles = 2)
             webViews.forEachIndexed { idx, view ->
                 assertTrue(
                     "WebView #$idx (${view.javaClass.simpleName}) must call onResume() on ON_RESUME",
@@ -545,16 +633,17 @@ class PerfCReactivityQuiesceTest {
             }
         } finally {
             owner.registry.currentState = Lifecycle.State.DESTROYED
-            controller.pause().stop().destroy()
+            host.dispose()
         }
     }
 
     @Test
     fun liveVisualWebViewResumesCleanlyAfterMountingWhilePausedOrHidden() {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val host = PerfCTestComposeHost()
         val owner = TestLifecycleOwner(Lifecycle.State.CREATED)
         try {
-            val activity = controller.get()
+            val activity = host.activity
+            var secondVisible by mutableStateOf(false)
             val theme = MobileHtmlRenderTheme(
                 appearance = "light",
                 mode = "light",
@@ -564,7 +653,7 @@ class PerfCReactivityQuiesceTest {
                 safeAreaInsets = LiveVisualSafeAreaInsets(),
                 variables = emptyMap(),
             )
-            activity.setContent {
+            host.setContent {
                 GoatNativeTheme(darkTheme = false) {
                     CompositionLocalProvider(LocalLifecycleOwner provides owner) {
                         Box(Modifier.size(200.dp)) {
@@ -584,12 +673,13 @@ class PerfCReactivityQuiesceTest {
                                 theme = theme,
                                 fullscreen = false,
                                 compact = false,
-                                visible = false,
+                                visible = secondVisible,
                             )
                         }
                     }
                 }
             }
+            host.pumpFrames(cycles = 2)
             val webViews = findAllWebViews(activity.window.decorView)
             assertEquals("Expected 2 LiveVisual WebViews", 2, webViews.size)
             val initiallyPausedView = webViews[0]
@@ -608,6 +698,7 @@ class PerfCReactivityQuiesceTest {
             // Transition CREATED -> RESUMED: visible=true WebView must resume, visible=false must stay paused.
             owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
             owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            host.pumpFrames(cycles = 2)
             assertTrue(
                 "LiveVisualWebViewSurface mounted while CREATED must call onResume() on ON_RESUME",
                 shadowOf(initiallyPausedView).wasOnResumeCalled(),
@@ -616,9 +707,17 @@ class PerfCReactivityQuiesceTest {
                 "LiveVisualWebViewSurface with visible=false must NOT resume on ON_RESUME",
                 shadowOf(initiallyHiddenView).wasOnResumeCalled(),
             )
+
+            // Toggling visible false -> true while RESUMED must resume the previously hidden WebView.
+            secondVisible = true
+            host.pumpFrames(cycles = 2)
+            assertTrue(
+                "LiveVisualWebViewSurface toggling visible false->true while RESUMED must call onResume()",
+                shadowOf(initiallyHiddenView).wasOnResumeCalled(),
+            )
         } finally {
             owner.registry.currentState = Lifecycle.State.DESTROYED
-            controller.pause().stop().destroy()
+            host.dispose()
         }
     }
 
@@ -634,9 +733,9 @@ class PerfCReactivityQuiesceTest {
             floatingSrc.contains("drawBehind {"),
         )
 
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val host = PerfCTestComposeHost()
         try {
-            val activity = controller.get()
+            val activity = host.activity
             var shadowOutlines = 0
             var highlightOutlines = 0
             val shadowShape = object : Shape {
@@ -653,7 +752,7 @@ class PerfCReactivityQuiesceTest {
             }
             var drawTick by mutableIntStateOf(0)
 
-            activity.setContent {
+            host.setContent {
                 GoatNativeTheme(darkTheme = false) {
                     // Force draw-only invalidation on parent while box size/shape stays constant.
                     val tick = drawTick
@@ -672,7 +771,7 @@ class PerfCReactivityQuiesceTest {
                     }
                 }
             }
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            host.pumpFrames(cycles = 4)
             val initialShadowOutlines = shadowOutlines
             val initialHighlightOutlines = highlightOutlines
 
@@ -680,7 +779,7 @@ class PerfCReactivityQuiesceTest {
             repeat(5) { idx ->
                 drawTick = idx + 1
                 activity.window.decorView.invalidate()
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
+                host.pumpFrames(cycles = 2)
             }
 
             assertEquals(
@@ -694,7 +793,7 @@ class PerfCReactivityQuiesceTest {
                 highlightOutlines,
             )
         } finally {
-            controller.pause().stop().destroy()
+            host.dispose()
         }
     }
 
