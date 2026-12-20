@@ -24,7 +24,7 @@ struct ThreadListSectionLabel: View {
                     .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.horizontal, 20)
         .padding(.top, expanded == nil ? 16 : 4)
         .padding(.bottom, expanded == nil ? 6 : 0)
         .frame(minHeight: expanded == nil ? nil : GoatTokens.Layout.minTouchTarget)
@@ -61,7 +61,7 @@ struct ThreadListPriorityHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             ThreadListSectionLabel(label: "Priority (\(count))")
-                .padding(.trailing, -GoatTokens.Layout.screenHorizontalPadding)
+                .padding(.trailing, -20)
             Menu {
                 // RN titles the menu "Priority" (`thread-list-v2-priority-header.tsx:95-99`).
                 Section("Priority") {
