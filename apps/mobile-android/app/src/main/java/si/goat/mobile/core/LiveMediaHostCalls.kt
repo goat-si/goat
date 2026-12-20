@@ -2,7 +2,8 @@ package si.goat.mobile.core
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
 import java.net.URLEncoder
 
 /**
@@ -11,9 +12,29 @@ import java.net.URLEncoder
  */
 internal class LiveMediaHostCalls(
     private val penHttp: LivePenHttp,
+    private val resolveTarget: (String) -> Pair<String, String?> = { parseFleetTarget(it) },
 ) : MediaHostCalls {
 
     private fun encodePath(segment: String): String = URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+
+    private fun resolveRoute(environmentId: String, rawPath: String): Pair<String, String> {
+        val (transportEnvId, machineNodeId) = resolveTarget(environmentId)
+        val routedPath = LivePenHttp.appendMachineQuery(rawPath, machineNodeId)
+        return transportEnvId to routedPath
+    }
+
+    private fun extractHttpErrorMessage(body: String, status: Int): String {
+        val parsed = runCatching {
+            val root = JSONObject(body)
+            val errObj = root.optJSONObject("error")
+            val nestedMsg = errObj?.optString("message")?.takeIf { !errObj.isNull("message") && it.isNotBlank() }
+            val nestedCode = errObj?.optString("code")?.takeIf { !errObj.isNull("code") && it.isNotBlank() }
+            val plainError = (root.opt("error") as? String)?.takeIf { it.isNotBlank() }
+            val topMsg = root.optString("message").takeIf { !root.isNull("message") && it.isNotBlank() }
+            nestedMsg ?: plainError ?: topMsg ?: nestedCode.orEmpty()
+        }.getOrDefault("")
+        return parsed.ifBlank { "Host media request failed (HTTP $status)." }
+    }
 
     private suspend inline fun <T> runHttp(
         block: () -> Pair<Int, String>,
@@ -23,10 +44,7 @@ internal class LiveMediaHostCalls(
         if (status in 200..299) {
             CoreValueResult.Success(parse(body))
         } else {
-            val msg = runCatching { JSONObject(body).optString("error").ifBlank { JSONObject(body).optString("message") } }
-                .getOrDefault("")
-                .ifBlank { "Host media request failed (HTTP $status)." }
-            CoreValueResult.Failure(msg, isUnavailable = status == 0 || status >= 500)
+            CoreValueResult.Failure(extractHttpErrorMessage(body, status), isUnavailable = status == 0 || status >= 500)
         }
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
@@ -44,7 +62,8 @@ internal class LiveMediaHostCalls(
             query.cursor?.takeIf { it.isNotBlank() }?.let { add("cursor=${encodePath(it)}") }
             add("limit=${query.limit.coerceIn(1, 100)}")
         }.joinToString("&")
-        return runHttp({ penHttp.get(environmentId, "/api/media-gen/library?$params") }) { parseLibraryPage(it) }
+        val (transportId, path) = resolveRoute(environmentId, "/api/media-gen/library?$params")
+        return runHttp({ penHttp.get(transportId, path) }) { parseLibraryPage(it) }
     }
 
     override suspend fun updateMediaItem(
@@ -53,7 +72,8 @@ internal class LiveMediaHostCalls(
         args: MediaLibraryUpdateArgs,
     ): CoreValueResult<MediaLibraryItem> {
         val body = JSONObject().put("saved", args.saved).toString().toByteArray(Charsets.UTF_8)
-        return runHttp({ penHttp.send("PATCH", environmentId, "/api/media-gen/library/${encodePath(itemId)}", "application/json", body) }) { raw ->
+        val (transportId, path) = resolveRoute(environmentId, "/api/media-gen/library/${encodePath(itemId)}")
+        return runHttp({ penHttp.send("PATCH", transportId, path, "application/json", body) }) { raw ->
             val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
             parseLibraryItem(root.optJSONObject("item") ?: root, fallbackId = itemId, fallbackSaved = args.saved)
         }
@@ -62,27 +82,31 @@ internal class LiveMediaHostCalls(
     override suspend fun deleteMediaItem(
         environmentId: String,
         itemId: String,
-    ): CoreValueResult<Unit> = runHttp(
-        { penHttp.post(environmentId, "/api/media-gen/library/${encodePath(itemId)}/delete", "application/json", "{}".toByteArray()) },
-    ) { Unit }
+    ): CoreValueResult<Unit> {
+        val (transportId, path) = resolveRoute(environmentId, "/api/media-gen/library/${encodePath(itemId)}/delete")
+        return runHttp({ penHttp.post(transportId, path, "application/json", "{}".toByteArray()) }) { Unit }
+    }
 
     override suspend fun uploadMediaInput(
         environmentId: String,
         bytes: ByteArray,
         mimeType: String,
-    ): CoreValueResult<MediaInputUploadResult> = runHttp(
-        { penHttp.post(environmentId, "/api/media-gen/inputs", mimeType, bytes) },
-    ) { raw ->
-        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
-        MediaInputUploadResult(
-            path = root.optString("path"),
-            mimeType = root.optString("mimeType").ifBlank { mimeType },
-            sizeBytes = root.optLong("sizeBytes", bytes.size.toLong()),
-        )
+    ): CoreValueResult<MediaInputUploadResult> {
+        val (transportId, path) = resolveRoute(environmentId, "/api/media-gen/inputs")
+        return runHttp({ penHttp.post(transportId, path, mimeType, bytes) }) { raw ->
+            val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+            MediaInputUploadResult(
+                path = root.optString("path"),
+                mimeType = root.optString("mimeType").ifBlank { mimeType },
+                sizeBytes = root.optLong("sizeBytes", bytes.size.toLong()),
+            )
+        }
     }
 
-    override suspend fun fetchMediaCapabilities(environmentId: String): CoreValueResult<MediaCapabilitiesResponse> =
-        runHttp({ penHttp.get(environmentId, "/api/media-gen/capabilities") }) { parseCapabilities(it) }
+    override suspend fun fetchMediaCapabilities(environmentId: String): CoreValueResult<MediaCapabilitiesResponse> {
+        val (transportId, path) = resolveRoute(environmentId, "/api/media-gen/capabilities")
+        return runHttp({ penHttp.get(transportId, path) }) { parseCapabilities(it) }
+    }
 
     override suspend fun setMediaProviderEnabled(
         environmentId: String,
@@ -90,7 +114,8 @@ internal class LiveMediaHostCalls(
         enabled: Boolean,
     ): CoreValueResult<MediaCapabilitiesResponse> {
         val body = JSONObject().put("enabled", enabled).toString().toByteArray(Charsets.UTF_8)
-        return runHttp({ penHttp.send("PATCH", environmentId, "/api/media-gen/providers/${encodePath(provider)}", "application/json", body) }) {
+        val (transportId, path) = resolveRoute(environmentId, "/api/media-gen/providers/${encodePath(provider)}")
+        return runHttp({ penHttp.send("PATCH", transportId, path, "application/json", body) }) {
             parseCapabilities(it)
         }
     }
@@ -101,7 +126,8 @@ internal class LiveMediaHostCalls(
         apiKey: String,
     ): CoreValueResult<MediaCapabilitiesResponse> {
         val body = JSONObject().put("apiKey", apiKey).toString().toByteArray(Charsets.UTF_8)
-        return runHttp({ penHttp.send("PUT", environmentId, "/api/media-gen/providers/${encodePath(provider)}/key", "application/json", body) }) {
+        val (transportId, path) = resolveRoute(environmentId, "/api/media-gen/providers/${encodePath(provider)}/key")
+        return runHttp({ penHttp.send("PUT", transportId, path, "application/json", body) }) {
             parseCapabilities(it)
         }
     }
@@ -109,9 +135,12 @@ internal class LiveMediaHostCalls(
     override suspend fun deleteMediaProviderKey(
         environmentId: String,
         provider: String,
-    ): CoreValueResult<MediaCapabilitiesResponse> = runHttp(
-        { penHttp.post(environmentId, "/api/media-gen/providers/${encodePath(provider)}/key/delete", "application/json", "{}".toByteArray()) },
-    ) { parseCapabilities(it) }
+    ): CoreValueResult<MediaCapabilitiesResponse> {
+        val (transportId, path) = resolveRoute(environmentId, "/api/media-gen/providers/${encodePath(provider)}/key/delete")
+        return runHttp({ penHttp.post(transportId, path, "application/json", "{}".toByteArray()) }) {
+            parseCapabilities(it)
+        }
+    }
 
     override suspend fun generateMediaImage(
         environmentId: String,
@@ -129,7 +158,8 @@ internal class LiveMediaHostCalls(
             if (args.transparentBackground) put("transparentBackground", true)
             args.clientRequestId?.let { put("clientRequestId", it) }
         }
-        return runHttp({ penHttp.post(environmentId, "/api/media-gen/generate-image", "application/json", json.toString().toByteArray()) }) {
+        val (transportId, path) = resolveRoute(environmentId, "/api/media-gen/generate-image")
+        return runHttp({ penHttp.post(transportId, path, "application/json", json.toString().toByteArray()) }) {
             parseGenerationResult(it)
         }
     }
@@ -151,7 +181,8 @@ internal class LiveMediaHostCalls(
             if (args.transparentBackground) put("transparentBackground", true)
             args.clientRequestId?.let { put("clientRequestId", it) }
         }
-        return runHttp({ penHttp.post(environmentId, "/api/media-gen/edit-image", "application/json", json.toString().toByteArray()) }) {
+        val (transportId, path) = resolveRoute(environmentId, "/api/media-gen/edit-image")
+        return runHttp({ penHttp.post(transportId, path, "application/json", json.toString().toByteArray()) }) {
             parseGenerationResult(it)
         }
     }
@@ -183,7 +214,8 @@ internal class LiveMediaHostCalls(
             args.outputPath?.let { put("outputPath", it) }
             args.clientRequestId?.let { put("clientRequestId", it) }
         }
-        return runHttp({ penHttp.post(environmentId, "/api/media-gen/generate-video", "application/json", json.toString().toByteArray()) }) {
+        val (transportId, path) = resolveRoute(environmentId, "/api/media-gen/generate-video")
+        return runHttp({ penHttp.post(transportId, path, "application/json", json.toString().toByteArray()) }) {
             parseGenerationResult(it)
         }
     }
@@ -192,7 +224,8 @@ internal class LiveMediaHostCalls(
         environmentId: String,
         urlPath: String,
     ): CoreValueResult<MediaBinaryPayload> = try {
-        val (bytes, mime) = penHttp.fetchBytes(environmentId, urlPath)
+        val (transportId, path) = resolveRoute(environmentId, urlPath)
+        val (bytes, mime) = penHttp.fetchBytes(transportId, path)
         CoreValueResult.Success(MediaBinaryPayload(bytes = bytes, mimeType = mime))
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
@@ -203,11 +236,25 @@ internal class LiveMediaHostCalls(
     override suspend fun openMediaStream(
         environmentId: String,
         urlPath: String,
-    ): CoreValueResult<MediaByteStream> = when (val res = fetchMediaBytes(environmentId, urlPath)) {
-        is CoreValueResult.Failure -> res
-        is CoreValueResult.Success -> CoreValueResult.Success(
-            MediaByteStream(ByteArrayInputStream(res.value.bytes), res.value.mimeType, res.value.bytes.size.toLong()),
-        )
+    ): CoreValueResult<MediaByteStream> {
+        val tempFile = runCatching { File.createTempFile("pen-media-stream-", ".bin") }
+            .getOrElse { err ->
+                return CoreValueResult.Failure(err.message ?: "Could not prepare media stream.", isUnavailable = false)
+            }
+        return try {
+            val (transportId, path) = resolveRoute(environmentId, urlPath)
+            val mime = penHttp.fetchToFile(transportId, path, tempFile, maxBytes = LivePenHttp.MAX_VIDEO_BYTES)
+            val length = tempFile.length()
+            CoreValueResult.Success(
+                MediaByteStream(DeletingFileInputStream(tempFile), mime, length),
+            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            tempFile.delete()
+            throw cancelled
+        } catch (error: Throwable) {
+            tempFile.delete()
+            CoreValueResult.Failure(error.message ?: "Could not stream media from host.", isUnavailable = true)
+        }
     }
 
     private fun parseLibraryPage(raw: String): MediaLibraryPage {
@@ -290,6 +337,7 @@ internal class LiveMediaHostCalls(
                 )
             }
         }
+        val providerRouteByKey = providers.associate { it.provider to it.routeKind }
         val modelsArr = root.optJSONArray("models") ?: JSONArray()
         val models = buildList(modelsArr.length()) {
             for (i in 0 until modelsArr.length()) {
@@ -305,24 +353,60 @@ internal class LiveMediaHostCalls(
                         }
                     }
                 }.ifEmpty { listOf(if (kind == MediaKind.VIDEO) MediaOperation.GENERATE_VIDEO else MediaOperation.GENERATE_IMAGE) }
+                val providerId = m.optString("provider")
+                val modelRouteKind = when (m.optString("routeKind").lowercase()) {
+                    "byos_cli", "byos-cli" -> MediaRouteKind.BYOS_CLI
+                    "byok" -> MediaRouteKind.BYOK
+                    else -> providerRouteByKey[providerId]
+                }
+                val aspectRatios = parseStringArray(m.optJSONArray("aspectRatios"))
+                val resolutions = parseStringArray(m.optJSONArray("resolutions"))
+                val durationsSeconds = parseIntArray(m.optJSONArray("durationsSeconds"))
+                val r2vMaxResolution = m.optString("r2vMaxResolution")
+                    .takeIf { !m.isNull("r2vMaxResolution") && it.isNotBlank() }
                 add(
                     MediaModelCapability(
-                        provider = m.optString("provider"),
+                        provider = providerId,
                         modelId = m.optString("modelId").ifBlank { m.optString("id") },
                         displayName = m.optString("displayName").ifBlank { m.optString("modelId") },
                         kind = kind,
                         operations = ops,
                         configured = m.optBoolean("configured", false),
+                        routeKind = modelRouteKind,
                         maxReferenceImages = m.optInt("maxReferenceImages", 4),
                         supportsTransparentBackground = m.optBoolean("supportsTransparentBackground", false),
                         supportsMask = m.optBoolean("supportsMask", false),
                         supportsFirstFrame = m.optBoolean("supportsFirstFrame", false),
                         supportsAudio = m.optBoolean("supportsAudio", false),
+                        r2vMaxResolution = r2vMaxResolution,
+                        aspectRatios = aspectRatios,
+                        resolutions = resolutions,
+                        durationsSeconds = durationsSeconds,
                     ),
                 )
             }
         }
         return MediaCapabilitiesResponse(models = models, providers = providers)
+    }
+
+    private fun parseStringArray(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val value = arr.optString(i).trim()
+                if (value.isNotEmpty()) add(value)
+            }
+        }
+    }
+
+    private fun parseIntArray(arr: JSONArray?): List<Int> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val value = arr.optInt(i, -1)
+                if (value > 0) add(value)
+            }
+        }
     }
 
     private fun parseGenerationResult(raw: String): MediaGenerationResult {
@@ -331,5 +415,30 @@ internal class LiveMediaHostCalls(
             jobId = root.optString("jobId").ifBlank { root.optString("id") },
             libraryItemId = root.optString("libraryItemId").ifBlank { null },
         )
+    }
+
+    private class DeletingFileInputStream(private val file: File) : FileInputStream(file) {
+        override fun close() {
+            try {
+                super.close()
+            } finally {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    companion object {
+        private const val FLEET_TARGET_PREFIX = "goat2-fleet-media:"
+
+        internal fun encodeFleetTarget(transportEnvId: String, machineNodeId: String): String =
+            "$FLEET_TARGET_PREFIX$transportEnvId\u0000$machineNodeId"
+
+        internal fun parseFleetTarget(raw: String): Pair<String, String?> {
+            if (!raw.startsWith(FLEET_TARGET_PREFIX)) return raw to null
+            val rest = raw.removePrefix(FLEET_TARGET_PREFIX)
+            val sep = rest.indexOf('\u0000')
+            if (sep <= 0 || sep >= rest.lastIndex) return raw to null
+            return rest.substring(0, sep) to rest.substring(sep + 1)
+        }
     }
 }

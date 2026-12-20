@@ -1078,6 +1078,9 @@ async fn attachments_follow_antigravitys_rules() {
         mime_type: mime.into(),
         size_bytes: 1,
         blob: None,
+        duration_ms: None,
+        width: None,
+        height: None,
     };
     let inputs = vec![EngineInput {
         authored_text: None,

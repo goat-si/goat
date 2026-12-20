@@ -982,29 +982,14 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         let rawThreadID = target.rawThreadID
         _ = try requireDeviceSocket(for: envID)
 
-        // 1. Prefer Pen HTTP `/api/device/state` (RN `deviceMethods.ts:384`; `device_settings` is `LocalUiOnly` on phones).
+        // 1. Use Pen HTTP `/api/device/state` (`device_settings` is `PhoneFramePolicy::LocalUiOnly` on paired phones,
+        // `crates/goat2-host-ws/src/ws/phone_policy.rs:92`).
         if let httpObj = try await performDeviceHttpJSON(environmentID: envID, method: "GET", path: "/api/device/state") {
             let snap = Self.parseDeviceServiceSnapshot(httpObj, requestedThreadID: threadID, rawThreadID: rawThreadID)
             frames.livePreview.recordDeviceSnapshot(environmentID: envID, devices: snap.devices)
             return snap
         }
-
-        // 2. Fallback to canonical WS `device_settings { request: { kind: "state" } }` when HTTP is unmounted.
-        do {
-            let raw = try await performCanonicalRPC(
-                environmentID: envID,
-                method: "device_settings",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["request": ["kind": "state"]]),
-                clientRequestID: UUID().uuidString
-            )
-            let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-            let payload = (root["deviceSettings"] as? [String: Any]) ?? root
-            let snap = Self.parseDeviceServiceSnapshot(payload, requestedThreadID: threadID, rawThreadID: rawThreadID)
-            frames.livePreview.recordDeviceSnapshot(environmentID: envID, devices: snap.devices)
-            return snap
-        } catch {
-            throw Self.mapDeviceError(error)
-        }
+        throw DevicePreviewError.transport("Device preview is not available on this paired phone connection.")
     }
 
     public func devicePreviewLiveAccess(environmentID: String?) async -> DeviceLiveAccessReading {
@@ -1056,12 +1041,9 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
                             // (`crates/goat2-host-device/src/device/hub_proxy.rs:265`) over `LocalUiOnly` `device_settings` (`P0-18`).
                             frame = hubFrame
                         } else {
-                            frame = try await self.fetchRelayDeviceFrame(
-                                environmentID: envID,
-                                hostID: hostID,
-                                deviceID: deviceID,
-                                nextSeq: seq &+ 1
-                            )
+                            // `ClientFrame::DeviceSettings` is `LocalUiOnly` on paired phones (`phone_policy.rs:92`),
+                            // so do not fall back to WS `device_settings` when the device HTTP proxy is unmounted.
+                            throw DevicePreviewError.transport("Device streaming is not available on this paired phone connection.")
                         }
                         seq = frame.seq
                         if consecutiveErrors > 0, hasReceivedFrame {
@@ -1125,12 +1107,12 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
                 bodyText: bodyText,
                 timeoutMs: UInt64(PhysicalIosDeviceEndpoints.screenshotTimeoutMs)
             )
-            let resp = try await bridge.penHttpFetchData(request: req, maxBytes: 1_048_576)
+            let resp = try await bridge.penHttpRequest(request: req)
             if resp.status == 401 || resp.status == 403 {
                 throw DevicePreviewError.unauthorized
             }
             guard (200..<300).contains(resp.status) else {
-                throw DevicePreviewError.transport(Self.extractHttpErrorMessage(resp.data, status: resp.status))
+                throw DevicePreviewError.transport(Self.extractHttpErrorMessage(Data(resp.body.utf8), status: resp.status))
             }
             return
         }
@@ -1175,35 +1157,16 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             effectiveCommand = command
         }
 
-        guard let relayInput = Self.encodePhoneRelayInput(effectiveCommand) else {
-            switch effectiveCommand {
-            case .touch(.begin, _), .touch(.move, _):
-                return
-            case .key(_, isDown: false):
-                return
-            case .button(.rotate):
-                throw DevicePreviewError.transport("Device rotation is not supported over remote phone relay.")
-            default:
-                throw DevicePreviewError.transport("This input is not supported over remote phone relay.")
-            }
-        }
-        var requestObj: [String: Any] = [
-            "kind": "phoneInput",
-            "deviceId": deviceID,
-            "input": relayInput,
-        ]
-        if !hostID.isEmpty {
-            requestObj["hostId"] = hostID
-        }
-        do {
-            _ = try await performCanonicalRPC(
-                environmentID: envID,
-                method: "device_settings",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["request": requestObj]),
-                clientRequestID: UUID().uuidString
-            )
-        } catch {
-            throw Self.mapDeviceError(error)
+        switch effectiveCommand {
+        case .touch(.begin, _), .touch(.move, _):
+            return
+        case .key(_, isDown: false):
+            return
+        case .button(.rotate):
+            throw DevicePreviewError.transport("Device rotation is not supported over remote phone relay.")
+        default:
+            // `ClientFrame::DeviceSettings` (`phoneInput`) is `PhoneFramePolicy::LocalUiOnly` on paired phones.
+            throw DevicePreviewError.transport("Device input is not available on this paired phone connection.")
         }
     }
 
@@ -1225,12 +1188,12 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             bodyText: bodyText,
             timeoutMs: 15_000
         )
-        let resp = try await bridge.penHttpFetchData(request: req, maxBytes: 1_048_576)
+        let resp = try await bridge.penHttpRequest(request: req)
         if resp.status == 401 || resp.status == 403 {
             throw DevicePreviewError.unauthorized
         }
         guard (200..<300).contains(resp.status) else {
-            throw DevicePreviewError.transport(Self.extractHttpErrorMessage(resp.data, status: resp.status))
+            throw DevicePreviewError.transport(Self.extractHttpErrorMessage(Data(resp.body.utf8), status: resp.status))
         }
     }
 
@@ -1245,18 +1208,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         ) {
             return
         }
-        var reqObj: [String: Any] = ["kind": "list"]
-        if !hostID.isEmpty { reqObj["retryHostId"] = hostID }
-        do {
-            _ = try await performCanonicalRPC(
-                environmentID: envID,
-                method: "device_settings",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["request": reqObj]),
-                clientRequestID: UUID().uuidString
-            )
-        } catch {
-            throw Self.mapDeviceError(error)
-        }
+        throw DevicePreviewError.transport("Device host retry is not available on this paired phone connection.")
     }
 
     public func devicePreviewInspectTools(environmentID: String?) async throws {
@@ -1270,16 +1222,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         ) {
             return
         }
-        do {
-            _ = try await performCanonicalRPC(
-                environmentID: envID,
-                method: "device_settings",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["request": ["kind": "list", "inspectOnly": true]]),
-                clientRequestID: UUID().uuidString
-            )
-        } catch {
-            throw Self.mapDeviceError(error)
-        }
+        throw DevicePreviewError.transport("Device tool inspection is not available on this paired phone connection.")
     }
 
     // MARK: - Private Helpers
@@ -1486,54 +1429,10 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         return DevicePreviewFrame(seq: nextSeq, width: dims.width, height: dims.height, imageData: resp.data)
     }
 
-    private func fetchRelayDeviceFrame(
-        environmentID: String,
-        hostID: String,
-        deviceID: String,
-        nextSeq: UInt64
-    ) async throws -> DevicePreviewFrame {
-        var reqObj: [String: Any] = [
-            "kind": "phoneFrame",
-            "deviceId": deviceID,
-        ]
-        if !hostID.isEmpty { reqObj["hostId"] = hostID }
-        let raw: String?
-        do {
-            raw = try await performCanonicalRPC(
-                environmentID: environmentID,
-                method: "device_settings",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["request": reqObj]),
-                clientRequestID: UUID().uuidString
-            )
-        } catch {
-            throw Self.mapDeviceError(error)
-        }
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        let payload = (root["deviceSettings"] as? [String: Any]) ?? root
-        let frameObj = (payload["frame"] as? [String: Any]) ?? payload
-        guard let b64 = (frameObj["dataBase64"] as? String)
-            ?? (frameObj["data"] as? String)
-            ?? (frameObj["imageBase64"] as? String),
-              let data = Data(base64Encoded: b64),
-              !data.isEmpty else {
-            if let reason = (payload["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !reason.isEmpty {
-                throw DevicePreviewError.transport("Device preview unavailable (\(reason)).")
-            }
-            if (payload["secureScreen"] as? Bool) == true {
-                throw DevicePreviewError.transport("Device screen is protected or locked.")
-            }
-            throw DevicePreviewError.transport("Device frame was empty.")
-        }
-        let dims = PhysicalIosDeviceEndpoints.imageDimensions(data)
-        let width = LiveGoatCoreClientProjections.uint64Value(frameObj["width"]).map(Int.init) ?? dims?.width ?? 390
-        let height = LiveGoatCoreClientProjections.uint64Value(frameObj["height"]).map(Int.init) ?? dims?.height ?? 844
-        return DevicePreviewFrame(seq: nextSeq, width: width, height: height, imageData: data)
-    }
-
     /// Returns parsed JSON dictionary when the Pen HTTP device endpoint responds 2xx,
-    /// `nil` when the endpoint is not mounted (404/405/501) so callers can fall back to `device_settings`,
-    /// or throws `DevicePreviewError` on auth/5xx failures.
+    /// `nil` when the endpoint is not mounted (404/405/501),
+    /// or throws `DevicePreviewError` on auth/5xx/transport failures.
+    /// Uses `bridge.penHttpRequest` so POST JSON `bodyText` is preserved (`P0-13`).
     private func performDeviceHttpJSON(
         environmentID: String,
         method: String,
@@ -1542,18 +1441,26 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
     ) async throws -> [String: Any]? {
         let bodyText = jsonBody.map { LiveGoatCoreClientProjections.encodeJSON($0) }
         let headers = bodyText != nil ? ["content-type": "application/json", "accept": "application/json"] : ["accept": "application/json"]
-        guard let req = try? makePenHttpRequest(
-            environmentID: environmentID,
-            method: method,
-            path: path,
-            headers: headers,
-            bodyText: bodyText,
-            timeoutMs: 10_000
-        ) else {
-            return nil
+        let req: PenHttpRequest
+        do {
+            req = try makePenHttpRequest(
+                environmentID: environmentID,
+                method: method,
+                path: path,
+                headers: headers,
+                bodyText: bodyText,
+                timeoutMs: 10_000
+            )
+        } catch {
+            throw Self.mapDeviceError(error)
         }
-        guard let resp = try? await bridge.penHttpFetchData(request: req, maxBytes: 4 * 1024 * 1024) else {
-            return nil
+        let resp: PenHttpUploadResponse
+        do {
+            resp = try await bridge.penHttpRequest(request: req)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw Self.mapDeviceError(error)
         }
         if resp.status == 404 || resp.status == 405 || resp.status == 501 {
             return nil
@@ -1562,10 +1469,9 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             throw DevicePreviewError.unauthorized
         }
         guard (200..<300).contains(resp.status) else {
-            throw DevicePreviewError.transport(Self.extractHttpErrorMessage(resp.data, status: resp.status))
+            throw DevicePreviewError.transport(Self.extractHttpErrorMessage(Data(resp.body.utf8), status: resp.status))
         }
-        guard let text = String(data: resp.data, encoding: .utf8),
-              let obj = LiveGoatCoreClientProjections.parseJSONObject(text) else {
+        guard let obj = LiveGoatCoreClientProjections.parseJSONObject(resp.body) else {
             return [:]
         }
         return obj

@@ -212,11 +212,13 @@ impl FanoutWires {
     pub(super) fn line(&self, thread: &ThreadId, line: &Arc<LogLine>) -> Option<SharedFrame> {
         let cell = self.cell(Source::Line(Arc::downgrade(line)), Some(thread))?;
         let built = self.built(&cell, || {
+            let mut line_owned = (**line).clone();
+            goat2_host_kit::genui_sanitize::sanitize_log_line(&mut line_owned);
             let frame = HostFrame::ThreadEvent {
                 machine: None,
                 sub_id: String::new(),
                 thread_id: thread.clone(),
-                line: Box::new((**line).clone()),
+                line: Box::new(line_owned),
             };
             let frame = SharedFrame::new(&frame)?;
             Some(Built {
@@ -232,7 +234,9 @@ impl FanoutWires {
     pub(super) fn item(&self, thread: &ThreadId, item: &Arc<TurnItem>) -> Option<SharedFrame> {
         let cell = self.cell(Source::Item(Arc::downgrade(item)), Some(thread))?;
         let built = self.built(&cell, || {
-            let frame = SharedFrame::new(&started_frame("", thread, item))?;
+            let mut item_owned = (**item).clone();
+            goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut item_owned);
+            let frame = SharedFrame::new(&started_frame("", thread, &item_owned))?;
             Some(Built {
                 bytes: frame.len(),
                 frame,
@@ -307,16 +311,20 @@ pub(super) fn send_line(
 ) {
     match wires.line(thread, line) {
         Some(frame) => send_shared_whole_if_large(tx, full, sub_id, &frame),
-        None => send_whole_if_large(
-            tx,
-            full,
-            HostFrame::ThreadEvent {
-                machine: None,
-                sub_id: sub_id.to_owned(),
-                thread_id: thread.clone(),
-                line: Box::new((**line).clone()),
-            },
-        ),
+        None => {
+            let mut line_owned = (**line).clone();
+            goat2_host_kit::genui_sanitize::sanitize_log_line(&mut line_owned);
+            send_whole_if_large(
+                tx,
+                full,
+                HostFrame::ThreadEvent {
+                    machine: None,
+                    sub_id: sub_id.to_owned(),
+                    thread_id: thread.clone(),
+                    line: Box::new(line_owned),
+                },
+            );
+        }
     }
 }
 
@@ -331,7 +339,11 @@ pub(super) fn send_item(
 ) {
     match wires.item(thread, item) {
         Some(frame) => send_shared_whole_if_large(tx, full, sub_id, &frame),
-        None => send_whole_if_large(tx, full, started_frame(sub_id, thread, item)),
+        None => {
+            let mut item_owned = (**item).clone();
+            goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut item_owned);
+            send_whole_if_large(tx, full, started_frame(sub_id, thread, &item_owned));
+        }
     }
 }
 

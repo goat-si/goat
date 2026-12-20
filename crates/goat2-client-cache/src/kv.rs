@@ -49,16 +49,55 @@ pub const PROTECTED_DURABLE_NAMESPACES: &[&str] = &[
     "app_group",
 ];
 
-/// Exact keys that are always durable regardless of namespace (OPT-20-B catalog metadata parity).
+/// Exact keys that are always durable regardless of namespace (OPT-20-B parity).
 pub const PROTECTED_DURABLE_KEYS: &[&str] = &[
     "goat.catalog.metadata.v2",
     "goat.migration.cutover.phase",
     "goat.crash.latch",
+    "goat.mobile.pen_transport.v1",
+    "goat.mobile.pen_services.v1",
+    "goat2:legacy-hot-shell-migrated:v1",
 ];
+
+/// Key prefixes that are always durable regardless of namespace (OPT-20-B parity).
+pub const PROTECTED_DURABLE_KEY_PREFIXES: &[&str] = &["resume-retired:"];
 
 /// Returns `true` if `(namespace, key)` must always be preserved across `clear_volatile()`.
 pub fn is_protected_durable(namespace: &str, key: &str) -> bool {
-    PROTECTED_DURABLE_NAMESPACES.contains(&namespace) || PROTECTED_DURABLE_KEYS.contains(&key)
+    PROTECTED_DURABLE_NAMESPACES.contains(&namespace)
+        || PROTECTED_DURABLE_KEYS.contains(&key)
+        || PROTECTED_DURABLE_KEY_PREFIXES
+            .iter()
+            .any(|prefix| key.starts_with(prefix))
+}
+
+/// Promotes any pre-existing `durable = 0` rows matching [`PROTECTED_DURABLE_KEY_PREFIXES`]
+/// (e.g. `resume-retired:*` written by older builds) to `durable = 1` inside the caller's active
+/// write transaction so `clear_volatile()` never deletes them.
+pub fn promote_protected_durable_prefixes(
+    conn: &rusqlite::Connection,
+) -> Result<u64, crate::error::CacheError> {
+    let mut promoted = 0u64;
+    for prefix in PROTECTED_DURABLE_KEY_PREFIXES {
+        let changed = match ops::utf8_prefix_upper_bound(prefix) {
+            Some(upper) => conn
+                .prepare_cached(
+                    "UPDATE kv_entries
+                     SET durable = 1
+                     WHERE durable = 0 AND key >= ?1 AND key < ?2",
+                )?
+                .execute(rusqlite::params![prefix, upper])?,
+            None => conn
+                .prepare_cached(
+                    "UPDATE kv_entries
+                     SET durable = 1
+                     WHERE durable = 0 AND key >= ?1",
+                )?
+                .execute(rusqlite::params![prefix])?,
+        };
+        promoted = promoted.saturating_add(u64::try_from(changed).unwrap_or(0));
+    }
+    Ok(promoted)
 }
 
 /// One namespaced KV entry persisted in `kv_entries (namespace, key, value, updated_at_ms)`.
@@ -137,4 +176,71 @@ pub fn kv_schema_sql() -> &'static str {
         ON kv_entries (durable, namespace, key);
     CREATE INDEX IF NOT EXISTS kv_entries_expires
         ON kv_entries (expires_at_ms) WHERE expires_at_ms IS NOT NULL;"
+}
+
+#[cfg(test)]
+mod protected_keys_tests {
+    use rusqlite::Connection;
+
+    use super::{
+        KvDurability, KvWrite, clear_volatile, get, is_protected_durable, kv_schema_sql, set,
+    };
+
+    #[test]
+    fn opt_20_b_latches_sentinel_and_resume_retired_prefix_survive_clear_volatile() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        conn.execute_batch(kv_schema_sql()).expect("kv schema");
+
+        let protected = [
+            "goat.mobile.pen_transport.v1",
+            "goat.mobile.pen_services.v1",
+            "goat2:legacy-hot-shell-migrated:v1",
+            "resume-retired:\"env-mac\"",
+            "resume-retired:env-2",
+        ];
+        for key in protected {
+            assert!(
+                is_protected_durable("legacy_kv", key),
+                "{key} must be protected durable"
+            );
+            set(
+                &conn,
+                &KvWrite {
+                    namespace: "legacy_kv".into(),
+                    key: key.into(),
+                    value: "v".into(),
+                    durability: KvDurability::Volatile,
+                    expires_at_ms: None,
+                    updated_at_ms: 100,
+                },
+            )
+            .expect("set protected key");
+        }
+        set(
+            &conn,
+            &KvWrite {
+                namespace: "legacy_kv".into(),
+                key: "ephemeral:drop-me".into(),
+                value: "gone".into(),
+                durability: KvDurability::Volatile,
+                expires_at_ms: None,
+                updated_at_ms: 100,
+            },
+        )
+        .expect("set volatile key");
+
+        let cleared = clear_volatile(&conn).expect("clear_volatile");
+        assert_eq!(cleared, 1, "only volatile key should be cleared");
+        assert!(
+            get(&conn, "legacy_kv", "ephemeral:drop-me", 200)
+                .expect("get")
+                .is_none()
+        );
+        for key in protected {
+            assert!(
+                get(&conn, "legacy_kv", key, 200).expect("get").is_some(),
+                "protected key {key} must survive clear_volatile"
+            );
+        }
+    }
 }

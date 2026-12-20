@@ -156,6 +156,55 @@
       ],
       "type": "string"
     },
+    "ScheduledTaskMcpEventFilter": {
+      "additionalProperties": false,
+      "description": "Optional narrowing of an MCP event trigger. Every set field must match.",
+      "properties": {
+        "method": {
+          "description": "Exact JSON-RPC notification method, e.g. `notifications/resources/updated`.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payload": {
+          "description": "Predicates over the event payload (paths are relative to the payload root).",
+          "items": {
+            "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+          },
+          "maxItems": 16,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "uriPrefix": {
+          "description": "Prefix the event's resource URI must start with.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScheduledTaskMcpEventKind": {
+      "description": "Category of an external MCP server event (`goat://mcp/events`) that can fire a scheduled task.",
+      "enum": [
+        "tools_list_changed",
+        "resources_updated",
+        "resources_list_changed",
+        "prompts_list_changed",
+        "server_state_changed",
+        "tool_approval_blocked",
+        "notification"
+      ],
+      "type": "string"
+    },
     "ScheduledTaskSchedule": {
       "description": "Trigger configuration for a scheduled task.",
       "oneOf": [
@@ -346,6 +395,115 @@
             "eventType"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fires on each matching event an external MCP server publishes on this host.",
+          "properties": {
+            "eventKind": {
+              "$ref": "#/$defs/ScheduledTaskMcpEventKind"
+            },
+            "filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskMcpEventFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "server": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "mcp_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "server",
+            "eventKind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fires on a lifecycle event of a thread in the routine's own project (opt-in; the routine's\nown run threads and bot threads never fire it). Filters see only the safe_generic payload.",
+          "properties": {
+            "eventKind": {
+              "$ref": "#/$defs/ScheduledTaskThreadEventKind"
+            },
+            "filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskThreadEventFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "thread_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "eventKind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ScheduledTaskThreadEventFilter": {
+      "additionalProperties": false,
+      "description": "Optional narrowing of a thread event trigger: predicates over its safe_generic payload.",
+      "properties": {
+        "payload": {
+          "items": {
+            "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+          },
+          "maxItems": 16,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScheduledTaskThreadEventKind": {
+      "description": "Thread lifecycle event that can fire a `thread_event` scheduled task.",
+      "oneOf": [
+        {
+          "const": "thread.completed",
+          "description": "A run of the thread finished with outcome `completed`.",
+          "type": "string"
+        },
+        {
+          "const": "thread.needs_input",
+          "description": "The thread now waits for a person (a question, sign-in or resend).",
+          "type": "string"
+        },
+        {
+          "const": "thread.failed",
+          "description": "A run of the thread finished with outcome `failed`.",
+          "type": "string"
+        },
+        {
+          "const": "approval.requested",
+          "description": "The thread now waits for a person's approval.",
+          "type": "string"
+        },
+        {
+          "const": "pr.updated",
+          "description": "A pull request linked to the thread appeared or changed state.",
+          "type": "string"
         }
       ]
     },

@@ -22,6 +22,7 @@ pub(crate) struct HostGovernorEntry {
     pub(crate) last_error: String,
     pub(crate) backoff: BackoffController,
     pub(crate) last_keepalive_sent_at_ms: Option<u64>,
+    pub(crate) awaiting_pong_deadline_ms: Option<u64>,
 }
 
 /// Parameters for reserving active/racer slots before emitting dial commands.
@@ -331,6 +332,7 @@ impl ConnectionGovernor {
         entry.circuit_open_until_ms = None;
         entry.backoff.on_connected(now_ms);
         entry.last_keepalive_sent_at_ms = None;
+        entry.awaiting_pong_deadline_ms = None;
         let next_state = GovernorHostState::Connected {
             socket_id: socket_id.to_owned(),
             route_id: route_id.to_owned(),
@@ -348,6 +350,7 @@ impl ConnectionGovernor {
 
     pub(crate) fn on_activity(&mut self, environment_id: &str, socket_id: &str, now_ms: u64) {
         let is_bg = self.is_background_restricted();
+        let mut effective_now_ms = now_ms;
         if let Some(entry) = self.hosts.get_mut(environment_id)
             && let GovernorHostState::Connected {
                 socket_id: active,
@@ -356,10 +359,17 @@ impl ConnectionGovernor {
             } = &mut entry.state
             && active == socket_id
         {
-            *last_activity_at_ms = now_ms;
+            *last_activity_at_ms = (*last_activity_at_ms).max(now_ms);
+            effective_now_ms = *last_activity_at_ms;
+            entry.awaiting_pong_deadline_ms = None;
         }
-        self.slots
-            .touch_direct_idle(environment_id, socket_id, self.lifecycle, is_bg, now_ms);
+        self.slots.touch_direct_idle(
+            environment_id,
+            socket_id,
+            self.lifecycle,
+            is_bg,
+            effective_now_ms,
+        );
     }
 
     pub(crate) fn on_disconnect_requested(
@@ -372,6 +382,7 @@ impl ConnectionGovernor {
         entry.desired = false;
         entry.consecutive_failures = 0;
         entry.circuit_open_until_ms = None;
+        entry.awaiting_pong_deadline_ms = None;
         if !matches!(entry.state, GovernorHostState::Disconnected) {
             entry.state = GovernorHostState::Disconnected;
             let status = entry.state.to_connection_status(entry.revoked);
@@ -389,6 +400,7 @@ impl ConnectionGovernor {
         entry.desired = false;
         entry.revoked = true;
         entry.circuit_open_until_ms = None;
+        entry.awaiting_pong_deadline_ms = None;
         entry.state = GovernorHostState::Disconnected;
         effects.events.push(SupervisorEvent::HostStateChanged {
             environment_id: environment_id.to_owned(),
@@ -425,6 +437,7 @@ impl ConnectionGovernor {
     pub(crate) fn record_fast_failover_drop(&mut self, environment_id: &str, now_ms: u64) {
         self.slots.clear_host(environment_id);
         let entry = self.hosts.entry(environment_id.to_owned()).or_default();
+        entry.awaiting_pong_deadline_ms = None;
         entry.backoff.on_disconnected(now_ms);
         entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
     }
@@ -445,6 +458,7 @@ impl ConnectionGovernor {
         let safe_reason = sanitize_diagnostic_reason(&reason, close_code);
 
         let entry = self.hosts.entry(environment_id.to_owned()).or_default();
+        entry.awaiting_pong_deadline_ms = None;
         entry.backoff.on_disconnected(now_ms);
         if close_code == Some(PEN_OVER_CAP_CLOSE_CODE) {
             entry.backoff.record_over_cap(now_ms, None);
@@ -542,6 +556,7 @@ impl ConnectionGovernor {
             if !matches!(reason, SocketEvictionReason::Background) {
                 entry.desired = false;
             }
+            entry.awaiting_pong_deadline_ms = None;
             entry.state = GovernorHostState::Disconnected;
             let status = entry.state.to_connection_status(entry.revoked);
             effects.events.push(SupervisorEvent::HostStateChanged {

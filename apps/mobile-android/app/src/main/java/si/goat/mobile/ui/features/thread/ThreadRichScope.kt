@@ -3,6 +3,7 @@ package si.goat.mobile.ui.features.thread
 import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.genui.card.genUiWorkspaceRelativePathOrNull
+import si.goat.mobile.features.richcontent.markdown.CodexArtifactTemplate
 import si.goat.mobile.features.richcontent.markdown.fileRoutePathSegments
 import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.navigation.GoatNavigator
@@ -17,6 +18,9 @@ internal fun threadRichScope(
     canOperate: Boolean,
     online: Boolean,
     navigator: GoatNavigator,
+    onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)? = null,
+    onRequestVisualFix: ((String) -> Unit)? = null,
+    mathRenderingEnabled: Boolean = true,
 ): RichContentScope {
     val allowed = canOperate && online && ref.environmentId.isNotBlank() && ref.threadId.isNotBlank()
     val openFile: ((String, Int?) -> Unit)? = if (allowed && navigator.canOpen(GoatRouteName.ThreadFile)) {
@@ -36,6 +40,9 @@ internal fun threadRichScope(
         threadId = ref.threadId,
         machineLabel = label,
         canOperateHost = allowed,
+        onUseArtifactTemplate = if (allowed) onUseArtifactTemplate else null,
+        onRequestVisualFix = if (allowed) onRequestVisualFix else null,
+        mathRenderingEnabled = mathRenderingEnabled,
         onGenUiOpenFile = openFile,
         // RN 262794c8b540 AssistantMarkdownContent.tsx:54-65 supplies link handlers only.
         // Follow-up and prefill belong to GoatBotTimelineRow.tsx:160-161, outside the coding feed.
@@ -48,6 +55,8 @@ internal fun threadRichScope(
 internal fun RichContentScope.forReply(streaming: Boolean): RichContentScope =
     if (!streaming) this else copy(
         canOperateHost = false,
+        onUseArtifactTemplate = null,
+        onRequestVisualFix = null,
         onGenUiOpenFile = null,
         onGenUiFollowUp = null,
         onGenUiComposerPrefill = null,

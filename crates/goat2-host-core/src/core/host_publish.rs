@@ -4,6 +4,24 @@ use super::*;
 use goat2_contracts::PromptSuggestion;
 use goat2_host_ports::push::{dismiss::Settle, ring::ring_for_lines};
 
+fn send_live_text(
+    tx: &broadcast::Sender<ThreadLive>,
+    item_id: ItemId,
+    stream: u64,
+    stream_kind: ContentStreamKind,
+    emitted: Option<(u64, String)>,
+) {
+    if let Some((offset, text)) = emitted {
+        let _ = tx.send(ThreadLive::Text {
+            item_id,
+            stream,
+            offset,
+            stream_kind,
+            text,
+        });
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PublicationOrder {
     pub(super) threads: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
@@ -124,7 +142,7 @@ impl Host {
 
     /// Called under the approval registry's publication guard, before store and live delivery.
     pub fn redact_approval_events(&self, events: &mut [LogEvent]) {
-        for event in events {
+        for event in &mut *events {
             match event {
                 LogEvent::RequestOpened(opened)
                     if opened.kind == goat2_contracts::RequestKind::Approval =>
@@ -166,6 +184,7 @@ impl Host {
                 _ => {}
             }
         }
+        goat2_host_kit::genui_sanitize::sanitize_log_events(events);
     }
 
     /// Tool output, before any lock: live MCP secret values removed from the whole output, then
@@ -659,6 +678,7 @@ impl Host {
         const MAX_RUNNING_ITEMS: usize = 4096;
         let _publication = self.inner.secrets.approval_values().publication();
         actor::redact_approval_item(self, &mut item);
+        goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut item);
         let mut live = self.inner.live.lock().expect("live");
         let entry = live.entry(id.clone()).or_insert_with(new_live);
         if entry.running_items.len() >= MAX_RUNNING_ITEMS
@@ -724,6 +744,7 @@ impl Host {
         let mut updated = (**candidates[0].1).clone();
         crate::mcp::cell_recover::apply_code_run_snapshot(&mut updated, snapshot, true);
         actor::redact_approval_item(self, &mut updated);
+        goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut updated);
         let updated: Arc<goat2_contracts::TurnItem> = Arc::from(Box::new(updated));
         entry.running_items.insert(target_id, Arc::clone(&updated));
         let _ = entry.tx.send(ThreadLive::ItemStarted(updated));
@@ -754,7 +775,7 @@ impl Host {
             tracing::debug!(target: "goat2_host_core::core", thread = %id, item = %item_id, "delta after the item's stream ended: dropped");
             return;
         }
-        let (stream_id, offset, stream_kind, new_tail) =
+        let (stream_id, emitted, stream_kind, new_tail) =
             match entry.streaming.iter_mut().find(|s| &s.item_id == item_id) {
                 Some(stream) => {
                     if stream.kind != kind {
@@ -767,10 +788,10 @@ impl Host {
                         );
                     }
                     let had_tail = stream.holds_command_tail();
-                    let offset = stream.push(text);
+                    let emitted = stream.gate_emit(Some(text));
                     (
                         stream.stream,
-                        offset,
+                        emitted,
                         stream.kind,
                         !had_tail && stream.holds_command_tail(),
                     )
@@ -788,24 +809,19 @@ impl Host {
                         written: 0,
                         after_seq,
                         at,
+                        genui_gate: goat2_host_kit::genui_sanitize::GenUiStreamGate::for_kind(kind),
                     };
-                    let offset = stream.push(text);
+                    let emitted = stream.gate_emit(Some(text));
                     let new_tail = stream.holds_command_tail();
                     entry.streaming.push(stream);
-                    (stream_id, offset, kind, new_tail)
+                    (stream_id, emitted, kind, new_tail)
                 }
             };
         if new_tail {
             bound_command_tails(&mut live);
         }
         let entry = live.get_mut(id).expect("inserted above");
-        let _ = entry.tx.send(ThreadLive::Text {
-            item_id: item_id.clone(),
-            stream: stream_id,
-            offset,
-            stream_kind,
-            text: text.to_owned(),
-        });
+        send_live_text(&entry.tx, item_id.clone(), stream_id, stream_kind, emitted);
     }
 
     pub(crate) fn usage_update(
@@ -846,7 +862,11 @@ impl Host {
         // Recorded even when the thread has no live entry yet (no subscriber, no delta so far):
         // a trailing delta must not start the item's stream after its item.completed.
         let entry = live.entry(id.clone()).or_insert_with(new_live);
-        entry.streaming.retain(|s| &s.item_id != item_id);
+        if let Some(pos) = entry.streaming.iter().position(|s| &s.item_id == item_id) {
+            let mut s = entry.streaming.remove(pos);
+            let tail = s.gate_emit(None);
+            send_live_text(&entry.tx, s.item_id, s.stream, s.kind, tail);
+        }
         entry.ended.insert(item_id.clone());
         let _ = entry.tx.send(ThreadLive::TextDone {
             item_id: item_id.clone(),
@@ -897,8 +917,10 @@ impl Host {
             // Fresh tables: cleared ones keep their allocation while the entry idles.
             entry.running_items = HashMap::new();
             entry.ended = std::collections::HashSet::new();
-            for StreamingText { item_id, .. } in std::mem::take(&mut entry.streaming) {
-                let _ = entry.tx.send(ThreadLive::TextDone { item_id });
+            for mut s in std::mem::take(&mut entry.streaming) {
+                let tail = s.gate_emit(None);
+                send_live_text(&entry.tx, s.item_id.clone(), s.stream, s.kind, tail);
+                let _ = entry.tx.send(ThreadLive::TextDone { item_id: s.item_id });
             }
         }
         // The run's end is when an unwatched thread's entry turns idle.

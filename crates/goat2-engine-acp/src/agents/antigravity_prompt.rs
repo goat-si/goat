@@ -475,6 +475,9 @@ mod tests {
             mime_type: mime.into(),
             size_bytes: 0,
             blob: None,
+            duration_ms: None,
+            width: None,
+            height: None,
         }
     }
 

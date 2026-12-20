@@ -135,6 +135,8 @@ internal object MobileOAuthContract {
     const val DEFAULT_LOGIN_URL: String = "https://auth.trygoat.ai"
     const val CLOUD_TOKENS_SECRET_KEY: String = "goat.cloud.session.tokens.v1"
     const val CLOUD_META_SECRET_KEY: String = "goat.cloud.session.meta.v1"
+    const val PENDING_OAUTH_FLOW_SECRET_KEY: String = "goat.cloud.oauth.pending_flow.v1"
+    const val PENDING_OAUTH_FLOW_TTL_MS: Long = 15L * 60_000L
     const val OAUTH_CALLBACK_HOST: String = "oauth"
     const val OAUTH_CALLBACK_PATH: String = "/callback"
     val ALLOWED_OAUTH_SCHEMES: Set<String> = setOf("goat2", "goat2-dev", "goat2-preview")
@@ -325,6 +327,7 @@ internal class LiveCloudAuthAndQrController(
         val deviceCode: String,
         val authUrl: String,
         val noiseKeyB64: String,
+        val createdAtMs: Long = 0L,
     )
 
     private data class CloudMemberMeta(
@@ -347,7 +350,10 @@ internal class LiveCloudAuthAndQrController(
     val accountSession: StateFlow<AccountSessionSnapshot> = _accountSession.asStateFlow()
 
     val pendingAuthUrl: String?
-        get() = synchronized(lock) { pendingFlow?.authUrl }
+        get() {
+            ensureHydrated()
+            return synchronized(lock) { activePendingFlowLocked()?.authUrl }
+        }
 
     fun currentEntitlement(): String {
         ensureHydrated()
@@ -402,6 +408,7 @@ internal class LiveCloudAuthAndQrController(
         }
         val rawMeta = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_META_SECRET_KEY) }.getOrNull()
         val rawTokens = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY) }.getOrNull()
+        val rawPending = runCatching { secretStore?.getString(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }.getOrNull()
         val tokenObj = rawTokens?.let { runCatching { JSONObject(it) }.getOrNull() }
         if (tokenObj != null) {
             synchronized(lock) {
@@ -409,11 +416,32 @@ internal class LiveCloudAuthAndQrController(
                 cachedAssertionJson = tokenObj.optString("assertionJson", "").trim().ifEmpty { null }
             }
         }
-        if (rawMeta.isNullOrBlank()) return
-        val meta = runCatching { JSONObject(rawMeta) }.getOrNull() ?: return
-        val accountId = meta.optString("accountId", "").trim()
-        if (accountId.isEmpty()) return
-        val email = meta.optString("email", "").trim().ifEmpty { null }
+        val restoredPending = parsePersistedPendingFlow(rawPending)
+        if (restoredPending != null) {
+            synchronized(lock) {
+                if (pendingFlow == null) pendingFlow = restoredPending
+            }
+        } else if (!rawPending.isNullOrBlank()) {
+            runCatching { secretStore?.remove(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }
+        }
+        val meta = rawMeta?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val accountId = meta?.optString("accountId", "")?.trim().orEmpty()
+        if (accountId.isEmpty()) {
+            if (restoredPending != null) {
+                _accountSession.update { current ->
+                    if (current.status == AccountSessionStatus.SIGNED_OUT) {
+                        current.copy(
+                            status = AccountSessionStatus.SIGNING_IN,
+                            browserFlow = AccountBrowserFlow.OPEN,
+                        )
+                    } else {
+                        current
+                    }
+                }
+            }
+            return
+        }
+        val email = meta!!.optString("email", "").trim().ifEmpty { null }
         val meshId = meta.optString("meshId", "").trim().ifEmpty { null }
         val machines = parseAccountMachines(meta.optJSONArray("machines"))
         val memberMetas = parseCloudMemberMetas(meta.optJSONArray("machines"))
@@ -423,12 +451,78 @@ internal class LiveCloudAuthAndQrController(
             memberMetas.forEach { memberMetaByNodeId[it.nodeId] = it }
         }
         _accountSession.value = AccountSessionSnapshot(
-            status = AccountSessionStatus.SIGNED_IN,
+            status = if (restoredPending != null) AccountSessionStatus.SIGNING_IN else AccountSessionStatus.SIGNED_IN,
             accountId = accountId,
             email = email,
             machines = mergeOnlineWorkspaceMachines(machines),
             roomState = if (machines.any { it.online }) AccountRoomState.CONNECTED else AccountRoomState.DISCONNECTED,
+            browserFlow = if (restoredPending != null) AccountBrowserFlow.OPEN else AccountBrowserFlow.NONE,
         )
+    }
+
+    private fun parsePersistedPendingFlow(raw: String?): PendingSignInFlow? {
+        if (raw.isNullOrBlank()) return null
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val createdAtMs = obj.optLong("createdAtMs", 0L)
+        val now = clockMs()
+        if (createdAtMs <= 0L || now - createdAtMs > MobileOAuthContract.PENDING_OAUTH_FLOW_TTL_MS || createdAtMs - now > 60_000L) {
+            return null
+        }
+        val codeVerifier = obj.optString("codeVerifier", "").trim()
+        val codeChallenge = obj.optString("codeChallenge", "").trim()
+        val codeChallengeMethod = obj.optString("codeChallengeMethod", "S256").trim().ifEmpty { "S256" }
+        val state = obj.optString("state", "").trim()
+        val deviceCode = obj.optString("deviceCode", "").trim()
+        val authUrl = obj.optString("authUrl", "").trim()
+        if (codeVerifier.isEmpty() || codeChallenge.isEmpty() || state.length < 16 ||
+            deviceCode.isEmpty() || authUrl.isEmpty()
+        ) {
+            return null
+        }
+        return PendingSignInFlow(
+            pkce = PkceSession(
+                codeVerifier = codeVerifier,
+                codeChallenge = codeChallenge,
+                codeChallengeMethod = codeChallengeMethod,
+                state = state,
+            ),
+            deviceCode = deviceCode,
+            authUrl = authUrl,
+            // Recover phone identity Noise key lazily on callback instead of duplicating key material.
+            noiseKeyB64 = "",
+            createdAtMs = createdAtMs,
+        )
+    }
+
+    private fun activePendingFlowLocked(): PendingSignInFlow? {
+        val current = pendingFlow ?: return null
+        val now = clockMs()
+        if (current.createdAtMs > 0L &&
+            (now - current.createdAtMs > MobileOAuthContract.PENDING_OAUTH_FLOW_TTL_MS || current.createdAtMs - now > 60_000L)
+        ) {
+            pendingFlow = null
+            runCatching { secretStore?.remove(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }
+            return null
+        }
+        return current
+    }
+
+    private fun persistPendingFlow(flow: PendingSignInFlow) {
+        val payload = JSONObject()
+            .put("codeVerifier", flow.pkce.codeVerifier)
+            .put("codeChallenge", flow.pkce.codeChallenge)
+            .put("codeChallengeMethod", flow.pkce.codeChallengeMethod)
+            .put("state", flow.pkce.state)
+            .put("deviceCode", flow.deviceCode)
+            .put("authUrl", flow.authUrl)
+            .put("createdAtMs", flow.createdAtMs)
+            .toString()
+        runCatching { secretStore?.putString(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY, payload) }
+    }
+
+    private fun clearPendingFlow() {
+        synchronized(lock) { pendingFlow = null }
+        runCatching { secretStore?.remove(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }
     }
 
     suspend fun refreshCloudAccount(): CoreValueResult<CloudAccountSnapshot> {
@@ -478,17 +572,20 @@ internal class LiveCloudAuthAndQrController(
                 userCode = userCode,
                 allowLoopbackHttp = allowLoopbackHttp,
             )
+            val flow = PendingSignInFlow(
+                pkce = pkce,
+                deviceCode = deviceCode,
+                authUrl = authUrl,
+                noiseKeyB64 = identity.noiseKeyB64,
+                createdAtMs = clockMs(),
+            )
             synchronized(lock) {
-                pendingFlow = PendingSignInFlow(
-                    pkce = pkce,
-                    deviceCode = deviceCode,
-                    authUrl = authUrl,
-                    noiseKeyB64 = identity.noiseKeyB64,
-                )
+                pendingFlow = flow
             }
+            persistPendingFlow(flow)
             val launched = browserLauncher(authUrl)
             if (!launched) {
-                synchronized(lock) { pendingFlow = null }
+                clearPendingFlow()
                 val msg = sanitizeAccountError(IllegalStateException("ERR_NO_MATCHING_ACTIVITY"))
                 _accountSession.update { it.copy(status = AccountSessionStatus.SIGNED_OUT, browserFlow = AccountBrowserFlow.NONE, error = msg) }
                 return CoreActionResult.Unavailable(msg)
@@ -516,7 +613,7 @@ internal class LiveCloudAuthAndQrController(
 
     suspend fun continueAccountSignIn(): CoreActionResult {
         ensureHydrated()
-        val existing = synchronized(lock) { pendingFlow }
+        val existing = synchronized(lock) { activePendingFlowLocked() }
         if (existing == null) return beginAccountSignIn()
         val launched = browserLauncher(existing.authUrl)
         if (!launched) {
@@ -535,7 +632,8 @@ internal class LiveCloudAuthAndQrController(
     }
 
     suspend fun completeOAuthCallback(callbackUrl: String): CoreValueResult<CloudAccountSnapshot> {
-        val active = synchronized(lock) { pendingFlow }
+        ensureHydrated()
+        val active = synchronized(lock) { activePendingFlowLocked() }
             ?: return CoreValueResult.Failure("No active sign-in session is waiting for a callback.")
         val parsedCb = MobileOAuthContract.parseOAuthCallback(callbackUrl, redirectUri, active.pkce.state)
         if (parsedCb is OAuthCallbackResult.Error) {
@@ -563,9 +661,15 @@ internal class LiveCloudAuthAndQrController(
             }
             // Poll via Rust PenPairingService.poll_device_token (Ed25519 PollMessage proof +
             // full cryptographic Assertion::verify + issuer/key/account checks).
+            val pollNoiseKeyB64 = active.noiseKeyB64.ifBlank {
+                pairingControllerProvider().getOrCreatePhoneIdentity().noiseKeyB64
+            }
+            if (pollNoiseKeyB64.isBlank()) {
+                throw IllegalStateException("Phone Pen identity key is unavailable.")
+            }
             val pollJson = withContext(ioDispatcher) {
                 bridge.pollDeviceToken(
-                    noiseKeyB64 = active.noiseKeyB64,
+                    noiseKeyB64 = pollNoiseKeyB64,
                     loginUrl = base,
                     deviceCode = active.deviceCode,
                 )
@@ -600,6 +704,7 @@ internal class LiveCloudAuthAndQrController(
                 memberMetaByNodeId.clear()
                 memberMetas.forEach { memberMetaByNodeId[it.nodeId] = it }
             }
+            runCatching { secretStore?.remove(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }
             secretStore?.putString(
                 MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY,
                 JSONObject().apply {
@@ -624,7 +729,7 @@ internal class LiveCloudAuthAndQrController(
             CoreValueResult.Success(toCloudAccountSnapshot())
         } catch (t: Throwable) {
             val safe = sanitizeAccountError(t)
-            synchronized(lock) { pendingFlow = null }
+            clearPendingFlow()
             _accountSession.update {
                 it.copy(
                     status = if (it.accountId != null) AccountSessionStatus.SIGNED_IN else AccountSessionStatus.SIGNED_OUT,
@@ -637,7 +742,7 @@ internal class LiveCloudAuthAndQrController(
     }
 
     fun cancelAccountSignIn(): CoreActionResult {
-        synchronized(lock) { pendingFlow = null }
+        clearPendingFlow()
         _accountSession.update { current ->
             current.copy(
                 status = if (current.accountId != null) AccountSessionStatus.SIGNED_IN else AccountSessionStatus.SIGNED_OUT,
@@ -747,6 +852,7 @@ internal class LiveCloudAuthAndQrController(
         }
         runCatching { secretStore?.remove(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY) }
         runCatching { secretStore?.remove(MobileOAuthContract.CLOUD_META_SECRET_KEY) }
+        runCatching { secretStore?.remove(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }
         _accountSession.value = AccountSessionSnapshot()
         return CoreActionResult.Accepted
     }
@@ -757,13 +863,19 @@ internal class LiveCloudAuthAndQrController(
         ensureHydrated()
         val host = resolveHostForNode(payload.approverNodeId)
             ?: return CoreValueResult.Failure("Approver computer '${payload.approverNodeId}' is not paired.", isUnavailable = true)
-        val accountId = _accountSession.value.accountId.orEmpty()
+        val accountId = _accountSession.value.accountId?.trim()?.ifEmpty { null }
+            ?: (resolvePhoneApprovalContext(payload.approverNodeId) as? CoreValueResult.Success)
+                ?.value?.accountId?.trim()?.ifEmpty { null }
+            ?: return CoreValueResult.Failure(
+                "Account identity is unavailable for '${host.label}'. Sign in or check host account status.",
+                isUnavailable = true,
+            )
         val body = JSONObject().apply {
             put("requestId", payload.requestId)
             put("challenge", payload.joinChallenge)
             put("devicePubKeyHash", payload.pubKeyHash)
             put("targetMeshId", payload.meshId)
-            if (accountId.isNotEmpty()) put("accountId", accountId)
+            put("accountId", accountId)
         }.toString().toByteArray(Charsets.UTF_8)
         return try {
             val (status, raw) = penHttp.post(host.environmentId, "/api/account/qr/mesh-join/inspect", "application/json", body)
@@ -862,18 +974,41 @@ internal class LiveCloudAuthAndQrController(
             ?: return CoreValueResult.Failure("Phone approval identity is not bound for '$nodeId'.", isUnavailable = true)
         val identity = runCatching { pairingControllerProvider().phoneIdentityFor(host) }.getOrNull()
             ?: return CoreValueResult.Failure("Phone key is unavailable for '${host.label}'.", isUnavailable = true)
-        val statusPair = runCatching { penHttp.get(host.environmentId, "/api/account/status") }.getOrNull()
-        val rec = statusPair?.takeIf { it.first in 200..299 }?.second?.let { runCatching { JSONObject(it) }.getOrNull() }
-        val accountId = rec?.optString("accountId", "")?.trim()?.ifEmpty { null }
+
+        // P0-20: Query GET /api/account/room-key first (returns top-level accountId + meshId),
+        // then fall back to GET /api/account/status reading nested account.accountId and meshJoin.meshId.
+        val roomKeyPair = runCatching { penHttp.get(host.environmentId, "/api/account/room-key") }.getOrNull()
+        val roomKeyObj = roomKeyPair?.takeIf { it.first in 200..299 }?.second?.let { runCatching { JSONObject(it) }.getOrNull() }
+        var accountId = roomKeyObj?.optString("accountId", "")?.trim()?.ifEmpty { null }
+        var meshId = roomKeyObj?.optString("meshId", "")?.trim()?.ifEmpty { null }
+
+        var statusObj: JSONObject? = null
+        if (accountId == null || meshId == null) {
+            val statusPair = runCatching { penHttp.get(host.environmentId, "/api/account/status") }.getOrNull()
+            statusObj = statusPair?.takeIf { it.first in 200..299 }?.second?.let { runCatching { JSONObject(it) }.getOrNull() }
+            if (accountId == null) {
+                accountId = statusObj?.optJSONObject("account")?.optString("accountId", "")?.trim()?.ifEmpty { null }
+                    ?: statusObj?.optString("accountId", "")?.trim()?.ifEmpty { null }
+            }
+            if (meshId == null) {
+                meshId = statusObj?.optJSONObject("meshJoin")?.optString("meshId", "")?.trim()?.ifEmpty { null }
+                    ?: statusObj?.optString("meshId", "")?.trim()?.ifEmpty { null }
+            }
+        }
+
+        val resolvedAccountId = accountId
             ?: _accountSession.value.accountId?.trim()?.ifEmpty { null }
             ?: ""
-        val meshId = rec?.optString("meshId", "")?.trim()?.ifEmpty { null }
+        val resolvedMeshId = meshId
             ?: synchronized(lock) { cachedMeshId }
             ?: ""
-        val phoneId = rec?.optString("phoneId", "")?.trim()?.ifEmpty { null }
+        if (resolvedMeshId.isNotEmpty()) {
+            synchronized(lock) { cachedMeshId = resolvedMeshId }
+        }
+        val phoneId = statusObj?.optString("phoneId", "")?.trim()?.ifEmpty { null }
             ?: host.deviceId.trim()
         val noisePub = identity.noisePubB64.trim()
-        if (accountId.isEmpty() || meshId.isEmpty() || phoneId.isEmpty() || noisePub.isEmpty()) {
+        if (resolvedAccountId.isEmpty() || resolvedMeshId.isEmpty() || phoneId.isEmpty() || noisePub.isEmpty()) {
             return CoreValueResult.Failure(
                 "Phone approval context is incomplete for '${host.label}'.",
                 isUnavailable = true,
@@ -881,8 +1016,8 @@ internal class LiveCloudAuthAndQrController(
         }
         return CoreValueResult.Success(
             PhoneApprovalContext(
-                accountId = accountId,
-                meshId = meshId,
+                accountId = resolvedAccountId,
+                meshId = resolvedMeshId,
                 phoneId = phoneId,
                 noisePub = noisePub,
             ),

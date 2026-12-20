@@ -87,6 +87,65 @@ public struct HistorySearchResult: Sendable, Equatable {
     public static let empty = HistorySearchResult(hits: [])
 }
 
+/// One match coordinate returned by host-side `find_in_thread` (`HostFrame::ThreadFindMatches`,
+/// `crates/goat2-contracts/src/thread_search.rs:434-467`).
+public struct ThreadFindMatchCoord: Identifiable, Sendable, Equatable, Hashable {
+    public let entryId: String
+    public let runId: String?
+    public let occurrence: UInt32
+    public let seq: UInt64
+    public let sourceThreadId: String?
+
+    public var id: String { "\(sourceThreadId ?? ""):\(entryId)#\(occurrence)@\(seq)" }
+
+    public init(
+        entryId: String,
+        runId: String? = nil,
+        occurrence: UInt32 = 0,
+        seq: UInt64 = 0,
+        sourceThreadId: String? = nil
+    ) {
+        self.entryId = entryId
+        self.runId = runId
+        self.occurrence = occurrence
+        self.seq = seq
+        self.sourceThreadId = sourceThreadId
+    }
+}
+
+/// Result payload of host-side single-thread find (`ClientFrame::FindInThread` -> `HostFrame::ThreadFindMatches`).
+public struct ThreadFindResult: Sendable, Equatable {
+    public let threadId: String
+    public let matches: [ThreadFindMatchCoord]
+    public let total: Int
+    public let truncated: Bool
+    public let incomplete: Bool
+    public let scannedThroughSeq: UInt64
+    public let machineNodeId: String?
+
+    public init(
+        threadId: String,
+        matches: [ThreadFindMatchCoord],
+        total: Int,
+        truncated: Bool = false,
+        incomplete: Bool = false,
+        scannedThroughSeq: UInt64 = 0,
+        machineNodeId: String? = nil
+    ) {
+        self.threadId = threadId
+        self.matches = matches
+        self.total = total
+        self.truncated = truncated
+        self.incomplete = incomplete
+        self.scannedThroughSeq = scannedThroughSeq
+        self.machineNodeId = machineNodeId
+    }
+
+    public static func empty(threadId: String) -> ThreadFindResult {
+        ThreadFindResult(threadId: threadId, matches: [], total: 0)
+    }
+}
+
 /// Wire request builder and response parser matching `packages/goat2-client/src/appState/historySearch.ts`
 /// and `packages/client-runtime/src/goat2/historySearchMethods.ts`.
 public enum HistorySearchWire: Sendable {
@@ -95,6 +154,114 @@ public enum HistorySearchWire: Sendable {
     public static let contextMessages = 1
     public static let debounceMilliseconds: UInt64 = 160
     public static let maxQueryLength = 200
+
+    /// Decodes a runtime composite remote thread ID (`goat2-remote:<encodeURIComponent(nodeId)>:<rawThreadId>`).
+    public static func decodeRemoteThreadID(_ value: String) -> (nodeId: String, rawThreadId: String)? {
+        let stripped = HostScopedThreadID.rawThreadID(from: value)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard stripped.hasPrefix("goat2-remote:") else { return nil }
+        let rest = stripped.dropFirst("goat2-remote:".count)
+        guard let colon = rest.firstIndex(of: ":") else { return nil }
+        let encodedNode = String(rest[..<colon])
+        let rawThread = String(rest[rest.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let decodedNode = (encodedNode.removingPercentEncoding ?? encodedNode)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !decodedNode.isEmpty, !rawThread.isEmpty else { return nil }
+        return (nodeId: decodedNode, rawThreadId: rawThread)
+    }
+
+    /// Builds parameters for `ClientFrame::FindInThread` (`crates/goat2-contracts/src/subscribe/client_frame_threads_git.rs:198-223`).
+    public static func findInThreadRequestParams(
+        query: String,
+        threadId: String,
+        machine: [String: Any]? = nil,
+        includeInherited: Bool = true
+    ) -> [String: Any]? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let clampedQuery = String(trimmed.prefix(maxQueryLength))
+        let resolvedThread: String
+        var resolvedMachine = machine
+        if let decoded = decodeRemoteThreadID(threadId) {
+            resolvedThread = decoded.rawThreadId
+            if resolvedMachine == nil {
+                resolvedMachine = ["nodeId": decoded.nodeId, "name": decoded.nodeId]
+            }
+        } else {
+            resolvedThread = HostScopedThreadID.rawThreadID(from: threadId)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !resolvedThread.isEmpty else { return nil }
+        var params: [String: Any] = [
+            "threadId": resolvedThread,
+            "query": clampedQuery,
+        ]
+        if let resolvedMachine {
+            params["machine"] = resolvedMachine
+        }
+        if includeInherited {
+            params["includeInherited"] = true
+        }
+        return params
+    }
+
+    /// Parses a `HostFrame::ThreadFindMatches` RPC JSON response.
+    public static func parseFindInThreadResponseJSON(_ rawJSON: String?) throws -> ThreadFindResult {
+        guard let rawJSON, let data = rawJSON.data(using: .utf8),
+              let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw GoatCoreError.rpcFailure(message: "Host did not return in-thread find matches")
+        }
+        let body = (root["threadFindMatches"] as? [String: Any])
+            ?? ((root["value"] as? [String: Any])?["threadFindMatches"] as? [String: Any])
+            ?? root
+        guard let rawMatches = body["matches"] as? [[String: Any]] else {
+            throw GoatCoreError.rpcFailure(message: "Host did not return in-thread find matches")
+        }
+        let threadId = (body["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let machineNodeId = ((body["machine"] as? [String: Any])?["nodeId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let coords: [ThreadFindMatchCoord] = rawMatches.compactMap { entry in
+            guard let entryId = (entry["entryId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !entryId.isEmpty else {
+                return nil
+            }
+            let runId = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let occurrence = UInt32(clamping: LiveGoatCoreClientProjections.uint64Value(entry["occurrence"]) ?? 0)
+            let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"]) ?? 0
+            let sourceThreadId = (entry["sourceThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ThreadFindMatchCoord(
+                entryId: entryId,
+                runId: (runId?.isEmpty == false) ? runId : nil,
+                occurrence: occurrence,
+                seq: seq,
+                sourceThreadId: (sourceThreadId?.isEmpty == false) ? sourceThreadId : nil
+            )
+        }
+        let total = (body["total"] as? Int)
+            ?? LiveGoatCoreClientProjections.uint64Value(body["total"]).map { Int(clamping: $0) }
+            ?? coords.count
+        let scannedThroughSeq = LiveGoatCoreClientProjections.uint64Value(body["scannedThroughSeq"]) ?? 0
+        return ThreadFindResult(
+            threadId: threadId,
+            matches: coords,
+            total: total,
+            truncated: (body["truncated"] as? Bool) == true,
+            incomplete: (body["incomplete"] as? Bool) == true,
+            scannedThroughSeq: scannedThroughSeq,
+            machineNodeId: (machineNodeId?.isEmpty == false) ? machineNodeId : nil
+        )
+    }
+
+    /// Parses an ISO-8601 timestamp string, supporting both fractional-seconds and plain RFC 3339 formats.
+    public static func parseISO8601Date(_ iso: String?) -> Date? {
+        guard let raw = iso?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: raw) { return date }
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        return standard.date(from: raw)
+    }
 
     /// Returns the `search_threads` parameter dictionary, or `nil` when there is nothing to send:
     /// fewer than 2 trimmed characters, or `thread`/`subtree` without a local thread ID.
@@ -177,12 +344,7 @@ public enum HistorySearchWire: Sendable {
 
     /// Formats an ISO-8601 message timestamp for a hit row (`HistorySearchSheet.tsx:28-32`).
     public static func formattedTimestamp(_ iso: String?) -> String? {
-        guard let iso, !iso.isEmpty else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let standard = ISO8601DateFormatter()
-        standard.formatOptions = [.withInternetDateTime]
-        guard let date = fractional.date(from: iso) ?? standard.date(from: iso) else { return nil }
+        guard let date = parseISO8601Date(iso) else { return nil }
         let display = DateFormatter()
         display.dateStyle = .short
         display.timeStyle = .short

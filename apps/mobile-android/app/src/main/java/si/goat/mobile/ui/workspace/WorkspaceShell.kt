@@ -46,17 +46,22 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import si.goat.mobile.CutoverMigrationState
+import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.BotRosterSnapshot
+import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.FleetKeyValueStore
 import si.goat.mobile.core.GoatBotRosterClient
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.HostScopedThreadId
 import si.goat.mobile.core.InboxQueueClient
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
 import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.features.artifacts.ArtifactNoticeOverlay
+import si.goat.mobile.features.cloudprojects.IncomingShareIntentInbox
 import si.goat.mobile.features.cloudprojects.ProvideQrApprovalLauncher
+import si.goat.mobile.features.newtask.rememberNewTaskFlow
 import si.goat.mobile.features.voiceinput.GlobalVoiceInputControl
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -77,11 +82,13 @@ import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxHistoryHeader
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.inbox.InboxTabHeaderTitle
+import si.goat.mobile.ui.features.inbox.LocalInboxBiometricAuthorizer
 import si.goat.mobile.ui.features.library.LibraryDestination
 import si.goat.mobile.ui.features.library.LibrarySearchState
 import si.goat.mobile.ui.features.library.LibraryTabHeaderTrailing
 import si.goat.mobile.ui.features.threads.ThreadsInlineSearchRow
 import si.goat.mobile.ui.features.threads.ThreadsScreen
+import si.goat.mobile.ui.features.threads.ThreadsTabFilter
 import si.goat.mobile.ui.features.threads.ThreadsTabHeaderTitle
 import si.goat.mobile.ui.features.threads.ThreadsTabHeaderTrailing
 import si.goat.mobile.ui.theme.GoatTheme
@@ -166,9 +173,61 @@ private fun WorkspaceContent(
             navigation.takePendingLinks().forEach { navigator.open(it) }
         }
     }
+    // Track last opened thread ID across the session (`S1-04`).
+    val topThreadId = navigator.stack.asReversed()
+        .firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef?.threadId?.takeIf(String::isNotBlank) }
+    SideEffect {
+        if (topThreadId != null) holder.lastOpenedThreadId = topThreadId
+    }
+    // Hand off incoming Android ACTION_SEND / ACTION_SEND_MULTIPLE shares into a NewTaskDraft (`S1-03` / `P1-3`).
+    val newTaskFlow = rememberNewTaskFlow(coreClient)
+    val pendingShares by IncomingShareIntentInbox.pendingFlow.collectAsStateWithLifecycle()
+    val isDraftRouteOpen = navigator.stack.any { (it.route as? GoatRoute.Thread)?.target is GoatThreadTarget.Draft }
+    LaunchedEffect(navigator, newTaskFlow, pendingShares.firstOrNull()?.id, isDraftRouteOpen) {
+        val share = pendingShares.firstOrNull() ?: return@LaunchedEffect
+        if (isDraftRouteOpen) return@LaunchedEffect
+        val targetEnv = fleet.selection.selectedMachineId
+            ?: coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id
+            ?: coreClient.workspace.value.hosts.firstOrNull()?.id
+        val draft = GoatThreadDraft(environmentId = targetEnv)
+        val draftRoute = GoatRoute.Thread(GoatThreadTarget.Draft(draft))
+        if (navigator.canDraw(draftRoute)) {
+            val mappedAttachments = share.attachments.mapIndexed { idx, att ->
+                val isImg = att.mimeType?.startsWith("image/", ignoreCase = true) == true
+                ComposerAttachment(
+                    id = "share-${share.id}-$idx",
+                    name = att.name,
+                    kind = if (isImg) AttachmentKind.IMAGE else AttachmentKind.FILE,
+                    sizeLabel = formatIncomingShareSize(att.sizeBytes),
+                    uriString = att.uri,
+                    mimeType = att.mimeType,
+                    sizeBytes = att.sizeBytes,
+                )
+            }
+            newTaskFlow.store.update(draft.requestId) { state ->
+                val mergedText = when {
+                    share.text.isBlank() -> state.text
+                    state.text.isBlank() -> share.text
+                    else -> "${state.text}\n${share.text}"
+                }
+                state.copy(
+                    text = mergedText,
+                    attachments = state.attachments + mappedAttachments,
+                )
+            }
+            IncomingShareIntentInbox.consume(share.id)
+            navigator.navigate(draftRoute)
+        }
+    }
 
     val librarySearch = remember(coreClient) { LibrarySearchState() }
-    val hooks = rememberLazyWorkspaceComposerHooks(navigator, coreClient, fleet.selection.selectedMachineId)
+    val threadsTabFilter by holder.threadsTabFilterState.filterFlow.collectAsStateWithLifecycle()
+    val hooks = rememberLazyWorkspaceComposerHooks(
+        navigator = navigator,
+        coreClient = coreClient,
+        selectedMachineId = fleet.selection.selectedMachineId,
+        terminalsFilterOn = threadsTabFilter == ThreadsTabFilter.TERMINALS,
+    )
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     // What the phone dock covers at the bottom, for the dictation pill's floor (0 without a dock).
     var dockCovers by remember { mutableStateOf(0.dp) }
@@ -228,7 +287,10 @@ private fun WorkspaceContent(
 
     // One machine selection for the shell and every tab body (RN fleetModel.ts useFleetUiState).
     Box(modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalWorkspaceFleet provides fleet) {
+        CompositionLocalProvider(
+            LocalWorkspaceFleet provides fleet,
+            LocalInboxBiometricAuthorizer provides biometricAuthorizer,
+        ) {
             // RN's app-root dictation control (App.tsx:479, GlobalVoiceInputControl.tsx:33-72, lane 11F): the edge
             // dictation pill shows while an unfocused composer's dictation is active, over phone and split layouts.
             GlobalVoiceInputControl(minBottomOffset = dictationPillFloor(dockCovers, dockShowing = navigator.stack.isEmpty())) {
@@ -264,8 +326,18 @@ private fun WorkspaceAdaptiveShell(
     modifier: Modifier = Modifier,
 ) {
     val inboxBadgeCount by remember(coreClient) {
-        coreClient.workspace.map { it.needsYouCount }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = coreClient.workspace.value.needsYouCount)
+        if (coreClient is InboxQueueClient) {
+            coreClient.inboxQueue.map { it.items.size }.distinctUntilChanged()
+        } else {
+            coreClient.workspace.map { it.needsYouCount }.distinctUntilChanged()
+        }
+    }.collectAsStateWithLifecycle(
+        initialValue = if (coreClient is InboxQueueClient) {
+            coreClient.inboxQueue.value.items.size
+        } else {
+            coreClient.workspace.value.needsYouCount
+        },
+    )
     AdaptiveWorkspaceRoot(
         navigator = navigator,
         coreClient = coreClient,
@@ -283,6 +355,7 @@ private fun rememberLazyWorkspaceComposerHooks(
     navigator: GoatNavigator,
     coreClient: GoatCoreClient,
     selectedMachineId: String?,
+    terminalsFilterOn: Boolean = false,
 ): WorkspaceComposerHooks {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -290,7 +363,7 @@ private fun rememberLazyWorkspaceComposerHooks(
         (navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))) &&
             navigator.canOpen(GoatRouteName.NewTaskProject)))
     val canOpenTerminal = navigator.canOpen(GoatRouteName.ThreadTerminal)
-    return remember(navigator, coreClient, selectedMachineId, canStart, canOpenTerminal, scope, context) {
+    return remember(navigator, coreClient, selectedMachineId, terminalsFilterOn, canStart, canOpenTerminal, scope, context) {
         WorkspaceComposerHooks(
             startNewTask = if (!canStart) null else ({
                 val machineName = coreClient.workspace.value.hosts
@@ -305,14 +378,17 @@ private fun rememberLazyWorkspaceComposerHooks(
             openTerminalLauncher = if (!canOpenTerminal) null else ({
                 val ws = coreClient.workspace.value
                 val targetRef = navigator.stack.asReversed()
-                    .firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef }
+                    .firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef?.takeIf { r -> r.threadId.isNotBlank() } }
+                    ?: ws.threads.firstOrNull { selectedMachineId == null || it.environmentId == selectedMachineId }
+                        ?.let { threadRefFor(it.id, ws) }
                     ?: ws.threads.firstOrNull()?.let { threadRefFor(it.id, ws) }
-                    ?: selectedMachineId?.let { GoatThreadRef(it, "") }
-                    ?: ws.hosts.firstOrNull()?.let { GoatThreadRef(it.id, "") }
-                if (targetRef != null) {
+                if (targetRef != null && targetRef.threadId.isNotBlank()) {
                     navigator.navigate(GoatRoute.ThreadTerminal(targetRef))
+                } else {
+                    Toast.makeText(context, "Open or start a thread before opening a terminal.", Toast.LENGTH_SHORT).show()
                 }
             }),
+            terminalsFilterOn = terminalsFilterOn,
             selectedMachineId = selectedMachineId,
         )
     }
@@ -608,8 +684,18 @@ private fun WorkspaceScopedPhoneDock(
     onSelectTab: (WorkspaceTab) -> Unit,
 ) {
     val needsYouCount by remember(coreClient) {
-        coreClient.workspace.map { it.needsYouCount }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = coreClient.workspace.value.needsYouCount)
+        if (coreClient is InboxQueueClient) {
+            coreClient.inboxQueue.map { it.items.size }.distinctUntilChanged()
+        } else {
+            coreClient.workspace.map { it.needsYouCount }.distinctUntilChanged()
+        }
+    }.collectAsStateWithLifecycle(
+        initialValue = if (coreClient is InboxQueueClient) {
+            coreClient.inboxQueue.value.items.size
+        } else {
+            coreClient.workspace.value.needsYouCount
+        },
+    )
     WorkspaceMuseDock(
         selectedTab = selectedTab,
         needsYouCount = needsYouCount,
@@ -689,12 +775,25 @@ private fun openAccountMenuRow(navigator: GoatNavigator, row: AccountMenuRow, me
     }
 }
 
-/** RN thread routes name the machine; the native list rows pass only the thread id. */
-internal fun threadRefFor(threadId: String, snapshot: WorkspaceSnapshot): GoatThreadRef =
-    GoatThreadRef(
-        environmentId = snapshot.threads.firstOrNull { it.id == threadId }?.environmentId.orEmpty(),
-        threadId = threadId,
+/** RN thread routes name the machine; preserve environmentId even for archived/remote threads (`S1-04`). */
+internal fun threadRefFor(threadId: String, snapshot: WorkspaceSnapshot): GoatThreadRef {
+    val matched = snapshot.threads.firstOrNull { it.id == threadId }
+    val parsed = HostScopedThreadId.parse(threadId)
+    val resolvedEnv = matched?.environmentId?.takeIf { it.isNotBlank() }
+        ?: parsed.environmentId.takeIf { it.isNotBlank() }
+        ?: (snapshot.connectionState as? CoreConnectionState.Connected)?.environmentId?.takeIf { it.isNotBlank() }
+        ?: snapshot.hosts.firstOrNull { it.isActive }?.id
+        ?: ""
+    val resolvedTid = if (parsed.environmentId.isNotBlank() && parsed.threadId.isNotBlank()) {
+        parsed.threadId
+    } else {
+        threadId
+    }
+    return GoatThreadRef(
+        environmentId = resolvedEnv,
+        threadId = resolvedTid,
     )
+}
 
 @Composable
 internal fun TabContentHost(
@@ -743,4 +842,11 @@ internal fun TabContentHost(
 
         WorkspaceTab.LIBRARY -> LibraryDestination(coreClient, librarySearch)
     }
+}
+
+private fun formatIncomingShareSize(sizeBytes: Long): String = when {
+    sizeBytes <= 0L -> ""
+    sizeBytes < 1_024L -> "$sizeBytes B"
+    sizeBytes < 1_024L * 1_024L -> "${sizeBytes / 1_024L} KB"
+    else -> "${"%.1f".format(sizeBytes / (1_024.0 * 1_024.0))} MB"
 }

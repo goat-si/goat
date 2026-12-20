@@ -519,33 +519,19 @@ extension LiveGoatCoreClient {
     }
 
     public func linkThreadPullRequest(thread: GoatThreadRef, reference: String) async throws -> ThreadGitStatusSnapshot {
-        let ctx = try resolveGitThreadContext(thread)
-        let (prRef, url) = try Self.parsePullRequestReference(reference, fallbackRepo: nil)
-        var payload: [String: Any] = [
-            "threadId": ctx.rawThreadID,
-            "pullRequest": prRef,
-        ]
-        if let url { payload["url"] = url }
-        _ = try await performGitRPC(
-            ctx: ctx,
-            method: "link_thread_pull_request",
-            payload: payload
+        _ = (thread, reference)
+        // `link_thread_pull_request` is `LocalUiOnly` on paired phone sockets (`phone_policy.rs:832`).
+        throw GoatCoreError.rpcFailure(
+            message: "Linking pull requests is only available from GOAT on desktop or web."
         )
-        return try await loadThreadGitStatus(thread: thread)
     }
 
     public func unlinkThreadPullRequest(thread: GoatThreadRef, url: String) async throws -> ThreadGitStatusSnapshot {
-        let ctx = try resolveGitThreadContext(thread)
-        let (prRef, _) = try Self.parsePullRequestReference(url, fallbackRepo: nil)
-        _ = try await performGitRPC(
-            ctx: ctx,
-            method: "unlink_thread_pull_request",
-            payload: [
-                "threadId": ctx.rawThreadID,
-                "pullRequest": prRef,
-            ]
+        _ = (thread, url)
+        // `unlink_thread_pull_request` is `LocalUiOnly` on paired phone sockets (`phone_policy.rs:833`).
+        throw GoatCoreError.rpcFailure(
+            message: "Unlinking pull requests is only available from GOAT on desktop or web."
         )
-        return try await loadThreadGitStatus(thread: thread)
     }
 
     public func setThreadPullRequestWatch(

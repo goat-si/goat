@@ -69,18 +69,21 @@ class SubscriptionUsageWidgetProvider : AppWidgetProvider() {
     companion object {
 
         /**
-         * Hook for lane A1's per-flavor BuildConfig app-scheme field: once `BuildConfig.GOAT_APP_SCHEME`
-         * (or equivalent) is added on trunk, replace this channel switch with that BuildConfig constant
-         * so the widget deep link and MainActivity intent filter share one source of truth.
+         * Resolves the deep-link app scheme from [BuildConfig.APP_SCHEME] for the active flavor
+         * so the widget deep link and MainActivity intent filter share one source of truth
+         * (`AND-P0-7` / `S10-08`).
          */
         fun defaultWidgetAppScheme(channel: String = BuildConfig.GOAT_APP_CHANNEL): String =
-            when (channel) {
-                "production" -> "goat2"
-                "devCutover" -> "goat2-dev"
-                "dev" -> "goat2-native-dev"
-                // RN's development identity (app/build.gradle.kts devCutover, lane A1's BuildConfig.APP_SCHEME).
-                "devCutover" -> "goat2-dev"
-                else -> "goat2-native"
+            if (channel == BuildConfig.GOAT_APP_CHANNEL) {
+                BuildConfig.APP_SCHEME
+            } else {
+                when (channel) {
+                    "production" -> "goat2"
+                    "devCutover" -> "goat2-dev"
+                    "dev" -> "goat2-native-dev"
+                    "preview" -> "goat2-native"
+                    else -> "goat2-native"
+                }
             }
 
         fun defaultWidgetDeepLinkUrl(channel: String = BuildConfig.GOAT_APP_CHANNEL): String =

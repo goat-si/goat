@@ -88,6 +88,7 @@ fun MediaStudioDestination(
 ) {
     val navigator = LocalGoatNavigator.current
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+    val newTaskCatalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
     val connectedEnvId = (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId
     val hostKnown = mediaStudioHostKnown(route.environmentId, workspace.hosts.map { it.id }, connectedEnvId)
 
@@ -96,11 +97,30 @@ fun MediaStudioDestination(
         return
     }
 
+    val fleetTransportEnvId = newTaskCatalog.environments
+        .firstOrNull { it.environmentId == route.environmentId }
+        ?.fleet
+        ?.transportEnvironmentId
+        ?.takeIf { it.isNotBlank() && it != route.environmentId }
+    val isLiveClient = coreClient is si.goat.mobile.core.LiveGoatCoreClient ||
+        coreClient is si.goat.mobile.core.CutoverGatedGoatCoreClient
+    val routedHostCalls = remember(coreClient, isLiveClient, route.environmentId, fleetTransportEnvId) {
+        if (fleetTransportEnvId != null && isLiveClient) {
+            val wireTarget = si.goat.mobile.core.LiveMediaHostCalls.encodeFleetTarget(
+                fleetTransportEnvId,
+                route.environmentId,
+            )
+            FleetRoutedMediaHostCalls(coreClient, route.environmentId, wireTarget)
+        } else {
+            coreClient
+        }
+    }
+
     val scope = rememberCoroutineScope()
-    val controller = remember(route.environmentId, coreClient) {
+    val controller = remember(route.environmentId, routedHostCalls) {
         MediaStudioController(
             environmentId = route.environmentId,
-            hostCalls = coreClient,
+            hostCalls = routedHostCalls,
             scope = scope,
         )
     }
@@ -113,11 +133,11 @@ fun MediaStudioDestination(
         UnifiedMediaCache.initCacheDir(appContext.cacheDir)
         true
     }
-    val hostScopeTag = remember(coreClient) {
-        if (coreClient is si.goat.mobile.core.LiveGoatCoreClient) "live"
+    val hostScopeTag = remember(coreClient, isLiveClient) {
+        if (isLiveClient) "live"
         else "client@${System.identityHashCode(coreClient)}"
     }
-    val loadBitmap: suspend (String, Int) -> ImageBitmap? = remember(route.environmentId, coreClient, hostScopeTag) {
+    val loadBitmap: suspend (String, Int) -> ImageBitmap? = remember(route.environmentId, routedHostCalls, hostScopeTag) {
         { path, targetWidthPx ->
             val bucketWidth = bucketDecodeWidthPx(targetWidthPx)
             val memKey = "$hostScopeTag:${mediaStudioTileCacheKey(route.environmentId, path, bucketWidth)}"
@@ -156,7 +176,7 @@ fun MediaStudioDestination(
                             val bytes = if (isDeviceMediaUri(path)) {
                                 (readPickedImageFromUri(appContext, Uri.parse(path)) as? PickedImageReadResult.Success)?.bytes
                             } else {
-                                (coreClient.fetchMediaBytes(route.environmentId, path) as? CoreValueResult.Success)?.value?.bytes
+                                (routedHostCalls.fetchMediaBytes(route.environmentId, path) as? CoreValueResult.Success)?.value?.bytes
                             }
                             bytes?.let { raw ->
                                 val savedFile = if (!isDeviceMediaUri(path)) {
@@ -187,7 +207,7 @@ fun MediaStudioDestination(
     val canOpenProviderSettings = navigator.canOpen(GoatRouteName.SettingsProviderAccounts)
     MediaStudioContent(
         controller = controller,
-        coreClient = coreClient,
+        hostCalls = routedHostCalls,
         loadBitmap = loadBitmap,
         canOpenProviderSettings = canOpenProviderSettings,
         onOpenProviderSettings = {
@@ -256,7 +276,7 @@ private fun MediaConnectHostEmpty(onBack: () -> Unit) {
 @Composable
 private fun MediaStudioContent(
     controller: MediaStudioController,
-    coreClient: GoatCoreClient,
+    hostCalls: si.goat.mobile.core.MediaHostCalls,
     loadBitmap: suspend (String, Int) -> ImageBitmap?,
     canOpenProviderSettings: Boolean,
     onOpenProviderSettings: () -> Unit,
@@ -532,7 +552,7 @@ private fun MediaStudioContent(
                 items = state.items,
                 initialId = openId,
                 capabilities = capabilities.data,
-                hostCalls = coreClient,
+                hostCalls = hostCalls,
                 findItem = { id -> controller.state.value.items.firstOrNull { it.id == id } },
                 loadMediaBitmap = { path -> loadBitmap(path, viewerWidthPx) },
                 onClose = { viewerId = null },

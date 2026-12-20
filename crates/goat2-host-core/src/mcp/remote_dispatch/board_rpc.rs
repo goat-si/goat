@@ -26,13 +26,30 @@ pub(super) async fn receive(
             let origin = launch_origin(ledger().persisted.dispatched.values(), node, &t);
             let (launched, full) = (origin.is_some(), may(PeerCapability::ControlThreads));
             let owner = call.board_id().owner_thread_id();
-            let membership = matches!(call, BoardPeerCall::Join(_) | BoardPeerCall::Leave(_));
-            let mine = |o: &ThreadId| dispatch && !membership && Some(o) == owner.as_ref();
+            let join_input = match &call {
+                BoardPeerCall::Join(input) => Some(input.clone()),
+                _ => None,
+            };
+            let is_leave = matches!(call, BoardPeerCall::Leave(_));
+            let mine = |o: &ThreadId| {
+                dispatch
+                    && !is_leave
+                    && Some(o) == owner.as_ref()
+                    && host.inner.store.card(o).is_some()
+            };
             let child = t.clone();
             let enrol = origin.filter(mine).map(|o| async move {
                 let parts = (remote_partition(full), board_partition(host, &o));
-                let done = host.board().enrol_remote_child(o, child, parts).await;
-                let _ = done.inspect_err(|e| tracing::debug!(%e, "remote child not enrolled"));
+                if let Some(input) = join_input {
+                    host.board().prepare_remote_join(o, input, parts).await
+                } else {
+                    let _ = host
+                        .board()
+                        .enrol_remote_child(o, child, parts)
+                        .await
+                        .inspect_err(|e| tracing::debug!(%e, "remote child not enrolled"));
+                    Ok(())
+                }
             });
             let bot = owner.and_then(|t| host.inner.store.card(&t)?.bot_id);
             let hub_write = bot.map(|_| host.bot_runtime().begin_bot_write(host));

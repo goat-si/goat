@@ -177,6 +177,7 @@ fn legacy_import_reads_only_imports_idempotently_and_survives_clear_volatile() {
     let sources = LegacyImportSources {
         hot_shell_db_path: Some(hot_shell_path.clone()),
         client_db_path: Some(client_db_path.clone()),
+        conversations_db_path: None,
         thread_outbox_dir: Some(outbox_dir.clone()),
         app_group_entries: vec![AppGroupEntry {
             key: "share.pending.1".into(),
@@ -478,4 +479,352 @@ fn legacy_import_fails_closed_on_overflow_corrupt_outbox_and_missing_report() {
         wal_store.legacy_import_confirm_cleanup(1, 2100),
         Err(CacheError::InvalidInput(_))
     ));
+}
+
+fn create_post_6443_conversations_db(path: &Path) {
+    let conn = Connection::open(path).expect("create conversations db");
+    conn.execute_batch(
+        "CREATE TABLE scopes (
+            scope TEXT PRIMARY KEY NOT NULL,
+            baseline_seq INTEGER NOT NULL,
+            baseline BLOB NOT NULL,
+            cursor_seq INTEGER NOT NULL,
+            generation INTEGER NOT NULL
+        );
+        CREATE TABLE kv_entries (
+            key TEXT PRIMARY KEY NOT NULL,
+            value BLOB NOT NULL,
+            version INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            expires_at_ms INTEGER
+        ) WITHOUT ROWID;
+        CREATE TABLE shell_cards (
+            machine_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            parent_thread_id TEXT,
+            title TEXT NOT NULL,
+            title_folded TEXT NOT NULL,
+            status TEXT NOT NULL,
+            running INTEGER NOT NULL DEFAULT 0,
+            needs_you INTEGER NOT NULL DEFAULT 0,
+            archived INTEGER NOT NULL DEFAULT 0,
+            updated_at_ms INTEGER NOT NULL,
+            card_seq INTEGER NOT NULL DEFAULT 0,
+            payload BLOB NOT NULL DEFAULT X'',
+            generation INTEGER NOT NULL,
+            UNIQUE (machine_id, thread_id)
+        );",
+    )
+    .expect("post-6443 schema");
+
+    conn.execute(
+        "INSERT INTO kv_entries (key, value, version, updated_at_ms, expires_at_ms) VALUES (?1, ?2, 1, ?3, ?4)",
+        rusqlite::params![
+            "goat.catalog.metadata.v2",
+            b"{\"schemaVersion\":2,\"source\":\"conversations\"}".as_slice(),
+            9_000_i64,
+            Option::<i64>::None
+        ],
+    )
+    .expect("insert catalog");
+    conn.execute(
+        "INSERT INTO kv_entries (key, value, version, updated_at_ms, expires_at_ms) VALUES (?1, ?2, 1, ?3, ?4)",
+        rusqlite::params![
+            "goat.mobile.pen_transport.v1",
+            b"{\"mode\":\"rust\"}".as_slice(),
+            9_001_i64,
+            Option::<i64>::None
+        ],
+    )
+    .expect("insert pen_transport");
+    conn.execute(
+        "INSERT INTO kv_entries (key, value, version, updated_at_ms, expires_at_ms) VALUES (?1, ?2, 1, ?3, ?4)",
+        rusqlite::params![
+            "goat.mobile.pen_services.v1",
+            b"{\"pairing\":\"rust\"}".as_slice(),
+            9_002_i64,
+            Option::<i64>::None
+        ],
+    )
+    .expect("insert pen_services");
+    conn.execute(
+        "INSERT INTO kv_entries (key, value, version, updated_at_ms, expires_at_ms) VALUES (?1, ?2, 1, ?3, ?4)",
+        rusqlite::params![
+            "goat2:legacy-hot-shell-migrated:v1",
+            b"1".as_slice(),
+            9_003_i64,
+            Option::<i64>::None
+        ],
+    )
+    .expect("insert sentinel");
+    conn.execute(
+        "INSERT INTO kv_entries (key, value, version, updated_at_ms, expires_at_ms) VALUES (?1, ?2, 1, ?3, ?4)",
+        rusqlite::params![
+            "resume-retired:\"env-post-6443\"",
+            b"1".as_slice(),
+            9_004_i64,
+            Option::<i64>::None
+        ],
+    )
+    .expect("insert resume-retired");
+    conn.execute(
+        "INSERT INTO kv_entries (key, value, version, updated_at_ms, expires_at_ms) VALUES (?1, ?2, 1, ?3, ?4)",
+        rusqlite::params![
+            "ephemeral:temp",
+            b"clear-me".as_slice(),
+            9_005_i64,
+            Option::<i64>::None
+        ],
+    )
+    .expect("insert volatile");
+    conn.execute(
+        "INSERT INTO kv_entries (key, value, version, updated_at_ms, expires_at_ms) VALUES (?1, ?2, 1, ?3, ?4)",
+        rusqlite::params![
+            "ephemeral:expired",
+            b"old".as_slice(),
+            1_000_i64,
+            Some(5_000_i64)
+        ],
+    )
+    .expect("insert expired");
+
+    conn.execute(
+        "INSERT INTO shell_cards (
+            machine_id, thread_id, project_id, parent_thread_id,
+            title, title_folded, status, running, needs_you, archived,
+            updated_at_ms, card_seq, payload, generation
+         ) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, 1)",
+        rusqlite::params![
+            "env-post-6443",
+            "thr-post-1",
+            "proj-1",
+            "Post 6443 Thread",
+            "post 6443 thread",
+            "needs_you",
+            0_i64,
+            1_i64,
+            0_i64,
+            9_100_i64,
+            b"{\"preview\":\"Approval waiting\"}".as_slice(),
+        ],
+    )
+    .expect("insert shell card");
+}
+
+#[test]
+fn legacy_import_reads_post_6443_conversations_db_and_honors_migrated_marker() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv_db_path = dir.path().join("conversations.sqlite");
+    let hot_shell_path = dir.path().join("goat-hot-shell.db");
+
+    create_post_6443_conversations_db(&conv_db_path);
+    create_legacy_hot_shell_db(&hot_shell_path);
+    // Stamp RN #6443 migrated marker into goat-hot-shell.db so its stale rows must NOT be resurrected.
+    {
+        let conn = Connection::open(&hot_shell_path).expect("open hot shell");
+        conn.execute(
+            "INSERT INTO hot_shell_kv (key, value, updated_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["goat2:legacy-migrated-to-rust:v1", "1", 8_000_i64],
+        )
+        .expect("insert migrated marker");
+    }
+
+    let store = SiblingShellStore::open(
+        dir.path().join(SHELL_STORE_FILENAME),
+        1,
+        CacheConfig::default(),
+    )
+    .expect("open sibling store");
+
+    let sources = LegacyImportSources {
+        hot_shell_db_path: Some(hot_shell_path.clone()),
+        conversations_db_path: Some(conv_db_path.clone()),
+        ..LegacyImportSources::default()
+    };
+    let report = store
+        .legacy_import_run(1, &sources, 10_000)
+        .expect("import");
+    assert_eq!(report.phase, Some(MigrationPhase::ImportedPendingCleanup));
+    // Only the post-#6443 shell_card was imported (stale goat-hot-shell.db cards were skipped!).
+    assert_eq!(report.imported_shell_cards, 1);
+    // 6 live kv_entries from conversations.sqlite (expired row skipped).
+    assert_eq!(report.imported_kv_entries, 6);
+
+    // CRITICAL: conversations.sqlite must NEVER appear in cleanup_manifest.legacy_file_paths!
+    assert!(
+        !report
+            .cleanup_manifest
+            .legacy_file_paths
+            .iter()
+            .any(|p| p.contains("conversations.sqlite")),
+        "conversations.sqlite must never be scheduled for deletion"
+    );
+    // Superseded goat-hot-shell.db IS still listed for cleanup.
+    assert!(
+        report
+            .cleanup_manifest
+            .legacy_file_paths
+            .iter()
+            .any(|p| p.contains("goat-hot-shell.db"))
+    );
+
+    // Authoritative catalog metadata came from conversations.sqlite, NOT stale goat-hot-shell.db.
+    let catalog = store
+        .kv_get(
+            1,
+            ReadClass::Required,
+            "catalog",
+            "goat.catalog.metadata.v2",
+            10_000,
+        )
+        .expect("get catalog")
+        .expect("catalog present");
+    assert!(catalog.value.contains("conversations"));
+
+    // Stale goat-hot-shell.db card was NOT resurrected!
+    assert!(
+        store
+            .cards_get(1, ReadClass::Required, "env-1", "thr-1")
+            .expect("cards_get stale")
+            .is_none()
+    );
+    // Post-#6443 card IS present and searchable.
+    let card = store
+        .cards_get(1, ReadClass::Required, "env-post-6443", "thr-post-1")
+        .expect("cards_get post-6443")
+        .expect("card present");
+    assert_eq!(card.title, "Post 6443 Thread");
+    assert_eq!(card.subtitle, "Approval waiting");
+    assert_eq!(card.status, "needs_you");
+
+    // clear_volatile wipes ephemeral:temp while preserving ALL protected OPT-20-B keys!
+    let cleared = store
+        .kv_clear_volatile(1, WriteClass::Essential)
+        .expect("clear_volatile");
+    assert_eq!(cleared, 1);
+    assert!(
+        store
+            .kv_get(
+                1,
+                ReadClass::Required,
+                "legacy_kv",
+                "ephemeral:temp",
+                10_000
+            )
+            .expect("get temp")
+            .is_none()
+    );
+    for key in [
+        "goat.mobile.pen_transport.v1",
+        "goat.mobile.pen_services.v1",
+        "goat2:legacy-hot-shell-migrated:v1",
+        "resume-retired:\"env-post-6443\"",
+    ] {
+        assert!(
+            store
+                .kv_get(1, ReadClass::Required, "legacy_kv", key, 10_000)
+                .expect("get protected")
+                .is_some(),
+            "protected key {key} must survive clear_volatile"
+        );
+    }
+}
+
+#[test]
+fn legacy_import_rejects_sibling_shell_store_passed_as_conversations_db_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sibling_path = dir.path().join(SHELL_STORE_FILENAME);
+    let decoy_sibling = dir.path().join("other-shell.sqlite");
+    let _decoy =
+        SiblingShellStore::open(&decoy_sibling, 1, CacheConfig::default()).expect("open decoy");
+    let store = SiblingShellStore::open(&sibling_path, 1, CacheConfig::default()).expect("open");
+
+    assert!(matches!(
+        store.legacy_import_run(
+            1,
+            &LegacyImportSources {
+                conversations_db_path: Some(decoy_sibling),
+                ..LegacyImportSources::default()
+            },
+            10_000,
+        ),
+        Err(CacheError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn conversations_migrated_sentinel_prevents_stale_hot_shell_resurrection_and_heals_resume_retired_prefix()
+ {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv_db_path = dir.path().join("conversations.sqlite");
+    let hot_shell_path = dir.path().join("goat-hot-shell.db");
+
+    // conversations.sqlite holds `goat2:legacy-hot-shell-migrated:v1` (authoritative RN #6443
+    // completion sentinel), while goat-hot-shell.db intentionally LACKS the best-effort marker!
+    create_post_6443_conversations_db(&conv_db_path);
+    create_legacy_hot_shell_db(&hot_shell_path);
+
+    let sibling_path = dir.path().join(SHELL_STORE_FILENAME);
+    let store = SiblingShellStore::open(&sibling_path, 1, CacheConfig::default()).expect("open");
+
+    let report = store
+        .legacy_import_run(
+            1,
+            &LegacyImportSources {
+                hot_shell_db_path: Some(hot_shell_path),
+                conversations_db_path: Some(conv_db_path),
+                ..LegacyImportSources::default()
+            },
+            10_000,
+        )
+        .expect("import");
+    assert_eq!(report.phase, Some(MigrationPhase::ImportedPendingCleanup));
+    // Stale goat-hot-shell.db card/draft must NOT be resurrected!
+    assert!(
+        store
+            .cards_get(1, ReadClass::Required, "env-1", "thr-1")
+            .expect("cards_get stale")
+            .is_none()
+    );
+    assert!(
+        store
+            .kv_get(
+                1,
+                ReadClass::Required,
+                "composer_drafts",
+                "env-1:thr-1",
+                10_000
+            )
+            .expect("get stale draft")
+            .is_none()
+    );
+
+    // P1-4 regression: seed a pre-existing `durable = 0` `resume-retired:*` row via raw SQL
+    // (simulating an older build) and verify `kv_clear_volatile` preserves and promotes it!
+    {
+        let raw = Connection::open(&sibling_path).expect("raw open");
+        raw.execute(
+            "INSERT INTO kv_entries (namespace, key, value, durable, expires_at_ms, updated_at_ms)
+             VALUES ('legacy_kv', 'resume-retired:\"pre-existing\"', '1', 0, NULL, 9000)",
+            [],
+        )
+        .expect("seed raw durable=0 resume-retired");
+    }
+    let _ = store
+        .kv_clear_volatile(1, WriteClass::Essential)
+        .expect("clear_volatile");
+    assert!(
+        store
+            .kv_get(
+                1,
+                ReadClass::Required,
+                "legacy_kv",
+                "resume-retired:\"pre-existing\"",
+                10_000
+            )
+            .expect("get promoted resume-retired")
+            .is_some(),
+        "pre-existing durable=0 resume-retired:* row must survive kv_clear_volatile"
+    );
 }

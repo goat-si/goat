@@ -613,6 +613,9 @@ async fn start_and_steer_send_only_existing_native_images_while_preserving_attac
         mime_type: mime.into(),
         size_bytes: 7,
         blob: None,
+        duration_ms: None,
+        width: None,
+        height: None,
     };
     let attachments = vec![
         (

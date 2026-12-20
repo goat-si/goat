@@ -7,6 +7,7 @@ use crate::rpc::codec::{
 };
 use crate::rpc::types::RpcError;
 use serde_json::{Map, Value};
+use std::fmt;
 
 /// Build a native GOAT 2 `ClientFrame` command/read object (`type`, `reqId`, optional `clientRequestId`).
 pub(crate) fn build_request_value(
@@ -337,6 +338,58 @@ fn decode_error_frame(
         method: "error".into(),
         params_json: raw_json.to_owned(),
     })
+}
+
+/// Structured host rejection details extracted from a [`RpcErrorPayload`] produced by
+/// `HostFrame::CommandResult { ok: false, error }` or `HostFrame::Error`.
+///
+/// `Debug` redacts all untrusted host strings so sensitive payloads never leak into logs.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HostErrorDetails {
+    pub error_code: Option<String>,
+    pub error_reason: Option<String>,
+    pub error_message: Option<String>,
+}
+
+impl fmt::Debug for HostErrorDetails {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostErrorDetails")
+            .field("has_error_code", &self.error_code.is_some())
+            .field("has_error_reason", &self.error_reason.is_some())
+            .field("has_error_message", &self.error_message.is_some())
+            .finish()
+    }
+}
+
+/// Extract structured `error_code`, `error_reason`, and `error_message` from an [`RpcErrorPayload`]
+/// without leaking or losing host `CommandError` fields.
+pub fn extract_host_error_details(payload: &RpcErrorPayload) -> HostErrorDetails {
+    let mut error_code = None;
+    let mut error_reason = None;
+    if let Some(raw) = payload.data_json.as_deref()
+        && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw)
+    {
+        error_code = obj
+            .get("code")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        error_reason = obj
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+    let error_message = Some(payload.message.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    HostErrorDetails {
+        error_code,
+        error_reason,
+        error_message,
+    }
 }
 
 fn map_host_error_code(code: &str) -> i64 {

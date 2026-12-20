@@ -43,7 +43,7 @@ class InboxViewModel(
         (coreClient as? InboxQueueClient)?.let { client ->
             val context = scope.coroutineContext.minusKey(Job)
             val queueScope = CoroutineScope(SupervisorJob() + if (context == kotlin.coroutines.EmptyCoroutineContext) Dispatchers.Main.immediate else context)
-            InboxQueueViewModel(client, queueScope).also { queue ->
+            InboxQueueViewModel(client, queueScope, biometricAuthorizer = biometricAuthorizer).also { queue ->
                 scope.coroutineContext[Job]?.invokeOnCompletion { queue.close() }
             }
         }

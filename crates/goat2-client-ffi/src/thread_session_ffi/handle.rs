@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use goat2_client_core::activity::{
-    ActivityInboxStore, SessionDeltaMeta, TaggedDeltaInput, TaggedEnqueueOutcome,
+    ActivityInboxStore, ActivityItemKey, SessionDeltaMeta, TaggedDeltaInput, TaggedEnqueueOutcome,
     TaggedSessionDeltaPacket, ThreadSessionCoalescer,
 };
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
@@ -59,6 +59,8 @@ pub struct ThreadSessionHandle {
     listener: Mutex<Option<(u64, Arc<dyn ActivityWakeListener>)>>,
     next_listener_id: AtomicU64,
     listener_failures: AtomicU64,
+    #[cfg(test)]
+    list_items_calls: AtomicU64,
 }
 
 impl ThreadSessionHandle {
@@ -104,6 +106,30 @@ impl ThreadSessionHandle {
                 guard.wake_armed = true;
             }
         }
+    }
+
+    /// Crate-internal O(log N) single-item lookup avoiding full-inbox projection/sort scans.
+    pub(crate) fn get_activity_item(
+        &self,
+        environment_id: &str,
+        item_id: &str,
+        now_ms: u64,
+    ) -> Result<Option<FfiActivityItem>, FfiActivityError> {
+        let guard = self.lock_state()?;
+        let key = ActivityItemKey::new(environment_id, item_id);
+        Ok(guard.inbox.get_item(&key, now_ms).map(Into::into))
+    }
+
+    /// Crate-internal atomic upsert returning the updated O(1 + K) inbox summary under one lock.
+    pub(crate) fn upsert_activity_item_and_summary(
+        &self,
+        input: FfiActivityItemInput,
+        now_ms: u64,
+    ) -> Result<FfiActivitySummary, FfiActivityError> {
+        self.mutate_inbox(|inbox| {
+            let _ = inbox.upsert_item(input.into(), now_ms)?;
+            Ok(inbox.summary(false, now_ms).into())
+        })
     }
 
     /// Crate-internal atomic tagged enqueue carrying item/stream-kind/epoch metadata inside the
@@ -180,6 +206,11 @@ impl ThreadSessionHandle {
         guard.coalescer.fence_global_epoch(epoch);
         Ok(())
     }
+
+    #[cfg(test)]
+    pub(crate) fn debug_list_items_calls(&self) -> u64 {
+        self.list_items_calls.load(Ordering::Relaxed)
+    }
 }
 
 #[uniffi::export]
@@ -191,6 +222,8 @@ impl ThreadSessionHandle {
             listener: Mutex::new(None),
             next_listener_id: AtomicU64::new(1),
             listener_failures: AtomicU64::new(0),
+            #[cfg(test)]
+            list_items_calls: AtomicU64::new(0),
         })
     }
 
@@ -359,6 +392,8 @@ impl ThreadSessionHandle {
         filter: FfiActivityFilter,
         now_ms: u64,
     ) -> Result<Vec<FfiActivityItem>, FfiActivityError> {
+        #[cfg(test)]
+        self.list_items_calls.fetch_add(1, Ordering::Relaxed);
         let guard = self.lock_state()?;
         Ok(guard
             .inbox

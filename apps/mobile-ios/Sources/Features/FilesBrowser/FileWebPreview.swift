@@ -183,6 +183,8 @@ struct FileWebPreview: View {
             webView.loadHTMLString(fixtureHTML, baseURL: url)
         } else if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
             webView.load(URLRequest(url: url))
+        } else if let sandboxedFile = FileNavigationPolicy.sandboxedLocalFileURL(for: url) {
+            webView.loadFileURL(sandboxedFile, allowingReadAccessTo: sandboxedFile)
         } else {
             error = "The preview URL is unavailable."
         }
@@ -221,7 +223,11 @@ struct FileWebPreview: View {
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
             if decide(navigationAction) == .allow, let target = navigationAction.request.url {
-                webView.load(URLRequest(url: target))
+                if let sandboxedFile = FileNavigationPolicy.sandboxedLocalFileURL(for: target) {
+                    webView.loadFileURL(sandboxedFile, allowingReadAccessTo: sandboxedFile)
+                } else {
+                    webView.load(URLRequest(url: target))
+                }
             }
             return nil
         }

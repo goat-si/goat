@@ -10,6 +10,9 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <!-- Pairing's "Turn on notifications" (RN requestAgentNotificationPermission). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Voice dictation microphone capture (`AndroidPcmVoiceCaptureBackend`); requested on mic tap. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- Match apps/mobile/app.config.ts:354-357 Play Store permission hygiene. -->
     <uses-permission
@@ -27,6 +30,7 @@
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="${appName}"
+        android:localeConfig="@xml/locales_config"
         android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
@@ -59,7 +63,31 @@
                 <!-- RN's scheme for this channel (packages/goat2-client/src/shared/mobileAppIdentity.ts:19-49). -->
                 <data android:scheme="${rnAppScheme}" />
             </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
+
+        <!-- FCM messaging event receiver (`P0-16` / `S4-01`): handles token refresh, push doorbell alerts, and silent dismisses. -->
+        <service
+            android:name=".core.GoatFcmMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <!-- Lane A12: shares artifact, attachment and MCP app files from the cache (RichContentSharing.kt). -->
         <provider

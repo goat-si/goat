@@ -108,9 +108,13 @@ pub const DIRECT_CLOSE_WAIT: Duration = secs(2);
 /// The largest first message of an unanswered socket.
 pub const DIRECT_FIRST_MESSAGE: usize = 4096;
 /// The listener's WebSocket ping period on an answered session.
-pub const DIRECT_PING_INTERVAL: Duration = secs(15);
-/// How long a ping may wait for its pong.
-pub const DIRECT_PONG_TIMEOUT: Duration = secs(10);
+pub const DIRECT_PING_INTERVAL: Duration = secs(1);
+/// How long non-stalled time an unanswered probe may wait before dead-link RST teardown.
+pub const DIRECT_PONG_TIMEOUT: Duration = secs(3);
+/// Tick period for the direct-link liveness clock.
+pub const DIRECT_LIVENESS_TICK: Duration = ms(500);
+/// Monotonic or forward wall jump at or above this is exempted as a local stall.
+pub const DIRECT_LIVENESS_STALL_THRESHOLD: Duration = secs(1);
 /// Handshake tokens per address.
 pub const DIRECT_HANDSHAKE_BURST: u32 = 64;
 /// Handshake tokens per second, per address.
@@ -433,55 +437,67 @@ pub const TABLE: &[Limit] = &[
     d(
         "relay.DirectPingInterval",
         DIRECT_PING_INTERVAL,
-        "pen/internal/relay/direct.go:46",
-        "DirectPingInterval = 15 * time.Second",
+        "pen/internal/relay/direct.go:47",
+        "DirectPingInterval           = 1 * time.Second",
     ),
     d(
         "relay.DirectPongTimeout",
         DIRECT_PONG_TIMEOUT,
-        "pen/internal/relay/direct.go:47",
-        "DirectPongTimeout  = 10 * time.Second",
+        "pen/internal/relay/direct.go:48",
+        "DirectPongTimeout            = 3 * time.Second",
+    ),
+    d(
+        "relay.DirectLivenessTick",
+        DIRECT_LIVENESS_TICK,
+        "pen/internal/relay/direct.go:49",
+        "DirectLivenessTick           = 500 * time.Millisecond",
+    ),
+    d(
+        "relay.DirectLivenessStallThreshold",
+        DIRECT_LIVENESS_STALL_THRESHOLD,
+        "pen/internal/relay/direct.go:50",
+        "DirectLivenessStallThreshold = 1 * time.Second",
     ),
     n(
         "relay.DirectHandshakeBurst",
         DIRECT_HANDSHAKE_BURST as u64,
-        "pen/internal/relay/direct.go:56",
+        "pen/internal/relay/direct.go:59",
         "DirectHandshakeBurst       = 64",
     ),
     n(
         "relay.DirectHandshakeRate",
         DIRECT_HANDSHAKE_RATE as u64,
-        "pen/internal/relay/direct.go:57",
+        "pen/internal/relay/direct.go:60",
         "DirectHandshakeRate        = 16",
     ),
     n(
         "relay.DirectGlobalHandshakeBurst",
         DIRECT_GLOBAL_HANDSHAKE_BURST as u64,
-        "pen/internal/relay/direct.go:58",
+        "pen/internal/relay/direct.go:61",
         "DirectGlobalHandshakeBurst = 256",
     ),
     n(
         "relay.DirectGlobalHandshakeRate",
         DIRECT_GLOBAL_HANDSHAKE_RATE as u64,
-        "pen/internal/relay/direct.go:59",
+        "pen/internal/relay/direct.go:62",
         "DirectGlobalHandshakeRate  = 64",
     ),
     n(
         "relay.directMaxBuckets",
         DIRECT_MAX_BUCKETS as u64,
-        "pen/internal/relay/direct.go:62",
+        "pen/internal/relay/direct.go:65",
         "directMaxBuckets = 1024",
     ),
     n(
         "relay.directPendingReadLimit",
         DIRECT_FIRST_MESSAGE as u64,
-        "pen/internal/relay/direct.go:340",
+        "pen/internal/relay/direct.go:352",
         "ws.SetReadLimit(DirectFirstMessage)",
     ),
     n(
         "relay.directAnsweredReadLimit",
         MAX_MESSAGE as u64,
-        "pen/internal/relay/direct.go:639",
+        "pen/internal/relay/direct.go:665",
         "c.ws.SetReadLimit(wire.MaxMessage)",
     ),
     n(

@@ -57,13 +57,15 @@ private func inlineParams(target: GoatPullRequestTarget, draft: PendingReviewCom
     )
 }
 
+@MainActor
 @ViewBuilder
 private func formattedCommentBody(_ markdown: String, palette: GoatColorPalette) -> some View {
-    if let attributed = try? AttributedString(markdown: markdown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-        Text(attributed).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).frame(maxWidth: .infinity, alignment: .leading)
-    } else {
-        Text(markdown).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).frame(maxWidth: .infinity, alignment: .leading)
-    }
+    ThreadMarkdownRendererView(
+        markdown: markdown,
+        isMutedProse: false,
+        insideBorderedSurface: true
+    )
+    .frame(maxWidth: .infinity, alignment: .leading)
 }
 
 private struct PRCompletionTray: View {

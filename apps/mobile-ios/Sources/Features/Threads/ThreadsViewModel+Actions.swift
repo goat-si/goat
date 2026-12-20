@@ -240,8 +240,8 @@ extension ThreadsViewModel {
             await refresh()
             return true
         } catch {
-            let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            alert = ThreadsAlert(title: failureTitle, message: message.isEmpty ? "Try again." : message)
+            let message = GoatCoreError.userFacingMessage(for: error, fallback: "Try again.")
+            alert = ThreadsAlert(title: failureTitle, message: message)
             return false
         }
     }

@@ -181,12 +181,14 @@ extension LiveGoatCoreClientProjections {
     ) -> (messages: [ThreadMessageItem], maxSeq: UInt64, hasOpenRun: Bool, sawRunLifecycle: Bool) {
         let root = parseJSONObject(json)
         let pageObj = (root?["page"] as? [String: Any]) ?? root
+        let inheritedEntries = extractInheritedHistoryLines(from: pageObj, root: root)
         let unsortedEntries = (pageObj?["lines"] as? [[String: Any]])
             ?? (pageObj?["items"] as? [[String: Any]])
             ?? (pageObj?["messages"] as? [[String: Any]])
             ?? []
         return projectThreadPage(
             lines: unsortedEntries,
+            inheritedLines: inheritedEntries,
             activeMarkdownOverride: activeMarkdownOverride,
             includeWorkItemsAsMessages: includeWorkItemsAsMessages
         )
@@ -194,18 +196,24 @@ extension LiveGoatCoreClientProjections {
 
     static func projectThreadPage(
         lines unsortedEntries: [[String: Any]],
+        inheritedLines inheritedEntries: [[String: Any]] = [],
         activeMarkdownOverride: String?,
         includeWorkItemsAsMessages: Bool = false
     ) -> (messages: [ThreadMessageItem], maxSeq: UInt64, hasOpenRun: Bool, sawRunLifecycle: Bool) {
-        let rawEntries = sortedEntriesBySeqAscending(unsortedEntries)
+        let ownSortedEntries = sortedEntriesBySeqAscending(unsortedEntries)
+        let rawEntries = inheritedEntries + ownSortedEntries
 
         var maxSeq: UInt64 = 0
+        for entry in ownSortedEntries {
+            if let seq = uint64Value(entry["seq"]), seq > maxSeq { maxSeq = seq }
+        }
         var hostRequestIDByScopedItem: [String: String] = [:]
         var hostRequestIDByRunlessItem: [String: String] = [:]
         var finishedRunIDs: Set<String> = []
         let completedAssistantTextsByRun = collectCompletedAssistantTextsByRun(from: rawEntries)
         let inputAttributionByID = collectInputAttributions(from: rawEntries)
         let inputAttachmentsByID = collectInputAttachments(from: rawEntries)
+        let contextRecordsByInputID = collectContextRecordsByInputID(from: rawEntries)
         for entry in rawEntries {
             let tag = (entry["type"] as? String ?? "").lowercased()
             if tag == "run.finished",
@@ -227,9 +235,15 @@ extension LiveGoatCoreClientProjections {
         messages.reserveCapacity(rawEntries.count)
         var activeRunID: String?
         var sawRunLifecycle = false
+        let inheritedCount = inheritedEntries.count
 
         for (index, entry) in rawEntries.enumerated() {
-            if let seq = uint64Value(entry["seq"]), seq > maxSeq { maxSeq = seq }
+            // Reset run tracking at the boundary from pre-fork inherited history to the child's own log
+            // so a mid-run fork window never leaves `hasOpenRun == true` on an idle child thread.
+            if index == inheritedCount && inheritedCount > 0 {
+                activeRunID = nil
+                sawRunLifecycle = false
+            }
             let typeTag = (entry["type"] as? String ?? entry["role"] as? String ?? "").lowercased()
             if typeTag == "run.started", let rid = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
                 sawRunLifecycle = true
@@ -266,6 +280,7 @@ extension LiveGoatCoreClientProjections {
                     finishedRunIDs: finishedRunIDs,
                     inputAttributionByID: inputAttributionByID,
                     inputAttachmentsByID: inputAttachmentsByID,
+                    contextRecordsByInputID: contextRecordsByInputID,
                     createdAt: parseDates(nested).createdAt ?? entryCreatedAt,
                     updatedAt: parseDates(nested).updatedAt ?? entryUpdatedAt,
                     hostRequestIDByScopedItem: hostRequestIDByScopedItem,
@@ -347,7 +362,12 @@ extension LiveGoatCoreClientProjections {
                 isStreaming: (entry["streaming"] as? Bool) ?? (entry["isStreaming"] as? Bool) ?? false,
                 createdAt: entryCreatedAt, updatedAt: entryUpdatedAt ?? entryCreatedAt,
                 inlineApproval: inlineApproval, askRequest: askRequest,
-                attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: entry["context"])
+                attachments: attachments,
+                inlineAttachmentIDs: inlineAttachmentIDs(
+                    text: text,
+                    context: entry["context"],
+                    contextRecords: entry["contextRecords"]
+                )
             ))
         }
 
@@ -416,6 +436,7 @@ extension LiveGoatCoreClientProjections {
         finishedRunIDs: Set<String>,
         inputAttributionByID: [String: InputAttribution],
         inputAttachmentsByID: [String: [ThreadMessageAttachment]],
+        contextRecordsByInputID: [String: [[String: Any]]],
         createdAt: Date?, updatedAt: Date?,
         hostRequestIDByScopedItem: [String: String], hostRequestIDByRunlessItem: [String: String],
         includeWorkItemsAsMessages: Bool, into messages: inout [ThreadMessageItem]
@@ -441,7 +462,12 @@ extension LiveGoatCoreClientProjections {
             messages.append(ThreadMessageItem(
                 id: userMsgID, role: role, authorLabel: role == .user ? "You" : "System", body: text, timestampLabel: "",
                 isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
-                attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: item["context"])
+                attachments: attachments,
+                inlineAttachmentIDs: inlineAttachmentIDs(
+                    text: text,
+                    context: item["context"],
+                    contextRecords: item["contextRecords"] ?? contextRecordsByInputID[userMsgID] ?? contextRecordsByInputID[id]
+                )
             ))
 
         case "assistant_message":
@@ -454,7 +480,12 @@ extension LiveGoatCoreClientProjections {
                 id: id, role: .assistant, authorLabel: "GOAT", body: text, timestampLabel: "",
                 isStreaming: effectiveStreaming,
                 createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
-                attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: item["context"])
+                attachments: attachments,
+                inlineAttachmentIDs: inlineAttachmentIDs(
+                    text: text,
+                    context: item["context"],
+                    contextRecords: item["contextRecords"]
+                )
             ))
 
         case "proposed_plan":
@@ -476,6 +507,9 @@ extension LiveGoatCoreClientProjections {
             ))
 
         case "approval_request":
+            // `codex-hooks` is a non-approvable notice (`turn_item/types.rs:210-214`, `P1-07`).
+            let rawReqKind = ((item["requestKind"] as? String) ?? "").lowercased()
+            guard rawReqKind != "codex-hooks" && rawReqKind != "codex_hooks" else { return }
             // L9-04 / L9-09: attach onto an existing message so `ThreadPendingRequestsView` renders one card
             // above the composer without `ThreadFeedSourceResolver.merge` appending a duplicate plain bubble.
             let reqID = resolveHostRequestID()
@@ -730,14 +764,58 @@ extension LiveGoatCoreClientProjections {
     }
 
     private static func approvalTitle(for rawKind: String?, fallback: String?) -> String {
-        switch (rawKind ?? "").lowercased() {
+        switch (rawKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "command", "exec", "shell", "command_execution": return "Run a command"
-        case "file", "file_change", "edit": return "Edit files"
+        case "file", "file-change", "file_change", "edit": return "Edit files"
+        case "file-read", "file_read", "read": return "Read files"
         case "network", "web": return "Network access"
-        case "mcp", "tool", "dynamic_tool": return "Use a tool"
+        case "mcp", "mcp-elicitation", "mcp_elicitation", "tool", "dynamic_tool": return "Use a tool"
+        case "permission": return "Permission required"
         default:
             return fallback?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? "Approval required"
         }
+    }
+
+    /// Extracts ordered pre-fork ancestor log lines from `HostFrame::Page.inheritedHistory.segments` (`P0-10`).
+    static func extractInheritedHistoryLines(from pageObj: [String: Any]?, root: [String: Any]?) -> [[String: Any]] {
+        let inheritedObj = (pageObj?["inheritedHistory"] as? [String: Any])
+            ?? (root?["inheritedHistory"] as? [String: Any])
+        guard let segments = inheritedObj?["segments"] as? [[String: Any]], !segments.isEmpty else {
+            return []
+        }
+        var out: [[String: Any]] = []
+        for segment in segments {
+            let contextLines = sortedEntriesBySeqAscending((segment["contextLines"] as? [[String: Any]]) ?? [])
+            let segLines = sortedEntriesBySeqAscending((segment["lines"] as? [[String: Any]]) ?? [])
+            out.append(contentsOf: contextLines)
+            out.append(contentsOf: segLines)
+        }
+        return out
+    }
+
+    static func extractInheritedHistoryLines(fromSegments segments: [[String: Any]]) -> [[String: Any]] {
+        guard !segments.isEmpty else { return [] }
+        var out: [[String: Any]] = []
+        for segment in segments {
+            let contextLines = sortedEntriesBySeqAscending((segment["contextLines"] as? [[String: Any]]) ?? [])
+            let segLines = sortedEntriesBySeqAscending((segment["lines"] as? [[String: Any]]) ?? [])
+            out.append(contentsOf: contextLines)
+            out.append(contentsOf: segLines)
+        }
+        return out
+    }
+
+    static func collectContextRecordsByInputID(from rawEntries: [[String: Any]]) -> [String: [[String: Any]]] {
+        var map: [String: [[String: Any]]] = [:]
+        for entry in rawEntries {
+            let tag = ((entry["type"] as? String) ?? "").lowercased()
+            guard tag == "input.accepted",
+                  let records = entry["contextRecords"] as? [[String: Any]], !records.isEmpty,
+                  let inputID = ((entry["inputId"] as? String) ?? (entry["id"] as? String))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty else { continue }
+            map[inputID] = records
+        }
+        return map
     }
 
     private static func parseUserInputQuestions(_ rawList: [[String: Any]]?) -> [ThreadUserInputQuestion] {
@@ -764,7 +842,7 @@ extension LiveGoatCoreClientProjections {
                 question: qText,
                 options: options,
                 multiSelect: (qObj["multiSelect"] as? Bool) ?? false,
-                allowCustomAnswer: (qObj["allowsCustomAnswer"] as? Bool) ?? (qObj["allowCustomAnswer"] as? Bool) ?? true,
+                allowCustomAnswer: (qObj["allowCustomAnswer"] as? Bool) ?? (qObj["allowsCustomAnswer"] as? Bool) ?? true,
                 required: (qObj["required"] as? Bool) ?? true
             )
         }
@@ -971,18 +1049,32 @@ extension LiveGoatCoreClientProjections {
 
     private static func parseInlineApproval(_ entry: [String: Any], typeTag: String) -> ThreadInlineApprovalCard? {
         let reqKind = (entry["kind"] as? String ?? "").lowercased()
-        let isRequestApproval = (typeTag == "request.opened" || typeTag == "request_opened")
-            && reqKind != "question" && reqKind != "decision" && reqKind != "usage_limit"
+        let isRequestOpened = (typeTag == "request.opened" || typeTag == "request_opened")
+        // Only `approval` and `signin` open an inline approval card; `secret`, `handoff`, `resend`,
+        // `usage_limit`, `question`, and `decision` are distinct RequestKinds (`P1-07`).
+        let isRequestApproval = isRequestOpened && (reqKind == "approval" || reqKind == "signin")
         guard typeTag.contains("approval") || typeTag.contains("permission") || isRequestApproval else {
             return nil
         }
         let requestID = (entry["requestId"] as? String) ?? (entry["id"] as? String) ?? ""
         guard !requestID.isEmpty else { return nil }
+        let itemObj = entry["item"] as? [String: Any]
         let approvalObj = entry["approval"] as? [String: Any]
-        let approvalKind = (approvalObj?["kind"] as? String) ?? (entry["requestKind"] as? String) ?? reqKind
-        let title = approvalTitle(for: approvalKind, fallback: entry["title"] as? String)
-        let summary = (approvalObj?["prompt"] as? String)
+        let approvalKind = (itemObj?["requestKind"] as? String)
+            ?? (approvalObj?["kind"] as? String)
+            ?? (entry["requestKind"] as? String)
+            ?? reqKind
+        // `codex-hooks` is a non-approvable trust notice (`turn_item/types.rs:210-214`).
+        let normalizedKind = approvalKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedKind == "codex-hooks" || normalizedKind == "codex_hooks" {
+            return nil
+        }
+        let fallbackTitle = (entry["summary"] as? String) ?? (entry["title"] as? String) ?? (itemObj?["title"] as? String)
+        let title = approvalTitle(for: approvalKind, fallback: fallbackTitle)
+        let summary = (itemObj?["prompt"] as? String)
+            ?? (approvalObj?["prompt"] as? String)
             ?? (entry["context"] as? String)
+            ?? (entry["summary"] as? String)
             ?? extractLineBody(entry)
         return ThreadInlineApprovalCard(
             decisionID: requestID,

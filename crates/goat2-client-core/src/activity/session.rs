@@ -12,6 +12,7 @@ use crate::activity::{
     OFFSCREEN_BACKPRESSURE_MS,
 };
 use crate::contracts::{ClientSurface, CoreContractError};
+use crate::cursor::{byte_at_unit, utf16_len};
 
 /// Maximum buffered delta bytes per session before forcing an immediate flush.
 pub const MAX_SESSION_BUFFER_BYTES: usize = 64 * 1024;
@@ -30,6 +31,7 @@ struct SessionKey {
 pub struct SessionDeltaMeta {
     pub item_id: String,
     pub first_offset_utf16: u64,
+    pub next_expected_offset_utf16: u64,
     pub stream_kind: Option<String>,
     pub stream_epoch: u64,
     pub is_final: bool,
@@ -74,6 +76,9 @@ struct OpenSession {
     first_buffered_at_ms: Option<u64>,
     last_touched_at_ms: u64,
     meta: Option<SessionDeltaMeta>,
+    /// High-water mark `(item_id, stream_epoch, next_expected_offset_utf16)` retained across
+    /// flushes so post-flush duplicate or overlapping chunks never corrupt text.
+    last_watermark: Option<(String, u64, u64)>,
 }
 
 /// Coalesced batch of deltas ready to forward to a thread session UI surface.
@@ -231,6 +236,7 @@ impl ThreadSessionCoalescer {
                 first_buffered_at_ms: None,
                 last_touched_at_ms: now_ms,
                 meta: None,
+                last_watermark: None,
             },
         );
         Ok(true)
@@ -384,6 +390,7 @@ impl ThreadSessionCoalescer {
                     first_buffered_at_ms: None,
                     last_touched_at_ms: now_ms,
                     meta: None,
+                    last_watermark: None,
                 },
             );
         }
@@ -394,7 +401,7 @@ impl ThreadSessionCoalescer {
         };
         session.last_touched_at_ms = now_ms;
 
-        // Check existing buffered state atomically under this lock.
+        // Check existing buffered state and cross-flush watermark atomically under this lock.
         let mut outcome = TaggedEnqueueOutcome::default();
         if session.first_buffered_at_ms.is_some() {
             match session.meta.as_ref() {
@@ -415,50 +422,181 @@ impl ThreadSessionCoalescer {
                     if outcome.switched_out.is_some() {
                         self.packets_flushed = self.packets_flushed.saturating_add(1);
                     }
+                    session.last_watermark = None;
                 }
                 Some(_) => {}
+            }
+        } else if let Some((ref wm_item, wm_epoch, _)) = session.last_watermark {
+            if wm_epoch > input.stream_epoch {
+                return Ok(TaggedEnqueueOutcome {
+                    rejected_stale_epoch: true,
+                    ..TaggedEnqueueOutcome::default()
+                });
+            }
+            if wm_item != &input.item_id || wm_epoch < input.stream_epoch {
+                session.last_watermark = None;
             }
         }
 
         // Replace frames supersede any remaining buffered chunks of the same item and are emitted
-        // immediately by the caller.
+        // immediately by the caller; advance the watermark to the replaced end offset so an
+        // immediate duplicate delta after replace is also deduplicated.
         if input.replace {
             clear_session_buffer(session);
+            let replaced_end = input.offset_utf16.saturating_add(utf16_len(&input.text));
+            session.last_watermark = Some((input.item_id, input.stream_epoch, replaced_end));
             return Ok(outcome);
         }
 
-        // Empty frames: only flush buffered chunks of the same item if `is_final: true`.
+        let expected_offset = session
+            .meta
+            .as_ref()
+            .map(|m| m.next_expected_offset_utf16)
+            .or_else(|| {
+                session
+                    .last_watermark
+                    .as_ref()
+                    .filter(|(item, epoch, _)| {
+                        item == &input.item_id && *epoch == input.stream_epoch
+                    })
+                    .map(|(_, _, next)| *next)
+            });
+
+        // Empty frames: flush buffered chunks of the same item if `is_final: true`.
         if input.text.is_empty() {
             if input.is_final && session.first_buffered_at_ms.is_some() {
-                if let Some(meta) = session.meta.as_mut() {
-                    meta.is_final = true;
-                }
-                outcome.flushed = drain_tagged_packet(&key, session, window_ms);
-                if outcome.flushed.is_some() {
-                    self.packets_flushed = self.packets_flushed.saturating_add(1);
+                if expected_offset.is_none_or(|exp| input.offset_utf16 <= exp) {
+                    if let Some(meta) = session.meta.as_mut() {
+                        meta.is_final = true;
+                    }
+                    outcome.flushed = drain_tagged_packet(&key, session, window_ms);
+                    if outcome.flushed.is_some() {
+                        self.packets_flushed = self.packets_flushed.saturating_add(1);
+                    }
+                } else {
+                    outcome.switched_out = drain_tagged_packet(&key, session, window_ms);
+                    if outcome.switched_out.is_some() {
+                        self.packets_flushed = self.packets_flushed.saturating_add(1);
+                    }
                 }
             }
             return Ok(outcome);
         }
 
+        // Enforce UTF-16 offset contiguity so duplicate, overlapping, or gapped chunks never
+        // concatenate corrupt text.
+        let input_units = utf16_len(&input.text);
+        let input_end = input.offset_utf16.saturating_add(input_units);
+        let (effective_offset, effective_text) = match expected_offset {
+            Some(expected) if input_end <= expected => {
+                // Pure duplicate / already-covered offset range: drop text without duplicating.
+                if input.is_final {
+                    if session.first_buffered_at_ms.is_some() {
+                        if let Some(meta) = session.meta.as_mut() {
+                            meta.is_final = true;
+                        }
+                        outcome.flushed = drain_tagged_packet(&key, session, window_ms);
+                        if outcome.flushed.is_some() {
+                            self.packets_flushed = self.packets_flushed.saturating_add(1);
+                        }
+                    } else {
+                        outcome.flushed = Some(TaggedSessionDeltaPacket {
+                            packet: SessionDeltaPacket {
+                                environment_id: key.environment_id.clone(),
+                                thread_id: key.thread_id.clone(),
+                                deltas: Vec::new(),
+                                total_bytes: 0,
+                                coalesce_window_ms: window_ms,
+                            },
+                            meta: SessionDeltaMeta {
+                                item_id: input.item_id,
+                                first_offset_utf16: expected,
+                                next_expected_offset_utf16: expected,
+                                stream_kind: input.stream_kind,
+                                stream_epoch: input.stream_epoch,
+                                is_final: true,
+                            },
+                        });
+                        self.packets_flushed = self.packets_flushed.saturating_add(1);
+                    }
+                }
+                return Ok(outcome);
+            }
+            Some(expected) if input.offset_utf16 < expected => {
+                // Partial overlap extending past `expected`: trim only when the overlap boundary
+                // lands cleanly on a UTF-16 char boundary and matches any still-buffered tail.
+                let overlap_units = expected - input.offset_utf16;
+                let clean_trim = byte_at_unit(&input.text, overlap_units).and_then(|split_byte| {
+                    let overlap_prefix = &input.text[..split_byte];
+                    let matches_buffered = match session.meta.as_ref() {
+                        Some(meta) if input.offset_utf16 >= meta.first_offset_utf16 => {
+                            buffered_ends_with(&session.buffered_deltas, overlap_prefix)
+                        }
+                        Some(meta) => {
+                            let lead_units = meta.first_offset_utf16 - input.offset_utf16;
+                            byte_at_unit(overlap_prefix, lead_units).is_some_and(|lead_byte| {
+                                let buffered_overlap = &overlap_prefix[lead_byte..];
+                                buffered_overlap.len() == session.buffered_bytes
+                                    && buffered_ends_with(
+                                        &session.buffered_deltas,
+                                        buffered_overlap,
+                                    )
+                            })
+                        }
+                        None => true,
+                    };
+                    matches_buffered.then_some(split_byte)
+                });
+                if let Some(split_byte) = clean_trim {
+                    (expected, input.text[split_byte..].to_owned())
+                } else {
+                    // Conflicting rewrite or mid-surrogate overlap: never merge into the buffered
+                    // range; flush existing buffer first and emit this chunk at its true offset.
+                    if session.first_buffered_at_ms.is_some() {
+                        outcome.switched_out = drain_tagged_packet(&key, session, window_ms);
+                        if outcome.switched_out.is_some() {
+                            self.packets_flushed = self.packets_flushed.saturating_add(1);
+                        }
+                    }
+                    (input.offset_utf16, input.text)
+                }
+            }
+            Some(expected) if input.offset_utf16 > expected => {
+                // Non-contiguous gap: flush earlier range at its true offset before buffering gap.
+                if session.first_buffered_at_ms.is_some() {
+                    outcome.switched_out = drain_tagged_packet(&key, session, window_ms);
+                    if outcome.switched_out.is_some() {
+                        self.packets_flushed = self.packets_flushed.saturating_add(1);
+                    }
+                }
+                (input.offset_utf16, input.text)
+            }
+            _ => (input.offset_utf16, input.text),
+        };
+
+        let effective_units = utf16_len(&effective_text);
+        let next_expected = effective_offset.saturating_add(effective_units);
         self.deltas_in = self.deltas_in.saturating_add(1);
         let first_at = *session.first_buffered_at_ms.get_or_insert(now_ms);
-        session.buffered_bytes = session.buffered_bytes.saturating_add(input.text.len());
-        session.buffered_deltas.push(input.text);
+        session.buffered_bytes = session.buffered_bytes.saturating_add(effective_text.len());
+        session.buffered_deltas.push(effective_text);
         if let Some(meta) = session.meta.as_mut() {
+            meta.next_expected_offset_utf16 = next_expected;
             meta.is_final |= input.is_final;
             if meta.stream_kind.is_none() {
                 meta.stream_kind = input.stream_kind;
             }
         } else {
             session.meta = Some(SessionDeltaMeta {
-                item_id: input.item_id,
-                first_offset_utf16: input.offset_utf16,
+                item_id: input.item_id.clone(),
+                first_offset_utf16: effective_offset,
+                next_expected_offset_utf16: next_expected,
                 stream_kind: input.stream_kind,
                 stream_epoch: input.stream_epoch,
                 is_final: input.is_final,
             });
         }
+        session.last_watermark = Some((input.item_id, input.stream_epoch, next_expected));
 
         let deadline = first_at.saturating_add(window_ms);
         if input.is_final
@@ -553,6 +691,13 @@ impl ThreadSessionCoalescer {
         };
         self.record_session_min_epoch(key.clone(), epoch);
         if let Some(session) = self.sessions.get_mut(&key) {
+            if session
+                .last_watermark
+                .as_ref()
+                .is_some_and(|(_, wm_epoch, _)| *wm_epoch < epoch)
+            {
+                session.last_watermark = None;
+            }
             let stale = session
                 .meta
                 .as_ref()
@@ -590,13 +735,21 @@ impl ThreadSessionCoalescer {
         self.min_session_epochs
             .retain(|k, (_, e)| !(k.environment_id == environment_id && *e < epoch));
         for (key, session) in &mut self.sessions {
-            if key.environment_id == environment_id
-                && session
+            if key.environment_id == environment_id {
+                if session
+                    .last_watermark
+                    .as_ref()
+                    .is_some_and(|(_, wm_epoch, _)| *wm_epoch < epoch)
+                {
+                    session.last_watermark = None;
+                }
+                if session
                     .meta
                     .as_ref()
                     .is_none_or(|meta| meta.stream_epoch < epoch)
-            {
-                clear_session_buffer(session);
+                {
+                    clear_session_buffer(session);
+                }
             }
         }
     }
@@ -609,6 +762,13 @@ impl ThreadSessionCoalescer {
         self.min_session_epochs.retain(|_, (_, e)| *e >= epoch);
         self.env_min_epochs.retain(|_, (_, e)| *e >= epoch);
         for session in self.sessions.values_mut() {
+            if session
+                .last_watermark
+                .as_ref()
+                .is_some_and(|(_, wm_epoch, _)| *wm_epoch < epoch)
+            {
+                session.last_watermark = None;
+            }
             if session
                 .meta
                 .as_ref()
@@ -697,11 +857,31 @@ fn is_surface_match(surface: &ClientSurface, environment_id: &str, thread_id: &s
     }
 }
 
+fn buffered_ends_with(deltas: &[String], suffix: &str) -> bool {
+    let mut remaining = suffix.as_bytes();
+    for chunk in deltas.iter().rev() {
+        if remaining.is_empty() {
+            return true;
+        }
+        let bytes = chunk.as_bytes();
+        if bytes.len() >= remaining.len() {
+            return &bytes[bytes.len() - remaining.len()..] == remaining;
+        }
+        let split = remaining.len() - bytes.len();
+        if &remaining[split..] != bytes {
+            return false;
+        }
+        remaining = &remaining[..split];
+    }
+    remaining.is_empty()
+}
+
 fn clear_session_buffer(session: &mut OpenSession) {
     session.buffered_deltas.clear();
     session.buffered_bytes = 0;
     session.first_buffered_at_ms = None;
     session.meta = None;
+    session.last_watermark = None;
 }
 
 fn drain_tagged_packet(
@@ -710,6 +890,11 @@ fn drain_tagged_packet(
     window_ms: u64,
 ) -> Option<TaggedSessionDeltaPacket> {
     let meta = session.meta.take()?;
+    session.last_watermark = Some((
+        meta.item_id.clone(),
+        meta.stream_epoch,
+        meta.next_expected_offset_utf16,
+    ));
     let deltas = std::mem::take(&mut session.buffered_deltas);
     let total_bytes = session.buffered_bytes as u64;
     session.buffered_bytes = 0;
@@ -736,6 +921,7 @@ fn drain_session_packet(
     session.buffered_bytes = 0;
     session.first_buffered_at_ms = None;
     session.meta = None;
+    session.last_watermark = None;
     SessionDeltaPacket {
         environment_id: key.environment_id.clone(),
         thread_id: key.thread_id.clone(),

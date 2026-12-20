@@ -80,6 +80,7 @@ public enum McpAppBridgeMessage: Sendable, Equatable {
     case toolCall(id: McpAppRequestID, name: String, argumentsJSON: String)
     case openLink(URL)
     case requestDisplayMode(String)
+    case sendPrompt(String)
     case teardownRequested
 }
 

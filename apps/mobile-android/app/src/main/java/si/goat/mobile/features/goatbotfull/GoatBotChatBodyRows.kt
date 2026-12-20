@@ -15,9 +15,20 @@ internal fun GoatBotEntryBody(
     onAnswer: (String, Int) -> Unit,
     onRespond: (String, String) -> Unit,
     onResolve: (String, Boolean) -> Unit,
+    onRetryMessage: ((String) -> Unit)? = null,
+    onEditMessage: ((String) -> Unit)? = null,
+    onDiscardMessage: ((String) -> Unit)? = null,
 ) {
     when (entry) {
-        is GoatBotEntry.User -> GoatBotUserBubble(entry = entry, botName = botName, showReceipt = showReceipt)
+        is GoatBotEntry.User -> GoatBotUserBubble(
+            entry = entry,
+            botName = botName,
+            showReceipt = showReceipt,
+            canRetry = canAnswer,
+            onRetry = onRetryMessage?.let { cb -> { cb(entry.id) } },
+            onEdit = onEditMessage?.let { cb -> { cb(entry.id) } },
+            onDiscard = onDiscardMessage?.let { cb -> { cb(entry.id) } },
+        )
         is GoatBotEntry.Bot -> {
             if (entry.text.isNotBlank()) {
                 val snap = state.snapshot
@@ -27,6 +38,9 @@ internal fun GoatBotEntryBody(
                     tone = entry.tone,
                     proactive = entry.proactive,
                     position = position,
+                    createdAtMillis = entry.createdAtMillis,
+                    isStreaming = entry.id.startsWith("streaming-"),
+                    botId = snap?.botId,
                     isMember = snap?.isMember == true,
                     avatar = snap?.avatar.orEmpty(),
                     avatarColor = snap?.avatarColor,
@@ -44,6 +58,7 @@ internal fun GoatBotEntryBody(
                 )
             }
         }
+        is GoatBotEntry.WorkLog -> GoatBotWorkLogRow(entry = entry)
         is GoatBotEntry.Approval -> GoatBotApprovalCard(
             entry = entry,
             respondingApprovalId = state.respondingApprovalId,
