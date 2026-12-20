@@ -5,6 +5,7 @@
 //! `crates/goat2-client-ffi/src/domains_parity_ffi/**`.
 //! Registered via `pub mod` in `lib.rs` (UniFFI exports items directly without root glob re-exports).
 
+mod conversation_find;
 mod git_write;
 mod live_view;
 mod live_view_input;
@@ -26,6 +27,7 @@ pub use goat2_client_core::domains::memory::MemoryDomainError;
 pub use goat2_client_core::domains::notes::NotesDomainError;
 pub use goat2_client_core::domains::prs::PullRequestDomainError;
 
+pub use conversation_find::{ConversationFindHandle, FfiConversationFindError};
 pub use git_write::{
     FfiGitCommitDraft, FfiGitConfirmationChallenge, FfiGitFileStatus, FfiGitRepoSnapshot,
     FfiGitWorkingFile, FfiGitWorktreeSummary, FfiGitWriteAction, FfiGitWriteChange,
