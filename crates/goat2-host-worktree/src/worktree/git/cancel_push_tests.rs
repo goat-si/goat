@@ -3,9 +3,12 @@
 //! succeeds normally when uncancelled.
 
 use std::path::Path;
+#[cfg(unix)]
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use tokio::sync::Notify;
 
 use super::{CancellationToken, Git, GitFailureReason, GitOptions, GitPushRequest};
