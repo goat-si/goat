@@ -202,7 +202,7 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             return
         }
         val sub = frame.string("subId") ?: return
-        if (current.subscription != null && sub != current.subscription) return
+        if (current.subscription != null && sub != current.subscription && type != "cards_reset") return
         val state = current.copy(subscription = sub)
         val next = when (type) {
             "cards_reset" -> state.copy(profiles = emptyMap(), ready = false, error = null, didReset = true)

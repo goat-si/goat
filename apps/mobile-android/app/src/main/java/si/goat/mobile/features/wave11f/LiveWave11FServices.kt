@@ -1054,6 +1054,15 @@ internal class LiveWave11FThreadServices(
     private val boardFlows = ConcurrentHashMap<String, MutableStateFlow<Wave11FBoardBinding?>>()
     private val boardBindingsById = ConcurrentHashMap<String, LiveThreadBoardBinding>()
     private val boardDiscoveryStarted = ConcurrentHashMap.newKeySet<String>()
+    private val frameListenerHandles = mutableListOf<AutoCloseable>()
+
+    init {
+        liveRpc?.let { rpc ->
+            frameListenerHandles += rpc.registerBoardUpdateListener(::onBoardUpdateFrame)
+            frameListenerHandles += rpc.registerBrowserTabOwnerListener(::onBrowserTabOwnerFrame)
+            frameListenerHandles += rpc.registerComputerUseStateListener(::onComputerUseStateFrame)
+        }
+    }
 
     private fun threadFlowKey(environmentId: String, threadId: String): String {
         val rawTid = HostScopedThreadId.parse(threadId, environmentId).threadId

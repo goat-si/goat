@@ -406,6 +406,9 @@ class LiveGoatCoreClient private constructor(
         sendFireAndForget = { envId, frame -> runtime.sendFireAndForgetFrame(envId, frame) },
         terminalsStore = terminalsStore,
         terminalState = runtime.frames.terminalState,
+        runtime = runtime,
+        subscribeTopicWithId = { scopeId, envId, topic, params -> runtime.subscribeOnHostWithId(scopeId, envId, topic, params) },
+        unsubscribeTopic = { envId, subId -> runtime.unsubscribeOnHost(envId, subId) },
     )
 
     private val liveSettingsSuite = LiveSettingsSuiteService(
@@ -1113,6 +1116,15 @@ class LiveGoatCoreClient private constructor(
 
     override fun registerLiveViewControlListener(threadId: String, listener: (JSONObject) -> Unit): AutoCloseable =
         runtime.frames.registerLiveViewControlListener(threadId, listener)
+
+    override fun registerBoardUpdateListener(listener: (JSONObject) -> Unit): AutoCloseable =
+        runtime.frames.registerBoardUpdateListener(listener)
+
+    override fun registerBrowserTabOwnerListener(listener: (String, JSONObject) -> Unit): AutoCloseable =
+        runtime.frames.registerBrowserTabOwnerListener(listener)
+
+    override fun registerComputerUseStateListener(listener: (String, JSONObject) -> Unit): AutoCloseable =
+        runtime.frames.registerComputerUseStateListener(listener)
 
     override suspend fun performDeviceHttpGet(environmentId: String?, path: String): CoreValueResult<String> {
         val envId = runtime.resolveAttachedSocket(environmentId)?.environmentId

@@ -759,6 +759,9 @@ class UniFFINativeClientBridge private constructor(
                 writeProperty(penTransport, "maxPendingOpens", maxPending)
                 if (directHintsPath != null) {
                     writeProperty(penTransport, "directHintsPath", directHintsPath)
+                    if (hasWritableProperty(baseConfig, "directHintsPath")) {
+                        writeProperty(baseConfig, "directHintsPath", directHintsPath)
+                    }
                 }
                 if (shellStorePath != null) {
                     writeProperty(baseConfig, "shellStorePath", shellStorePath)

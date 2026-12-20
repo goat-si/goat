@@ -10,6 +10,9 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <!-- Pairing's "Turn on notifications" (RN requestAgentNotificationPermission). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Voice dictation microphone capture (`AndroidPcmVoiceCaptureBackend`); requested on mic tap. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- Match apps/mobile/app.config.ts:354-357 Play Store permission hygiene. -->
     <uses-permission

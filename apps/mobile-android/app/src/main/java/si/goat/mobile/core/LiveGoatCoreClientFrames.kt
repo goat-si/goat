@@ -277,6 +277,9 @@ internal class LiveGoatCoreClientFrames(
 
     private val previewFrameListeners = ConcurrentHashMap<String, Pair<String?, (JSONObject) -> Unit>>()
     private val liveViewControlListeners = ConcurrentHashMap<String, MutableSet<(JSONObject) -> Unit>>()
+    private val boardUpdateListeners = Collections.newSetFromMap(ConcurrentHashMap<(JSONObject) -> Unit, Boolean>())
+    private val browserTabOwnerListeners = Collections.newSetFromMap(ConcurrentHashMap<(String, JSONObject) -> Unit, Boolean>())
+    private val computerUseStateListeners = Collections.newSetFromMap(ConcurrentHashMap<(String, JSONObject) -> Unit, Boolean>())
     private val pushTargetsByEnv = ConcurrentHashMap<String, PhonePushTargetRecord>()
     private val phoneIdsByEnv = ConcurrentHashMap<String, String>()
 
@@ -308,6 +311,21 @@ internal class LiveGoatCoreClientFrames(
             bucket.remove(listener)
             if (bucket.isEmpty()) liveViewControlListeners.remove(rawTid, bucket)
         }
+    }
+
+    fun registerBoardUpdateListener(listener: (JSONObject) -> Unit): AutoCloseable {
+        boardUpdateListeners.add(listener)
+        return AutoCloseable { boardUpdateListeners.remove(listener) }
+    }
+
+    fun registerBrowserTabOwnerListener(listener: (String, JSONObject) -> Unit): AutoCloseable {
+        browserTabOwnerListeners.add(listener)
+        return AutoCloseable { browserTabOwnerListeners.remove(listener) }
+    }
+
+    fun registerComputerUseStateListener(listener: (String, JSONObject) -> Unit): AutoCloseable {
+        computerUseStateListeners.add(listener)
+        return AutoCloseable { computerUseStateListeners.remove(listener) }
     }
 
     fun notifyPreviewEnvironmentDisconnected(environmentId: String) {
@@ -549,6 +567,9 @@ internal class LiveGoatCoreClientFrames(
             "terminal_resized" -> terminalState.handleTerminalResized(environmentId, root)
             "preview_frame" -> handlePreviewFrame(root)
             "live_view_control_changed" -> handleLiveViewControlChanged(root)
+            "board_update" -> boardUpdateListeners.forEach { listener -> runCatching { listener(root) } }
+            "browser_tab_owner" -> browserTabOwnerListeners.forEach { listener -> runCatching { listener(environmentId, root) } }
+            "computer_use_state" -> computerUseStateListeners.forEach { listener -> runCatching { listener(environmentId, root) } }
             "notification_dismissed" -> handleNotificationDismissed(environmentId, root)
             "error" -> {
                 val code = root.optString("code", "unknown")
@@ -1506,6 +1527,9 @@ internal class LiveGoatCoreClientFrames(
             "attention",
             "preview_frame",
             "live_view_control_changed",
+            "board_update",
+            "browser_tab_owner",
+            "computer_use_state",
             "notification_dismissed",
         )
     }

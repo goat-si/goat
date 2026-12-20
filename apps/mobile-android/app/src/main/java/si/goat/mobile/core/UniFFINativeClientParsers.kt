@@ -75,6 +75,9 @@ internal object UniFFINativeClientParsers {
             itemId = readString(raw, "itemId"),
             text = readString(raw, "text"),
             isFinal = readBoolean(raw, "isFinal"),
+            streamKind = readNullableString(raw, "streamKind")?.takeIf { it.isNotBlank() },
+            replace = readBoolean(raw, "replace", false),
+            machineNodeId = readNullableString(raw, "machineNodeId")?.takeIf { it.isNotBlank() },
             revision = readLong(raw, "revision"),
         )
 

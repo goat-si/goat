@@ -141,10 +141,57 @@ internal interface VoiceAudioCaptureBackend {
 }
 
 /**
+ * Activity-backed `RECORD_AUDIO` runtime permission hook for [AndroidPcmVoiceCaptureBackend].
+ * `MainActivity` registers its `ActivityResultContracts.RequestPermission` launcher on create and
+ * detaches on destroy so microphone capture prompts cleanly when tapped without crashing with
+ * `SecurityException`. Headless tests without an activity still observe `granted = false`.
+ */
+internal object VoiceAudioPermissionHost {
+    private val lock = Any()
+    @Volatile
+    private var appContext: android.content.Context? = null
+    private var activeToken: Any? = null
+    private var activeRequester: (suspend () -> VoicePermission)? = null
+
+    fun setApplicationContext(context: android.content.Context?) {
+        appContext = context?.applicationContext
+    }
+
+    fun registerActivityRequester(requester: suspend () -> VoicePermission): AutoCloseable {
+        val token = Any()
+        synchronized(lock) {
+            activeToken = token
+            activeRequester = requester
+        }
+        return AutoCloseable {
+            synchronized(lock) {
+                if (activeToken === token) {
+                    activeToken = null
+                    activeRequester = null
+                }
+            }
+        }
+    }
+
+    suspend fun requestPermission(): VoicePermission {
+        val requester = synchronized(lock) { activeRequester }
+        if (requester != null) return requester()
+        val ctx = appContext ?: return VoicePermission(granted = false, canAskAgain = false)
+        val granted = runCatching {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx,
+                android.Manifest.permission.RECORD_AUDIO,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        return VoicePermission(granted = granted, canAskAgain = false)
+    }
+}
+
+/**
  * Default Android `AudioRecord` PCM16 mono capture backend.
- * Checks `Manifest.permission.RECORD_AUDIO` (or delegates to an injected runtime permission requester)
- * rather than assuming permission is granted, so denied permission surfaces `MIC_REQUIRED` cleanly
- * instead of crashing `AudioRecord` with `SecurityException`.
+ * Checks `Manifest.permission.RECORD_AUDIO` (or delegates to an injected runtime permission requester
+ * or [VoiceAudioPermissionHost]) rather than assuming permission is granted, so denied permission
+ * surfaces `MIC_REQUIRED` cleanly instead of crashing `AudioRecord` with `SecurityException`.
  */
 internal class AndroidPcmVoiceCaptureBackend(
     private val context: android.content.Context? = null,
@@ -156,14 +203,17 @@ internal class AndroidPcmVoiceCaptureBackend(
 
     override suspend fun requestPermission(): VoicePermission {
         permissionRequester?.let { return it() }
-        val ctx = context ?: return VoicePermission(granted = false, canAskAgain = false)
-        val granted = runCatching {
-            androidx.core.content.ContextCompat.checkSelfPermission(
-                ctx,
-                android.Manifest.permission.RECORD_AUDIO,
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        }.getOrDefault(false)
-        return VoicePermission(granted = granted, canAskAgain = false)
+        val ctx = context
+        if (ctx != null) {
+            val granted = runCatching {
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    ctx,
+                    android.Manifest.permission.RECORD_AUDIO,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+            return VoicePermission(granted = granted, canAskAgain = false)
+        }
+        return VoiceAudioPermissionHost.requestPermission()
     }
 
     override suspend fun startRecording(maxDurationSeconds: Int, sampleRateHz: Int) = withContext(Dispatchers.IO) {

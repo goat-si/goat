@@ -1,8 +1,10 @@
 package si.goat.mobile
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -12,10 +14,14 @@ import java.util.Locale
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.doOnAttach
@@ -23,7 +29,10 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.GoatCoreLog
@@ -37,6 +46,8 @@ import si.goat.mobile.cutover.BiometricAuthorizationResult
 import si.goat.mobile.features.cloudprojects.IncomingShareIntentInbox
 import si.goat.mobile.features.settingssuite.AndroidSettingsAppLocaleStore
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
+import si.goat.mobile.features.voiceinput.VoiceAudioPermissionHost
+import si.goat.mobile.features.voiceinput.VoicePermission
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatShellViewModel
@@ -76,6 +87,11 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private val voicePermissionLock = Any()
+    private var pendingVoicePermission: CompletableDeferred<Boolean>? = null
+    private var voicePermissionHostHandle: AutoCloseable? = null
+    private lateinit var recordAudioPermissionLauncher: ActivityResultLauncher<String>
+
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(wrapLegacyLocaleContext(newBase, Build.VERSION.SDK_INT))
     }
@@ -83,6 +99,20 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        recordAudioPermissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            val pending = synchronized(voicePermissionLock) {
+                val p = pendingVoicePermission
+                pendingVoicePermission = null
+                p
+            }
+            pending?.complete(granted)
+        }
+        VoiceAudioPermissionHost.setApplicationContext(applicationContext)
+        voicePermissionHostHandle = VoiceAudioPermissionHost.registerActivityRequester {
+            requestRecordAudioPermission()
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             legacyLocalePrefs = applicationContext
                 .getSharedPreferences(AndroidSettingsAppLocaleStore.PREFS_NAME, Context.MODE_PRIVATE)
@@ -191,7 +221,40 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private suspend fun requestRecordAudioPermission(): VoicePermission {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            return VoicePermission(granted = true, canAskAgain = true)
+        }
+        var shouldLaunch = false
+        val deferred = synchronized(voicePermissionLock) {
+            pendingVoicePermission ?: CompletableDeferred<Boolean>().also { created ->
+                pendingVoicePermission = created
+                shouldLaunch = true
+            }
+        }
+        if (shouldLaunch && !isFinishing && !isDestroyed) {
+            withContext(Dispatchers.Main.immediate) {
+                runCatching { recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                    .onFailure {
+                        synchronized(voicePermissionLock) {
+                            if (pendingVoicePermission === deferred) pendingVoicePermission = null
+                        }
+                        deferred.complete(false)
+                    }
+            }
+        }
+        val granted = runCatching { deferred.await() }.getOrDefault(false)
+        val canAskAgain = granted || ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.RECORD_AUDIO)
+        return VoicePermission(granted = granted, canAskAgain = canAskAgain)
+    }
+
     override fun onDestroy() {
+        voicePermissionHostHandle?.close()
+        voicePermissionHostHandle = null
+        synchronized(voicePermissionLock) {
+            pendingVoicePermission?.complete(false)
+            pendingVoicePermission = null
+        }
         legacyLocalePrefs?.unregisterOnSharedPreferenceChangeListener(legacyLocaleListener)
         legacyLocalePrefs = null
         super.onDestroy()

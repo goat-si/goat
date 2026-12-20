@@ -6,9 +6,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.features.cloudprojects.ApprovalKeyBindResult
@@ -309,11 +311,48 @@ internal class CutoverGatedGoatCoreClientDelegates(
         (currentClient() as? LiveViewHostRpc)?.unsubscribeLiveViewTopic(environmentId, subId)
     }
 
+    private fun attachLiveViewListenerWhenResolved(
+        attach: (LiveViewHostRpc) -> AutoCloseable,
+    ): AutoCloseable {
+        val existing = currentClient() as? LiveViewHostRpc
+        if (existing != null) return attach(existing)
+        var handle: AutoCloseable? = null
+        var closed = false
+        val lock = Any()
+        val job = scope.launch {
+            val rpc = resolvedClientFlow.first { it is LiveViewHostRpc } as LiveViewHostRpc
+            synchronized(lock) {
+                if (!closed) {
+                    handle = attach(rpc)
+                }
+            }
+        }
+        return AutoCloseable {
+            val toClose = synchronized(lock) {
+                closed = true
+                val h = handle
+                handle = null
+                h
+            }
+            job.cancel()
+            toClose?.close()
+        }
+    }
+
     override fun registerPreviewFrameListener(subId: String, listener: (JSONObject) -> Unit): AutoCloseable =
-        (currentClient() as? LiveViewHostRpc)?.registerPreviewFrameListener(subId, listener) ?: AutoCloseable {}
+        attachLiveViewListenerWhenResolved { it.registerPreviewFrameListener(subId, listener) }
 
     override fun registerLiveViewControlListener(threadId: String, listener: (JSONObject) -> Unit): AutoCloseable =
-        (currentClient() as? LiveViewHostRpc)?.registerLiveViewControlListener(threadId, listener) ?: AutoCloseable {}
+        attachLiveViewListenerWhenResolved { it.registerLiveViewControlListener(threadId, listener) }
+
+    override fun registerBoardUpdateListener(listener: (JSONObject) -> Unit): AutoCloseable =
+        attachLiveViewListenerWhenResolved { it.registerBoardUpdateListener(listener) }
+
+    override fun registerBrowserTabOwnerListener(listener: (String, JSONObject) -> Unit): AutoCloseable =
+        attachLiveViewListenerWhenResolved { it.registerBrowserTabOwnerListener(listener) }
+
+    override fun registerComputerUseStateListener(listener: (String, JSONObject) -> Unit): AutoCloseable =
+        attachLiveViewListenerWhenResolved { it.registerComputerUseStateListener(listener) }
 
     override suspend fun performDeviceHttpGet(environmentId: String?, path: String): CoreValueResult<String> {
         val client = resolveClient() as? LiveViewHostRpc

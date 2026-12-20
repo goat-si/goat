@@ -186,11 +186,8 @@ internal class LiveBotRoster(
             persistence.clear(host.id)
             return base.copy(phase = BotRosterPhase.REFUSED, refusedBy = host.name, canRetry = false)
         }
-        if (state?.didReset == true && !state.ready) {
-            persistence.clear(host.id)
-        }
+        val cached = persistence.load(host.id)
         if (!host.isOnline || state == null) {
-            val cached = persistence.load(host.id)
             val connecting = (ws.connectionState is CoreConnectionState.Connecting && host.isActive) ||
                 (host.isOnline && state == null && isActiveReadyPoolHub(host.id) != null)
             if (cached != null) {
@@ -208,8 +205,29 @@ internal class LiveBotRoster(
             else base.copy(phase = BotRosterPhase.FAILED, error = "Unavailable while ${host.name} is offline")
         }
         if (state.error != null) return base.copy(phase = BotRosterPhase.FAILED, connected = true, error = state.error)
-        if (!state.ready) return base.copy(connected = true, reading = true)
+        if (!state.ready) {
+            if (cached != null) {
+                return base.copy(
+                    entries = cached.entries,
+                    phase = BotRosterPhase.READY,
+                    connected = true,
+                    reading = true,
+                    supportsMembers = true,
+                    canCreate = false,
+                )
+            }
+            return base.copy(connected = true, reading = true)
+        }
         val profiles = state.profiles.values
+        if (profiles.isEmpty() && !state.didReset && cached != null) {
+            return base.copy(
+                entries = cached.entries,
+                phase = BotRosterPhase.READY,
+                connected = true,
+                supportsMembers = true,
+                canCreate = writable(state) || resolveReadyPoolHubWriteTarget(host.id) != null,
+            )
+        }
         val sessionByBotId = HashMap<String, String>(profiles.size * 2)
         val wantedSessions = HashSet<String>(profiles.size * 2)
         for (profile in profiles) {
@@ -242,6 +260,8 @@ internal class LiveBotRoster(
         }
         if (entries.isNotEmpty()) {
             persistence.save(host.id, host.name, entries)
+        } else if (state.didReset) {
+            persistence.clear(host.id)
         }
         return base.copy(
             entries = entries,
