@@ -4,8 +4,8 @@ The typed request/result records of GOAT's computer-use driver (`cua-driver`), u
 `goat2-host-core` and `goat2-host-cua`. They must match the driver binary the host runs, so this copy is
 taken from the same commit as the pinned release (`crates/goat2-host-cua/src/cua/pin.rs`).
 
-- Source: goat-si/goat-cu-src `rust/crates/cua-driver-contract` at `5bbc61c6373d255807d4086637c631b23989f96b`
-  (release `cua-driver-rs-v0.76.8-goat.1`). goat-cu-src is private; its release binaries are published to the
+- Source: goat-si/goat-cu-src `rust/crates/cua-driver-contract` at `4fc428ad4a3bd1d6533f578ac8470d1c2f68015e`
+  (release `cua-driver-rs-v0.79.2-goat.1`). goat-cu-src is private; its release binaries are published to the
   public goat-si/goat-cu.
 - License: MIT, Copyright (c) 2025 Cua AI, Inc. (goat-cu is a fork of trycua/cua); [LICENSE.md](LICENSE.md) is
   goat-cu's `LICENSE.md` at the same commit.
