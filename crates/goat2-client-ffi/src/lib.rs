@@ -55,6 +55,8 @@ mod shell_store_methods;
 pub mod supervisor_ffi;
 pub mod thread_session_ffi;
 mod types;
+pub mod wire_rich_ffi;
+pub use wire_rich_ffi::*;
 pub mod workspace_ffi;
 pub mod zstd_bridge;
 pub use zstd_bridge::{client_ws_zstd_offer, decode_client_ws_zstd};

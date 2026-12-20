@@ -1697,6 +1697,8 @@ dependencies = [
  "goat2-client-cache",
  "goat2-client-core",
  "goat2-client-markdown",
+ "goat2-client-rich",
+ "goat2-client-wire",
  "goat2-contracts",
  "goat2-mobile-transport",
  "hmac 0.12.1",
