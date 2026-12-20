@@ -135,7 +135,7 @@ final class MobileCloudKeychainStorage: @unchecked Sendable {
         if let group = accessGroup {
             let explicitStatus = backend.delete(query(key, accessGroup: group))
             if explicitStatus == errSecMissingEntitlement {
-                lock.withLock { usedDefaultAccessGroupFallback = true }
+                markDefaultGroupFallback("delete")
             } else if explicitStatus != errSecSuccess && explicitStatus != errSecItemNotFound {
                 try throwForStatus(explicitStatus, operation: "delete")
             }
@@ -298,53 +298,13 @@ final class MobileCloudVault: SecretStoreBridge, DpopSignerBridge, @unchecked Se
     }
 
     /// Constructs a Rust `CloudAuthManagerHandle` bound to `self` without retaining a cycle.
+    /// Callers (e.g. `LiveCloudAccountClient`) retain the returned handle for the lifetime of the
+    /// session so Rust's `Weak<BoundVault>` registry preserves in-memory `dpop_nonces` and state.
     func manager() throws -> CloudAuthManagerHandle {
         var config = defaultCloudAuthConfig()
         config.stateDirPath = try resolveStateDirPath()
         config.vaultNamespace = "goat.mobile.ios"
         return try CloudAuthManagerHandle(secretStore: self, dpopSigner: self, config: config)
-    }
-
-    func verifyOAuthCallback(
-        callbackURL: String,
-        expectedRedirectURI: String,
-        expectedState: String
-    ) throws -> String {
-        try manager()
-            .verifyOauthCallback(
-                callbackUrl: callbackURL,
-                expectedRedirectUri: expectedRedirectURI,
-                expectedState: expectedState
-            )
-            .code()
-    }
-
-    func dpopPublicKeyThumbprint() throws -> String {
-        try manager().publicKeyThumbprint()
-    }
-
-    func recordDpopNonce(targetURL: String, nonce: String) throws -> String {
-        try manager().recordDpopNonce(targetUrl: targetURL, nonce: nonce)
-    }
-
-    func mintDpopProof(
-        httpMethod: String,
-        targetURL: String,
-        nonce: String?,
-        issuedAtSecs: UInt64,
-        bindAccessToken: Bool
-    ) throws -> FfiDpopProofResult {
-        try manager().mintDpopProof(
-            httpMethod: httpMethod,
-            targetUrl: targetURL,
-            nonce: nonce,
-            issuedAtSecs: issuedAtSecs,
-            bindAccessToken: bindAccessToken
-        )
-    }
-
-    func signOutCloudAuth() throws {
-        try manager().signOut()
     }
 }
 #endif

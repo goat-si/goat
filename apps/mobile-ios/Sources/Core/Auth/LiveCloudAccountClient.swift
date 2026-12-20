@@ -182,6 +182,10 @@ actor LiveCloudAccountClient: CloudAccountClient {
     private weak var client: CutoverGatedGoatCoreClient?
     private var service: GoatClientCore.PenPairingService?
     private var vault: MobileCloudVault?
+    /// Retained on the actor (never inside `MobileCloudVault`) so ownership stays strictly acyclic
+    /// (`LiveCloudAccountClient -> CloudAuthManagerHandle -> MobileCloudVault`) while keeping
+    /// Rust's `Weak<BoundVault>` registry and in-memory `dpop_nonces` cache alive across calls.
+    private var cloudAuthManager: CloudAuthManagerHandle?
     private var session: MobileSession?
     private var assertion: String?
     private var pending: CloudPendingApproval?
@@ -462,6 +466,13 @@ actor LiveCloudAccountClient: CloudAccountClient {
         }
     }
 
+    private func cloudAuthHandle(using vault: MobileCloudVault) throws -> CloudAuthManagerHandle {
+        if let cloudAuthManager { return cloudAuthManager }
+        let created = try vault.manager()
+        cloudAuthManager = created
+        return created
+    }
+
     private func verifyOAuthCallbackWithRust(
         callbackURL: String,
         redirectURI: String,
@@ -469,6 +480,7 @@ actor LiveCloudAccountClient: CloudAccountClient {
         vault: MobileCloudVault
     ) throws -> String {
         do {
+            let manager = try cloudAuthHandle(using: vault)
             return try CloudOAuthCallbackVerifier.verifyWithFFIBridge(
                 callbackURL: callbackURL,
                 expectedRedirectURI: redirectURI,
@@ -478,11 +490,13 @@ actor LiveCloudAccountClient: CloudAccountClient {
                     return false
                 },
                 ffiVerify: { canonicalCallback, expectedRedirect, expectedState in
-                    try vault.verifyOAuthCallback(
-                        callbackURL: canonicalCallback,
-                        expectedRedirectURI: expectedRedirect,
-                        expectedState: expectedState
-                    )
+                    try manager
+                        .verifyOauthCallback(
+                            callbackUrl: canonicalCallback,
+                            expectedRedirectUri: expectedRedirect,
+                            expectedState: expectedState
+                        )
+                        .code()
                 }
             )
         } catch let loginError as MobileLoginError {
@@ -537,19 +551,23 @@ actor LiveCloudAccountClient: CloudAccountClient {
         try? service.updateAccountRoomNetworkState(roomId: room.id, state: state.rawValue)
     }
 
-    /// Computes RFC 7638 DPoP key thumbprint (`jkt`) through Rust `CloudAuthManagerHandle` + `DpopSignerBridge`.
+    /// Computes RFC 7638 DPoP key thumbprint (`jkt`) through the retained Rust `CloudAuthManagerHandle`.
     func dpopPublicKeyThumbprint() async throws -> String {
         let (_, vault, _) = try await context()
-        return try await Self.runBlockingFFI { try vault.dpopPublicKeyThumbprint() }
+        let managerBox = UncheckedSendableBox(value: try cloudAuthHandle(using: vault))
+        return try await Self.runBlockingFFI { try managerBox.value.publicKeyThumbprint() }
     }
 
-    /// Records a server-issued `DPoP-Nonce` header for the target origin inside Rust `CloudAuthManagerHandle`.
+    /// Records a server-issued `DPoP-Nonce` header for the target origin inside the retained Rust `CloudAuthManagerHandle`.
     func recordDpopNonce(targetURL: String, nonce: String) async throws -> String {
         let (_, vault, _) = try await context()
-        return try await Self.runBlockingFFI { try vault.recordDpopNonce(targetURL: targetURL, nonce: nonce) }
+        let managerBox = UncheckedSendableBox(value: try cloudAuthHandle(using: vault))
+        return try await Self.runBlockingFFI {
+            try managerBox.value.recordDpopNonce(targetUrl: targetURL, nonce: nonce)
+        }
     }
 
-    /// Mints an RFC 9449 DPoP proof JWT signed by `DpopSignerBridge` through Rust `CloudAuthManagerHandle`.
+    /// Mints an RFC 9449 DPoP proof JWT signed by `DpopSignerBridge` through the retained Rust `CloudAuthManagerHandle`.
     func mintDpopProofJWT(
         httpMethod: String,
         targetURL: String,
@@ -558,10 +576,11 @@ actor LiveCloudAccountClient: CloudAccountClient {
         bindAccessToken: Bool = false
     ) async throws -> String {
         let (_, vault, _) = try await context()
+        let managerBox = UncheckedSendableBox(value: try cloudAuthHandle(using: vault))
         return try await Self.runBlockingFFI {
-            try vault.mintDpopProof(
+            try managerBox.value.mintDpopProof(
                 httpMethod: httpMethod,
-                targetURL: targetURL,
+                targetUrl: targetURL,
                 nonce: nonce,
                 issuedAtSecs: issuedAtSecs,
                 bindAccessToken: bindAccessToken
@@ -686,10 +705,30 @@ actor LiveCloudAccountClient: CloudAccountClient {
         if let session {
             try await live.forgetMobileAccountHosts(keyRef: session.keyRef)
         }
-        try? vault.signOutCloudAuth()
+        let activeManager = self.cloudAuthManager
+        self.cloudAuthManager = nil
+        do {
+            let manager = try activeManager ?? vault.manager()
+            let managerBox = UncheckedSendableBox(value: manager)
+            try await Self.runBlockingFFI { try managerBox.value.signOut() }
+        } catch let ffiError as FfiCloudAuthError {
+            if case .SecretStoreLocked = ffiError {
+                GoatCoreLog.warning("Cloud auth vault sign-out failed reason=keychain_locked")
+                throw MobileLoginError.keychainLocked
+            }
+            GoatCoreLog.warning("Cloud auth vault sign-out failed reason=\(Self.callbackFailureReason(ffiError))")
+        } catch {
+            GoatCoreLog.warning("Cloud auth vault sign-out failed error=\(type(of: error))")
+        }
         try vault.removeMobileSecret(key: Self.sessionKey)
-        service.shutdown()
+        let serviceBox = UncheckedSendableBox(value: service)
         self.service = nil
+        await withCheckedContinuation { continuation in
+            Self.ffiQueue.async {
+                serviceBox.value.shutdown()
+                continuation.resume()
+            }
+        }
         assertion = nil
         session = nil
         pending = nil
