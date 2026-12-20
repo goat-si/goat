@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -24,11 +26,8 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,13 +48,20 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.core.ArtifactRecord
 import si.goat.mobile.core.GoatRichContentHost
+import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
+import si.goat.mobile.features.richcontent.code.resolveHighlightLanguage
+import si.goat.mobile.ui.components.GoatIconButton
+import si.goat.mobile.ui.components.GoatPrimaryButton
+import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.theme.GoatType
 
 /**
  * Embedded Artifacts list browser mirroring RN `ArtifactsBrowser` (ArtifactsBrowser.tsx:194-820) for
@@ -170,7 +176,7 @@ private fun ScopedArtifactsList(
         }
         list is ArtifactListState.Error -> {
             Surface(
-                shape = RoundedCornerShape(GoatTokens.ExpandedCardRadius),
+                shape = RoundedCornerShape(GoatRadius.InboxCard),
                 color = colors.card,
                 border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                 modifier = Modifier.fillMaxWidth(),
@@ -185,7 +191,7 @@ private fun ScopedArtifactsList(
                         } else {
                             stringResource(R.string.artifacts_connect_to_browse, machineLabel)
                         },
-                        style = MaterialTheme.typography.titleMedium,
+                        style = GoatType.SectionTitle,
                         color = colors.foreground,
                     )
                     Text(
@@ -199,19 +205,11 @@ private fun ScopedArtifactsList(
                     )
                     if (connected) {
                         val retryLoadingA11y = stringResource(R.string.artifacts_retry_loading_a11y)
-                        Button(
+                        GoatPrimaryButton(
+                            text = stringResource(R.string.action_retry),
                             onClick = { controller.loadList(connected = true) },
-                            shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.primary,
-                                contentColor = colors.onPrimary,
-                            ),
-                            modifier = Modifier
-                                .heightIn(min = GoatTokens.MinTouchTarget)
-                                .semantics { contentDescription = retryLoadingA11y },
-                        ) {
-                            Text(text = stringResource(R.string.action_retry), style = MaterialTheme.typography.labelLarge)
-                        }
+                            modifier = Modifier.semantics { contentDescription = retryLoadingA11y },
+                        )
                     }
                 }
             }
@@ -228,13 +226,13 @@ private fun ScopedArtifactsList(
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 ArtifactSourceBadge(source = list.source)
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
                     for ((value, labelRes) in ARTIFACT_KIND_FILTERS) {
                         val isSelected = state.kindFilter == value
@@ -248,7 +246,7 @@ private fun ScopedArtifactsList(
 
                 if (groups.pinned.isEmpty() && groups.recent.isEmpty()) {
                     Surface(
-                        shape = RoundedCornerShape(GoatTokens.ExpandedCardRadius),
+                        shape = RoundedCornerShape(GoatRadius.InboxCard),
                         color = colors.card,
                         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                         modifier = Modifier.fillMaxWidth(),
@@ -263,7 +261,7 @@ private fun ScopedArtifactsList(
                                 } else {
                                     stringResource(R.string.artifacts_empty)
                                 },
-                                style = MaterialTheme.typography.titleMedium,
+                                style = GoatType.SectionTitle,
                                 color = colors.foreground,
                             )
                             Text(
@@ -305,7 +303,7 @@ private fun ScopedArtifactsList(
 private fun ArtifactStatusCard(text: String) {
     val colors = GoatTheme.colors
     Surface(
-        shape = RoundedCornerShape(GoatTokens.ExpandedCardRadius),
+        shape = RoundedCornerShape(GoatRadius.InboxCard),
         color = colors.card,
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         modifier = Modifier.fillMaxWidth(),
@@ -338,23 +336,29 @@ private fun ArtifactKindChip(
     val colors = GoatTheme.colors
     Box(
         modifier = Modifier
-            .heightIn(min = GoatTokens.MinTouchTarget)
+            .sizeIn(minWidth = GoatTokens.MinTouchTarget, minHeight = GoatTokens.MinTouchTarget)
+            .clip(CircleShape)
             .semantics { this.selected = selected }
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(999.dp),
+            shape = CircleShape,
             color = if (selected) colors.primary else colors.card,
             border = if (selected) null else BorderStroke(GoatTokens.BorderWidth, colors.border),
+            modifier = Modifier.heightIn(min = 36.dp),
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (selected) colors.onPrimary else colors.foreground,
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (selected) colors.onPrimary else colors.foreground,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -466,17 +470,12 @@ private fun ArtifactRow(
                 )
             }
             if (onActions != null) {
-                IconButton(
+                GoatIconButton(
+                    icon = Icons.Rounded.MoreHoriz,
+                    contentDescription = stringResource(R.string.action_more_options),
                     onClick = onActions,
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = stringResource(R.string.action_more_options),
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                    bordered = false,
+                )
             }
         }
     }
@@ -498,10 +497,10 @@ internal fun ArtifactSourceBadge(
         ArtifactSource.Unavailable -> Icons.Rounded.WifiOff
     }
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = colors.groupedCard,
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = modifier.semantics { contentDescription = label },
+        modifier = modifier.clearAndSetSemantics { contentDescription = label },
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -525,7 +524,7 @@ internal fun ArtifactSourceBadge(
     }
 }
 
-/** RN `ArtifactSourceText` (ArtifactsBrowser.tsx:152-168): language pill, line numbers, selectable mono text. */
+/** RN `ArtifactSourceText` (ArtifactsBrowser.tsx:152-168): language pill, right-aligned line numbers, syntax-highlighted selectable mono text. */
 @Composable
 internal fun ArtifactSourceText(
     text: String,
@@ -539,13 +538,25 @@ internal fun ArtifactSourceText(
     val language = remember(kind, title) { artifactLanguage(kind, title) }
     val badgeLabel = remember(language, kind, strings) { if (language == kind) kindLabel(kind, strings) else language }
     val lineNumbers = remember(text) { artifactLineNumbers(text) }
+    val resolvedSyntaxLanguage = remember(language, title) {
+        val mapped = if (language == "chart_json") "json" else language
+        resolveHighlightLanguage(language = mapped, path = title)
+    }
+    val highlightedText = remember(text, resolvedSyntaxLanguage, colors.isDark) {
+        SyntaxHighlighter.highlight(
+            code = text,
+            language = resolvedSyntaxLanguage,
+            isDark = colors.isDark,
+            enabled = resolvedSyntaxLanguage != "text",
+        )
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(999.dp),
+            shape = CircleShape,
             color = colors.groupedCard,
         ) {
             Text(
@@ -559,17 +570,18 @@ internal fun ArtifactSourceText(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
                 text = lineNumbers,
                 style = GoatTokens.MonoStyle,
-                color = colors.foregroundMuted,
+                color = colors.foregroundTertiary,
+                textAlign = TextAlign.End,
                 modifier = Modifier.clearAndSetSemantics {},
             )
             SelectionContainer {
                 Text(
-                    text = text,
+                    text = highlightedText,
                     style = GoatTokens.MonoStyle,
                     color = colors.foreground,
                 )

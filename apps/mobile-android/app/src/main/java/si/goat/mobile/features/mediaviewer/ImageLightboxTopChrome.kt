@@ -1,6 +1,8 @@
 package si.goat.mobile.features.mediaviewer
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,24 +12,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -35,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import si.goat.mobile.R
+import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTokens
 
 /** The lightbox top bar: Close, title and caption, page counter, and Share or the caller actions. */
@@ -61,21 +68,16 @@ internal fun LightboxTopChrome(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = GoatTokens.HeaderRowHeight)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .heightIn(min = GoatLayout.HeaderHeight)
+                .padding(horizontal = 11.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(
+            LightboxHeaderCircleButton(
+                icon = Icons.Outlined.Close,
+                contentDescription = stringResource(R.string.media_close_image_viewer),
+                tint = ink,
                 onClick = onClose,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = stringResource(R.string.media_close_image_viewer),
-                    tint = ink,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
+            )
 
             Column(
                 modifier = Modifier
@@ -115,19 +117,14 @@ internal fun LightboxTopChrome(
             if (trailingActions != null) {
                 trailingActions()
             } else if (canShare) {
-                IconButton(
+                LightboxHeaderCircleButton(
+                    icon = Icons.Outlined.Share,
+                    contentDescription = stringResource(R.string.media_share_image),
+                    tint = ink,
                     onClick = onShare,
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Share,
-                        contentDescription = stringResource(R.string.media_share_image),
-                        tint = ink,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                )
             } else {
-                Spacer(modifier = Modifier.width(GoatTokens.MinTouchTarget))
+                Spacer(modifier = Modifier.width(GoatLayout.MinTouchTarget))
             }
         }
 
@@ -147,6 +144,39 @@ internal fun LightboxTopChrome(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LightboxHeaderCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
+            .clip(CircleShape)
+            .semantics { this.contentDescription = contentDescription }
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(GoatLayout.HeaderActionButtonSize)
+                .clip(CircleShape)
+                .background(GoatTokens.DarkCard.copy(alpha = 0.72f), CircleShape)
+                .border(GoatLayout.BorderWidth, GoatTokens.DarkBorder.copy(alpha = 0.85f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(GoatLayout.HeaderIconSize),
+            )
         }
     }
 }

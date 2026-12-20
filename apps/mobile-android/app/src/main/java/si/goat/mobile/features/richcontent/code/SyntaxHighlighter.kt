@@ -35,6 +35,71 @@ object SyntaxHighlighter {
         }
     }
 
+    /**
+     * Tokenizes [code] once as a whole document (preserving multi-line comments and strings) and
+     * slices the resulting [SpanStyle] spans into one [AnnotatedString] per line for virtualized
+     * source viewers (`SourceFileSurface.tsx` / `ArtifactSourceText`).
+     */
+    fun highlightLines(
+        code: String,
+        language: String?,
+        isDark: Boolean,
+        enabled: Boolean = true,
+    ): List<AnnotatedString> {
+        val rawLines = code.split('\n')
+        val cleanLines = rawLines.map { it.removeSuffix("\r") }
+        if (!enabled || code.isEmpty() || code.length > MAX_CHAT_HIGHLIGHT_CHARACTERS) {
+            return cleanLines.map(::AnnotatedString)
+        }
+        val tokens = tokenize(code, language)
+        if (tokens.isEmpty()) return cleanLines.map(::AnnotatedString)
+        val palette = SyntaxColorPalette.forTheme(isDark)
+
+        val result = ArrayList<AnnotatedString>(rawLines.size)
+        var lineStart = 0
+        var tokenIdx = 0
+        val tokenCount = tokens.size
+        for (index in rawLines.indices) {
+            val rawLine = rawLines[index]
+            val cleanLine = cleanLines[index]
+            val cleanEnd = lineStart + cleanLine.length
+            val nextLineStart = lineStart + rawLine.length + 1
+
+            while (tokenIdx < tokenCount && tokens[tokenIdx].end <= lineStart) {
+                tokenIdx++
+            }
+            if (cleanLine.isEmpty() || tokenIdx >= tokenCount || tokens[tokenIdx].start >= cleanEnd) {
+                result.add(AnnotatedString(cleanLine))
+            } else {
+                var scan = tokenIdx
+                val styled = buildAnnotatedString {
+                    append(cleanLine)
+                    while (scan < tokenCount && tokens[scan].start < cleanEnd) {
+                        val token = tokens[scan]
+                        val spanStart = maxOf(token.start, lineStart) - lineStart
+                        val spanEnd = minOf(token.end, cleanEnd) - lineStart
+                        if (spanStart < spanEnd) {
+                            addStyle(
+                                style = SpanStyle(color = palette.colorFor(token.kind)),
+                                start = spanStart,
+                                end = spanEnd,
+                            )
+                        }
+                        if (token.end <= cleanEnd) {
+                            scan++
+                        } else {
+                            break
+                        }
+                    }
+                }
+                tokenIdx = scan
+                result.add(styled)
+            }
+            lineStart = nextLineStart
+        }
+        return result
+    }
+
     fun tokenize(code: String, language: String?): List<SyntaxToken> {
         if (code.isEmpty() || code.length > MAX_CHAT_HIGHLIGHT_CHARACTERS) return emptyList()
         val resolved = resolveHighlightLanguage(language = language)

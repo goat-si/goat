@@ -1,7 +1,6 @@
 package si.goat.mobile.features.artifacts
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,17 +8,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,8 +42,9 @@ import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.components.GoatHairline
+import si.goat.mobile.ui.components.GoatSecondaryButton
 import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
 
 internal enum class InitialLoadStatus {
     LOADING,
@@ -253,21 +248,11 @@ private fun ArtifactViewerLoaded(
                         )
                         if (connected) {
                             val retryLabel = stringResource(R.string.action_retry)
-                            Button(
+                            GoatSecondaryButton(
+                                text = retryLabel,
                                 onClick = { attempt += 1 },
-                                shape = RoundedCornerShape(999.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.groupedCard,
-                                    contentColor = colors.foreground,
-                                ),
-                                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                                modifier = Modifier
-                                    .heightIn(min = GoatTokens.MinTouchTarget)
-                                    .semantics { contentDescription = retryLabel },
-                            ) {
-                                Text(text = retryLabel, style = MaterialTheme.typography.labelLarge)
-                            }
+                                modifier = Modifier.semantics { contentDescription = retryLabel },
+                            )
                         }
                     }
                 }
@@ -427,7 +412,7 @@ private fun ScopedArtifactViewer(
                     )
                 }
 
-                HorizontalDivider(color = colors.border)
+                GoatHairline()
                 ArtifactViewerBottomBar(
                     showSource = state.showSource,
                     shareEnabled = viewer.text is ArtifactTextState.Ready,

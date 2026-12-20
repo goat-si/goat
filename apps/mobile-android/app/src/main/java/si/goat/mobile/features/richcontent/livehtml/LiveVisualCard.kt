@@ -4,14 +4,13 @@ import android.content.Context
 import android.content.res.Resources
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -19,23 +18,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.OpenInFull
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -56,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -64,11 +64,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import si.goat.mobile.R
+import si.goat.mobile.ui.components.GoatHairline
+import si.goat.mobile.ui.components.goatFloatingSurface
+import si.goat.mobile.ui.theme.GoatLayout
+import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.theme.GoatType
 
-private val LIVE_VISUAL_CARD_SHAPE = RoundedCornerShape(12.dp)
-private val LIVE_VISUAL_BANNER_BUTTON_SHAPE = RoundedCornerShape(8.dp)
+private val LIVE_VISUAL_CARD_SHAPE = RoundedCornerShape(14.dp)
+private val LIVE_VISUAL_BANNER_BUTTON_SHAPE = RoundedCornerShape(10.dp)
+private const val LIVE_VISUAL_SHEET_SCRIM_ALPHA = 0.22f
 
 internal fun resolveLiveVisualTitle(title: String?, defaultTitle: String): String =
     title?.trim()?.takeIf { it.isNotEmpty() } ?: defaultTitle
@@ -252,6 +258,7 @@ internal fun LiveVisualCardInternal(
                 .fillMaxWidth()
                 .height(measuredHeight.dp)
                 .clip(LIVE_VISUAL_CARD_SHAPE)
+                .background(colors.card, LIVE_VISUAL_CARD_SHAPE)
                 .border(GoatTokens.BorderWidth, colors.border, LIVE_VISUAL_CARD_SHAPE),
         ) {
             if (active) {
@@ -352,31 +359,40 @@ internal fun LiveVisualCardHeader(
     ) {
         Text(
             text = headerText,
-            style = MaterialTheme.typography.bodySmall,
+            style = GoatType.Caption,
             color = colors.foregroundMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        val expandInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
-                .size(GoatTokens.MinTouchTarget)
-                .clip(CircleShape)
-                .background(colors.card)
-                .border(GoatTokens.BorderWidth, colors.border, CircleShape)
+                .size(GoatLayout.MinTouchTarget)
                 .semantics {
                     role = Role.Button
                     contentDescription = expandDescription
                 }
-                .clickable(onClick = onExpand),
+                .clickable(
+                    interactionSource = expandInteraction,
+                    indication = ripple(bounded = false, radius = GoatLayout.MinTouchTarget / 2),
+                    onClick = onExpand,
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.OpenInFull,
-                contentDescription = null,
-                tint = colors.foregroundMuted,
-                modifier = Modifier.size(16.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .size(GoatLayout.HeaderActionButtonSize)
+                    .goatFloatingSurface(colors = colors, shape = CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.OpenInFull,
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
         }
     }
 }
@@ -453,42 +469,59 @@ internal fun LiveVisualErrorBanner(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (onRequestFix != null) {
-                Button(
-                    onClick = { onRequestFix(errorMessage) },
-                    shape = LIVE_VISUAL_BANNER_BUTTON_SHAPE,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primary,
-                        contentColor = colors.onPrimary,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                Box(
                     modifier = Modifier
-                        .heightIn(min = GoatTokens.MinTouchTarget)
-                        .semantics { contentDescription = fixA11y },
+                        .sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
+                        .clip(LIVE_VISUAL_BANNER_BUTTON_SHAPE)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = fixA11y
+                        }
+                        .clickable(onClick = { onRequestFix(errorMessage) }),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = stringResource(R.string.rich_live_visual_fix),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clip(LIVE_VISUAL_BANNER_BUTTON_SHAPE)
+                            .background(colors.primary, LIVE_VISUAL_BANNER_BUTTON_SHAPE)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.rich_live_visual_fix),
+                            style = GoatType.Pill,
+                            color = colors.onPrimary,
+                        )
+                    }
                 }
             }
-            OutlinedButton(
-                onClick = onDismiss,
-                shape = LIVE_VISUAL_BANNER_BUTTON_SHAPE,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = colors.card,
-                    contentColor = colors.foreground,
-                ),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+            Box(
                 modifier = Modifier
-                    .heightIn(min = GoatTokens.MinTouchTarget)
-                    .widthIn(min = GoatTokens.MinTouchTarget)
-                    .semantics { contentDescription = dismissA11y },
+                    .sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
+                    .clip(LIVE_VISUAL_BANNER_BUTTON_SHAPE)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = dismissA11y
+                    }
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = stringResource(R.string.action_dismiss),
-                    style = MaterialTheme.typography.labelMedium,
-                )
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(LIVE_VISUAL_BANNER_BUTTON_SHAPE)
+                        .background(colors.card, LIVE_VISUAL_BANNER_BUTTON_SHAPE)
+                        .border(GoatTokens.BorderWidth, colors.border, LIVE_VISUAL_BANNER_BUTTON_SHAPE)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_dismiss),
+                        style = GoatType.Pill,
+                        color = colors.foreground,
+                    )
+                }
             }
         }
     }
@@ -502,6 +535,7 @@ internal fun LiveVisualFullscreenDialog(
 ) {
     val colors = GoatTheme.colors
     val closeDescription = liveVisualCloseContentDescription(resolvedTitle, LocalContext.current.resources)
+    val sheetShape = RoundedCornerShape(topStart = GoatRadius.Sheet, topEnd = GoatRadius.Sheet)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -511,57 +545,80 @@ internal fun LiveVisualFullscreenDialog(
         ),
     ) {
         BackHandler(onBack = onDismiss)
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = colors.screen,
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = LIVE_VISUAL_SHEET_SCRIM_ALPHA))
+                .statusBarsPadding()
+                .padding(top = 6.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .systemBarsPadding(),
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                shape = sheetShape,
+                color = colors.screen,
             ) {
-                Row(
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .fillMaxSize()
+                        .navigationBarsPadding(),
                 ) {
-                    Text(
-                        text = resolvedTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        shape = CircleShape,
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = colors.card,
-                            contentColor = colors.foreground,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    Row(
                         modifier = Modifier
-                            .heightIn(min = GoatTokens.MinTouchTarget)
-                            .widthIn(min = GoatTokens.MinTouchTarget)
-                            .semantics { contentDescription = closeDescription },
+                            .fillMaxWidth()
+                            .heightIn(min = GoatLayout.HeaderHeight)
+                            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = stringResource(R.string.action_done),
-                            style = MaterialTheme.typography.labelLarge,
+                            text = resolvedTitle,
+                            style = GoatType.HeaderTitle,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { heading() },
                         )
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(
+                                    minWidth = GoatLayout.MinTouchTarget,
+                                    minHeight = GoatLayout.MinTouchTarget,
+                                )
+                                .clip(CircleShape)
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = closeDescription
+                                }
+                                .clickable(onClick = onDismiss),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = GoatLayout.HeaderActionButtonSize)
+                                    .clip(CircleShape)
+                                    .background(colors.card, CircleShape)
+                                    .border(GoatTokens.BorderWidth, colors.border, CircleShape)
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.action_done),
+                                    style = GoatType.Pill,
+                                    color = colors.foreground,
+                                )
+                            }
+                        }
                     }
-                }
-                HorizontalDivider(color = colors.divider)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
-                    content()
+                    GoatHairline()
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        content()
+                    }
                 }
             }
         }

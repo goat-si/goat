@@ -1,20 +1,22 @@
 package si.goat.mobile.features.richcontent.media
 
 import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -22,23 +24,39 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.RichContentSharing
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.components.GoatMenu
+import si.goat.mobile.ui.components.GoatMenuAction
+import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTokens
+
+private fun mediaActionIcon(id: MediaActionId): ImageVector = when (id) {
+    MediaActionId.COPY_FULL_PATH,
+    MediaActionId.COPY_RELATIVE_PATH,
+    -> Icons.Outlined.ContentCopy
+    MediaActionId.COPY_URL -> Icons.Outlined.Link
+    MediaActionId.OPEN_FILE -> Icons.AutoMirrored.Outlined.OpenInNew
+    MediaActionId.COPY_IMAGE -> Icons.Outlined.Image
+    MediaActionId.SAVE -> Icons.Outlined.Share
+}
 
 /**
  * Port of RN `components/MediaActionsMenu.tsx` for both the gallery header trigger button and the
- * long-press menu on [RichMarkdownImage].
+ * long-press menu on [RichMarkdownImage], using [GoatMenu] for opaque bordered popover chrome and
+ * monochrome leading icons (`ThreadFile--file-actions-menu.png`).
  */
 @Composable
 internal fun MediaActionsDropdown(
@@ -49,42 +67,21 @@ internal fun MediaActionsDropdown(
     onSelect: (MediaActionId) -> Unit,
 ) {
     if (actions.isEmpty()) return
-    val colors = GoatTheme.colors
-    DropdownMenu(
+    val menuItems = actions.map { action ->
+        GoatMenuAction(
+            id = action.id.name,
+            title = action.title,
+            icon = mediaActionIcon(action.id),
+            enabled = action.enabled,
+            onClick = { onSelect(action.id) },
+        )
+    }
+    GoatMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        containerColor = colors.card,
-        modifier = Modifier.widthIn(min = 200.dp, max = 300.dp),
-    ) {
-        if (!title.isNullOrBlank()) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.foregroundMuted,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            HorizontalDivider(color = colors.divider)
-        }
-        actions.forEach { action ->
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = action.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (action.enabled) colors.foreground else colors.foregroundMuted,
-                    )
-                },
-                enabled = action.enabled,
-                onClick = {
-                    onDismiss()
-                    onSelect(action.id)
-                },
-                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-            )
-        }
-    }
+        items = menuItems,
+        title = title?.takeIf { it.isNotBlank() },
+    )
 }
 
 /**
@@ -104,18 +101,29 @@ internal fun MediaActionsMenuButton(
     val mediaActionsA11y = stringResource(R.string.media_actions_a11y)
 
     Box(modifier = modifier) {
-        IconButton(
-            onClick = { expanded = true },
+        Box(
             modifier = Modifier
-                .size(GoatTokens.MinTouchTarget)
-                .semantics { contentDescription = mediaActionsA11y },
+                .sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
+                .clip(CircleShape)
+                .semantics { contentDescription = mediaActionsA11y }
+                .clickable(role = Role.Button, onClick = { expanded = true }),
+            contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Outlined.MoreHoriz,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(22.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .size(GoatLayout.HeaderActionButtonSize)
+                    .clip(CircleShape)
+                    .background(GoatTokens.DarkCard.copy(alpha = 0.72f), CircleShape)
+                    .border(GoatLayout.BorderWidth, GoatTokens.DarkBorder.copy(alpha = 0.85f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.MoreHoriz,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(GoatLayout.HeaderIconSize),
+                )
+            }
         }
         MediaActionsDropdown(
             expanded = expanded,

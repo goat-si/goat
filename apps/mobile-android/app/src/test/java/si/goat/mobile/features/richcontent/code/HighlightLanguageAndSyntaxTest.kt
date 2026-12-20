@@ -160,6 +160,29 @@ class HighlightLanguageAndSyntaxTest {
         }
     }
 
+    @Test
+    fun syntaxHighlighter_highlightLines_highlightsTypeScriptFixtureAndMultilineComments() {
+        val tsFixture = "export const RETRY_WINDOW_MS = 2_000;\n"
+        val lightLines = SyntaxHighlighter.highlightLines(tsFixture, "typescript", isDark = false)
+        val darkLines = SyntaxHighlighter.highlightLines(tsFixture, "typescript", isDark = true)
+        assertEquals(2, lightLines.size)
+        assertEquals("export const RETRY_WINDOW_MS = 2_000;", lightLines[0].text)
+        assertEquals("", lightLines[1].text)
+        assertTrue("Line 1 must carry syntax spans for keywords, constant, and number", lightLines[0].spanStyles.size >= 4)
+        assertNotEquals(lightLines[0].spanStyles.first().item.color, darkLines[0].spanStyles.first().item.color)
+
+        val multiline = "/* header\r\n   continued */\r\nexport const OK = true;"
+        val multiLines = SyntaxHighlighter.highlightLines(multiline, "ts", isDark = false)
+        assertEquals(3, multiLines.size)
+        assertEquals("/* header", multiLines[0].text)
+        assertEquals("   continued */", multiLines[1].text)
+        assertEquals("export const OK = true;", multiLines[2].text)
+        assertEquals(1, multiLines[0].spanStyles.size)
+        assertEquals(1, multiLines[1].spanStyles.size)
+        assertEquals(SyntaxColorPalette.Light.comment, multiLines[1].spanStyles[0].item.color)
+        assertTrue(multiLines[2].spanStyles.any { it.item.color == SyntaxColorPalette.Light.keyword })
+    }
+
     private fun assertValidTokens(code: String, tokens: List<SyntaxToken>) {
         var prevEnd = 0
         for (token in tokens) {

@@ -1,6 +1,7 @@
 package si.goat.mobile.features.richcontent.media
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,19 +9,20 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.TableChart
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -28,13 +30,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
+import si.goat.mobile.ui.components.GoatMenu
+import si.goat.mobile.ui.components.GoatMenuAction
+import si.goat.mobile.ui.components.GoatMenuGroup
+import si.goat.mobile.ui.components.GoatMenuItem
+import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.theme.GoatType
 
-/** Android top app bar matching RN `AndroidScreenHeader` in `AttachmentFileScreen.tsx`. */
+/**
+ * Lineless top app bar matching RN `FileHeader` / `AttachmentFileScreen.tsx` (`ThreadFile--markdown-readme.png`
+ * and `ThreadFile--typescript-source.png`): floating circular `<` back button, left-aligned bold title +
+ * muted subtitle, and floating circular trailing action(s) on `colors.screen`.
+ */
 @Composable
 internal fun AttachmentScreenTopBar(
     title: String,
@@ -46,32 +59,25 @@ internal fun AttachmentScreenTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.card)
+            .background(colors.screen)
             .windowInsetsPadding(WindowInsets.statusBars)
-            .heightIn(min = GoatTokens.HeaderRowHeight)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .heightIn(min = GoatLayout.HeaderHeight)
+            .padding(horizontal = 11.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        IconButton(
+        GoatHeaderCircleButton(
+            icon = Icons.Rounded.ChevronLeft,
+            contentDescription = stringResource(R.string.action_navigate_up),
             onClick = onBack,
-            modifier = Modifier.size(GoatTokens.MinTouchTarget),
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = stringResource(R.string.action_navigate_up),
-                tint = colors.foreground,
-                modifier = Modifier.size(22.dp),
-            )
-        }
+        )
 
         Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 4.dp),
+            modifier = Modifier.weight(1f),
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
+                style = GoatType.HeaderTitle,
                 color = colors.foreground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -79,7 +85,7 @@ internal fun AttachmentScreenTopBar(
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
+                style = GoatType.Caption,
                 color = colors.foregroundMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -90,7 +96,11 @@ internal fun AttachmentScreenTopBar(
     }
 }
 
-/** Overflow `"File actions"` menu matching RN `AttachmentFileScreen.tsx:157-245`. */
+/**
+ * Overflow `"File actions"` menu matching RN `AttachmentFileScreen.tsx:157-245` and
+ * `ThreadFile--file-actions-menu.png`: floating circular `•••` trigger opening an opaque bordered
+ * [GoatMenu] with `"File actions"` header, inline Preview/Source mode section, and monochrome icons.
+ */
 @Composable
 internal fun AttachmentOverflowMenu(
     expanded: Boolean,
@@ -110,147 +120,135 @@ internal fun AttachmentOverflowMenu(
     onOpenInViewer: () -> Unit,
     onRemoveFromDraft: () -> Unit,
 ) {
-    val colors = GoatTheme.colors
     val previewSelected = activeMode != AttachmentActiveMode.SOURCE
-    Box {
-        IconButton(
-            onClick = { onExpandedChange(true) },
-            modifier = Modifier.size(GoatTokens.MinTouchTarget),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.MoreVert,
-                contentDescription = stringResource(R.string.files_actions_a11y),
-                tint = colors.foreground,
-                modifier = Modifier.size(22.dp),
+    val menuTitle = stringResource(R.string.files_actions_a11y)
+    val pasteInlineLabel = stringResource(R.string.files_paste_inline)
+    val previewLabel = stringResource(
+        if (renderedMode == AttachmentRenderedMode.TABLE) {
+            R.string.files_mode_table
+        } else {
+            R.string.notes_preview
+        },
+    )
+    val sourceLabel = stringResource(R.string.files_mode_source)
+    val wordWrapLabel = stringResource(
+        if (wordWrap) R.string.files_disable_word_wrap else R.string.files_enable_word_wrap,
+    )
+    val copyLabel = stringResource(
+        if (textTruncated) R.string.files_copy_preview else R.string.files_copy_contents,
+    )
+    val shareLabel = stringResource(
+        if (sharing) R.string.files_opening_share_sheet else R.string.files_save_or_share,
+    )
+    val openInViewerLabel = stringResource(R.string.files_open_in_viewer)
+    val removeLabel = stringResource(R.string.files_remove_from_draft)
+
+    val modeItems = buildList<GoatMenuItem> {
+        if (AttachmentMenuActionId.PREVIEW in actions) {
+            add(
+                GoatMenuAction(
+                    id = "preview",
+                    title = previewLabel,
+                    icon = if (renderedMode == AttachmentRenderedMode.TABLE) {
+                        Icons.Outlined.TableChart
+                    } else {
+                        Icons.Outlined.Visibility
+                    },
+                    selected = previewSelected,
+                    onClick = { onSelectRendered(true) },
+                ),
             )
         }
+        if (AttachmentMenuActionId.SOURCE in actions) {
+            add(
+                GoatMenuAction(
+                    id = "source",
+                    title = sourceLabel,
+                    icon = Icons.Outlined.Description,
+                    selected = !previewSelected,
+                    onClick = { onSelectRendered(false) },
+                ),
+            )
+        }
+    }
 
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { onExpandedChange(false) },
-            containerColor = colors.card,
-        ) {
-            actions.forEach { action ->
-                when (action) {
-                    AttachmentMenuActionId.PASTE_INLINE -> DropdownMenuItem(
-                        text = { Text(stringResource(R.string.files_paste_inline), color = colors.foreground) },
-                        onClick = {
-                            onExpandedChange(false)
-                            onPasteInline()
-                        },
-                    )
-                    AttachmentMenuActionId.PREVIEW -> DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = stringResource(
-                                    if (renderedMode == AttachmentRenderedMode.TABLE) {
-                                        R.string.files_mode_table
-                                    } else {
-                                        R.string.notes_preview
-                                    },
-                                ),
-                                color = colors.foreground,
-                            )
-                        },
-                        trailingIcon = if (previewSelected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = colors.foreground,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            onExpandedChange(false)
-                            onSelectRendered(true)
-                        },
-                    )
-                    AttachmentMenuActionId.SOURCE -> {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.files_mode_source), color = colors.foreground) },
-                            trailingIcon = if (!previewSelected) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = colors.foreground,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                onExpandedChange(false)
-                                onSelectRendered(false)
-                            },
-                        )
-                        HorizontalDivider(color = colors.divider)
-                    }
-                    AttachmentMenuActionId.WORD_WRAP -> DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = stringResource(
-                                    if (wordWrap) R.string.files_disable_word_wrap else R.string.files_enable_word_wrap,
-                                ),
-                                color = colors.foreground,
-                            )
-                        },
-                        onClick = {
-                            onExpandedChange(false)
-                            onToggleWordWrap()
-                        },
-                    )
-                    AttachmentMenuActionId.COPY -> DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = stringResource(
-                                    if (textTruncated) R.string.files_copy_preview else R.string.files_copy_contents,
-                                ),
-                                color = colors.foreground,
-                            )
-                        },
-                        onClick = {
-                            onExpandedChange(false)
-                            onCopy()
-                        },
-                    )
-                    AttachmentMenuActionId.SHARE -> DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = stringResource(
-                                    if (sharing) R.string.files_opening_share_sheet else R.string.files_save_or_share,
-                                ),
-                                color = colors.foreground,
-                            )
-                        },
-                        enabled = !sharing,
-                        onClick = {
-                            onExpandedChange(false)
-                            onShare()
-                        },
-                    )
-                    AttachmentMenuActionId.OPEN_IN_VIEWER -> DropdownMenuItem(
-                        text = { Text(stringResource(R.string.files_open_in_viewer), color = colors.foreground) },
-                        enabled = !openingViewer,
-                        onClick = {
-                            onExpandedChange(false)
-                            onOpenInViewer()
-                        },
-                    )
-                    AttachmentMenuActionId.REMOVE_FROM_DRAFT -> DropdownMenuItem(
-                        text = { Text(stringResource(R.string.files_remove_from_draft), color = colors.danger) },
-                        onClick = {
-                            onExpandedChange(false)
-                            onRemoveFromDraft()
-                        },
-                    )
+    val menuItems = buildList<GoatMenuItem> {
+        var modesAdded = false
+        for (action in actions) {
+            when (action) {
+                AttachmentMenuActionId.PASTE_INLINE -> add(
+                    GoatMenuAction(
+                        id = "paste-inline",
+                        title = pasteInlineLabel,
+                        icon = Icons.Outlined.ContentPaste,
+                        onClick = onPasteInline,
+                    ),
+                )
+                AttachmentMenuActionId.PREVIEW,
+                AttachmentMenuActionId.SOURCE,
+                -> if (!modesAdded && modeItems.isNotEmpty()) {
+                    modesAdded = true
+                    add(GoatMenuGroup(id = "modes", items = modeItems, inline = true))
                 }
+                AttachmentMenuActionId.WORD_WRAP -> add(
+                    GoatMenuAction(
+                        id = "word-wrap",
+                        title = wordWrapLabel,
+                        icon = Icons.AutoMirrored.Rounded.FormatAlignLeft,
+                        onClick = onToggleWordWrap,
+                    ),
+                )
+                AttachmentMenuActionId.COPY -> add(
+                    GoatMenuAction(
+                        id = "copy",
+                        title = copyLabel,
+                        icon = Icons.Outlined.ContentCopy,
+                        onClick = onCopy,
+                    ),
+                )
+                AttachmentMenuActionId.SHARE -> add(
+                    GoatMenuAction(
+                        id = "share",
+                        title = shareLabel,
+                        icon = Icons.Outlined.Share,
+                        enabled = !sharing,
+                        onClick = onShare,
+                    ),
+                )
+                AttachmentMenuActionId.OPEN_IN_VIEWER -> add(
+                    GoatMenuAction(
+                        id = "open-in-viewer",
+                        title = openInViewerLabel,
+                        icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                        enabled = !openingViewer,
+                        onClick = onOpenInViewer,
+                    ),
+                )
+                AttachmentMenuActionId.REMOVE_FROM_DRAFT -> add(
+                    GoatMenuAction(
+                        id = "remove-from-draft",
+                        title = removeLabel,
+                        icon = Icons.Outlined.DeleteOutline,
+                        destructive = true,
+                        onClick = onRemoveFromDraft,
+                    ),
+                )
             }
         }
+    }
+
+    Box {
+        GoatHeaderCircleButton(
+            icon = Icons.Rounded.MoreHoriz,
+            contentDescription = menuTitle,
+            onClick = { onExpandedChange(true) },
+            modifier = Modifier.semantics { stateDescription = "Menu" },
+        )
+        GoatMenu(
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) },
+            items = menuItems,
+            title = menuTitle,
+        )
     }
 }
