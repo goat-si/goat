@@ -266,19 +266,22 @@ mod tests {
     fn question_rejects_top_level_options() {
         let mut a = ask(Vec::new());
         a.options = vec![
-            crate::api::AskOption {
+            crate::api::DecisionOption {
                 id: "edit".into(),
                 label: "I have edits".into(),
-                consequence: None,
+                consequence: "Wait for edits".into(),
             },
-            crate::api::AskOption {
+            crate::api::DecisionOption {
                 id: "ok".into(),
                 label: "Looks good".into(),
-                consequence: None,
+                consequence: "Proceed as proposed".into(),
             },
         ];
         let err = check(&a).unwrap_err();
-        assert!(err.contains("questions[].options"), "unexpected error: {err}");
+        assert!(
+            err.contains("questions[].options"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
