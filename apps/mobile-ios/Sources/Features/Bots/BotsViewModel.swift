@@ -49,13 +49,22 @@ public final class BotRosterDiskCache: @unchecked Sendable {
         let encoded: Data? = lock.withLock {
             ensureLoadedLocked()
             var map = scopesByKey ?? [:]
-            if let existing = map[normalizedKey], existing.bots == dtos {
+            let timestamp = now.timeIntervalSince1970
+            let sameScoped = map[normalizedKey]?.bots == dtos
+            let sameAll = map[Self.allScopeKey]?.bots == dtos
+            if sameScoped && sameAll {
                 return nil
             }
-            map[normalizedKey] = CachedScopeEnvelope(savedAt: now.timeIntervalSince1970, bots: dtos)
+            let envelope = CachedScopeEnvelope(savedAt: timestamp, bots: dtos)
+            map[normalizedKey] = envelope
+            if normalizedKey != Self.allScopeKey {
+                map[Self.allScopeKey] = envelope
+            }
             if map.count > Self.maxScopes {
-                let oldestKeys = map.sorted { $0.value.savedAt < $1.value.savedAt }
-                    .prefix(map.count - Self.maxScopes)
+                let oldestKeys = map
+                    .filter { $0.key != Self.allScopeKey }
+                    .sorted { $0.value.savedAt < $1.value.savedAt }
+                    .prefix(max(0, map.count - Self.maxScopes))
                     .map(\.key)
                 for key in oldestKeys { map.removeValue(forKey: key) }
             }

@@ -12,6 +12,8 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
     case invalidPairingInput(reason: String)
     /// Backend/RPC failure returned from Rust core.
     case rpcFailure(message: String)
+    /// Pen transport outbound queue is temporarily saturated (backpressure).
+    case transportBackpressure
     case mcpAppRefused(reason: String)
     case remoteOutdated
 
@@ -27,6 +29,10 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
             return reason
         case .rpcFailure(let message):
             return message
+        case .transportBackpressure:
+            return GoatTypography.isKoreanLocale(GoatL10n.activeLocale)
+                ? "연결이 잠시 혼잡합니다. 잠시 후 다시 시도해 주세요."
+                : "Connection is busy right now. Please try again in a moment."
         case .mcpAppRefused(let reason):
             // RN `McpAppRequestError.message` (`packages/contracts/src/mcpApps.ts:78-93`); an unknown reason reads as a failed request.
             switch reason {
@@ -41,6 +47,85 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
         case .remoteOutdated:
             return "The remote machine needs an update."
         }
+    }
+
+    /// Formats any error (including raw UniFFI `GoatClientCore.FfiNativeClientError.*` debug strings)
+    /// into a clean, user-facing message that never exposes internal Swift enum or Rust subsystem names.
+    public static func userFacingMessage(
+        for error: any Error,
+        fallback: String = "Something went wrong. Try again."
+    ) -> String {
+        if let coreError = error as? GoatCoreError {
+            let desc = (coreError.errorDescription ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if case .rpcFailure = coreError {
+                return sanitizeErrorText(desc, fallback: fallback)
+            }
+            return desc.isEmpty ? fallback : desc
+        }
+        let localized = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let described = String(describing: error).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Prefer `described` when `localizedDescription` is Apple's generic NSCocoaErrorDomain wrapper.
+        let raw = (localized.isEmpty || localized.contains("The operation couldn’t be completed") || localized.contains("The operation couldn't be completed"))
+            ? described
+            : localized
+        return sanitizeErrorText(raw, fallback: fallback)
+    }
+
+    /// Sanitizes an error string so raw UniFFI / Rust transport diagnostics never reach user alerts.
+    public static func sanitizeErrorText(
+        _ raw: String,
+        fallback: String = "Something went wrong. Try again."
+    ) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return fallback }
+        let lower = trimmed.lowercased()
+        let isKo = GoatTypography.isKoreanLocale(GoatL10n.activeLocale)
+
+        if lower.contains("outbound queue full") || lower.contains("backpressure") {
+            return isKo
+                ? "연결이 잠시 혼잡합니다. 잠시 후 다시 시도해 주세요."
+                : "Connection is busy right now. Please try again in a moment."
+        }
+        if lower.contains("not_authorized") || lower.contains("unauthorized") || lower.contains("4401") || lower.contains("auth expired") {
+            return isKo
+                ? "세션이 만료되었습니다. 다시 연결하거나 로그인해 주세요."
+                : "Session expired. Reconnect or sign in again."
+        }
+        if lower.contains("timed out") || lower.contains("timeout") || lower.contains("deadline") {
+            return isKo
+                ? "요청 시간이 초과되었습니다. 다시 시도해 주세요."
+                : "The request timed out. Please try again."
+        }
+        if lower.contains("socket closed") || lower.contains("node offline") || lower.contains("4404") || lower.contains("not connected") {
+            return isKo
+                ? "기기가 오프라인 상태입니다. 다시 연결된 후 시도해 주세요."
+                : "Machine is offline. Try again once it reconnects."
+        }
+
+        let isRawBridgeError = trimmed.contains("FfiNativeClientError")
+            || trimmed.contains("GoatClientCore.")
+            || trimmed.contains("SubsystemFailed(")
+            || trimmed.contains("FfiRpcError")
+            || trimmed.contains("PenTransportError")
+            || trimmed.contains("The operation couldn’t be completed")
+            || trimmed.contains("The operation couldn't be completed")
+        if isRawBridgeError {
+            return isKo
+                ? "일시적인 연결 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."
+                : fallback
+        }
+        return trimmed
+    }
+
+    /// True when an error represents transient Pen outbound queue backpressure (safe to retry with brief backoff).
+    public static func isTransportBackpressure(_ error: any Error) -> Bool {
+        if let coreError = error as? GoatCoreError, case .transportBackpressure = coreError {
+            return true
+        }
+        let combined = "\(error.localizedDescription) \(String(describing: error))".lowercased()
+        return combined.contains("outbound queue full")
+            || combined.contains("backpressure")
+            || combined.contains("connection is busy")
     }
 }
 
@@ -281,6 +366,9 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let previewText: String
     /// When the thread last changed (`FfiThreadSummary.updated_at_ms`); the row formats it. Nil when unknown.
     public let updatedAt: Date?
+    /// RN `threadLastPromptAt`: `max(createdAt, latestUserAuthoredMessageAt ?? latestUserMessageAt)` used
+    /// by `sortByRankThenPrompt` so streaming `updatedAt` churn never reorders Priority rows. Nil when unknown.
+    public let lastPromptAt: Date?
     /// The thread's provider driver (RN `runtime.providerInstanceId ?? modelSelection.instanceId` resolved to its driver,
     /// e.g. "codex"); nil when the client does not send it (e.g. `FfiThreadSummary` cache records do not carry it).
     public let providerID: String?
@@ -368,6 +456,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             projectTitle: projectTitle ?? self.projectTitle,
             projectWorkspaceRoot: projectWorkspaceRoot ?? self.projectWorkspaceRoot,
             updatedAt: updatedAt,
+            lastPromptAt: lastPromptAt,
             providerID: providerID ?? self.providerID,
             botSession: botSession,
             botWorkKind: botWorkKind,
@@ -399,6 +488,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         projectTitle: String? = nil,
         projectWorkspaceRoot: String? = nil,
         updatedAt: Date? = nil,
+        lastPromptAt: Date? = nil,
         providerID: String? = nil,
         botSession: Bool? = nil,
         botWorkKind: String? = nil,
@@ -418,6 +508,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.machineName = machineName
         self.previewText = previewText
         self.updatedAt = updatedAt
+        self.lastPromptAt = lastPromptAt
         self.providerID = providerID
         self.status = status ?? ThreadListStatus(runState: runState)
         self.projectID = projectID
@@ -593,6 +684,9 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
     public let librarySections: [LibrarySectionSummary]
     public let hasMoreThreads: Bool
     public let nextThreadsCursor: String?
+    /// True while at least one connected host has not yet finished its initial bot roster sync
+    /// (`cards_caught_up` / remote Pool Hub `list_bots`) and `bots` is still empty.
+    public let isBotsSyncing: Bool
 
     /// Header capsule and dock dot. RN person-routed queue (`inboxBadge.ts` waiting count).
     public var needsYouCount: Int {
@@ -608,7 +702,8 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
         inboxItems: [InboxDecisionItem],
         librarySections: [LibrarySectionSummary],
         hasMoreThreads: Bool = false,
-        nextThreadsCursor: String? = nil
+        nextThreadsCursor: String? = nil,
+        isBotsSyncing: Bool = false
     ) {
         self.accountInitials = accountInitials
         self.activeMachine = activeMachine
@@ -619,6 +714,7 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
         self.librarySections = librarySections
         self.hasMoreThreads = hasMoreThreads
         self.nextThreadsCursor = nextThreadsCursor
+        self.isBotsSyncing = isBotsSyncing
     }
 }
 

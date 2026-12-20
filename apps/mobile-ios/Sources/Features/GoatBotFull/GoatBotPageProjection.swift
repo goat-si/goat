@@ -251,10 +251,16 @@ enum GoatBotPageProjection {
         var pass3RunID: String?
         var activePhaseHint: GoatBotLivePhase = .working
 
-        func recordOpenApproval(_ obj: [String: Any]) {
+        func recordOpenApproval(_ obj: [String: Any], isCheckpoint: Bool = false) {
             let kind = ((obj["kind"] as? String) ?? "").lowercased()
-            // Only `approval` and `signin` are approvable (`P1-07`).
-            guard kind == "approval" || kind == "signin" else { return }
+            if isCheckpoint {
+                // Checkpoints may serialize `openApprovals` with empty or inner request kinds (`command`, `file`, ...);
+                // still exclude non-approval request kinds (`question`, `decision`, `usage_limit`).
+                guard kind != "question" && kind != "decision" && kind != "usage_limit" else { return }
+            } else {
+                // On `request.opened`, only `approval` and `signin` are approvable (`P1-07`).
+                guard kind == "approval" || kind == "signin" else { return }
+            }
             guard let reqID = nonEmpty(obj["requestId"]) ?? nonEmpty(obj["id"]) else { return }
             let itemObj = obj["item"] as? [String: Any]
             let approvalObj = obj["approval"] as? [String: Any]
@@ -300,10 +306,10 @@ enum GoatBotPageProjection {
             case "checkpoint":
                 if let fold = entry["fold"] as? [String: Any] {
                     for key in ["openRequests", "pendingRequests", "openApprovals"] {
-                        for openReq in (fold[key] as? [[String: Any]]) ?? [] { recordOpenApproval(openReq) }
+                        for openReq in (fold[key] as? [[String: Any]]) ?? [] { recordOpenApproval(openReq, isCheckpoint: true) }
                     }
                     if let map = fold["openRequests"] as? [String: Any] {
-                        for value in map.values { if let openReq = value as? [String: Any] { recordOpenApproval(openReq) } }
+                        for value in map.values { if let openReq = value as? [String: Any] { recordOpenApproval(openReq, isCheckpoint: true) } }
                     }
                 }
             case "run.started":

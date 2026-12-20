@@ -499,12 +499,16 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                     backend: keychainBackend,
                     accessGroup: identity.keychainAccessGroup
                 )
+                let hotShellStore = NativeHotShellSnapshotStore(
+                    fileURL: cacheDir.appendingPathComponent("goat-native-hot-shell.v1.json")
+                )
                 let live = LiveGoatCoreClient(
                     bridge: bridge,
                     identity: identity,
                     machineStore: store,
                     localCatalogMetadataProvider: localCatalogMetadataProvider,
                     cutoverState: lockedGateState,
+                    hotShellStore: hotShellStore,
                     goatBotSelection: { GoatBotDeviceSelection.read(from: UserDefaultsPreferenceStorage()) }
                 )
                 live.botPreferences = { .app }

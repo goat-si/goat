@@ -594,7 +594,7 @@ public final class SettingsScheduledTaskEditorModel {
             switch coreError {
             case let .rpcFailure(message):
                 candidateRaw = message
-            case .environmentOffline, .authExpired, .remoteOutdated:
+            case .environmentOffline, .authExpired, .remoteOutdated, .transportBackpressure:
                 candidateRaw = coreError.errorDescription
             case .coreBindingNotAttached, .invalidPairingInput, .mcpAppRefused:
                 return fallback

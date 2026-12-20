@@ -76,10 +76,13 @@ public enum GoatDeepLink: Equatable, Sendable {
            segments.count == 2 || segments[1].isEmpty || segments[2].isEmpty {
             return .tab(.threads)
         }
-        // Incomplete bot links (`bot/env-1`, `bot//b1`, `bots/env-1`) fall back cleanly to the Bots tab.
-        if let head = segments.first?.lowercased(), (head == "bot" || head == "bots"), segments.count >= 2,
-           segments.count == 2 || segments[1].isEmpty || segments[2].isEmpty {
-            return .tab(.bots)
+        // Incomplete bot links (`bot//b1`, `bot/env-1/`, `bots/env-1`) fall back cleanly to the Bots tab,
+        // while `bot/:botId` and `bot/:environmentId/:botId` route directly to `.goatBot` (`P1-20`).
+        if let head = segments.first?.lowercased(), (head == "bot" || head == "bots"), segments.count >= 2 {
+            let hasEmptySegment = segments[1].isEmpty || (segments.count >= 3 && segments[2].isEmpty)
+            if hasEmptySegment || (head == "bots" && segments.count == 2) {
+                return .tab(.bots)
+            }
         }
         if segments.count >= 2, segments[0] == "new", segments[1] == "draft" {
             return draftLink(segments: segments, query: query)

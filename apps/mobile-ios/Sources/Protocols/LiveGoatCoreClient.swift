@@ -111,6 +111,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var sharedFlightByRequestID: [String: SharedReadRPCFlight] = [:]
     var earlyRPCResponses: [String: Result<String?, any Error>] = [:]
     var earlyRPCOrder: [String] = []
+    var inFlightMarkReadTasks: [String: Task<Void, any Error>] = [:]
+    var markReadBackpressureRetryDelaysNs: [UInt64] = [150_000_000, 350_000_000]
+    var subscriptionRetryDelaysNs: [UInt64] = [250_000_000, 500_000_000, 1_000_000_000]
 
     var notificationPrivacy: NotificationPrivacyMode = .safeGeneric
     var appearancePreference: AppearancePreference = .system

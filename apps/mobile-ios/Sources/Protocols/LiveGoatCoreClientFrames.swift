@@ -1627,6 +1627,24 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         let updatedRaw = (obj["lastActivityAt"] as? String)?.nilIfEmpty ?? (obj["updatedAt"] as? String)
         let parsedUpdatedMs = Self.parseRFC3339Ms(updatedRaw)
         let updatedAt = parsedUpdatedMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
+        // RN `shellProjection.ts:414-418` + `threadSort.ts:34-43` (`threadLastPromptAt`):
+        // `max(createdAt ?? updatedAt, latestUserAuthoredMessageAt ?? latestUserMessageAt ?? lastActivityAt)`.
+        let createdAtMs = Self.parseRFC3339Ms(obj["createdAt"] as? String)
+            ?? Self.parseRFC3339Ms(obj["updatedAt"] as? String)
+            ?? parsedUpdatedMs
+        let promptedMs: Int64? = {
+            if obj.keys.contains("latestUserAuthoredMessageAt") {
+                return Self.parseRFC3339Ms(obj["latestUserAuthoredMessageAt"] as? String)
+            }
+            if obj.keys.contains("latestUserMessageAt") {
+                return Self.parseRFC3339Ms(obj["latestUserMessageAt"] as? String)
+            }
+            return Self.parseRFC3339Ms(obj["lastActivityAt"] as? String)
+        }()
+        let lastPromptAtMs = max(createdAtMs ?? 0, promptedMs ?? 0)
+        let lastPromptAt: Date? = lastPromptAtMs > 0
+            ? Date(timeIntervalSince1970: Double(lastPromptAtMs) / 1000.0)
+            : updatedAt
         let unreadFlag = (obj["unread"] as? Bool) ?? false
         let unreadCount = max(openAsks, unreadFlag ? 1 : 0)
 
@@ -1724,6 +1742,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             projectTitle: projectTitle,
             projectWorkspaceRoot: projectWorkspaceRoot,
             updatedAt: updatedAt,
+            lastPromptAt: lastPromptAt,
             providerID: resolvedProvider.providerID,
             botSession: botSession,
             botWorkKind: botWorkKind,
