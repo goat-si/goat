@@ -104,6 +104,12 @@ struct Build12KoL10nFeaturesTests {
             #expect(koValue != key.rawValue, "Korean lookup for \(key.rawValue) must not return raw key")
             #expect(koValue != enValue, "Korean lookup for \(key.rawValue) must resolve Korean copy, got: \(koValue)")
         }
+
+        // Verify formatted delete-versions confirmation string in both EN and KO (ArtifactViewerSheets).
+        let enDelete = GoatL10n.format(.diagnosticsDeleteVersionsConfirm, locale: en, "Report", Int64(3))
+        let koDelete = GoatL10n.format(.diagnosticsDeleteVersionsConfirm, locale: ko, "Report", Int64(3))
+        #expect(enDelete == "Delete Report and its 3 versions?")
+        #expect(koDelete.contains("Report") && koDelete.contains("3") && koDelete != enDelete)
     }
 
     @Test func libraryArtifactsPRsUsageSettingsAndPairingViewsWireLocaleAndL10nKeys() throws {
@@ -323,6 +329,42 @@ struct Build12KoL10nFeaturesTests {
         #expect(vm.isLoading == false)
     }
 
+    @Test @MainActor func usageViewModelCancelledQueuedSelectRangeNeverClobbersImmediateRefresh() async {
+        let service = CancellableUsageService()
+        let vm = UsageViewModel(service: service)
+        let freshEnv = UsageEnvironmentRecord(
+            id: "env-fresh",
+            label: "Mac Studio",
+            enabled: true,
+            connected: true
+        )
+        let freshSnapshot = UsageSnapshot(environments: [freshEnv])
+
+        // Queue selectRange(.thirtyDays) WITHOUT yielding so its Task has not started yet,
+        // then synchronously enter refresh() on @MainActor so it cancels the queued task
+        // before suspending at service.loadUsage.
+        let queuedTask = vm.selectRange(.thirtyDays)
+        let resolver = Task {
+            for _ in 0..<100 where service.startedCount < 1 {
+                await Task.yield()
+            }
+            // Yield so the cancelled queuedTask runs its @MainActor turn while refresh() is suspended.
+            await queuedTask?.value
+            service.resumeAll(with: freshSnapshot)
+        }
+
+        await vm.refresh()
+        await resolver.value
+
+        // Only refresh() should have started loadUsage; the cancelled queued selectRange must bail out early.
+        #expect(queuedTask?.isCancelled == true)
+        #expect(service.startedCount == 1)
+        #expect(vm.snapshot.environments.map(\.id) == ["env-fresh"])
+        #expect(vm.isRefreshing == false)
+        #expect(vm.isLoading == false)
+        #expect(vm.loadError == nil)
+    }
+
     @Test func pullRequestsViewTracksAndCancelsOnChangeReloadTasks() throws {
         let source = try Self.readSource("Sources/Features/PRs/PullRequestsView.swift")
         #expect(!source.contains("Task { await viewModel.load(refresh: false) }"),
@@ -343,6 +385,19 @@ struct Build12KoL10nFeaturesTests {
         if case .failed = vm.loadState {
             Issue.record("Cancelled scheduled load must not transition PullRequestsViewModel into .failed")
         }
+    }
+
+    @Test @MainActor func pullRequestsViewModelCancelledQueuedScheduleLoadNeverClobbersPullToRefresh() async {
+        let vm = PullRequestsViewModel(client: PreviewGoatCoreClient())
+        // Queue a scheduled load without yielding, then immediately invoke pullToRefresh().
+        let queued = vm.scheduleLoad(refresh: false)
+        await vm.pullToRefresh()
+        await queued.value
+
+        #expect(queued.isCancelled == true)
+        #expect(vm.hasLoadedOnce == true)
+        #expect(vm.loadState == .loaded)
+        #expect(vm.isRefreshing == false)
     }
 
     // MARK: - Task 3: Register the 5 missing .settings* routes so deep links & navigation never dead-end

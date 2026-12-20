@@ -260,7 +260,7 @@ struct ArtifactViewerSheet: View {
             Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) { model.renameOpen = false }
         } else if model.confirmDelete {
             let count = model.artifact?.versionCount ?? model.versions.count
-            Text(GoatL10n.format(.diagnosticsDeleteVersionsConfirm, locale: effectiveLocale, model.artifact?.title ?? "", count))
+            Text(GoatL10n.format(.diagnosticsDeleteVersionsConfirm, locale: effectiveLocale, model.artifact?.title ?? "", Int64(count)))
             Button(GoatL10n.string(.actionDelete, locale: effectiveLocale), role: .destructive) {
                 Task {
                     if await model.performDelete() {

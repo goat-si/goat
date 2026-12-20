@@ -251,7 +251,6 @@ struct FleetSwitcherHeaderSection: View {
 /// RN rounded-2xl search bar (`FleetSwitcherSheet.tsx:375-410`).
 struct FleetSwitcherSearchField: View {
     @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
     @FocusState private var isFocused: Bool
     @Binding var text: String
 

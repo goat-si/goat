@@ -26,6 +26,8 @@ public final class UsageViewModel {
     private var scopeIsFleet = false
     private var reloadGeneration = 0
     @ObservationIgnored private var rangeReloadTask: Task<Void, Never>?
+    @ObservationIgnored private var activeRangeReloadToken: UInt64?
+    @ObservationIgnored private var nextRangeReloadToken: UInt64 = 0
     /// The time the current window was chosen. A range change or refresh reads the clock again, like RN's
     /// usageRangeWindow(range) in selectWindow and refreshWindow (UsageRouteScreen.tsx:372-391).
     public private(set) var now: Date
@@ -222,9 +224,19 @@ public final class UsageViewModel {
         now = clock()
         rangeReloadTask?.cancel()
         rangeReloadTask = nil
+        activeRangeReloadToken = nil
         guard let service else { return nil }
+        nextRangeReloadToken &+= 1
+        let token = nextRangeReloadToken
+        activeRangeReloadToken = token
         let task = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.activeRangeReloadToken == token else { return }
+            defer {
+                if self.activeRangeReloadToken == token {
+                    self.rangeReloadTask = nil
+                    self.activeRangeReloadToken = nil
+                }
+            }
             await self.reload(service, refreshing: false)
         }
         rangeReloadTask = task
@@ -235,6 +247,7 @@ public final class UsageViewModel {
     public func cancelPendingLoad() {
         rangeReloadTask?.cancel()
         rangeReloadTask = nil
+        activeRangeReloadToken = nil
     }
 
     /// The clock now, for limits: freshness and countdowns follow the minute (RN useNowMinuteMs), while the
@@ -299,7 +312,7 @@ public final class UsageViewModel {
     }
 
     public func loadIfNeeded() async {
-        guard let service, !isLoading, loadError == nil, snapshot.environments.isEmpty else { return }
+        guard let service, !isLoading, rangeReloadTask == nil, loadError == nil, snapshot.environments.isEmpty else { return }
         await reload(service, refreshing: false)
     }
 
@@ -307,6 +320,7 @@ public final class UsageViewModel {
         guard let service else { return }
         rangeReloadTask?.cancel()
         rangeReloadTask = nil
+        activeRangeReloadToken = nil
         now = clock()
         await reload(service, refreshing: true)
     }
@@ -324,6 +338,7 @@ public final class UsageViewModel {
     }
 
     private func reload(_ service: any UsageServiceProtocol, refreshing: Bool) async {
+        guard !Task.isCancelled else { return }
         reloadGeneration += 1
         let generation = reloadGeneration
         if refreshing {

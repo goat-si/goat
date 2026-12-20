@@ -378,24 +378,31 @@ public struct SettingsAccountPage: View {
         .background(palette.screen.color)
         .navigationTitle(SettingsRouteName.settingsAccount.localizedTitle(locale: effectiveLocale))
         .alert(model.signOutPrompt?.title ?? "", isPresented: signOutPresented) {
-            Button(model.signOutPrompt?.cancelTitle ?? GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) { model.cancelSignOut() }
-            Button(model.signOutPrompt?.confirmTitle ?? GoatL10n.string(.settingsSignOut, locale: effectiveLocale), role: .destructive) { Task { await model.confirmSignOut() } }
+            Button(localizedAlertTitle(model.signOutPrompt?.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelSignOut() }
+            Button(localizedAlertTitle(model.signOutPrompt?.confirmTitle, fallback: .settingsSignOut), role: .destructive) { Task { await model.confirmSignOut() } }
         } message: {
             Text(model.signOutPrompt?.message ?? "")
         }
         .alert(model.unbindPrompt?.title ?? "", isPresented: unbindPresented) {
-            Button(model.unbindPrompt?.cancelTitle ?? GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) { model.cancelUnbind() }
+            Button(localizedAlertTitle(model.unbindPrompt?.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelUnbind() }
             Button(model.unbindPrompt?.confirmTitle ?? "Unbind mesh", role: .destructive) { Task { await model.confirmUnbind() } }
         } message: {
             Text(model.unbindPrompt?.message ?? "")
         }
         .alert(model.meshDevices?.confirm?.title ?? "", isPresented: meshPresented) {
-            Button(model.meshDevices?.confirm?.cancelTitle ?? GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) { model.cancelMeshRevoke() }
+            Button(localizedAlertTitle(model.meshDevices?.confirm?.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelMeshRevoke() }
             Button(model.meshDevices?.confirm?.confirmTitle ?? "Revoke", role: .destructive) { Task { await model.confirmMeshRevoke() } }
         } message: {
             Text(model.meshDevices?.confirm?.message ?? "")
         }
         .task { await model.load() }
+    }
+
+    private func localizedAlertTitle(_ raw: String?, fallback: GoatL10nKey) -> String {
+        guard let raw, !raw.isEmpty, raw != fallback.defaultValue else {
+            return GoatL10n.string(fallback, locale: effectiveLocale)
+        }
+        return raw
     }
 
     private func sectionHeader(_ text: String) -> some View {
