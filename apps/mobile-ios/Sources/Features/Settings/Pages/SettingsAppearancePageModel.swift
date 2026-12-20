@@ -5,6 +5,7 @@ import Observation
 @MainActor
 public final class SettingsAppearancePageModel {
     private let preferences: SettingsPreferences
+    private let rustPreferences: RustPreferencesStore
     private let onOpen: (SettingsRouteRequest) -> Void
     private let hostAppearanceServing: (any SettingsHostAppearanceServing)?
     public private(set) var hostAppearance: SettingsHostAppearance?
@@ -13,9 +14,11 @@ public final class SettingsAppearancePageModel {
         preferences: SettingsPreferences,
         hostAppearance: SettingsHostAppearance? = nil,
         hostAppearanceServing: (any SettingsHostAppearanceServing)? = nil,
+        rustPreferences: RustPreferencesStore = .shared,
         onOpen: @escaping (SettingsRouteRequest) -> Void = { _ in }
     ) {
         self.preferences = preferences
+        self.rustPreferences = rustPreferences
         self.hostAppearance = hostAppearance
         self.hostAppearanceServing = hostAppearanceServing
         self.onOpen = onOpen
@@ -44,6 +47,7 @@ public final class SettingsAppearancePageModel {
 
     public func setThemeMode(_ mode: SettingsThemeMode) {
         preferences.update { $0.themeMode = mode }
+        rustPreferences.applyPatch(["theme": mode.rawValue])
     }
 
     /// RN createMobileThemeSelectionPatch writes both appearance ids and themeId for the active appearance.
@@ -68,6 +72,7 @@ public final class SettingsAppearancePageModel {
 
     public func setSyncHostTheme(_ enabled: Bool) {
         preferences.update { $0.syncHostTheme = enabled }
+        rustPreferences.applyPatch(["syncHostTheme": enabled])
     }
 
     public func loadHostAppearance() async {

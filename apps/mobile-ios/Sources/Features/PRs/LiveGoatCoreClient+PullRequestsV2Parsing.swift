@@ -69,10 +69,7 @@ extension LiveGoatCoreClient {
         default: isDraft ? .draft : .open
         }
         let author = parseActor(dict["author"])
-        let labels: [PullRequestLabelItem] = ((dict["labels"] as? [[String: Any]]) ?? []).compactMap { l in
-            guard let name = l["name"] as? String, !name.isEmpty else { return nil }
-            return PullRequestLabelItem(name: name, color: l["color"] as? String, description: l["description"] as? String, isApplied: true)
-        }
+        let labels = parsePullRequestLabels(dict["labels"] as? [[String: Any]], defaultApplied: true)
         let checksRaw = ((dict["checksState"] as? String) ?? ((dict["checkRollup"] as? [String: Any])?["state"] as? String) ?? "").lowercased()
         let checksState: PrCheckRollupState = switch checksRaw {
         case "passing", "success": .passing
@@ -209,20 +206,7 @@ extension LiveGoatCoreClient {
                 updatedAtMs: parseWireTimestampMs(c, msKey: "updatedAtMs", rfcKey: "updatedAt")
             )
         }
-        let reviewers: [PullRequestReviewerEntry] = ((detailObj["reviewers"] as? [[String: Any]]) ?? []).compactMap { r in
-            guard let login = (r["login"] as? String) ?? (r["id"] as? String), !login.isEmpty else { return nil }
-            let kindRaw = ((r["kind"] as? String) ?? "").lowercased()
-            return PullRequestReviewerEntry(
-                id: (r["id"] as? String) ?? login,
-                login: login,
-                name: r["name"] as? String,
-                avatarUrl: r["avatarUrl"] as? String,
-                isTeam: (r["isTeam"] as? Bool) ?? (kindRaw == "team"),
-                reviewState: r["reviewState"] as? String,
-                isOutdated: (r["isOutdated"] as? Bool) ?? false,
-                isRequested: (r["isRequested"] as? Bool) ?? false
-            )
-        }
+        let reviewers = parsePullRequestReviewers(detailObj["reviewers"] as? [[String: Any]])
         let reactions = parseReactions(detailObj["reactions"] as? [[String: Any]])
         let autoMergeMethod = parseMergeMethod(detailObj["autoMergeMethod"] as? String)
             ?? parsedCaps.autoMergeMethod
@@ -282,117 +266,68 @@ extension LiveGoatCoreClient {
 
         let viewerObj = container["viewerPermissions"] as? [String: Any]
         let hostActions = Set(((capsObj["actions"] as? [String]) ?? []).map { $0.lowercased() })
-        let viewerActions = viewerObj.flatMap { $0["actions"] as? [String] }.map { Set($0.map { $0.lowercased() }) }
+        let viewerActions = (viewerObj?["actions"] as? [String]).map { Set($0.map { $0.lowercased() }) }
         let effectiveActions = viewerActions.map { hostActions.intersection($0) } ?? hostActions
 
-        let hostMergeMethods: [PrMergeMethod] = ((capsObj["mergeMethods"] as? [String]) ?? [])
-            .compactMap { parseMergeMethod($0) }
+        let hostMergeMethods = ((capsObj["mergeMethods"] as? [String]) ?? []).compactMap(parseMergeMethod)
         let allowedMergeMethods = hostMergeMethods.isEmpty ? [.squash, .merge, .rebase] : hostMergeMethods
 
         let hostUpdateMethods = (capsObj["updateMethods"] as? [String]) ?? []
-        let viewerUpdateMethods = viewerObj?["updateMethods"] as? [String]
         let allowedUpdateMethods: [String] = {
-            guard let viewerUpdateMethods else { return hostUpdateMethods }
-            let viewerSet = Set(viewerUpdateMethods.map { $0.lowercased() })
+            guard let viewerUpdates = viewerObj?["updateMethods"] as? [String] else { return hostUpdateMethods }
+            let viewerSet = Set(viewerUpdates.map { $0.lowercased() })
             return hostUpdateMethods.filter { viewerSet.contains($0.lowercased()) }
         }()
 
         let reviewObj = capsObj["review"] as? [String: Any]
-        let hostVerdicts = ((reviewObj?["verdicts"] as? [String]) ?? []).compactMap { parseReviewVerdict($0) }
-        let viewerVerdicts = (viewerObj?["verdicts"] as? [String]).map { $0.compactMap { parseReviewVerdict($0) } }
-        let effectiveVerdicts: [ReviewVerdict] = {
-            guard scopeCanWrite else { return [] }
-            if let viewerVerdicts {
-                let hostSet = Set(hostVerdicts)
-                return viewerVerdicts.filter { hostSet.contains($0) }
-            }
-            return hostVerdicts
-        }()
+        let hostVerdicts = ((reviewObj?["verdicts"] as? [String]) ?? []).compactMap(parseReviewVerdict)
+        let viewerVerdicts = (viewerObj?["verdicts"] as? [String]).map { $0.compactMap(parseReviewVerdict) }
+        let effectiveVerdicts: [ReviewVerdict] = !scopeCanWrite ? [] : (
+            viewerVerdicts.map { let hostSet = Set(hostVerdicts); return $0.filter { hostSet.contains($0) } } ?? hostVerdicts
+        )
 
-        let hostComment = (capsObj["comment"] as? Bool) ?? false
-        let viewerComment = (viewerObj?["comment"] as? Bool) ?? true
-        let canComment = scopeCanWrite && hostComment && viewerComment
-
-        let hostLabels = (capsObj["labels"] as? Bool) ?? false
-        let viewerLabels = (viewerObj?["labels"] as? Bool) ?? true
-        let canLabels = scopeCanWrite && hostLabels && viewerLabels
-
+        func permitted(_ hostVal: Bool, _ viewerKey: String) -> Bool {
+            scopeCanWrite && hostVal && ((viewerObj?[viewerKey] as? Bool) ?? true)
+        }
         let reviewersObj = capsObj["reviewers"] as? [String: Any]
-        let hostRequestReviewers = (reviewersObj?["request"] as? Bool) ?? false
-        let viewerRequestReviewers = (viewerObj?["requestReviewers"] as? Bool) ?? true
-        let canRequestReviewers = scopeCanWrite && hostRequestReviewers && viewerRequestReviewers
-
         let editObj = capsObj["edit"] as? [String: Any]
-        let hostEditCR = (editObj?["changeRequest"] as? Bool) ?? false
-        let viewerEditCR = (viewerObj?["editChangeRequest"] as? Bool) ?? true
-        let canEditCR = scopeCanWrite && hostEditCR && viewerEditCR
-
+        let canComment = permitted((capsObj["comment"] as? Bool) ?? false, "comment")
+        let canLabels = permitted((capsObj["labels"] as? Bool) ?? false, "labels")
+        let canRequestReviewers = permitted((reviewersObj?["request"] as? Bool) ?? false, "requestReviewers")
+        let canEditCR = permitted((editObj?["changeRequest"] as? Bool) ?? false, "editChangeRequest")
         let hostMaintainerEdits = (editObj?["maintainerEdits"] as? Bool) ?? false
-        let viewerMaintainerEdits = (viewerObj?["maintainerEdits"] as? Bool) ?? true
-        let canEditMaintainer = scopeCanWrite && hostMaintainerEdits && viewerMaintainerEdits
-
-        let hostResolve = (reviewObj?["resolve"] as? Bool) ?? false
-        let viewerResolve = (viewerObj?["resolve"] as? Bool) ?? true
-        let canResolve = scopeCanWrite && hostResolve && viewerResolve
-
-        let hostReply = (reviewObj?["reply"] as? Bool) ?? false
-        let canReply = scopeCanWrite && hostReply && viewerComment
+        let canEditMaintainer = permitted(hostMaintainerEdits, "maintainerEdits")
+        let canResolve = permitted((reviewObj?["resolve"] as? Bool) ?? false, "resolve")
+        let canReply = permitted((reviewObj?["reply"] as? Bool) ?? false, "comment")
         let canInlineComment = scopeCanWrite && ((reviewObj?["inlineComment"] as? Bool) ?? false) && !effectiveVerdicts.isEmpty
 
         let waitingWorkflows = (container["workflowApprovalsRequired"] as? Int)
             ?? Int(LiveGoatCoreClientProjections.uint64Value(container["workflowApprovalsRequired"]) ?? 0)
         let canApproveWorkflows = scopeCanWrite && effectiveActions.contains("approve-workflows")
-        let canAutoMerge = scopeCanWrite
-            && (effectiveActions.contains("enable-auto-merge") || (container["autoMergeEnabled"] as? Bool) == true)
+        let canAutoMerge = scopeCanWrite && (effectiveActions.contains("enable-auto-merge") || (container["autoMergeEnabled"] as? Bool) == true)
+        let autoMergeMethod = (container["autoMergeEnabled"] as? Bool) == false ? nil : parseMergeMethod(container["autoMergeMethod"] as? String)
 
-        let autoMergeMethod: PrMergeMethod? = {
-            if (container["autoMergeEnabled"] as? Bool) == false { return nil }
-            return parseMergeMethod(container["autoMergeMethod"] as? String)
-        }()
-
-        let hasAnyWritePerm = !effectiveActions.isEmpty
-            || canComment
-            || canLabels
-            || canRequestReviewers
-            || canEditCR
-            || canResolve
-            || !effectiveVerdicts.isEmpty
+        let hasAnyWritePerm = !effectiveActions.isEmpty || canComment || canLabels || canRequestReviewers || canEditCR || canResolve || !effectiveVerdicts.isEmpty
         let effectiveCanWrite = scopeCanWrite && (viewerObj != nil ? hasAnyWritePerm : fallbackEntryCanWrite)
-
         let viewedFilesMode = ((capsObj["viewedFiles"] as? String) ?? "").lowercased()
         let canToggleViewed = scopeCanWrite && !viewedFilesMode.isEmpty && viewedFilesMode != "none" && viewedFilesMode != "off"
 
         let capabilities = PullRequestCapabilities(
-            diff: (capsObj["diff"] as? Bool) ?? true,
-            comment: canComment,
-            labels: canLabels,
+            diff: (capsObj["diff"] as? Bool) ?? true, comment: canComment, labels: canLabels,
             requestReviewers: canRequestReviewers,
             listReviewerCandidates: (reviewersObj?["listCandidates"] as? Bool) ?? false,
             searchReviewerCandidates: (reviewersObj?["searchCandidates"] as? Bool) ?? false,
             deleteBranch: scopeCanWrite && ((capsObj["deleteBranch"] as? Bool) ?? false) && effectiveActions.contains("delete-branch"),
-            maintainerCanModify: hostMaintainerEdits,
-            mentions: (capsObj["mentions"] as? Bool) ?? true,
+            maintainerCanModify: hostMaintainerEdits, mentions: (capsObj["mentions"] as? Bool) ?? true,
             referenceSigils: (capsObj["referenceSigils"] as? [String]).flatMap { $0.isEmpty ? nil : $0 } ?? ["#"],
-            allowedMergeMethods: allowedMergeMethods,
-            allowedUpdateMethods: allowedUpdateMethods,
-            autoMerge: canAutoMerge,
-            reviewGuidesEnabled: false,
-            canGenerateReviewGuide: false,
-            canEditChangeRequest: canEditCR,
-            canEditMaintainerEdits: canEditMaintainer,
+            allowedMergeMethods: allowedMergeMethods, allowedUpdateMethods: allowedUpdateMethods,
+            autoMerge: canAutoMerge, reviewGuidesEnabled: false, canGenerateReviewGuide: false,
+            canEditChangeRequest: canEditCR, canEditMaintainerEdits: canEditMaintainer,
             canReact: scopeCanWrite && ((capsObj["reactions"] as? Bool) ?? false),
-            canWrite: effectiveCanWrite,
-            canWatch: scopeCanWatch,
-            supportsStackActions: false,
-            canApproveWorkflows: canApproveWorkflows,
-            waitingWorkflowsCount: max(0, waitingWorkflows),
+            canWrite: effectiveCanWrite, canWatch: scopeCanWatch, supportsStackActions: false,
+            canApproveWorkflows: canApproveWorkflows, waitingWorkflowsCount: max(0, waitingWorkflows),
             canToggleFilesViewed: canToggleViewed,
-            reviewPermissions: PRReviewPermissions(
-                verdicts: effectiveVerdicts,
-                canInlineComment: canInlineComment,
-                canReply: canReply,
-                canResolve: canResolve
-            )
+            reviewPermissions: PRReviewPermissions(verdicts: effectiveVerdicts, canInlineComment: canInlineComment, canReply: canReply, canResolve: canResolve)
         )
         return (capabilities, autoMergeMethod)
     }
@@ -649,185 +584,9 @@ extension LiveGoatCoreClient {
         )
     }
 
-    /// Parses a standard Git unified diff string (`diff --git a/... b/...`, `@@ -o,c +n,c @@`) into `[DiffFileDetail]`.
+    /// Parses a standard Git unified diff string via Rust `DiffReadStoreHandle` (`RustDiffReadStoreBridge`).
     static func parseUnifiedDiffPatch(_ patch: String) -> [DiffFileDetail] {
-        let rawLines = patch.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var results: [DiffFileDetail] = []
-
-        var currentOldPath: String?
-        var currentNewPath: String?
-        var currentStatus: DiffFileStatus = .modified
-        var currentIsBinary = false
-        var currentHunks: [DiffHunkItem] = []
-        var currentAdds = 0
-        var currentDels = 0
-
-        var activeHunkHeader: String?
-        var activeHunkHeading: String?
-        var activeOldStart = 1
-        var activeOldCount = 0
-        var activeNewStart = 1
-        var activeNewCount = 0
-        var activeOldCursor = 1
-        var activeNewCursor = 1
-        var activeLines: [DiffLineItem] = []
-
-        func flushHunk() {
-            guard let header = activeHunkHeader else { return }
-            currentHunks.append(DiffHunkItem(
-                header: header,
-                heading: activeHunkHeading,
-                oldStart: activeOldStart,
-                oldCount: activeOldCount,
-                newStart: activeNewStart,
-                newCount: activeNewCount,
-                lines: activeLines
-            ))
-            activeHunkHeader = nil
-            activeHunkHeading = nil
-            activeLines = []
-        }
-
-        func flushFile() {
-            flushHunk()
-            let resolvedPath: String? = {
-                if let n = currentNewPath, !n.isEmpty, n != "/dev/null" { return n }
-                if let o = currentOldPath, !o.isEmpty, o != "/dev/null" { return o }
-                return nil
-            }()
-            guard let path = resolvedPath else { return }
-            let oldPath = (currentOldPath != nil && currentOldPath != path && currentOldPath != "/dev/null") ? currentOldPath : nil
-            let summary = DiffFileSummaryItem(
-                path: path,
-                oldPath: oldPath,
-                status: currentIsBinary ? .binary : currentStatus,
-                additions: currentAdds,
-                deletions: currentDels,
-                isBinary: currentIsBinary,
-                isTruncated: false
-            )
-            results.append(DiffFileDetail(summary: summary, hunks: currentHunks))
-            currentOldPath = nil
-            currentNewPath = nil
-            currentStatus = .modified
-            currentIsBinary = false
-            currentHunks = []
-            currentAdds = 0
-            currentDels = 0
-        }
-
-        for line in rawLines {
-            if line.hasPrefix("diff --git ") {
-                flushFile()
-                let rest = String(line.dropFirst("diff --git ".count))
-                let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
-                if parts.count == 2 {
-                    currentOldPath = stripDiffPrefix(parts[0])
-                    currentNewPath = stripDiffPrefix(parts[1])
-                }
-            } else if line.hasPrefix("new file mode") {
-                currentStatus = .added
-            } else if line.hasPrefix("deleted file mode") {
-                currentStatus = .deleted
-            } else if line.hasPrefix("rename from ") {
-                currentStatus = .renamed
-                currentOldPath = String(line.dropFirst("rename from ".count))
-            } else if line.hasPrefix("rename to ") {
-                currentStatus = .renamed
-                currentNewPath = String(line.dropFirst("rename to ".count))
-            } else if line.hasPrefix("Binary files ") || line == "GIT binary patch" {
-                currentIsBinary = true
-            } else if line.hasPrefix("--- ") {
-                let raw = String(line.dropFirst(4))
-                if raw == "/dev/null" {
-                    currentStatus = .added
-                } else {
-                    currentOldPath = stripDiffPrefix(raw)
-                }
-            } else if line.hasPrefix("+++ ") {
-                let raw = String(line.dropFirst(4))
-                if raw == "/dev/null" {
-                    currentStatus = .deleted
-                } else {
-                    currentNewPath = stripDiffPrefix(raw)
-                }
-            } else if line.hasPrefix("@@ ") {
-                flushHunk()
-                activeHunkHeader = line
-                let parsed = parseHunkHeader(line)
-                activeOldStart = parsed.oldStart
-                activeOldCount = parsed.oldCount
-                activeNewStart = parsed.newStart
-                activeNewCount = parsed.newCount
-                activeHunkHeading = parsed.heading
-                activeOldCursor = parsed.oldStart
-                activeNewCursor = parsed.newStart
-            } else if activeHunkHeader != nil {
-                if line.hasPrefix("+") {
-                    currentAdds += 1
-                    activeLines.append(DiffLineItem(
-                        kind: .addition,
-                        oldLine: nil,
-                        newLine: activeNewCursor,
-                        content: String(line.dropFirst())
-                    ))
-                    activeNewCursor += 1
-                } else if line.hasPrefix("-") {
-                    currentDels += 1
-                    activeLines.append(DiffLineItem(
-                        kind: .deletion,
-                        oldLine: activeOldCursor,
-                        newLine: nil,
-                        content: String(line.dropFirst())
-                    ))
-                    activeOldCursor += 1
-                } else if line.hasPrefix(" ") {
-                    activeLines.append(DiffLineItem(
-                        kind: .context,
-                        oldLine: activeOldCursor,
-                        newLine: activeNewCursor,
-                        content: String(line.dropFirst())
-                    ))
-                    activeOldCursor += 1
-                    activeNewCursor += 1
-                } else if line.hasPrefix("\\ No newline") {
-                    activeLines.append(DiffLineItem(kind: .noNewline, oldLine: nil, newLine: nil, content: line))
-                }
-            }
-        }
-        flushFile()
-        return results
-    }
-
-    private static func stripDiffPrefix(_ raw: String) -> String {
-        if raw.hasPrefix("a/") || raw.hasPrefix("b/") {
-            return String(raw.dropFirst(2))
-        }
-        return raw
-    }
-
-    private static func parseHunkHeader(_ header: String) -> (oldStart: Int, oldCount: Int, newStart: Int, newCount: Int, heading: String?) {
-        // Format: `@@ -oldStart,oldCount +newStart,newCount @@ optional heading`
-        guard let endRange = header.range(of: " @@", range: header.index(header.startIndex, offsetBy: 3)..<header.endIndex) else {
-            return (1, 0, 1, 0, nil)
-        }
-        let middle = String(header[header.index(header.startIndex, offsetBy: 3)..<endRange.lowerBound])
-        let headingRaw = String(header[endRange.upperBound...]).trimmingCharacters(in: .whitespaces)
-        let heading = headingRaw.isEmpty ? nil : headingRaw
-        let tokens = middle.split(separator: " ")
-        var oStart = 1, oCount = 1, nStart = 1, nCount = 1
-        for tok in tokens {
-            if tok.hasPrefix("-") {
-                let nums = tok.dropFirst().split(separator: ",")
-                oStart = nums.first.flatMap { Int($0) } ?? 1
-                oCount = nums.count > 1 ? (Int(nums[1]) ?? 1) : 1
-            } else if tok.hasPrefix("+") {
-                let nums = tok.dropFirst().split(separator: ",")
-                nStart = nums.first.flatMap { Int($0) } ?? 1
-                nCount = nums.count > 1 ? (Int(nums[1]) ?? 1) : 1
-            }
-        }
-        return (oStart, oCount, nStart, nCount, heading)
+        RustDiffReadStoreBridge.parseUnifiedDiff(patch, scope: .workingTree)
     }
 
     static func parseThreadLinkedPullRequests(
@@ -868,6 +627,35 @@ extension LiveGoatCoreClient {
                 deletions: (row["deletions"] as? Int) ?? 0,
                 source: (row["source"] as? String) ?? "manual",
                 isWatching: (row["isWatching"] as? Bool) ?? (row["watching"] as? Bool) ?? false
+            )
+        }
+    }
+
+    static func parsePullRequestLabels(_ arr: [[String: Any]]?, defaultApplied: Bool) -> [PullRequestLabelItem] {
+        (arr ?? []).compactMap { row in
+            guard let name = row["name"] as? String, !name.isEmpty else { return nil }
+            return PullRequestLabelItem(
+                name: name,
+                color: row["color"] as? String,
+                description: row["description"] as? String,
+                isApplied: (row["isApplied"] as? Bool) ?? defaultApplied
+            )
+        }
+    }
+
+    static func parsePullRequestReviewers(_ arr: [[String: Any]]?) -> [PullRequestReviewerEntry] {
+        (arr ?? []).compactMap { row in
+            guard let login = (row["login"] as? String) ?? (row["id"] as? String), !login.isEmpty else { return nil }
+            let kindRaw = ((row["kind"] as? String) ?? "").lowercased()
+            return PullRequestReviewerEntry(
+                id: (row["id"] as? String) ?? login,
+                login: login,
+                name: row["name"] as? String,
+                avatarUrl: row["avatarUrl"] as? String,
+                isTeam: (row["isTeam"] as? Bool) ?? (kindRaw == "team"),
+                reviewState: row["reviewState"] as? String,
+                isOutdated: (row["isOutdated"] as? Bool) ?? false,
+                isRequested: (row["isRequested"] as? Bool) ?? false
             )
         }
     }

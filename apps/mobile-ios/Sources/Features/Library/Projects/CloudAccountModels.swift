@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 // Wave 12C split for the 600-line charter cap. Behavior and names are unchanged.
 // RN source of truth: origin/goat2 e9ddb6dbec.
@@ -196,37 +199,20 @@ public func sanitizeCloudAccountError(
     _ raw: String?,
     fallback: String = CloudAccountCopy.signInFallback
 ) -> String {
-    let source = raw ?? ""
-    var cleaned = replacing(source, pattern: "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*", template: "[redacted-jwt]")
-    cleaned = replacing(cleaned, pattern: "Bearer\\s+[A-Za-z0-9._~+/-]+=*", template: "Bearer [redacted]", caseInsensitive: true)
-    cleaned = replacing(
-        cleaned,
-        pattern: "\"(?:device_code|deviceCode|code_verifier|assertion|room_key|roomKey|token|entitlement|proof|noiseKey)\"\\s*:\\s*\"[^\"]*\"",
-        template: "\"[redacted]\"",
-        caseInsensitive: true
-    )
-    cleaned = replacing(
-        cleaned,
-        pattern: "(?:device_code|deviceCode|code_verifier|assertion|room_key|roomKey|token|entitlement|proof)=[^\\s&\"']+",
-        template: "[redacted]",
-        caseInsensitive: true
-    )
+    var cleaned = (raw ?? "")
+        .replacing(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/, with: "[redacted-jwt]")
+        .replacing(/(?i)Bearer\s+[A-Za-z0-9._~+\/-]+=*/, with: "Bearer [redacted]")
+        .replacing(/(?i)"(?:device_code|deviceCode|code_verifier|assertion|room_key|roomKey|token|entitlement|proof|noiseKey)"\s*:\s*"[^"]*"/, with: "\"[redacted]\"")
+        .replacing(/(?i)(?:device_code|deviceCode|code_verifier|assertion|room_key|roomKey|token|entitlement|proof)=[^\s&"']+/, with: "[redacted]")
+    #if canImport(GoatClientCore)
+    cleaned = GoatClientCore.wireRedactDiagnosticsText(text: cleaned)
+    #endif
     cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     if cleaned.isEmpty { return fallback }
     let units = Array(cleaned.utf16)
     if units.count > 220 {
-        let prefix = Array(units.prefix(217))
-        let head = String(utf16CodeUnits: prefix, count: prefix.count)
-        return head + "..."
+        return String(utf16CodeUnits: Array(units.prefix(217)), count: 217) + "..."
     }
     return cleaned
-}
-
-private func replacing(_ text: String, pattern: String, template: String, caseInsensitive: Bool = false) -> String {
-    var options: NSRegularExpression.Options = []
-    if caseInsensitive { options.insert(.caseInsensitive) }
-    guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return text }
-    let range = NSRange(text.startIndex..., in: text)
-    return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
 }
 

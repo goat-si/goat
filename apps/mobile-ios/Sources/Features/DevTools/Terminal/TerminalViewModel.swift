@@ -28,6 +28,7 @@ public final class TerminalViewModel {
     public var textSize = TerminalTextSize().value
     public let client: any GoatCoreClientProtocol
     @ObservationIgnored var flushComposition: (() -> String)?
+    @ObservationIgnored let terminalStore = RustTerminalStoreBridge()
     @ObservationIgnored private var stagedLaunch: (terminalID: String, launch: PendingTerminalLaunch)?
     @ObservationIgnored private var didCommitStagedLaunch = false
 
@@ -144,7 +145,9 @@ public final class TerminalViewModel {
         do {
             let next = try await client.loadTerminalSnapshot(threadID: clientThreadID)
             guard gen == loadGeneration else { return }
-            loadState = .loaded(Self.clampedSnapshot(next))
+            let clamped = Self.clampedSnapshot(next)
+            terminalStore.syncSnapshot(clamped)
+            loadState = .loaded(clamped)
         } catch {
             guard gen == loadGeneration else { return }
             loadState = .failed(error.localizedDescription)
@@ -206,7 +209,9 @@ public final class TerminalViewModel {
                     return
                 }
             } else { loadState = .failed("Terminal unavailable"); return }
-            loadState = .loaded(Self.clampedSnapshot(result))
+            let clamped = Self.clampedSnapshot(result)
+            terminalStore.syncSnapshot(clamped)
+            loadState = .loaded(clamped)
             commitStagedLaunchIfRunning(in: result.sessions)
         } catch { loadState = .failed(error.localizedDescription) }
     }
@@ -321,6 +326,9 @@ public final class TerminalViewModel {
     /// RN ThreadTerminalRouteScreen.tsx:600 fits the shared PTY to the phone.
     public func fitTerminal(cols: Int, rows: Int) async {
         guard access.canOperate, let id = activeSession?.sessionID else { return }
+        let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+        _ = terminalStore.requestResize(sessionID: id, cols: cols, rows: rows, nowMs: nowMs)
+        _ = terminalStore.flushDueResizes(nowMs: nowMs &+ 1_000)
         do { replaceSession(try await client.resizeTerminal(sessionID: id, cols: cols, rows: rows)) }
         catch { bannerMessage = error.localizedDescription }
     }
@@ -329,7 +337,10 @@ public final class TerminalViewModel {
     public func closeTerminal() async {
         guard access.canOperate, let id = activeSession?.sessionID else { return }
         do {
-            loadState = .loaded(Self.clampedSnapshot(try await client.closeTerminalSession(sessionID: id)))
+            let closed = Self.clampedSnapshot(try await client.closeTerminalSession(sessionID: id))
+            _ = terminalStore.closeSession(sessionID: id)
+            terminalStore.syncSnapshot(closed)
+            loadState = .loaded(closed)
             reconnectingInputs.removeValue(forKey: id)
             if stagedLaunch?.terminalID == id {
                 stagedLaunch = nil
@@ -348,6 +359,32 @@ public final class TerminalViewModel {
         await enqueueSessionOperation(sessionID: session.sessionID, kind: .clearScrollback)
     }
 
+    private func updatingSession(
+        _ session: TerminalSessionItem,
+        status: TerminalStatus? = nil,
+        exitCode: Int?? = nil,
+        dimensions: TerminalDimensions? = nil,
+        reconnectGeneration: UInt64? = nil,
+        cursor: TerminalCursor? = nil,
+        syncStore: Bool = true
+    ) -> TerminalSessionItem {
+        let updated = TerminalSessionItem(
+            sessionID: session.sessionID,
+            environmentID: session.environmentID,
+            threadID: session.threadID,
+            cwd: session.cwd,
+            status: status ?? session.status,
+            exitCode: exitCode ?? session.exitCode,
+            dimensions: dimensions ?? session.dimensions,
+            metadata: session.metadata,
+            reconnectGeneration: reconnectGeneration ?? session.reconnectGeneration,
+            cursor: cursor ?? session.cursor,
+            outputLines: session.outputLines
+        )
+        if syncStore { terminalStore.upsertSession(updated) }
+        return updated
+    }
+
     /// P1-13: Applies live `terminal_resized`, `terminal_status`, `terminal_exited`, `terminal_resume`,
     /// and transport disconnect/reconnect events directly onto the active session state.
     public func applyLiveLifecycleEvent(
@@ -355,141 +392,61 @@ public final class TerminalViewModel {
         forSessionID sourceSessionID: String? = nil
     ) {
         guard let session = activeSession else { return }
-        if let sourceSessionID, sourceSessionID != session.sessionID {
-            return
-        }
+        if let sourceSessionID, sourceSessionID != session.sessionID { return }
         switch event {
         case .resized(let cols, let rows, _):
             guard cols > 0, rows > 0 else { return }
-            let updated = TerminalSessionItem(
-                sessionID: session.sessionID,
-                environmentID: session.environmentID,
-                threadID: session.threadID,
-                cwd: session.cwd,
-                status: session.status,
-                exitCode: session.exitCode,
-                dimensions: TerminalDimensions(cols: cols, rows: rows),
-                metadata: session.metadata,
-                reconnectGeneration: session.reconnectGeneration,
-                cursor: session.cursor,
-                outputLines: session.outputLines
-            )
-            replaceSession(updated)
+            replaceSession(updatingSession(session, dimensions: TerminalDimensions(cols: cols, rows: rows)))
 
         case .statusChanged(let status, let exitCode):
-            // Suppress transient exit status for a session currently undergoing `terminal_restart`,
-            // and never trigger exit navigation from `terminal_status(exited)` alone: the host always
-            // emits `terminal_status { status: "exited" }` right before `terminal_exited { reason: "signaled" | "core_disconnected" }`
-            // (`crates/goat2-host-ports/src/terminal/ws/output.rs:170-186`). Permanent exit navigation is
-            // driven exclusively by `.exited`.
-            if status == .exited, reconnectingSessionID == session.sessionID {
-                return
-            }
-            if status == .reconnecting {
-                isTransportReconnecting = true
-            } else {
-                isTransportReconnecting = false
-            }
-            let updated = TerminalSessionItem(
-                sessionID: session.sessionID,
-                environmentID: session.environmentID,
-                threadID: session.threadID,
-                cwd: session.cwd,
-                status: status,
-                exitCode: (status == .running || status == .starting || status == .reconnecting) ? nil : (exitCode ?? session.exitCode),
-                dimensions: session.dimensions,
-                metadata: session.metadata,
-                reconnectGeneration: session.reconnectGeneration,
-                cursor: session.cursor,
-                outputLines: session.outputLines
-            )
+            if status == .exited, reconnectingSessionID == session.sessionID { return }
+            isTransportReconnecting = (status == .reconnecting)
+            let resolvedExit: Int? = (status == .running || status == .starting || status == .reconnecting)
+                ? nil : (exitCode ?? session.exitCode)
+            let updated = updatingSession(session, status: status, exitCode: .some(resolvedExit))
             replaceSession(updated)
-            if status == .running {
-                flushQueuedReconnectInputs(for: updated.sessionID)
-            }
+            if status == .running { flushQueuedReconnectInputs(for: updated.sessionID) }
 
         case .exited(_, let exitCode):
-            // Ignore `killed` emitted on the old terminal while `terminal_restart` is in flight.
-            if reconnectingSessionID == session.sessionID {
-                return
-            }
+            if reconnectingSessionID == session.sessionID { return }
             isTransportReconnecting = false
             let exitedID = session.sessionID
-            let updated = TerminalSessionItem(
-                sessionID: exitedID,
-                environmentID: session.environmentID,
-                threadID: session.threadID,
-                cwd: session.cwd,
-                status: .exited,
-                exitCode: exitCode ?? session.exitCode,
-                dimensions: session.dimensions,
-                metadata: session.metadata,
-                reconnectGeneration: session.reconnectGeneration,
-                cursor: session.cursor,
-                outputLines: session.outputLines
-            )
-            replaceSession(updated)
-            Task { @MainActor [weak self] in
-                await self?.sessionExited(id: exitedID)
-            }
+            terminalStore.markExited(sessionID: exitedID, generation: session.reconnectGeneration, exitCode: exitCode ?? session.exitCode)
+            replaceSession(updatingSession(session, status: .exited, exitCode: .some(exitCode ?? session.exitCode), syncStore: false))
+            Task { @MainActor [weak self] in await self?.sessionExited(id: exitedID) }
 
         case .resumed(let cursor, _):
             let nextStatus: TerminalStatus = session.status == .reconnecting ? .running : session.status
+            let syncToStore: Bool
             if nextStatus == .running {
                 isTransportReconnecting = false
+                terminalStore.completeReconnect(sessionID: session.sessionID, generation: session.reconnectGeneration, cursor: cursor)
+                syncToStore = false
+            } else {
+                syncToStore = true
             }
-            let updated = TerminalSessionItem(
-                sessionID: session.sessionID,
-                environmentID: session.environmentID,
-                threadID: session.threadID,
-                cwd: session.cwd,
-                status: nextStatus,
-                exitCode: session.exitCode,
-                dimensions: session.dimensions,
-                metadata: session.metadata,
-                reconnectGeneration: session.reconnectGeneration,
-                cursor: cursor,
-                outputLines: session.outputLines
-            )
+            let updated = updatingSession(session, status: nextStatus, cursor: cursor, syncStore: syncToStore)
             replaceSession(updated)
-            if nextStatus == .running {
-                flushQueuedReconnectInputs(for: updated.sessionID)
-            }
+            if nextStatus == .running { flushQueuedReconnectInputs(for: updated.sessionID) }
 
         case .transportDisconnected:
             guard session.status != .exited && session.status != .closed else { return }
             isTransportReconnecting = true
-            let updated = TerminalSessionItem(
-                sessionID: session.sessionID,
-                environmentID: session.environmentID,
-                threadID: session.threadID,
-                cwd: session.cwd,
+            let nextGeneration = session.reconnectGeneration &+ 1
+            terminalStore.beginReconnect(sessionID: session.sessionID, newGeneration: nextGeneration)
+            replaceSession(updatingSession(
+                session,
                 status: .reconnecting,
-                exitCode: nil,
-                dimensions: session.dimensions,
-                metadata: session.metadata,
-                reconnectGeneration: session.reconnectGeneration,
-                cursor: session.cursor,
-                outputLines: session.outputLines
-            )
-            replaceSession(updated)
+                exitCode: .some(nil),
+                reconnectGeneration: nextGeneration,
+                syncStore: false
+            ))
 
         case .transportReconnected:
             isTransportReconnecting = false
             guard session.status == .reconnecting else { return }
-            let updated = TerminalSessionItem(
-                sessionID: session.sessionID,
-                environmentID: session.environmentID,
-                threadID: session.threadID,
-                cwd: session.cwd,
-                status: .running,
-                exitCode: nil,
-                dimensions: session.dimensions,
-                metadata: session.metadata,
-                reconnectGeneration: session.reconnectGeneration,
-                cursor: session.cursor,
-                outputLines: session.outputLines
-            )
+            terminalStore.completeReconnect(sessionID: session.sessionID, generation: session.reconnectGeneration, cursor: session.cursor)
+            let updated = updatingSession(session, status: .running, exitCode: .some(nil), syncStore: false)
             replaceSession(updated)
             flushQueuedReconnectInputs(for: updated.sessionID)
         }

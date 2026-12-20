@@ -118,6 +118,9 @@ public final class PullRequestDetailViewModel {
         self.isStackLoaded = (detail != nil || stack != nil)
         self.linkedThreads = linkedThreads
         self.guideEnvelope = guideEnvelope
+        if let detail {
+            coordinator.prStore.upsertDetail(detail)
+        }
     }
 
     // MARK: - Derived State
@@ -188,7 +191,10 @@ public final class PullRequestDetailViewModel {
         guard generation == loadGeneration else { return }
 
         switch detailResult {
-        case .success(let loaded): detail = loaded; loadErrorMessage = nil
+        case .success(let loaded):
+            detail = loaded
+            coordinator.prStore.upsertDetail(loaded)
+            loadErrorMessage = nil
         case .failure(let error):
             if detail == nil { loadErrorMessage = Self.errorMessage(error, fallback: "Couldn't load this pull request.") }
         }
@@ -240,7 +246,7 @@ public final class PullRequestDetailViewModel {
     }
 
     /// Refreshes live check runs for an open pull request (RN `usePullRequestLiveChecks.ts:17-37`).
-    /// Guards generation and merges fresh checks into the latest `detail` after awaiting.
+    /// Guards generation and merges fresh checks + Rust `PrStoreHandle` rollup into the latest `detail`.
     public func refreshLiveChecks() async {
         guard detail != nil else { return }
         checksGeneration &+= 1
@@ -250,8 +256,18 @@ public final class PullRequestDetailViewModel {
               generation == checksGeneration,
               loadGen == loadGeneration,
               let latest = detail else { return }
+        let updatedEntry: PullRequestListEntry
+        if let rollupState = coordinator.prStore.upsertChecks(
+            prID: latest.entry.id,
+            expectedHeadSha: latest.entry.headSha,
+            checks: freshChecks
+        ) {
+            updatedEntry = RustPrStoreBridge.entryWithChecksState(latest.entry, checksState: rollupState)
+        } else {
+            updatedEntry = latest.entry
+        }
         detail = PullRequestDetailRecord(
-            entry: latest.entry, body: latest.body, checks: freshChecks, checksUrl: latest.checksUrl,
+            entry: updatedEntry, body: latest.body, checks: freshChecks, checksUrl: latest.checksUrl,
             reviewers: latest.reviewers, maintainerCanModify: latest.maintainerCanModify,
             autoMergeMethod: latest.autoMergeMethod, mergeBlockedReason: latest.mergeBlockedReason,
             behindBy: latest.behindBy, reactions: latest.reactions, capabilities: latest.capabilities,
@@ -408,7 +424,9 @@ public final class PullRequestDetailViewModel {
         isPerformingAction = true
         defer { isPerformingAction = false }
         do {
-            detail = try await coordinator.client.runPullRequestAction(target: target, action: action)
+            let updated = try await coordinator.client.runPullRequestAction(target: target, action: action)
+            detail = updated
+            coordinator.prStore.upsertDetail(updated)
             coordinator.bumpRefresh(for: target)
             let singular = detail?.entry.changeRequestSingular ?? "pull request"
             showFeedback(Self.actionSuccessMessage(for: action, singular: singular), isError: false)

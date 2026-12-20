@@ -404,6 +404,31 @@ public struct PullRequestListEntry: Identifiable, Sendable, Equatable, Hashable,
     public var dedupeKey: String {
         "\(host ?? ""):\(repository):\(number)".lowercased()
     }
+
+    public func updating(
+        environmentId: String? = nil,
+        projectId: String? = nil,
+        projectName: String? = nil,
+        host: String? = nil,
+        checksState: PrCheckRollupState? = nil,
+        additions: Int? = nil,
+        deletions: Int? = nil,
+        changedFiles: Int? = nil
+    ) -> PullRequestListEntry {
+        PullRequestListEntry(
+            environmentId: environmentId ?? self.environmentId, environmentLabel: environmentLabel,
+            projectId: projectId ?? self.projectId, projectName: projectName ?? self.projectName,
+            repository: repository, number: number, host: host ?? self.host, providerName: providerName,
+            changeRequestSingular: changeRequestSingular, changeRequestPlural: changeRequestPlural,
+            shortLabel: shortLabel, title: title, url: url, state: state, isDraft: isDraft,
+            mergeability: mergeability, author: author, headBranch: headBranch, baseBranch: baseBranch,
+            headSha: headSha, labels: labels, checksState: checksState ?? self.checksState,
+            reviewDecision: reviewDecision, viewerReviewRequested: viewerReviewRequested,
+            viewerIsAuthor: viewerIsAuthor, additions: additions ?? self.additions,
+            deletions: deletions ?? self.deletions, changedFiles: changedFiles ?? self.changedFiles,
+            stack: stack, createdAtMs: createdAtMs, updatedAtMs: updatedAtMs, canWrite: canWrite
+        )
+    }
 }
 
 public struct PullRequestProjectOption: Identifiable, Sendable, Equatable, Hashable, Codable {

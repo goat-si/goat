@@ -27,6 +27,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
     private let defaults: UserDefaults
     private let lock = NSLock()
     private var scopesByKey: [String: CachedScopeEnvelope]?
+    private let rustSessionStore = RustBotSessionStoreBridge()
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -35,6 +36,11 @@ public final class BotRosterDiskCache: @unchecked Sendable {
     public func save(bots: [BotRosterItem], scopeKey: String, now: Date = Date()) {
         guard !bots.isEmpty else { return }
         let normalizedKey = Self.normalizeScopeKey(scopeKey)
+        _ = rustSessionStore.hydrateHotShellBots(
+            scopeKey: normalizedKey,
+            bots: bots,
+            nowMs: Int64(now.timeIntervalSince1970 * 1_000)
+        )
         let dtos = bots.map { bot in
             CachedBotDTO(
                 id: bot.id,

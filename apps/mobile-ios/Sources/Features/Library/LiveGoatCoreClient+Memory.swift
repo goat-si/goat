@@ -1,4 +1,171 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
+
+/// Thread-safe Rust `MemoryStoreHandle` facade (`MIG-11`) owning per-environment memory entry
+/// hydration, search filtering, and optimistic mutation tracking.
+public final class GoatMemoryRustStore: @unchecked Sendable {
+    public let environmentID: String
+    private let lock = NSLock()
+    private var entryByPath: [String: HostMemoryFileEntry] = [:]
+    private var revisionByPath: [String: String] = [:]
+    #if canImport(GoatClientCore)
+    private let handle: GoatClientCore.MemoryStoreHandle
+    #endif
+
+    public init(environmentID: String) {
+        self.environmentID = environmentID
+        #if canImport(GoatClientCore)
+        self.handle = GoatClientCore.MemoryStoreHandle(environmentId: environmentID)
+        #endif
+    }
+
+    public var cachedEntryCount: Int {
+        #if canImport(GoatClientCore)
+        if let entries = try? handle.listEntries() {
+            return entries.count
+        }
+        #endif
+        return lock.withLock { entryByPath.count }
+    }
+
+    public func hydrate(
+        files: [HostMemoryFileEntry],
+        revisions: [String: String] = [:],
+        incomplete: Bool,
+        incompleteReason: String?
+    ) {
+        let nowMs = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
+        let seededRevs: [String: String] = lock.withLock {
+            entryByPath = Dictionary(uniqueKeysWithValues: files.map { ($0.path, $0) })
+            for file in files {
+                if let explicit = revisions[file.path], !explicit.isEmpty {
+                    revisionByPath[file.path] = explicit
+                } else if revisionByPath[file.path] == nil {
+                    revisionByPath[file.path] = "v1"
+                }
+            }
+            return revisionByPath
+        }
+        #if canImport(GoatClientCore)
+        let ffiEntries = files.map { file in
+            let rev = seededRevs[file.path] ?? "v1"
+            return GoatClientCore.FfiMemoryEntry(
+                entryId: file.path,
+                environmentId: environmentID,
+                bucket: .shared,
+                scope: .all,
+                kind: .fact,
+                title: file.title ?? file.path,
+                content: file.summary ?? "",
+                tags: file.provenance.map { [$0] } ?? [],
+                revision: rev,
+                updatedAtMs: nowMs,
+                readOnly: false
+            )
+        }
+        try? handle.hydrateEntries(entries: ffiEntries, incomplete: incomplete, incompleteReason: incompleteReason)
+        #else
+        _ = (nowMs, seededRevs)
+        #endif
+    }
+
+    public func filterEntries(query: String) -> [HostMemoryFileEntry] {
+        #if canImport(GoatClientCore)
+        if (try? handle.setSearchState(bucketFilter: nil, scope: .all, kindFilter: nil, query: query)) != nil,
+           let matched = try? handle.listEntries() {
+            let map = lock.withLock { entryByPath }
+            return matched.compactMap { map[$0.entryId] }
+        }
+        #endif
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let entries = lock.withLock { Array(entryByPath.values) }
+        guard !needle.isEmpty else { return entries.sorted { $0.path < $1.path } }
+        return entries.filter {
+            $0.path.lowercased().contains(needle)
+                || ($0.title?.lowercased().contains(needle) ?? false)
+                || ($0.summary?.lowercased().contains(needle) ?? false)
+                || ($0.provenance?.lowercased().contains(needle) ?? false)
+        }.sorted { $0.path < $1.path }
+    }
+
+    public func recordWriteCommit(path: String, revision: String, content: String = "") {
+        let nowMs = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
+        let prevRev = lock.withLock { () -> String in
+            let prev = revisionByPath[path] ?? "v1"
+            revisionByPath[path] = revision
+            return prev
+        }
+        #if canImport(GoatClientCore)
+        let effectiveContent = content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? path : content
+        if let pending = try? handle.queueEdit(
+            entryId: path,
+            expectedRevision: prevRev,
+            newTitle: path,
+            newContent: effectiveContent,
+            newTags: [],
+            nowMs: nowMs
+        ) {
+            try? handle.markMutationInFlight(mutationId: pending.mutationId)
+            try? handle.ackMutation(mutationId: pending.mutationId, newRevision: revision, committedAtMs: nowMs)
+        } else {
+            let entry = GoatClientCore.FfiMemoryEntry(
+                entryId: path,
+                environmentId: environmentID,
+                bucket: .shared,
+                scope: .all,
+                kind: .fact,
+                title: path,
+                content: effectiveContent,
+                tags: [],
+                revision: revision,
+                updatedAtMs: nowMs,
+                readOnly: false
+            )
+            try? handle.upsertRemoteEntry(entry: entry)
+        }
+        #else
+        _ = (nowMs, prevRev)
+        #endif
+    }
+
+    public func recordRemoveCommit(path: String, baseRevision: String) {
+        let nowMs = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
+        let expectedRev: String = lock.withLock {
+            entryByPath.removeValue(forKey: path)
+            let tracked = revisionByPath.removeValue(forKey: path)
+            return baseRevision.isEmpty ? (tracked ?? "v1") : baseRevision
+        }
+        #if canImport(GoatClientCore)
+        if let pending = try? handle.queueDelete(entryId: path, expectedRevision: expectedRev, reason: nil, nowMs: nowMs) {
+            try? handle.markMutationInFlight(mutationId: pending.mutationId)
+            try? handle.ackMutation(mutationId: pending.mutationId, newRevision: nil, committedAtMs: nowMs)
+        }
+        #else
+        _ = (nowMs, expectedRev)
+        #endif
+    }
+
+    public func lastRevision(forPath path: String) -> String? {
+        lock.withLock { revisionByPath[path] }
+    }
+}
+
+private final class LiveMemoryStoreRegistry: @unchecked Sendable {
+    static let shared = LiveMemoryStoreRegistry()
+    private let lock = NSLock()
+    private var storesByEnv: [String: GoatMemoryRustStore] = [:]
+
+    func store(for environmentID: String) -> GoatMemoryRustStore {
+        lock.withLock {
+            if let existing = storesByEnv[environmentID] { return existing }
+            let created = GoatMemoryRustStore(environmentID: environmentID)
+            storesByEnv[environmentID] = created
+            return created
+        }
+    }
+}
 
 extension LiveGoatCoreClient {
     public var canLoadMemory: Bool { true }
@@ -33,8 +200,6 @@ extension LiveGoatCoreClient {
         return Dictionary(uniqueKeysWithValues: ids.map { ($0, memoryAttachment($0)?.readable == true) })
     }
 
-    /// The existing Settings route uses this first event to choose Pen vs legacy.
-    /// For Pen, the socket's status subscription owns subsequent connection failures.
     public func subscribeLegacyMemoryAccess(environmentID: String) async throws
         -> AsyncThrowingStream<GoatCoreLegacyMemoryAccessSnapshot, any Error> {
         let session = try memorySession(environmentID)
@@ -64,7 +229,23 @@ extension LiveGoatCoreClient {
     }
 
     public func listMemoryFiles(environmentID: String, includeConflicts: Bool) async throws -> [GoatCoreMemoryFileEntry] {
-        try await memoryCommand(environmentID, "memory_list_files", "memoryFiles", ["includeConflicts": includeConflicts])
+        let entries: [GoatCoreMemoryFileEntry] = try await memoryCommand(
+            environmentID, "memory_list_files", "memoryFiles", ["includeConflicts": includeConflicts]
+        )
+        let store = LiveMemoryStoreRegistry.shared.store(for: environmentID)
+        let revisions = Dictionary(uniqueKeysWithValues: entries.map { ($0.path, $0.revision) })
+        store.hydrate(
+            files: entries.map {
+                HostMemoryFileEntry(
+                    path: $0.path, bytes: $0.bytes, hasConflict: $0.hasConflict,
+                    provenance: $0.provenance, title: $0.title, subtitle: $0.subtitle, summary: $0.summary
+                )
+            },
+            revisions: revisions,
+            incomplete: false,
+            incompleteReason: nil
+        )
+        return entries
     }
 
     public func readMemoryFile(environmentID: String, path: String, includeHistory: Bool) async throws -> GoatCoreMemoryFileDocument {
@@ -100,6 +281,7 @@ extension LiveGoatCoreClient {
             "path": path, "content": content, "baseRevision": baseRevision,
         ], write: true)
         guard edit.path == path else { throw GoatCoreError.rpcFailure(message: "Host returned a different memory file.") }
+        LiveMemoryStoreRegistry.shared.store(for: environmentID).recordWriteCommit(path: path, revision: edit.revision, content: content)
         return edit
     }
 
@@ -108,11 +290,14 @@ extension LiveGoatCoreClient {
             "path": path, "baseRevision": baseRevision,
         ], write: true)
         guard result.path == path, result.removed else { throw GoatCoreError.rpcFailure(message: "Memory file was not removed.") }
+        LiveMemoryStoreRegistry.shared.store(for: environmentID).recordRemoveCommit(path: path, baseRevision: baseRevision)
         return result
     }
 
     public func forgetMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryForgetResult {
-        try await memoryCommand(environmentID, "memory_forget", "memoryForget", ["path": path], write: true)
+        let res: GoatCoreMemoryForgetResult = try await memoryCommand(environmentID, "memory_forget", "memoryForget", ["path": path], write: true)
+        LiveMemoryStoreRegistry.shared.store(for: environmentID).recordRemoveCommit(path: path, baseRevision: "")
+        return res
     }
 
     public func resetBotMemory(environmentID: String, botID: String) async throws -> GoatCoreMemoryBotResetResult {

@@ -6,121 +6,74 @@ import UIKit
 import AppKit
 #endif
 
-/// Account identity (goat2AccountClient.ts MobileAccountIdentity).
 public struct SettingsAccountIdentity: Equatable, Sendable {
-    public var accountID: String
+    public var accountID, displayName, provider: String
     public var email: String?
-    public var displayName: String
-    public var provider: String
-
     public init(accountID: String, email: String?, displayName: String, provider: String) {
-        self.accountID = accountID
-        self.email = email
-        self.displayName = displayName
-        self.provider = provider
+        self.accountID = accountID; self.email = email; self.displayName = displayName; self.provider = provider
     }
 }
 
-/// Account status the page branches on (goat2AccountClient.ts MobileAccountStatus).
 public struct SettingsAccountStatus: Equatable, Sendable {
-    public var authenticated: Bool
+    public var authenticated, meshBound, deletionPending, deletionHold: Bool
     public var account: SettingsAccountIdentity?
-    public var earlyAccessTier: String?
-    public var meshBound: Bool
-    public var deletionPending: Bool
-    public var pendingDeletionEmail: String?
-    public var pendingDeletionAccountID: String?
-    public var deletionHold: Bool
+    public var earlyAccessTier, pendingDeletionEmail, pendingDeletionAccountID: String?
     public var activeRunsCount: Int?
 
     public init(
-        authenticated: Bool,
-        account: SettingsAccountIdentity?,
-        earlyAccessTier: String?,
-        meshBound: Bool,
-        deletionPending: Bool,
-        pendingDeletionEmail: String?,
-        pendingDeletionAccountID: String?,
-        deletionHold: Bool,
-        activeRunsCount: Int?
+        authenticated: Bool, account: SettingsAccountIdentity?, earlyAccessTier: String?, meshBound: Bool,
+        deletionPending: Bool, pendingDeletionEmail: String?, pendingDeletionAccountID: String?,
+        deletionHold: Bool, activeRunsCount: Int?
     ) {
-        self.authenticated = authenticated
-        self.account = account
-        self.earlyAccessTier = earlyAccessTier
-        self.meshBound = meshBound
-        self.deletionPending = deletionPending
-        self.pendingDeletionEmail = pendingDeletionEmail
-        self.pendingDeletionAccountID = pendingDeletionAccountID
-        self.deletionHold = deletionHold
-        self.activeRunsCount = activeRunsCount
+        self.authenticated = authenticated; self.account = account; self.earlyAccessTier = earlyAccessTier
+        self.meshBound = meshBound; self.deletionPending = deletionPending
+        self.pendingDeletionEmail = pendingDeletionEmail; self.pendingDeletionAccountID = pendingDeletionAccountID
+        self.deletionHold = deletionHold; self.activeRunsCount = activeRunsCount
     }
 }
 
 public struct SettingsAccountStep: Equatable, Sendable {
-    public var step: String
-    public var status: String
+    public var step, status: String
     public var detail: String?
-
-    public init(step: String, status: String, detail: String?) {
-        self.step = step
-        self.status = status
-        self.detail = detail
-    }
+    public init(step: String, status: String, detail: String?) { self.step = step; self.status = status; self.detail = detail }
 }
 
 public struct SettingsAccountDeleteOutcome: Equatable, Sendable {
-    public var deleted: Bool
-    public var inFlight: Bool
+    public var deleted, inFlight: Bool
     public var message: String?
-    public var steps: [SettingsAccountStep]
-    public var partialWarnings: [SettingsAccountStep]
+    public var steps, partialWarnings: [SettingsAccountStep]
     public var status: SettingsAccountStatus?
 
     public init(deleted: Bool, inFlight: Bool, message: String?, steps: [SettingsAccountStep], partialWarnings: [SettingsAccountStep], status: SettingsAccountStatus?) {
-        self.deleted = deleted
-        self.inFlight = inFlight
-        self.message = message
-        self.steps = steps
-        self.partialWarnings = partialWarnings
-        self.status = status
+        self.deleted = deleted; self.inFlight = inFlight; self.message = message
+        self.steps = steps; self.partialWarnings = partialWarnings; self.status = status
     }
 }
 
 public struct SettingsAccountDeletedNotice: Equatable, Sendable {
     public var partialWarnings: [SettingsAccountStep]
     public var meshStillBound: Bool
-
     public init(partialWarnings: [SettingsAccountStep], meshStillBound: Bool) {
-        self.partialWarnings = partialWarnings
-        self.meshStillBound = meshStillBound
+        self.partialWarnings = partialWarnings; self.meshStillBound = meshStillBound
     }
 }
 
 public struct SettingsWebSession: Equatable, Sendable, Identifiable {
-    public var id: String
-    public var origin: String
-    public var browserLabel: String?
-    public var ipRegion: String?
+    public var id, origin: String
+    public var browserLabel, ipRegion: String?
     public var connected: Bool
     public var expiresAt: Date?
 
     public init(id: String, origin: String, browserLabel: String? = nil, ipRegion: String? = nil, connected: Bool, expiresAt: Date? = nil) {
-        self.id = id
-        self.origin = origin
-        self.browserLabel = browserLabel
-        self.ipRegion = ipRegion
-        self.connected = connected
-        self.expiresAt = expiresAt
+        self.id = id; self.origin = origin; self.browserLabel = browserLabel; self.ipRegion = ipRegion; self.connected = connected; self.expiresAt = expiresAt
     }
 }
 
 public struct SettingsWebSessionsState: Equatable, Sendable {
     public var sessions: [SettingsWebSession]
     public var pendingRevoke: Bool
-
     public init(sessions: [SettingsWebSession] = [], pendingRevoke: Bool = false) {
-        self.sessions = sessions
-        self.pendingRevoke = pendingRevoke
+        self.sessions = sessions; self.pendingRevoke = pendingRevoke
     }
 }
 
@@ -131,73 +84,40 @@ public struct SettingsWebSessionRevokeResult: Equatable, Sendable {
 
 public struct SettingsMeshDevice: Equatable, Sendable, Identifiable {
     public enum Kind: String, Equatable, Sendable { case phone, computer }
-    public var id: String
-    public var name: String
+    public var id, name: String
     public var kind: Kind
     public var platform: String?
     public var connected: Bool
 
     public init(id: String, name: String, kind: Kind, platform: String? = nil, connected: Bool) {
-        self.id = id
-        self.name = name
-        self.kind = kind
-        self.platform = platform
-        self.connected = connected
+        self.id = id; self.name = name; self.kind = kind; self.platform = platform; self.connected = connected
     }
 }
 
 public struct SettingsConfirm: Equatable, Sendable {
-    public var title: String
-    public var message: String
-    public var confirmTitle: String
-    public var cancelTitle: String
+    public var title, message, confirmTitle, cancelTitle: String
     public var isDestructive: Bool
-
     public init(title: String, message: String, confirmTitle: String, cancelTitle: String, isDestructive: Bool) {
-        self.title = title
-        self.message = message
-        self.confirmTitle = confirmTitle
-        self.cancelTitle = cancelTitle
-        self.isDestructive = isDestructive
+        self.title = title; self.message = message; self.confirmTitle = confirmTitle; self.cancelTitle = cancelTitle; self.isDestructive = isDestructive
     }
 }
 
-public enum SettingsAccountPhase: Equatable, Sendable {
-    case noMachine
-    case checking
-    case unavailable
-    case failed(String)
-    case ready
-}
+public enum SettingsAccountPhase: Equatable, Sendable { case noMachine, checking, unavailable, failed(String), ready }
 
 public enum SettingsAccountIDMask {
-    /// maskMobileAccountId (goat2AccountClient.ts:123-126).
     public static func mask(_ accountID: String) -> String {
         let trimmed = accountID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.count <= 10 { return trimmed }
-        let prefixCount = min(5, trimmed.count - 4)
-        return "\(trimmed.prefix(prefixCount))••••\(trimmed.suffix(4))"
+        guard trimmed.count > 10 else { return trimmed }
+        return "\(trimmed.prefix(min(5, trimmed.count - 4)))••••\(trimmed.suffix(4))"
     }
 }
 
 public enum SettingsAccountLabels {
-    /// providerLabel (SettingsAccountRouteScreen.tsx:40-51). Unknown providers say Google, as RN does.
     public static func provider(_ provider: String) -> String {
-        switch provider.lowercased() {
-        case "github": "GitHub"
-        case "apple": "Apple"
-        default: "Google"
-        }
+        switch provider.lowercased() { case "github": "GitHub"; case "apple": "Apple"; default: "Google" }
     }
-
-    /// tierLabel (SettingsAccountRouteScreen.tsx:97-107).
     public static func tier(_ tier: String) -> String {
-        switch tier.lowercased() {
-        case "ultra": "Ultra"
-        case "pro": "Pro"
-        case "free": "Free"
-        default: "Waitlist"
-        }
+        switch tier.lowercased() { case "ultra": "Ultra"; case "pro": "Pro"; case "free": "Free"; default: "Waitlist" }
     }
 }
 
@@ -229,9 +149,7 @@ public enum SettingsAccountCopy {
 }
 
 @MainActor
-public protocol SettingsTextCopying: AnyObject {
-    func copy(_ value: String)
-}
+public protocol SettingsTextCopying: AnyObject { func copy(_ value: String) }
 
 @MainActor
 public final class SettingsPasteboardCopier: SettingsTextCopying {
@@ -246,7 +164,6 @@ public final class SettingsPasteboardCopier: SettingsTextCopying {
     }
 }
 
-/// Host account calls the native client does not expose. Nil hides the account sections.
 @MainActor
 public protocol SettingsAccountServing: AnyObject {
     func loadStatus(machineID: String) async throws -> SettingsAccountStatus

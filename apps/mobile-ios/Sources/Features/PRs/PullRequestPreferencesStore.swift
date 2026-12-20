@@ -12,7 +12,7 @@ public struct PullRequestActivityVisibility: Sendable, Equatable, Hashable, Coda
     }
 }
 
-/// Persisted PR list filters keyed per environment (RN `pullRequestListFilters`, `mobile-preferences.ts:75-79`).
+/// Persisted PR list filters keyed per environment (RN `pullRequestListFilters`).
 public struct PullRequestListFiltersDocument: Sendable, Equatable, Codable {
     public var environmentId: String?
     public var controls: [String: PullRequestListControls]
@@ -40,39 +40,21 @@ public protocol PullRequestPreferencesStorage: AnyObject {
 
 public final class UserDefaultsPullRequestStorage: PullRequestPreferencesStorage {
     private let defaults: UserDefaults
-
-    public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-    }
-
-    public func loadData(forKey key: String) -> Data? {
-        defaults.data(forKey: key)
-    }
-
-    public func saveData(_ data: Data, forKey key: String) {
-        defaults.set(data, forKey: key)
-    }
-
-    public func removeData(forKey key: String) {
-        defaults.removeObject(forKey: key)
-    }
+    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    public func loadData(forKey key: String) -> Data? { defaults.data(forKey: key) }
+    public func saveData(_ data: Data, forKey key: String) { defaults.set(data, forKey: key) }
+    public func removeData(forKey key: String) { defaults.removeObject(forKey: key) }
 }
 
 public final class MemoryPullRequestStorage: PullRequestPreferencesStorage {
     public var store: [String: Data] = [:]
-
-    public init(store: [String: Data] = [:]) {
-        self.store = store
-    }
-
+    public init(store: [String: Data] = [:]) { self.store = store }
     public func loadData(forKey key: String) -> Data? { store[key] }
     public func saveData(_ data: Data, forKey key: String) { store[key] = data }
     public func removeData(forKey key: String) { store.removeValue(forKey: key) }
 }
 
-/// Persists RN pull request preferences (`pullRequestListFilters` per environment, `pullRequestSavedViews`
-/// up to 50 with overflow/unreadable recovery, `pullRequestHideTestFiles`, `pullRequestMergeMethod`,
-/// `pullRequestActivityVisibility`) and bridges Appearance `codeWordBreak` via `SettingsPreferences`.
+/// Persists RN pull request preferences and bridges Appearance `codeWordBreak` via `SettingsPreferences`.
 @Observable
 @MainActor
 public final class PullRequestPreferencesStore {
@@ -105,24 +87,12 @@ public final class PullRequestPreferencesStore {
     ) {
         self.storage = storage
         self.settingsPreferences = settingsPreferences
-
-        if let data = storage.loadData(forKey: Self.filtersKey),
-           let decoded = try? JSONDecoder().decode(PullRequestListFiltersDocument.self, from: data) {
-            self.filtersDocument = decoded
-        } else {
-            self.filtersDocument = PullRequestListFiltersDocument()
-        }
-
+        self.filtersDocument = Self.decodeJSON(PullRequestListFiltersDocument.self, from: storage, key: Self.filtersKey) ?? PullRequestListFiltersDocument()
         if let data = storage.loadData(forKey: Self.savedViewsKey) {
             if let decoded = try? JSONDecoder().decode([PullRequestSavedView].self, from: data) {
-                if decoded.count > Self.maxSavedViews {
-                    self.savedViews = Array(decoded.prefix(Self.maxSavedViews))
-                    self.overflowTailViews = Array(decoded.dropFirst(Self.maxSavedViews))
-                    self.savedViewsStatus = .overflow
-                } else {
-                    self.savedViews = decoded
-                    self.savedViewsStatus = .ok
-                }
+                self.savedViews = Array(decoded.prefix(Self.maxSavedViews))
+                self.overflowTailViews = decoded.count > Self.maxSavedViews ? Array(decoded.dropFirst(Self.maxSavedViews)) : []
+                self.savedViewsStatus = decoded.count > Self.maxSavedViews ? .overflow : .ok
             } else {
                 self.savedViews = []
                 self.savedViewsStatus = .unreadable
@@ -131,58 +101,25 @@ public final class PullRequestPreferencesStore {
             self.savedViews = []
             self.savedViewsStatus = .ok
         }
-
-        if let data = storage.loadData(forKey: Self.hideTestFilesKey),
-           let decoded = try? JSONDecoder().decode(Bool.self, from: data) {
-            self.hideTestFiles = decoded
-        } else {
-            self.hideTestFiles = false
-        }
-
-        if let data = storage.loadData(forKey: Self.mergeMethodKey),
-           let raw = try? JSONDecoder().decode(String.self, from: data),
-           let decoded = PrMergeMethod(rawValue: raw) {
-            self.mergeMethod = decoded
-        } else {
-            self.mergeMethod = nil
-        }
-
-        if let data = storage.loadData(forKey: Self.activityVisibilityKey),
-           let decoded = try? JSONDecoder().decode(PullRequestActivityVisibility.self, from: data) {
-            self.activityVisibility = decoded
-        } else {
-            self.activityVisibility = PullRequestActivityVisibility()
-        }
+        self.hideTestFiles = Self.decodeJSON(Bool.self, from: storage, key: Self.hideTestFilesKey) ?? false
+        self.mergeMethod = Self.decodeJSON(String.self, from: storage, key: Self.mergeMethodKey).flatMap(PrMergeMethod.init(rawValue:))
+        self.activityVisibility = Self.decodeJSON(PullRequestActivityVisibility.self, from: storage, key: Self.activityVisibilityKey) ?? PullRequestActivityVisibility()
     }
 
-    // MARK: - Word wrap (RN Appearance `codeWordBreak`, U5-30)
+    // MARK: - Word wrap
 
-    public var codeWordBreak: Bool {
-        settingsPreferences.document.resolvedCodeWordBreak
-    }
+    public var codeWordBreak: Bool { settingsPreferences.document.resolvedCodeWordBreak }
+    public func toggleCodeWordBreak() { setCodeWordBreak(!codeWordBreak) }
+    public func setCodeWordBreak(_ enabled: Bool) { settingsPreferences.update { $0.codeWordBreak = enabled } }
 
-    public func toggleCodeWordBreak() {
-        let next = !codeWordBreak
-        settingsPreferences.update { $0.codeWordBreak = next }
-    }
+    // MARK: - Per-environment list filters
 
-    public func setCodeWordBreak(_ enabled: Bool) {
-        settingsPreferences.update { $0.codeWordBreak = enabled }
-    }
-
-    // MARK: - Per-environment list filters (U5-25)
-
-    public var selectedEnvironmentId: String? {
-        filtersDocument.environmentId
-    }
-
-    public var activeControls: PullRequestListControls {
-        filtersDocument.controls(for: filtersDocument.environmentId)
-    }
+    public var selectedEnvironmentId: String? { filtersDocument.environmentId }
+    public var activeControls: PullRequestListControls { filtersDocument.controls(for: filtersDocument.environmentId) }
 
     public func selectEnvironment(_ environmentId: String?) {
         filtersDocument.environmentId = environmentId
-        persistFilters()
+        saveJSON(filtersDocument, key: Self.filtersKey)
     }
 
     public func updateControls(for environmentId: String? = nil, _ mutate: (inout PullRequestListControls) -> Void) {
@@ -190,15 +127,13 @@ public final class PullRequestPreferencesStore {
         var next = filtersDocument.controls(for: env)
         mutate(&next)
         filtersDocument.setControls(next, for: env)
-        persistFilters()
+        saveJSON(filtersDocument, key: Self.filtersKey)
     }
 
     public func resetFilters(clearEnvironment: Bool) {
-        if clearEnvironment {
-            filtersDocument.environmentId = nil
-        }
+        if clearEnvironment { filtersDocument.environmentId = nil }
         filtersDocument.setControls(.defaultControls, for: filtersDocument.environmentId)
-        persistFilters()
+        saveJSON(filtersDocument, key: Self.filtersKey)
     }
 
     public func toggleLabel(_ label: String) {
@@ -213,15 +148,10 @@ public final class PullRequestPreferencesStore {
         }
     }
 
-    public func clearLabels() {
-        updateControls { $0.filters.labels = [] }
-    }
+    public func clearLabels() { updateControls { $0.filters.labels = [] } }
+    public func setAuthor(_ author: String?) { updateControls { $0.filters.author = author } }
 
-    public func setAuthor(_ author: String?) {
-        updateControls { $0.filters.author = author }
-    }
-
-    // MARK: - Saved views (RN PullRequestSavedViewsMenu, max 50)
+    // MARK: - Saved views (max 50)
 
     public var canAddSavedView: Bool {
         savedViewsStatus != .unreadable && savedViews.count < Self.maxSavedViews
@@ -231,8 +161,8 @@ public final class PullRequestPreferencesStore {
     public func createSavedView(name: String, environmentId: String?, controls: PullRequestListControls, query: String) -> PullRequestSavedView? {
         guard canAddSavedView else { return nil }
         let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxViewNameLength))
-        guard !trimmed.isEmpty else { return nil }
-        guard !savedViews.contains(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) else { return nil }
+        guard !trimmed.isEmpty,
+              !savedViews.contains(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) else { return nil }
         let view = PullRequestSavedView(
             id: UUID().uuidString,
             name: trimmed,
@@ -256,11 +186,9 @@ public final class PullRequestPreferencesStore {
     @discardableResult
     public func renameSavedView(id: String, to newName: String) -> Bool {
         let trimmed = String(newName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxViewNameLength))
-        guard !trimmed.isEmpty else { return false }
-        guard !savedViews.contains(where: { $0.id != id && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) else {
-            return false
-        }
-        guard let idx = savedViews.firstIndex(where: { $0.id == id }) else { return false }
+        guard !trimmed.isEmpty,
+              !savedViews.contains(where: { $0.id != id && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }),
+              let idx = savedViews.firstIndex(where: { $0.id == id }) else { return false }
         savedViews[idx].name = trimmed
         persistSavedViews()
         return true
@@ -274,7 +202,7 @@ public final class PullRequestPreferencesStore {
     public func applySavedView(_ view: PullRequestSavedView) {
         filtersDocument.environmentId = view.environmentId
         filtersDocument.setControls(view.controls, for: view.environmentId)
-        persistFilters()
+        saveJSON(filtersDocument, key: Self.filtersKey)
     }
 
     public func clearUnreadableSavedViews() {
@@ -288,44 +216,32 @@ public final class PullRequestPreferencesStore {
 
     public func setHideTestFiles(_ hide: Bool) {
         hideTestFiles = hide
-        if let data = try? JSONEncoder().encode(hide) {
-            storage.saveData(data, forKey: Self.hideTestFilesKey)
-        }
+        saveJSON(hide, key: Self.hideTestFilesKey)
     }
 
     public func setMergeMethod(_ method: PrMergeMethod) {
         mergeMethod = method
-        if let data = try? JSONEncoder().encode(method.rawValue) {
-            storage.saveData(data, forKey: Self.mergeMethodKey)
-        }
+        saveJSON(method.rawValue, key: Self.mergeMethodKey)
     }
 
     public func setActivityVisibility(_ visibility: PullRequestActivityVisibility) {
         activityVisibility = visibility
-        if let data = try? JSONEncoder().encode(visibility) {
-            storage.saveData(data, forKey: Self.activityVisibilityKey)
-        }
+        saveJSON(visibility, key: Self.activityVisibilityKey)
     }
 
-    public func loadReviewDraftsData() -> Data? {
-        storage.loadData(forKey: Self.reviewDraftsKey)
-    }
-
-    public func saveReviewDraftsData(_ data: Data) {
-        storage.saveData(data, forKey: Self.reviewDraftsKey)
-    }
-
-    private func persistFilters() {
-        if let data = try? JSONEncoder().encode(filtersDocument) {
-            storage.saveData(data, forKey: Self.filtersKey)
-        }
-    }
+    public func loadReviewDraftsData() -> Data? { storage.loadData(forKey: Self.reviewDraftsKey) }
+    public func saveReviewDraftsData(_ data: Data) { storage.saveData(data, forKey: Self.reviewDraftsKey) }
 
     private func persistSavedViews() {
         guard savedViewsStatus != .unreadable else { return }
-        let combined = savedViews + overflowTailViews
-        if let data = try? JSONEncoder().encode(combined) {
-            storage.saveData(data, forKey: Self.savedViewsKey)
-        }
+        saveJSON(savedViews + overflowTailViews, key: Self.savedViewsKey)
+    }
+
+    private func saveJSON<T: Encodable>(_ value: T, key: String) {
+        if let data = try? JSONEncoder().encode(value) { storage.saveData(data, forKey: key) }
+    }
+
+    private static func decodeJSON<T: Decodable>(_ type: T.Type, from storage: any PullRequestPreferencesStorage, key: String) -> T? {
+        storage.loadData(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
     }
 }

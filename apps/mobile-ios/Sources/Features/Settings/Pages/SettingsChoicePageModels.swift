@@ -5,12 +5,18 @@ import Observation
 @MainActor
 public final class SettingsLanguagePageModel {
     private let preferences: SettingsPreferences
+    private let rustPreferences: RustPreferencesStore
     private let onOpen: (SettingsRouteRequest) -> Void
     public let footer: String? = nil
     private static let orderedCodes = ["en", "es", "zh", "pt-BR", "fr", "de", "ja", "ko", "ru"]
 
-    public init(preferences: SettingsPreferences, onOpen: @escaping (SettingsRouteRequest) -> Void = { _ in }) {
+    public init(
+        preferences: SettingsPreferences,
+        rustPreferences: RustPreferencesStore = .shared,
+        onOpen: @escaping (SettingsRouteRequest) -> Void = { _ in }
+    ) {
         self.preferences = preferences
+        self.rustPreferences = rustPreferences
         self.onOpen = onOpen
     }
 
@@ -29,6 +35,7 @@ public final class SettingsLanguagePageModel {
 
     public func select(_ id: String) {
         preferences.update { $0.language = id }
+        rustPreferences.applyPatch(["locale": id])
     }
 }
 

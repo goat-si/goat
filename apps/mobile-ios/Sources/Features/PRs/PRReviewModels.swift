@@ -11,7 +11,7 @@ public enum ReviewDiffSide: String, Sendable, Equatable, Hashable, Codable {
 }
 
 /// RN 'PullRequestReviewPosition' (packages/contracts/src/pullRequest.ts:881-896).
-public enum ReviewPosition: Sendable, Equatable, Hashable {
+public enum ReviewPosition: Sendable, Equatable, Hashable, Codable {
     case added(newLine: Int)
     case deleted(oldLine: Int)
     case context(oldLine: Int, newLine: Int, side: ReviewDiffSide)
@@ -53,7 +53,9 @@ public enum ReviewPosition: Sendable, Equatable, Hashable {
 // MARK: - PR pending review (pullRequestReviewDrafts.ts, PullRequestReviewSheet.tsx, PullRequestInlineCommentScreen.tsx)
 
 /// RN 'PendingReviewComment' (pullRequestReviewDrafts.ts:6-10).
-public struct PendingReviewComment: Identifiable, Sendable, Equatable, Hashable {
+/// Decodes both the current `position` object format and legacy flat fields
+/// (`positionKind`, `oldLine`, `newLine`, `side`) saved under `goat.pr.reviewDrafts`.
+public struct PendingReviewComment: Identifiable, Sendable, Equatable, Hashable, Codable {
     public let id: String
     public var path: String
     public var oldPath: String?
@@ -70,6 +72,51 @@ public struct PendingReviewComment: Identifiable, Sendable, Equatable, Hashable 
         self.headSHA = headSHA
         self.code = code
         self.body = body
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, path, oldPath, position, headSHA, code, body
+        case positionKind, oldLine, newLine, side
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        path = try c.decode(String.self, forKey: .path)
+        oldPath = try c.decodeIfPresent(String.self, forKey: .oldPath)
+        headSHA = try c.decode(String.self, forKey: .headSHA)
+        code = try c.decode(String.self, forKey: .code)
+        body = try c.decode(String.self, forKey: .body)
+        if let decoded = try c.decodeIfPresent(ReviewPosition.self, forKey: .position) {
+            position = decoded
+        } else {
+            let kind = try c.decode(String.self, forKey: .positionKind)
+            let oldLine = try c.decodeIfPresent(Int.self, forKey: .oldLine)
+            let newLine = try c.decodeIfPresent(Int.self, forKey: .newLine)
+            let sideRaw = try c.decodeIfPresent(String.self, forKey: .side) ?? "right"
+            switch kind {
+            case "added":
+                guard let newLine else { throw DecodingError.dataCorruptedError(forKey: .newLine, in: c, debugDescription: "Missing newLine") }
+                position = .added(newLine: newLine)
+            case "deleted":
+                guard let oldLine else { throw DecodingError.dataCorruptedError(forKey: .oldLine, in: c, debugDescription: "Missing oldLine") }
+                position = .deleted(oldLine: oldLine)
+            default:
+                guard let oldLine, let newLine else { throw DecodingError.dataCorruptedError(forKey: .oldLine, in: c, debugDescription: "Missing context lines") }
+                position = .context(oldLine: oldLine, newLine: newLine, side: ReviewDiffSide(rawValue: sideRaw) ?? .right)
+            }
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(path, forKey: .path)
+        try c.encodeIfPresent(oldPath, forKey: .oldPath)
+        try c.encode(position, forKey: .position)
+        try c.encode(headSHA, forKey: .headSHA)
+        try c.encode(code, forKey: .code)
+        try c.encode(body, forKey: .body)
     }
 }
 

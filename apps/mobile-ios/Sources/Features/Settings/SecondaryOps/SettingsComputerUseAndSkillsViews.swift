@@ -37,6 +37,7 @@ public final class SettingsSecondaryOpsViewModel {
         do {
             let snap = try await client.listComputerUseApps(threadID: threadID)
             computerUseApps = snap.apps
+            hydrateJSON(.computerUse, ["threadId": snap.threadID, "apps": snap.apps])
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -80,6 +81,7 @@ public final class SettingsSecondaryOpsViewModel {
             )
             globalSkillsDir = inv.globalSkillsDir
             globalSkills = inv.skills
+            hydrateJSON(.skills, ["globalSkills": ["globalSkillsDir": inv.globalSkillsDir, "skills": inv.skills.map { ["name": $0.name, "path": $0.path, "scope": $0.scope, "enabled": $0.enabled] }]])
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -90,15 +92,23 @@ public final class SettingsSecondaryOpsViewModel {
         errorMessage = nil
         defer { isBusy = false }
         do {
-            fleetUpdateCheck = try await client.fleetUpdateCheck(
+            let check = try await client.fleetUpdateCheck(
                 environmentID: environmentID,
                 includeRuntimes: includeRuntimes,
                 force: force,
                 hosts: ["local"]
             )
+            fleetUpdateCheck = check
+            hydrateJSON(.fleetUpdate, ["fleetUpdateCheck": ["checkedAt": check.checkedAt, "checkingMore": check.checkingMore]])
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func hydrateJSON(_ section: RustSettingsSection, _ object: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object),
+              let json = String(data: data, encoding: .utf8) else { return }
+        _ = try? RustSettingsSuiteStore.shared.hydrateSectionJSON(environmentID: environmentID, section: section, payloadJSON: json)
     }
 }
 

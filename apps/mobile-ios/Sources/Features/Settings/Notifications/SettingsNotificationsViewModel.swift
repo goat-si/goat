@@ -77,6 +77,7 @@ public final class SettingsNotificationsViewModel {
             // On means hide (GoatBotLocalNotificationsSettings.tsx:219-226): turning it off writes "full".
             let hide = preferences.document.resolvedGoatBotLockScreenPreview != .full
             preferences.update { $0.goatBotLockScreenPreview = hide ? .full : .safeGeneric }
+            RustPreferencesStore.shared.applyPatch(["notificationPrivacy": hide ? "full_preview" : "safe_generic"])
         case "allow-notifications":
             await setBotAlerts(true)
         case "open-system-settings":
@@ -198,7 +199,11 @@ public final class SettingsNotificationsViewModel {
             }
         }
         agentSaving = false
-        hostSnapshot?.settings.agentScope = saved == next ? next : (saved ?? previous)
+        let resolvedScope = saved == next ? next : (saved ?? previous)
+        hostSnapshot?.settings.agentScope = resolvedScope
+        RustPreferencesStore.shared.applyPatch([
+            "agentVisibility": resolvedScope == .ownedAgentsOnly ? "owned_agents_only" : "all_workspace_agents",
+        ])
         if saved != next {
             if saved != nil {
                 agentError = GoatL10n.string(.notificationsAgentScopeUpdateHost)
