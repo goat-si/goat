@@ -5,12 +5,16 @@ import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Full-duplex Live Voice v2 session lifecycle state machine.
@@ -66,6 +70,7 @@ interface LiveVoiceAudioBridge {
     fun startCapture(sampleRateHz: Int, onPcmChunk: (ByteArray, Float) -> Unit): Boolean
     fun setCaptureMuted(muted: Boolean)
     fun stopCapture()
+    fun configurePlayback(sampleRateHz: Int) = Unit
     fun playAudioChunk(pcm16Bytes: ByteArray)
     fun cutPlayback()
     fun releaseAll()
@@ -94,6 +99,7 @@ class LiveVoiceV2StateHolder(
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) : DefaultLifecycleObserver {
 
+    private val stateLock = Any()
     private val _state = MutableStateFlow(LiveVoiceV2UiSnapshot(byok = byokStore.state.value))
     val state: StateFlow<LiveVoiceV2UiSnapshot> = _state.asStateFlow()
 
@@ -103,17 +109,27 @@ class LiveVoiceV2StateHolder(
         }
     }
 
+    @Volatile
     private var sessionJob: Job? = null
-    private var activeSocket: LiveVoiceWebSocketConnection? = null
-    private var activeBinding: LiveV2Binding? = null
-    private var lastStartParams: StartParams? = null
 
+    @Volatile
+    private var activeSocket: LiveVoiceWebSocketConnection? = null
+
+    @Volatile
+    private var activeBinding: LiveV2Binding? = null
+
+    private var lastStartParams: StartParams? = null
     private var lastSeq: Long = 0L
     private var needsResync: Boolean = false
     private var resyncRequestedAtSeq: Long = -1L
-    private var cutGeneration: String? = null
-    private var lastUpdatedAtMs: Long = 0L
 
+    @Volatile
+    private var cutGeneration: String? = null
+
+    @Volatile
+    private var isPlaybackCut: Boolean = false
+
+    private var lastUpdatedAtMs: Long = 0L
     private val captionOrder = linkedMapOf<Pair<String, String>, LiveVoiceV2CaptionItem>()
 
     fun start(
@@ -123,21 +139,29 @@ class LiveVoiceV2StateHolder(
         voice: String? = null,
         locale: String? = null,
     ) {
-        val current = _state.value.sessionState
-        if (current != LiveVoiceV2SessionState.IDLE && current != LiveVoiceV2SessionState.ERROR) {
-            return
-        }
         val params = StartParams(targetRef, offer, model, voice, locale)
-        lastStartParams = params
-        resetEpochState(clearCaptions = true)
-        launchConnect(params, reconnectAttempt = 0)
+        synchronized(stateLock) {
+            val current = _state.value.sessionState
+            if (current != LiveVoiceV2SessionState.IDLE && current != LiveVoiceV2SessionState.ERROR) {
+                return
+            }
+            sessionJob?.cancel()
+            sessionJob = null
+            lastStartParams = params
+            resetEpochStateLocked(clearCaptions = true)
+            launchConnectLocked(params, reconnectAttempt = 0, retryAfterMs = null)
+        }
     }
 
     fun retry() {
-        if (_state.value.sessionState != LiveVoiceV2SessionState.ERROR) return
-        val params = lastStartParams ?: return
-        resetEpochState(clearCaptions = false)
-        launchConnect(params, reconnectAttempt = 0)
+        synchronized(stateLock) {
+            if (_state.value.sessionState != LiveVoiceV2SessionState.ERROR) return
+            val params = lastStartParams ?: return
+            sessionJob?.cancel()
+            sessionJob = null
+            resetEpochStateLocked(clearCaptions = false)
+            launchConnectLocked(params, reconnectAttempt = 0, retryAfterMs = null)
+        }
     }
 
     fun toggleMute() {
@@ -155,27 +179,29 @@ class LiveVoiceV2StateHolder(
     }
 
     fun bargeIn() {
-        val snapshot = _state.value
-        if (snapshot.sessionState != LiveVoiceV2SessionState.SPEAKING && snapshot.activeOutputGeneration == null) {
-            return
-        }
-        val generation = snapshot.activeOutputGeneration
-        val socket = activeSocket
-        val binding = activeBinding
-        cutGeneration = generation
-        audioBridge.cutPlayback()
-        _state.update {
-            it.copy(
-                sessionState = LiveVoiceV2SessionState.LISTENING,
-                activeOutputGeneration = null,
-            )
-        }
-        scope.launch {
-            if (socket != null && binding != null && generation != null) {
-                wireClient.sendControl(socket, binding, LiveV2ClientControl.Interrupt(generation))
+        val sendArgs = synchronized(stateLock) {
+            val snapshot = _state.value
+            if (snapshot.sessionState != LiveVoiceV2SessionState.SPEAKING && snapshot.activeOutputGeneration == null) {
+                return
             }
-            binding?.sessionId?.let { sessionId ->
-                wireClient.bargeIn(sessionId)
+            val generation = snapshot.activeOutputGeneration
+            val socket = activeSocket
+            val binding = activeBinding
+            cutGeneration = generation
+            isPlaybackCut = true
+            audioBridge.cutPlayback()
+            _state.update {
+                it.copy(
+                    sessionState = LiveVoiceV2SessionState.LISTENING,
+                    activeOutputGeneration = null,
+                )
+            }
+            Triple(socket, binding, generation)
+        }
+        val (socket, binding, generation) = sendArgs
+        if (socket != null && binding != null && generation != null) {
+            scope.launch {
+                wireClient.sendControl(socket, binding, LiveV2ClientControl.Interrupt(generation))
             }
         }
     }
@@ -189,7 +215,8 @@ class LiveVoiceV2StateHolder(
      * the app enters the background.
      */
     fun onBackgrounded() {
-        if (_state.value.isActive || activeSocket != null) {
+        val shouldTeardown = synchronized(stateLock) { _state.value.isActive || activeSocket != null }
+        if (shouldTeardown) {
             teardownSession(targetState = LiveVoiceV2SessionState.IDLE, error = null, notifyHostStop = true)
         } else {
             audioBridge.releaseAll()
@@ -205,7 +232,11 @@ class LiveVoiceV2StateHolder(
         byokObserverJob.cancel()
     }
 
-    private fun launchConnect(params: StartParams, reconnectAttempt: Int) {
+    private fun launchConnectLocked(
+        params: StartParams,
+        reconnectAttempt: Int,
+        retryAfterMs: Long?,
+    ) {
         sessionJob?.cancel()
         _state.update {
             it.copy(
@@ -223,7 +254,9 @@ class LiveVoiceV2StateHolder(
             try {
                 if (reconnectAttempt > 0) {
                     val shift = (reconnectAttempt - 1).coerceIn(0, 5)
-                    delay(baseReconnectDelayMs * (1L shl shift))
+                    val backoffMs = baseReconnectDelayMs * (1L shl shift)
+                    val waitMs = maxOf(backoffMs, retryAfterMs ?: 0L)
+                    delay(waitMs)
                 }
                 connectAndRun(params, reconnectAttempt)
             } catch (c: CancellationException) {
@@ -259,79 +292,132 @@ class LiveVoiceV2StateHolder(
             return
         }
 
-        val sampleRateHz = when (val media = started.media) {
+        // Uplink capture rate comes from the offer (Gemini PCM requires 16 kHz uplink while
+        // returning 24 kHz downlink playback in started.media). WebRTC transports carry audio over
+        // RTC, never over the v2 WebSocket binary channel.
+        val captureSampleRateHz: Int? = when (val offer = params.offer) {
+            is LiveV2Offer.GeminiPcm -> GEMINI_UPLINK_SAMPLE_RATE_HZ
+            is LiveV2Offer.LocalStt -> offer.sampleRateHz
+            is LiveV2Offer.CodexWebrtc, is LiveV2Offer.OpenaiWebrtc -> null
+        }
+        val playbackSampleRateHz: Int? = when (val media = started.media) {
             is LiveV2Media.GeminiPcm -> media.sampleRateHz
             is LiveV2Media.LocalStt -> media.sampleRateHz
-            is LiveV2Media.CodexWebrtc, is LiveV2Media.OpenaiWebrtc -> 16_000
+            is LiveV2Media.CodexWebrtc, is LiveV2Media.OpenaiWebrtc -> null
         }
-        val socket = wireClient.openSessionSocket(started.sessionId, sampleRateHz).getOrElse { err ->
+
+        val socket = wireClient.openSessionSocket(started.sessionId).getOrElse { err ->
             handleConnectionFailure(params, reconnectAttempt, toVoiceError(err))
             return
         }
 
-        val binding = started.toBinding()
-        activeSocket = socket
-        activeBinding = binding
-        lastSeq = 0L
-        needsResync = false
-        resyncRequestedAtSeq = -1L
-        cutGeneration = null
-        lastUpdatedAtMs = clockMs()
+        var claimedByActiveState = false
+        var pcmChannel: Channel<ByteArray>? = null
+        var pcmSenderJob: Job? = null
+        try {
+            val binding = started.toBinding()
+            synchronized(stateLock) {
+                activeSocket = socket
+                activeBinding = binding
+                lastSeq = 0L
+                needsResync = false
+                resyncRequestedAtSeq = -1L
+                cutGeneration = null
+                isPlaybackCut = false
+                lastUpdatedAtMs = clockMs()
+                claimedByActiveState = true
+            }
 
-        val captureOk = audioBridge.startCapture(sampleRateHz) { pcmChunk, level ->
-            if (!_state.value.isMuted && activeSocket === socket) {
-                _state.update { it.copy(inputLevel = level.coerceIn(0f, 1f)) }
-                scope.launch {
-                    wireClient.sendAudioChunk(socket, pcmChunk)
+            if (playbackSampleRateHz != null) {
+                audioBridge.configurePlayback(playbackSampleRateHz)
+            }
+
+            if (captureSampleRateHz != null) {
+                val channel = Channel<ByteArray>(
+                    capacity = PCM_UPLINK_CHANNEL_CAPACITY,
+                    onBufferOverflow = BufferOverflow.DROP_OLDEST,
+                )
+                pcmChannel = channel
+                pcmSenderJob = scope.launch {
+                    for (chunk in channel) {
+                        if (activeSocket !== socket) break
+                        wireClient.sendAudioChunk(socket, chunk)
+                    }
+                }
+                val captureOk = audioBridge.startCapture(captureSampleRateHz) { pcmChunk, level ->
+                    if (!_state.value.isMuted && activeSocket === socket) {
+                        _state.update { it.copy(inputLevel = level.coerceIn(0f, 1f)) }
+                        channel.trySend(pcmChunk)
+                    }
+                }
+                if (!captureOk) {
+                    failSession(LiveVoiceV2Error(LiveV2ErrorCode.MIC_BUSY, recoverable = false))
+                    return
+                }
+                audioBridge.setCaptureMuted(_state.value.isMuted)
+            }
+
+            _state.update {
+                it.copy(
+                    sessionState = LiveVoiceV2SessionState.LISTENING,
+                    sessionId = started.sessionId,
+                    reconnectAttempt = 0,
+                    error = null,
+                )
+            }
+
+            var terminalHandled = false
+            socket.incomingFrames.collect { frame ->
+                if (activeSocket !== socket) return@collect
+                when (frame) {
+                    is LiveVoiceWsFrame.BinaryAudio -> {
+                        val shouldPlay = synchronized(stateLock) {
+                            val activeGen = _state.value.activeOutputGeneration
+                            !isPlaybackCut && activeGen != null && activeGen != cutGeneration
+                        }
+                        if (shouldPlay) {
+                            audioBridge.playAudioChunk(frame.pcm16Bytes)
+                        }
+                    }
+                    is LiveVoiceWsFrame.Text -> {
+                        val currentBinding = synchronized(stateLock) { activeBinding } ?: return@collect
+                        val decoded = LiveVoiceV2Codec.decodeServerFrame(frame.payload, currentBinding) ?: return@collect
+                        terminalHandled = handleServerFrame(socket, decoded, params, reconnectAttempt)
+                        if (terminalHandled) {
+                            return@collect
+                        }
+                    }
+                    is LiveVoiceWsFrame.Closed -> {
+                        terminalHandled = true
+                        val isNormal = frame.code == 1000 && frame.reason == "client_stop"
+                        if (isNormal) {
+                            teardownSession(LiveVoiceV2SessionState.IDLE, error = null, notifyHostStop = false)
+                        } else {
+                            handleTransientDrop(
+                                params = params,
+                                currentAttempt = reconnectAttempt,
+                                error = LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, recoverable = true),
+                            )
+                        }
+                    }
                 }
             }
-        }
-        if (!captureOk) {
-            socket.close(1000, "mic_unavailable")
-            failSession(LiveVoiceV2Error(LiveV2ErrorCode.MIC_BUSY, recoverable = false))
-            return
-        }
-        audioBridge.setCaptureMuted(_state.value.isMuted)
 
-        _state.update {
-            it.copy(
-                sessionState = LiveVoiceV2SessionState.LISTENING,
-                sessionId = started.sessionId,
-                reconnectAttempt = 0,
-                error = null,
-            )
-        }
-
-        var terminalHandled = false
-        socket.incomingFrames.collect { frame ->
-            if (activeSocket !== socket) return@collect
-            when (frame) {
-                is LiveVoiceWsFrame.BinaryAudio -> {
-                    val activeGen = _state.value.activeOutputGeneration
-                    if (activeGen == null || activeGen != cutGeneration) {
-                        audioBridge.playAudioChunk(frame.pcm16Bytes)
-                    }
-                }
-                is LiveVoiceWsFrame.Text -> {
-                    val currentBinding = activeBinding ?: return@collect
-                    val decoded = LiveVoiceV2Codec.decodeServerFrame(frame.payload, currentBinding) ?: return@collect
-                    terminalHandled = handleServerFrame(socket, decoded, params, reconnectAttempt)
-                    if (terminalHandled) {
-                        return@collect
-                    }
-                }
-                is LiveVoiceWsFrame.Closed -> {
-                    terminalHandled = true
-                    val isNormal = frame.code == 1000 && frame.reason == "client_stop"
-                    if (isNormal) {
-                        teardownSession(LiveVoiceV2SessionState.IDLE, error = null, notifyHostStop = false)
-                    } else {
-                        handleTransientDrop(
-                            params = params,
-                            currentAttempt = reconnectAttempt,
-                            error = LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, recoverable = true),
-                        )
-                    }
+            // If incomingFrames completed normally without emitting Closed while still active,
+            // treat as a transient disconnect so mic capture and UI state never wedge.
+            if (!terminalHandled && activeSocket === socket) {
+                handleTransientDrop(
+                    params = params,
+                    currentAttempt = reconnectAttempt,
+                    error = LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, recoverable = true),
+                )
+            }
+        } finally {
+            pcmChannel?.close()
+            pcmSenderJob?.cancel()
+            if (!claimedByActiveState) {
+                withContext(NonCancellable) {
+                    socket.close(1000, "cancelled_before_attach")
                 }
             }
         }
@@ -343,14 +429,19 @@ class LiveVoiceV2StateHolder(
         params: StartParams,
         reconnectAttempt: Int,
     ): Boolean {
-        val currentBinding = activeBinding ?: return false
-        if (frame.scopeRevision < currentBinding.scopeRevision) {
-            return false
+        val currentBinding = synchronized(stateLock) {
+            val existing = activeBinding ?: return false
+            if (frame.scopeRevision < existing.scopeRevision) {
+                return false
+            }
+            val updated = if (frame.scopeRevision > existing.scopeRevision) {
+                existing.copy(scopeRevision = frame.scopeRevision).also { activeBinding = it }
+            } else {
+                existing
+            }
+            lastUpdatedAtMs = clockMs()
+            updated
         }
-        if (frame.scopeRevision > currentBinding.scopeRevision) {
-            activeBinding = currentBinding.copy(scopeRevision = frame.scopeRevision)
-        }
-        lastUpdatedAtMs = clockMs()
 
         // Terminal frames end the session immediately regardless of sequence gap.
         when (val payload = frame.payload) {
@@ -373,47 +464,51 @@ class LiveVoiceV2StateHolder(
                     failSession(LiveVoiceV2Error(payload.code, recoverable = false, retryAfterMs = payload.retryAfterMs))
                     return true
                 }
-                handleTransientDrop(
-                    params,
-                    reconnectAttempt,
-                    LiveVoiceV2Error(payload.code, recoverable = true, retryAfterMs = payload.retryAfterMs),
-                )
-                return true
+                // Recoverable Error frames keep the session alive (liveV2.ts:520); fall through to seq check.
             }
             is LiveV2ServerPayload.Snapshot -> {
-                applySnapshot(payload.snapshot)
+                synchronized(stateLock) {
+                    applySnapshotLocked(payload.snapshot)
+                }
                 return false
             }
             else -> Unit
         }
 
         // Sequence monotonicity & single-resync-per-gap invariant (liveV2.ts:520-529).
-        if (frame.seq <= lastSeq) return false
-        if (lastSeq > 0L && frame.seq > lastSeq + 1L) {
-            needsResync = true
-            if (resyncRequestedAtSeq != lastSeq) {
-                resyncRequestedAtSeq = lastSeq
-                activeBinding?.let { b ->
-                    wireClient.sendControl(socket, b, LiveV2ClientControl.Resync(afterSeq = lastSeq))
+        val resyncSeqToRequest: Long? = synchronized(stateLock) {
+            if (frame.seq <= lastSeq) return false
+            if (frame.seq > lastSeq + 1L) {
+                needsResync = true
+                if (resyncRequestedAtSeq != lastSeq) {
+                    resyncRequestedAtSeq = lastSeq
+                    lastSeq
+                } else {
+                    null
                 }
+            } else if (needsResync) {
+                return false
+            } else {
+                lastSeq = frame.seq
+                when (val payload = frame.payload) {
+                    is LiveV2ServerPayload.Caption -> applyCaptionLocked(payload.caption, frame.seq)
+                    is LiveV2ServerPayload.Phase -> applyPhaseLocked(payload.phase)
+                    is LiveV2ServerPayload.Error,
+                    is LiveV2ServerPayload.Work,
+                    is LiveV2ServerPayload.Snapshot,
+                    is LiveV2ServerPayload.Closed -> Unit
+                }
+                return false
             }
-            return false
         }
-        if (needsResync) return false
-        lastSeq = frame.seq
 
-        when (val payload = frame.payload) {
-            is LiveV2ServerPayload.Caption -> applyCaption(payload.caption, frame.seq)
-            is LiveV2ServerPayload.Phase -> applyPhase(payload.phase)
-            is LiveV2ServerPayload.Work -> Unit
-            is LiveV2ServerPayload.Snapshot,
-            is LiveV2ServerPayload.Error,
-            is LiveV2ServerPayload.Closed -> Unit
+        if (resyncSeqToRequest != null) {
+            wireClient.sendControl(socket, currentBinding, LiveV2ClientControl.Resync(afterSeq = resyncSeqToRequest))
         }
         return false
     }
 
-    private fun applyCaption(caption: LiveV2Caption, seq: Long) {
+    private fun applyCaptionLocked(caption: LiveV2Caption, seq: Long) {
         val key = caption.turnId to caption.segmentId
         val existing = captionOrder[key]
         if (existing != null && caption.rev < existing.rev) return
@@ -465,7 +560,7 @@ class LiveVoiceV2StateHolder(
                 )
             }
             LiveV2CaptionOp.INTERRUPT -> {
-                val cutText = caption.text ?: existing?.text.orEmpty()
+                val cutText = caption.text ?: truncateCodePoints(existing?.text.orEmpty(), caption.heardChars)
                 captionOrder[key] = LiveVoiceV2CaptionItem(
                     turnId = caption.turnId,
                     segmentId = caption.segmentId,
@@ -477,14 +572,32 @@ class LiveVoiceV2StateHolder(
                     rev = caption.rev,
                     firstSeq = existing?.firstSeq ?: seq,
                 )
+                cutGeneration = caption.outputGeneration ?: cutGeneration
+                isPlaybackCut = true
                 audioBridge.cutPlayback()
             }
         }
-        trimCaptionHistory()
+        trimCaptionHistoryLocked()
         _state.update { it.copy(captions = captionOrder.values.toList()) }
     }
 
-    private fun applyPhase(phase: LiveV2Phase) {
+    private fun applyPhaseLocked(phase: LiveV2Phase) {
+        if (phase.output == LiveV2OutputPhase.PLAYING) {
+            val gen = phase.outputGeneration
+            // Suppress stale PLAYING frames still referencing a generation we already cut.
+            if (isPlaybackCut && (gen == null || gen == cutGeneration)) {
+                return
+            }
+            if (gen != null && gen != cutGeneration) {
+                isPlaybackCut = false
+                cutGeneration = null
+            }
+        }
+        if (phase.output == LiveV2OutputPhase.CUT) {
+            audioBridge.cutPlayback()
+            cutGeneration = phase.outputGeneration ?: cutGeneration
+            isPlaybackCut = true
+        }
         val nextState = when {
             phase.input == LiveV2InputPhase.SPEECH -> LiveVoiceV2SessionState.LISTENING
             phase.output == LiveV2OutputPhase.PLAYING -> LiveVoiceV2SessionState.SPEAKING
@@ -496,10 +609,6 @@ class LiveVoiceV2StateHolder(
         } else {
             null
         }
-        if (phase.output == LiveV2OutputPhase.CUT) {
-            audioBridge.cutPlayback()
-            cutGeneration = phase.outputGeneration
-        }
         _state.update {
             it.copy(
                 sessionState = nextState,
@@ -508,8 +617,13 @@ class LiveVoiceV2StateHolder(
         }
     }
 
-    private fun applySnapshot(snapshot: LiveV2Snapshot) {
-        if (snapshot.throughSeq < lastSeq && !needsResync) return
+    private fun applySnapshotLocked(snapshot: LiveV2Snapshot) {
+        // Strictly reject stale snapshots that would rewind lastSeq; ignore redundant equal-seq
+        // snapshots when not recovering from a gap or initial epoch start.
+        if (snapshot.throughSeq < lastSeq) return
+        val recovering = needsResync || lastSeq == 0L
+        if (snapshot.throughSeq == lastSeq && !recovering) return
+
         captionOrder.clear()
         val combined = (snapshot.recentFinals + snapshot.activeSegments).sortedBy { it.firstSeq }
         for (segment in combined) {
@@ -530,8 +644,18 @@ class LiveVoiceV2StateHolder(
         lastSeq = snapshot.throughSeq
         needsResync = false
         resyncRequestedAtSeq = -1L
+
         val lastGen = snapshot.generations.lastOrNull()
-        val playingGen = lastGen?.takeIf { !it.cut }?.outputGeneration
+        val candidateGen = lastGen?.takeIf { !it.cut }?.outputGeneration
+        val playingGen = if (isPlaybackCut && candidateGen == cutGeneration) {
+            null
+        } else {
+            if (candidateGen != null && candidateGen != cutGeneration) {
+                isPlaybackCut = false
+                cutGeneration = null
+            }
+            candidateGen
+        }
         _state.update {
             it.copy(
                 captions = captionOrder.values.toList(),
@@ -562,17 +686,22 @@ class LiveVoiceV2StateHolder(
         currentAttempt: Int,
         error: LiveVoiceV2Error,
     ) {
-        audioBridge.stopCapture()
-        audioBridge.cutPlayback()
-        val oldSocket = activeSocket
-        activeSocket = null
-        activeBinding = null
+        val oldSocket = synchronized(stateLock) {
+            audioBridge.stopCapture()
+            audioBridge.cutPlayback()
+            val sock = activeSocket
+            activeSocket = null
+            activeBinding = null
+            sock
+        }
         if (oldSocket != null) {
             scope.launch { oldSocket.close(1001, "reconnecting") }
         }
         val nextAttempt = currentAttempt + 1
         if (nextAttempt <= maxReconnectAttempts) {
-            launchConnect(params, reconnectAttempt = nextAttempt)
+            synchronized(stateLock) {
+                launchConnectLocked(params, reconnectAttempt = nextAttempt, retryAfterMs = error.retryAfterMs)
+            }
         } else {
             failSession(error)
         }
@@ -587,57 +716,71 @@ class LiveVoiceV2StateHolder(
         error: LiveVoiceV2Error?,
         notifyHostStop: Boolean,
     ) {
-        val jobToCancel = sessionJob
-        sessionJob = null
-        jobToCancel?.cancel()
+        val cleanup = synchronized(stateLock) {
+            val jobToCancel = sessionJob
+            sessionJob = null
+            jobToCancel?.cancel()
 
-        val socket = activeSocket
-        val binding = activeBinding
-        activeSocket = null
-        activeBinding = null
+            val socket = activeSocket
+            val binding = activeBinding
+            activeSocket = null
+            activeBinding = null
+            cutGeneration = null
+            isPlaybackCut = false
 
-        audioBridge.releaseAll()
+            audioBridge.releaseAll()
 
-        _state.update {
-            it.copy(
-                sessionState = targetState,
-                sessionId = null,
-                inputLevel = 0f,
-                activeOutputGeneration = null,
-                reconnectAttempt = 0,
-                error = error,
-            )
+            _state.update {
+                it.copy(
+                    sessionState = targetState,
+                    sessionId = null,
+                    inputLevel = 0f,
+                    activeOutputGeneration = null,
+                    reconnectAttempt = 0,
+                    error = error,
+                )
+            }
+            socket to binding
         }
 
-        if (socket != null || (notifyHostStop && binding != null)) {
+        val (socket, binding) = cleanup
+        if (socket != null) {
             scope.launch {
-                if (notifyHostStop && socket != null && binding != null) {
+                if (notifyHostStop && binding != null) {
                     wireClient.sendControl(socket, binding, LiveV2ClientControl.Stop)
                 }
-                socket?.close(1000, "client_stop")
-                if (notifyHostStop && binding != null) {
-                    wireClient.stopSession(binding.sessionId)
-                }
+                socket.close(1000, "client_stop")
             }
         }
     }
 
-    private fun resetEpochState(clearCaptions: Boolean) {
+    private fun resetEpochStateLocked(clearCaptions: Boolean) {
         lastSeq = 0L
         needsResync = false
         resyncRequestedAtSeq = -1L
         cutGeneration = null
+        isPlaybackCut = false
         if (clearCaptions) {
             captionOrder.clear()
             _state.update { it.copy(captions = emptyList()) }
         }
     }
 
-    private fun trimCaptionHistory() {
+    private fun trimCaptionHistoryLocked() {
         while (captionOrder.size > MAX_RETAINED_CAPTIONS) {
             val oldestKey = captionOrder.keys.firstOrNull() ?: break
             captionOrder.remove(oldestKey)
         }
+    }
+
+    private fun truncateCodePoints(text: String, heardChars: Long?): String {
+        if (heardChars == null || text.isEmpty()) return text
+        val limit = heardChars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        if (limit <= 0) return ""
+        val total = text.codePointCount(0, text.length)
+        if (limit >= total) return text
+        val endIndex = text.offsetByCodePoints(0, limit)
+        return text.substring(0, endIndex)
     }
 
     private fun toVoiceError(err: Throwable): LiveVoiceV2Error =
@@ -645,5 +788,7 @@ class LiveVoiceV2StateHolder(
 
     companion object {
         private const val MAX_RETAINED_CAPTIONS = 100
+        private const val PCM_UPLINK_CHANNEL_CAPACITY = 32
+        private const val GEMINI_UPLINK_SAMPLE_RATE_HZ = 16_000
     }
 }

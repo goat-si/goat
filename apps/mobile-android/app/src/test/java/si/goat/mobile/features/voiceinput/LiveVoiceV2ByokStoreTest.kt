@@ -79,21 +79,37 @@ class LiveVoiceV2ByokStoreTest {
 
     @Test
     fun secretParserRejectsConsumerOAuthJwtBearerAndCookieTokensFailClosed() {
-        val oauthBearer = LiveVoiceByokSecret.parse("Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig")
-        assertTrue(oauthBearer.isFailure)
-        assertTrue(oauthBearer.exceptionOrNull() is LiveVoiceByokValidationError.ConsumerOAuthRejected)
+        val oauthSamples = listOf(
+            "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig",
+            "eyJhbGciOiJSUzI1NiJ9.eyJlbWFpbCI6InVzZXJAZXhhbXBsZS5jb20ifQ.signature123",
+            "eyJhbGciOiJkaXIifQ..iv.ciphertext.tag",
+            "Cookie: session=abc123",
+            "__Secure-next-auth.session-token=abcdef1234567890",
+            "sess-consumer-openai-token-1234567890",
+            "1//0gGoogleOAuthRefreshToken1234567890",
+            "rt_refresh_token_1234567890abcdef",
+            "at_access_token_1234567890abcdef",
+            "oauthToken1234567890abcdef",
+            "ya29.a0AfH6SMC_google_oauth_token",
+        )
+        oauthSamples.forEach { bad ->
+            val res = LiveVoiceByokSecret.parse(bad)
+            assertTrue("Expected failure for $bad", res.isFailure)
+            assertTrue(
+                "Expected ConsumerOAuthRejected for $bad, got ${res.exceptionOrNull()}",
+                res.exceptionOrNull() is LiveVoiceByokValidationError.ConsumerOAuthRejected,
+            )
+        }
 
-        val bareJwt = LiveVoiceByokSecret.parse("eyJhbGciOiJSUzI1NiJ9.eyJlbWFpbCI6InVzZXJAZXhhbXBsZS5jb20ifQ.signature123")
-        assertTrue(bareJwt.isFailure)
-        assertTrue(bareJwt.exceptionOrNull() is LiveVoiceByokValidationError.ConsumerOAuthRejected)
+        // AQ. is allowed for Gemini AI Studio keys, rejected for non-Gemini providers
+        assertTrue(LiveVoiceByokSecret.parse("AQ.Ab8RN6ValidGeminiKey1234567890", LiveVoiceByokProvider.GEMINI).isSuccess)
+        val aqForOpenAi = LiveVoiceByokSecret.parse("AQ.Ab8RN6GoogleSession1234567890", LiveVoiceByokProvider.OPENAI)
+        assertTrue(aqForOpenAi.exceptionOrNull() is LiveVoiceByokValidationError.ConsumerOAuthRejected)
 
-        val cookie = LiveVoiceByokSecret.parse("Cookie: session=abc123")
-        assertTrue(cookie.isFailure)
-        assertTrue(cookie.exceptionOrNull() is LiveVoiceByokValidationError.ConsumerOAuthRejected)
-
-        val multiline = LiveVoiceByokSecret.parse("sk-valid\nheader-inject")
-        assertTrue(multiline.isFailure)
-        assertTrue(multiline.exceptionOrNull() is LiveVoiceByokValidationError.InvalidFormat)
+        // Delimiters / short keys / control chars fail closed
+        assertTrue(LiveVoiceByokSecret.parse("sk-valid\nheader-inject").exceptionOrNull() is LiveVoiceByokValidationError.InvalidFormat)
+        assertTrue(LiveVoiceByokSecret.parse("sid=xyz;csrf=1234567890").exceptionOrNull() is LiveVoiceByokValidationError.InvalidFormat)
+        assertTrue(LiveVoiceByokSecret.parse("sk-too-short").exceptionOrNull() is LiveVoiceByokValidationError.InvalidFormat)
     }
 
     @Test

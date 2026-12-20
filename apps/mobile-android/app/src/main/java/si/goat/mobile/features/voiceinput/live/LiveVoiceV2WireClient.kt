@@ -46,15 +46,22 @@ object LiveVoiceV2Codec {
     private fun validText(value: String?, max: Int = LIVE_V2_MAX_TEXT): String? =
         value?.takeIf { withinCodePoints(it, max) }
 
-    private fun optU32(obj: JSONObject, key: String): Long? {
+    private fun optStrictLong(obj: JSONObject, key: String): Long? {
         if (!obj.has(key) || obj.isNull(key)) return null
-        val num = when (val raw = obj.opt(key)) {
+        return when (val raw = obj.opt(key)) {
             is Int -> raw.toLong()
             is Long -> raw
-            else -> return null
+            else -> null
         }
-        return num.takeIf { it in 0L..MAX_U32 }
     }
+
+    private fun optStrictInt(obj: JSONObject, key: String): Int? {
+        val value = optStrictLong(obj, key) ?: return null
+        return value.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
+    }
+
+    private fun optU32(obj: JSONObject, key: String): Long? =
+        optStrictLong(obj, key)?.takeIf { it in 0L..MAX_U32 }
 
     private fun decodeFeatures(obj: JSONObject): LiveV2Features? {
         val canType = obj.opt("canType") as? Boolean ?: return null
@@ -172,7 +179,7 @@ object LiveVoiceV2Codec {
         val scopeRevision = optU32(json, "scopeRevision") ?: return null
         val acceptedJson = json.optJSONObject("acceptedFeatures") ?: return null
         val acceptedFeatures = decodeFeatures(acceptedJson) ?: return null
-        val expiresAt = json.optLong("expiresAt", 0L)
+        val expiresAt = optStrictLong(json, "expiresAt") ?: return null
         if (expiresAt <= 0L || expiresAt > MAX_SAFE_WIRE_INT) return null
 
         val mediaJson = json.optJSONObject("media") ?: return null
@@ -189,13 +196,13 @@ object LiveVoiceV2Codec {
             }
             LiveV2Transport.GEMINI_PCM.wireValue -> {
                 val fmt = LiveV2AudioFormat.fromWire(mediaJson.optStringOrNull("format")) ?: return null
-                val hz = mediaJson.optInt("sampleRateHz", 0)
+                val hz = optStrictInt(mediaJson, "sampleRateHz") ?: return null
                 if (hz <= 0) return null
                 LiveV2Media.GeminiPcm(fmt, hz)
             }
             LiveV2Transport.LOCAL_STT.wireValue -> {
                 val fmt = LiveV2AudioFormat.fromWire(mediaJson.optStringOrNull("format")) ?: return null
-                val hz = mediaJson.optInt("sampleRateHz", 0)
+                val hz = optStrictInt(mediaJson, "sampleRateHz") ?: return null
                 if (hz <= 0) return null
                 LiveV2Media.LocalStt(fmt, hz)
             }
@@ -295,7 +302,7 @@ object LiveVoiceV2Codec {
         } catch (_: JSONException) {
             return null
         }
-        if (json.optInt("v", -1) != 2) return null
+        if (optStrictInt(json, "v") != 2) return null
         if (json.optStringOrNull("sessionId") != binding.sessionId) return null
         if (json.optStringOrNull("epoch") != binding.epoch) return null
         val seq = optU32(json, "seq") ?: return null
@@ -429,15 +436,18 @@ object LiveVoiceV2Codec {
         if (!fitsUtf8Bytes(raw, 16 * 1024)) return null
         return try {
             val json = JSONObject(raw)
-            val interrupted = json.opt("interrupted") as? Boolean ?: return null
-            val turnId = json.optLong("turnId", -1L)
-            if (turnId < 0L) return null
-            val cancelledTurnId = if (json.has("cancelledTurnId") && !json.isNull("cancelledTurnId")) {
-                json.optLong("cancelledTurnId", -1L).takeIf { it >= 0L }
-            } else {
-                null
-            }
-            LiveV2BargeInResponse(interrupted, turnId, cancelledTurnId)
+            val sessionId = json.optStringOrNull("sessionId")?.takeIf(::isValidLiveV2SocketId) ?: return null
+            val accepted = json.opt("accepted") as? Boolean ?: return null
+            val cancelledTurnId = optStrictLong(json, "cancelledTurnId")?.takeIf { it in 0L..MAX_SAFE_WIRE_INT } ?: return null
+            val activeTurnId = optStrictLong(json, "activeTurnId")?.takeIf { it in 0L..MAX_SAFE_WIRE_INT } ?: return null
+            val state = validId(json.optStringOrNull("state")) ?: return null
+            LiveV2BargeInResponse(
+                sessionId = sessionId,
+                accepted = accepted,
+                cancelledTurnId = cancelledTurnId,
+                activeTurnId = activeTurnId,
+                state = state,
+            )
         } catch (_: JSONException) {
             null
         }
@@ -571,12 +581,22 @@ class LiveVoiceV2WireClient(
     private val webSocket: LiveVoiceWebSocketTransport,
     private val eventIdGenerator: () -> String = { UUID.randomUUID().toString() },
 ) {
+    private fun boundedBodyString(body: ByteArray, maxBytes: Int = LIVE_V2_SERVER_MAX_BYTES): String? =
+        if (body.size <= maxBytes) body.toString(Charsets.UTF_8) else null
+
+    private fun httpError(response: LiveVoiceHttpResponse): LiveVoiceV2Error {
+        val bodyText = boundedBodyString(response.body, 16 * 1024).orEmpty()
+        return classifyLiveVoiceHttpError(response.status, bodyText)
+    }
+
     suspend fun fetchCapabilities(): Result<LiveV2Capabilities> {
         val response = runHttp("GET", LIVE_V2_CAPABILITIES_PATH).getOrElse { return Result.failure(it) }
         if (response.status !in 200..299) {
-            return Result.failure(classifyLiveVoiceHttpError(response.status, response.body.toString(Charsets.UTF_8)))
+            return Result.failure(httpError(response))
         }
-        val caps = LiveVoiceV2Codec.decodeCapabilities(response.body.toString(Charsets.UTF_8))
+        val bodyText = boundedBodyString(response.body)
+            ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false))
+        val caps = LiveVoiceV2Codec.decodeCapabilities(bodyText)
             ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
         return Result.success(caps)
     }
@@ -587,17 +607,16 @@ class LiveVoiceV2WireClient(
         val response = runHttp("POST", LIVE_V2_SESSIONS_PATH, "application/json", body.toByteArray(Charsets.UTF_8))
             .getOrElse { return Result.failure(it) }
         if (response.status !in 200..299) {
-            return Result.failure(classifyLiveVoiceHttpError(response.status, response.body.toString(Charsets.UTF_8)))
+            return Result.failure(httpError(response))
         }
-        val started = LiveVoiceV2Codec.decodeStartedSession(response.body.toString(Charsets.UTF_8))
+        val bodyText = boundedBodyString(response.body)
+            ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false))
+        val started = LiveVoiceV2Codec.decodeStartedSession(bodyText)
             ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
         return Result.success(started)
     }
 
-    suspend fun openSessionSocket(
-        sessionId: String,
-        sampleRateHz: Int? = null,
-    ): Result<LiveVoiceWebSocketConnection> {
+    suspend fun openSessionSocket(sessionId: String): Result<LiveVoiceWebSocketConnection> {
         if (!isValidLiveV2SocketId(sessionId)) {
             return Result.failure(
                 LiveVoiceV2Error(
@@ -607,8 +626,7 @@ class LiveVoiceV2WireClient(
                 ),
             )
         }
-        val query = sampleRateHz?.let { "?sampleRateHz=${it.coerceIn(8_000, 48_000)}" }.orEmpty()
-        val path = "$LIVE_V2_WS_PATH_PREFIX$sessionId$query"
+        val path = "$LIVE_V2_WS_PATH_PREFIX$sessionId"
         return try {
             Result.success(webSocket.connect(path))
         } catch (t: Throwable) {
@@ -659,6 +677,10 @@ class LiveVoiceV2WireClient(
         }
     }
 
+    /**
+     * Legacy Live v1 HTTP barge-in (`POST /api/speech/live/sessions/{session_id}/barge-in`).
+     * Live v2 sessions use WebSocket [LiveV2ClientControl.Interrupt] instead.
+     */
     suspend fun bargeIn(
         sessionId: String,
         request: LiveV2BargeInRequest = LiveV2BargeInRequest(),
@@ -667,19 +689,25 @@ class LiveVoiceV2WireClient(
             return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
         }
         val payload = JSONObject().apply {
+            request.expectedTurnId?.let { put("expectedTurnId", it) }
             request.reason?.let { put("reason", it) }
-            request.turnId?.let { put("turnId", it) }
         }.toString().toByteArray(Charsets.UTF_8)
         val path = "$LIVE_V1_SESSIONS_PATH/$sessionId/barge-in"
         val response = runHttp("POST", path, "application/json", payload).getOrElse { return Result.failure(it) }
         if (response.status !in 200..299) {
-            return Result.failure(classifyLiveVoiceHttpError(response.status, response.body.toString(Charsets.UTF_8)))
+            return Result.failure(httpError(response))
         }
-        val decoded = LiveVoiceV2Codec.decodeBargeInResponse(response.body.toString(Charsets.UTF_8))
+        val bodyText = boundedBodyString(response.body, 16 * 1024)
+            ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false))
+        val decoded = LiveVoiceV2Codec.decodeBargeInResponse(bodyText)
             ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
         return Result.success(decoded)
     }
 
+    /**
+     * Legacy Live v1 HTTP stop (`POST /api/speech/live/sessions/{session_id}/stop`).
+     * Live v2 sessions use WebSocket [LiveV2ClientControl.Stop] + socket close instead.
+     */
     suspend fun stopSession(sessionId: String): Result<Unit> {
         if (!isValidLiveV2SocketId(sessionId)) {
             return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
@@ -687,7 +715,7 @@ class LiveVoiceV2WireClient(
         val path = "$LIVE_V1_SESSIONS_PATH/$sessionId/stop"
         val response = runHttp("POST", path, "application/json", ByteArray(0)).getOrElse { return Result.failure(it) }
         if (response.status !in 200..299) {
-            return Result.failure(classifyLiveVoiceHttpError(response.status, response.body.toString(Charsets.UTF_8)))
+            return Result.failure(httpError(response))
         }
         return Result.success(Unit)
     }
@@ -695,9 +723,11 @@ class LiveVoiceV2WireClient(
     suspend fun fetchByokProviders(): Result<LiveVoiceByokConfigSnapshot> {
         val response = runHttp("GET", LIVE_BYOK_PROVIDERS_PATH).getOrElse { return Result.failure(it) }
         if (response.status !in 200..299) {
-            return Result.failure(classifyLiveVoiceHttpError(response.status, response.body.toString(Charsets.UTF_8)))
+            return Result.failure(httpError(response))
         }
-        return LiveVoiceV2Codec.decodeByokConfigSnapshot(response.body.toString(Charsets.UTF_8))
+        val bodyText = boundedBodyString(response.body)
+            ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false))
+        return LiveVoiceV2Codec.decodeByokConfigSnapshot(bodyText)
     }
 
     /**
@@ -726,18 +756,22 @@ class LiveVoiceV2WireClient(
         }.getOrElse { return Result.failure(it) }
 
         if (response.status !in 200..299) {
-            return Result.failure(classifyLiveVoiceHttpError(response.status, response.body.toString(Charsets.UTF_8)))
+            return Result.failure(httpError(response))
         }
-        return LiveVoiceV2Codec.decodeByokConfigSnapshot(response.body.toString(Charsets.UTF_8))
+        val bodyText = boundedBodyString(response.body)
+            ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false))
+        return LiveVoiceV2Codec.decodeByokConfigSnapshot(bodyText)
     }
 
     suspend fun removeByokProviderKey(provider: LiveVoiceByokProvider): Result<LiveVoiceByokConfigSnapshot> {
         val response = runHttp("DELETE", "$LIVE_BYOK_PROVIDERS_PATH/${provider.wireSlug}/key")
             .getOrElse { return Result.failure(it) }
         if (response.status !in 200..299) {
-            return Result.failure(classifyLiveVoiceHttpError(response.status, response.body.toString(Charsets.UTF_8)))
+            return Result.failure(httpError(response))
         }
-        return LiveVoiceV2Codec.decodeByokConfigSnapshot(response.body.toString(Charsets.UTF_8))
+        val bodyText = boundedBodyString(response.body)
+            ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false))
+        return LiveVoiceV2Codec.decodeByokConfigSnapshot(bodyText)
     }
 
     suspend fun updateByokSettings(settings: LiveVoiceByokSettings): Result<LiveVoiceByokConfigSnapshot> {
@@ -745,18 +779,22 @@ class LiveVoiceV2WireClient(
         val response = runHttp("PUT", LIVE_BYOK_SETTINGS_PATH, "application/json", payload)
             .getOrElse { return Result.failure(it) }
         if (response.status !in 200..299) {
-            return Result.failure(classifyLiveVoiceHttpError(response.status, response.body.toString(Charsets.UTF_8)))
+            return Result.failure(httpError(response))
         }
-        return LiveVoiceV2Codec.decodeByokConfigSnapshot(response.body.toString(Charsets.UTF_8))
+        val bodyText = boundedBodyString(response.body)
+            ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false))
+        return LiveVoiceV2Codec.decodeByokConfigSnapshot(bodyText)
     }
 
     suspend fun fetchByokVoices(provider: LiveVoiceByokProvider): Result<List<LiveVoiceVoiceOption>> {
         val response = runHttp("GET", "$LIVE_BYOK_PROVIDERS_PATH/${provider.wireSlug}/voices")
             .getOrElse { return Result.failure(it) }
         if (response.status !in 200..299) {
-            return Result.failure(classifyLiveVoiceHttpError(response.status, response.body.toString(Charsets.UTF_8)))
+            return Result.failure(httpError(response))
         }
-        return Result.success(LiveVoiceV2Codec.decodeVoiceOptions(response.body.toString(Charsets.UTF_8)))
+        val bodyText = boundedBodyString(response.body)
+            ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false))
+        return Result.success(LiveVoiceV2Codec.decodeVoiceOptions(bodyText))
     }
 
     private suspend fun runHttp(

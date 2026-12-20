@@ -3,6 +3,8 @@ package si.goat.mobile.features.voiceinput.live
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +57,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -588,7 +591,9 @@ private fun LiveVoiceByokSection(
     var draftKey by remember(byok.selectedProvider) { mutableStateOf("") }
     val selected = byok.selectedProvider
     val maskedHint = byok.maskedHints[selected]
-    val hasKey = byok.isProviderConfigured(selected)
+    val hasLocalKey = selected in byok.configuredLocalProviders
+    val hasHostKey = byok.hostSnapshot?.providers?.any { it.provider == selected && it.hasStoredKey } == true
+    val hasKey = hasLocalKey || hasHostKey
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -606,13 +611,20 @@ private fun LiveVoiceByokSection(
         ) {
             LiveVoiceByokProvider.entries.forEach { provider ->
                 val isSelected = provider == selected
+                val chipShape = RoundedCornerShape(GoatRadius.Chip)
                 Surface(
-                    shape = RoundedCornerShape(GoatRadius.Chip),
+                    shape = chipShape,
                     color = if (isSelected) colors.primary else colors.groupedCard,
                     border = BorderStroke(GoatLayout.HairlineWidth, colors.border),
                     modifier = Modifier
                         .heightIn(min = GoatTokens.MinTouchTarget)
-                        .clickable(role = Role.RadioButton) { onSelectProvider(provider) },
+                        .widthIn(min = GoatTokens.MinTouchTarget)
+                        .clip(chipShape)
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.RadioButton,
+                            onClick = { onSelectProvider(provider) },
+                        ),
                 ) {
                     Box(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -630,10 +642,15 @@ private fun LiveVoiceByokSection(
         }
 
         Text(
-            text = if (hasKey) {
-                "Key stored in Keystore${maskedHint?.let { " ($it)" }.orEmpty()}. Consumer OAuth proxying is disabled."
-            } else {
-                "Enter an explicit ${selected.displayName} API key (never OAuth tokens)."
+            text = when {
+                hasLocalKey && hasHostKey ->
+                    "Key stored in Keystore${maskedHint?.let { " ($it)" }.orEmpty()} and paired host vault. Consumer OAuth proxying is disabled."
+                hasLocalKey ->
+                    "Key stored in Keystore${maskedHint?.let { " ($it)" }.orEmpty()}. Consumer OAuth proxying is disabled."
+                hasHostKey ->
+                    "Key stored in paired host vault. Consumer OAuth proxying is disabled."
+                else ->
+                    "Enter an explicit ${selected.displayName} API key (never OAuth tokens)."
             },
             style = LiveVoiceV2OverlayTokens.SubtitleStyle,
             color = colors.foregroundMuted,
@@ -644,6 +661,10 @@ private fun LiveVoiceByokSection(
             onValueChange = { draftKey = it },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+            ),
             label = {
                 Text(
                     text = "${selected.displayName} API key",
@@ -760,7 +781,6 @@ private fun OverlayPillButton(
         modifier = Modifier
             .heightIn(min = GoatTokens.MinTouchTarget)
             .widthIn(min = GoatTokens.MinTouchTarget)
-            .semantics { contentDescription = label }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

@@ -55,6 +55,8 @@ class LiveVoiceV2StateHolderTest {
 
     private class FakeAudioBridge : LiveVoiceAudioBridge {
         var captureStartedCount = 0
+        var lastCaptureSampleRateHz: Int? = null
+        var lastPlaybackSampleRateHz: Int? = null
         var captureStoppedCount = 0
         var mutedFlag = false
         var cutPlaybackCount = 0
@@ -64,8 +66,13 @@ class LiveVoiceV2StateHolderTest {
 
         override fun startCapture(sampleRateHz: Int, onPcmChunk: (ByteArray, Float) -> Unit): Boolean {
             captureStartedCount++
+            lastCaptureSampleRateHz = sampleRateHz
             captureCallback = onPcmChunk
             return true
+        }
+
+        override fun configurePlayback(sampleRateHz: Int) {
+            lastPlaybackSampleRateHz = sampleRateHz
         }
 
         override fun setCaptureMuted(muted: Boolean) {
@@ -169,7 +176,7 @@ class LiveVoiceV2StateHolderTest {
                                           "media": {
                                             "kind": "gemini_pcm",
                                             "format": "pcm16",
-                                            "sampleRateHz": 16000
+                                            "sampleRateHz": 24000
                                           },
                                           "expiresAt": 1900000000000
                                         }
@@ -263,25 +270,48 @@ class LiveVoiceV2StateHolderTest {
         assertTrue(h.holder.state.value.canBargeIn)
         assertEquals(1, h.audio.playedChunks.size)
 
-        // User triggers barge-in
+        // User triggers barge-in: v2 uses WS Interrupt only (never v1 HTTP /barge-in)
         h.holder.bargeIn()
         advanceUntilIdle()
 
         assertEquals(LiveVoiceV2SessionState.LISTENING, h.holder.state.value.sessionState)
         assertEquals(1, h.audio.cutPlaybackCount)
         assertTrue(socket.sentTexts.any { it.contains("\"kind\":\"interrupt\"") && it.contains("\"outputGeneration\":\"gen-1\"") })
-        assertTrue(h.httpPaths.any { it == "POST /api/speech/live/sessions/sess_1/barge-in" })
+        assertFalse(h.httpPaths.any { it.contains("/barge-in") })
+
+        // In-flight binary audio and stale PLAYING phase for cut generation gen-1 MUST be suppressed
+        socket.frames.emit(LiveVoiceWsFrame.BinaryAudio(ByteArray(320) { 2 }))
+        socket.frames.emit(
+            LiveVoiceWsFrame.Text(
+                """{"v":2,"sessionId":"sess_1","epoch":"ep_1","seq":5,"scopeRevision":1,"payload":{"kind":"phase","turnId":"t1","input":"listening","output":"playing","outputGeneration":"gen-1"}}""",
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(1, h.audio.playedChunks.size)
+        assertEquals(LiveVoiceV2SessionState.LISTENING, h.holder.state.value.sessionState)
+
+        // A distinct new generation gen-2 lifts the cut guard and plays audio
+        socket.frames.emit(
+            LiveVoiceWsFrame.Text(
+                """{"v":2,"sessionId":"sess_1","epoch":"ep_1","seq":6,"scopeRevision":1,"payload":{"kind":"phase","turnId":"t2","input":"listening","output":"playing","outputGeneration":"gen-2"}}""",
+            ),
+        )
+        socket.frames.emit(LiveVoiceWsFrame.BinaryAudio(ByteArray(320) { 3 }))
+        advanceUntilIdle()
+        assertEquals(LiveVoiceV2SessionState.SPEAKING, h.holder.state.value.sessionState)
+        assertEquals(2, h.audio.playedChunks.size)
 
         // Mute toggles audio capture cleanly without ending session
         h.holder.toggleMute()
         assertTrue(h.holder.state.value.isMuted)
         assertTrue(h.audio.mutedFlag)
-        assertEquals(LiveVoiceV2SessionState.LISTENING, h.holder.state.value.sessionState)
 
         h.holder.stop()
         advanceUntilIdle()
         assertEquals(LiveVoiceV2SessionState.IDLE, h.holder.state.value.sessionState)
         assertTrue(h.audio.releaseAllCount >= 1)
+        assertTrue(socket.sentTexts.any { it.contains("\"kind\":\"stop\"") })
+        assertFalse(h.httpPaths.any { it.contains("/stop") })
         } finally {
             h.holder.dispose()
         }
@@ -403,6 +433,10 @@ class LiveVoiceV2StateHolderTest {
             advanceUntilIdle()
             val socket = h.sockets.single()
 
+            // Gemini PCM requires 16 kHz uplink capture even when started.media returns 24 kHz downlink
+            assertEquals(16_000, h.audio.lastCaptureSampleRateHz)
+            assertEquals(24_000, h.audio.lastPlaybackSampleRateHz)
+
             h.audio.captureCallback!!.invoke(ByteArray(320) { 7 }, 0.6f)
             advanceUntilIdle()
             assertEquals(1, socket.sentAudio.size)
@@ -415,6 +449,82 @@ class LiveVoiceV2StateHolderTest {
             assertEquals(0f, h.holder.state.value.inputLevel, 0.001f)
         } finally {
             h.holder.dispose()
+        }
+    }
+
+    @Test
+    fun gapAtInitialSeqTriggersResyncAndRecoverableErrorKeepsSessionAlive() = runTest {
+        val h = Harness(this)
+        try {
+            h.holder.start("thread:thr_1", LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16000))
+            advanceUntilIdle()
+            val socket = h.sockets.single()
+
+            // Missing seq=1 (first frame arrives at seq=2) triggers resync(afterSeq=0)
+            socket.frames.emit(
+                LiveVoiceWsFrame.Text(
+                    """{"v":2,"sessionId":"sess_1","epoch":"ep_1","seq":2,"scopeRevision":1,"payload":{"kind":"caption","turnId":"t1","segmentId":"s1","utteranceId":"u1","role":"assistant","op":"append","rev":1,"text":"Missed seq 1"}}""",
+                ),
+            )
+            advanceUntilIdle()
+            assertTrue(socket.sentTexts.any { it.contains("\"kind\":\"resync\"") && it.contains("\"afterSeq\":0") })
+
+            // Snapshot advances to throughSeq=2
+            socket.frames.emit(
+                LiveVoiceWsFrame.Text(
+                    """{"v":2,"sessionId":"sess_1","epoch":"ep_1","seq":3,"scopeRevision":1,"payload":{"kind":"snapshot","throughSeq":2,"recentFinals":[],"activeSegments":[{"firstSeq":2,"caption":{"turnId":"t1","segmentId":"s1","utteranceId":"u1","role":"assistant","op":"replace","rev":1,"text":"Hello world"}}],"jobs":[],"generations":[],"notices":[]}}""",
+                ),
+            )
+            // Recoverable error frame keeps session alive and advances seq to 3
+            socket.frames.emit(
+                LiveVoiceWsFrame.Text(
+                    """{"v":2,"sessionId":"sess_1","epoch":"ep_1","seq":3,"scopeRevision":1,"payload":{"kind":"error","code":"provider_error","recoverable":true}}""",
+                ),
+            )
+            // Interrupt with heardChars truncates caption cleanly
+            socket.frames.emit(
+                LiveVoiceWsFrame.Text(
+                    """{"v":2,"sessionId":"sess_1","epoch":"ep_1","seq":4,"scopeRevision":1,"payload":{"kind":"caption","turnId":"t1","segmentId":"s1","utteranceId":"u1","role":"assistant","op":"interrupt","rev":2,"heardChars":5}}""",
+                ),
+            )
+            advanceUntilIdle()
+
+            assertEquals(LiveVoiceV2SessionState.LISTENING, h.holder.state.value.sessionState)
+            assertEquals("Hello", h.holder.state.value.captions.single().text)
+            assertTrue(h.holder.state.value.captions.single().interrupted)
+        } finally {
+            h.holder.dispose()
+        }
+    }
+
+    @Test
+    fun webRtcTransportDoesNotStartWsBinaryPcmCapture() = runTest {
+        val sockets = mutableListOf<ScriptedSocket>()
+        val audio = FakeAudioBridge()
+        val wireClient = LiveVoiceV2WireClient(
+            http = object : LiveVoiceHttpTransport {
+                override suspend fun request(method: String, path: String, contentType: String?, body: ByteArray?): LiveVoiceHttpResponse {
+                    return if (path.endsWith("/capabilities")) {
+                        LiveVoiceHttpResponse(200, """{"canType":true,"canSaveSummary":false,"workScopes":["thread"],"playbackFeedback":true,"observations":[],"transports":["codex_webrtc"],"providers":["codex"]}""".toByteArray())
+                    } else {
+                        LiveVoiceHttpResponse(200, """{"sessionId":"sess_rtc","epoch":"ep_rtc","scopeRevision":1,"acceptedFeatures":{"canType":true,"canSaveSummary":false,"workScopes":["thread"],"playbackFeedback":true,"observations":[]},"media":{"kind":"codex_webrtc","answer":"v=0\r\n"},"expiresAt":1900000000000}""".toByteArray())
+                    }
+                }
+            },
+            webSocket = object : LiveVoiceWebSocketTransport {
+                override suspend fun connect(path: String): LiveVoiceWebSocketConnection =
+                    ScriptedSocket().also { sockets += it }
+            },
+        )
+        val holder = LiveVoiceV2StateHolder(wireClient, LiveVoiceV2ByokStore(MemorySecretStore()), audio, this)
+        try {
+            holder.start("thread:thr_1", LiveV2Offer.CodexWebrtc("v=0\r\n"))
+            advanceUntilIdle()
+            assertEquals(LiveVoiceV2SessionState.LISTENING, holder.state.value.sessionState)
+            assertEquals(0, audio.captureStartedCount)
+            assertEquals(1, sockets.size)
+        } finally {
+            holder.dispose()
         }
     }
 }

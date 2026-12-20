@@ -63,33 +63,55 @@ class LiveVoiceByokSecret private constructor(
     override fun toString(): String = "LiveVoiceByokSecret(<redacted>)"
 
     companion object {
+        private const val MIN_KEY_LENGTH = 20
         private const val MAX_KEY_LENGTH = 512
-        private val JWT_PATTERN = Regex("^eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$")
         private val FORBIDDEN_OAUTH_PREFIXES = listOf(
-            "bearer ",
-            "cookie:",
-            "session=",
-            "oauth_",
+            "eyj",
+            "sess-",
+            "rt_",
+            "1//",
             "ya29.",
+            "oauth",
+            "at_",
             "gho_",
         )
 
-        fun parse(raw: String): Result<LiveVoiceByokSecret> {
+        private fun isAllowedAsciiGraphic(ch: Char): Boolean {
+            val code = ch.code
+            return code in 0x21..0x7E &&
+                ch != ';' && ch != '=' && ch != ':' && ch != '"' && ch != '\''
+        }
+
+        /**
+         * Validates explicit BYOK API key format aligned with Rust
+         * `crates/goat2-host-speech/src/speech/realtime/auth_guard.rs`.
+         */
+        fun parse(
+            raw: String,
+            provider: LiveVoiceByokProvider? = null,
+        ): Result<LiveVoiceByokSecret> {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) {
                 return Result.failure(LiveVoiceByokValidationError.EmptyKey())
             }
-            if (trimmed.length > MAX_KEY_LENGTH) {
+            val lower = trimmed.lowercase(Locale.ROOT)
+            if (trimmed.length > MAX_KEY_LENGTH || !trimmed.all(::isAllowedAsciiGraphic)) {
+                if (lower.contains("bearer ") ||
+                    lower.contains("session") ||
+                    lower.contains("oauth") ||
+                    lower.contains("cookie")
+                ) {
+                    return Result.failure(LiveVoiceByokValidationError.ConsumerOAuthRejected())
+                }
                 return Result.failure(LiveVoiceByokValidationError.InvalidFormat())
             }
-            val lower = trimmed.lowercase(Locale.ROOT)
-            if (FORBIDDEN_OAUTH_PREFIXES.any { lower.startsWith(it) } ||
-                lower.contains("session=") ||
-                JWT_PATTERN.matches(trimmed)
-            ) {
+            if (FORBIDDEN_OAUTH_PREFIXES.any { lower.startsWith(it) }) {
                 return Result.failure(LiveVoiceByokValidationError.ConsumerOAuthRejected())
             }
-            if (trimmed.any { it.isWhitespace() || it.isISOControl() }) {
+            if (provider != null && provider != LiveVoiceByokProvider.GEMINI && lower.startsWith("aq.")) {
+                return Result.failure(LiveVoiceByokValidationError.ConsumerOAuthRejected())
+            }
+            if (trimmed.length < MIN_KEY_LENGTH) {
                 return Result.failure(LiveVoiceByokValidationError.InvalidFormat())
             }
             return Result.success(LiveVoiceByokSecret(trimmed.toCharArray()))
@@ -152,7 +174,7 @@ class LiveVoiceV2ByokStore(
     }
 
     fun saveLocalKey(provider: LiveVoiceByokProvider, rawKey: String): Result<Unit> {
-        val secret = LiveVoiceByokSecret.parse(rawKey).getOrElse { return Result.failure(it) }
+        val secret = LiveVoiceByokSecret.parse(rawKey, provider).getOrElse { return Result.failure(it) }
         return try {
             synchronized(lock) {
                 val hint = secret.maskedHint()
@@ -185,7 +207,7 @@ class LiveVoiceV2ByokStore(
      */
     fun readLocalKeyForUse(provider: LiveVoiceByokProvider): LiveVoiceByokSecret? = synchronized(lock) {
         val stored = secretStore.getString(keySlot(provider)) ?: return null
-        LiveVoiceByokSecret.parse(stored).getOrNull()
+        LiveVoiceByokSecret.parse(stored, provider).getOrNull()
     }
 
     fun removeLocalKey(provider: LiveVoiceByokProvider): Boolean = synchronized(lock) {
@@ -222,7 +244,7 @@ class LiveVoiceV2ByokStore(
         rawKey: String,
         retainLocalKeystoreCopy: Boolean = false,
     ): Result<LiveVoiceByokConfigSnapshot> {
-        val secret = LiveVoiceByokSecret.parse(rawKey).getOrElse { return Result.failure(it) }
+        val secret = LiveVoiceByokSecret.parse(rawKey, provider).getOrElse { return Result.failure(it) }
         return try {
             val result = wireClient.saveByokProviderKey(provider, secret)
             if (result.isSuccess) {
@@ -300,7 +322,7 @@ class LiveVoiceV2ByokStore(
         LiveVoiceByokProvider.entries.forEach { provider ->
             val stored = secretStore.getString(keySlot(provider))
             if (!stored.isNullOrBlank()) {
-                val parsed = LiveVoiceByokSecret.parse(stored).getOrNull()
+                val parsed = LiveVoiceByokSecret.parse(stored, provider).getOrNull()
                 if (parsed != null) {
                     configured += provider
                     hints[provider] = parsed.maskedHint()

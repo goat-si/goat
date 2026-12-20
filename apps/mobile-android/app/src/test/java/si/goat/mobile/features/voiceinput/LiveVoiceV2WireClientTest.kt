@@ -212,9 +212,9 @@ class LiveVoiceV2WireClientTest {
         assertTrue(badOpen.isFailure)
         assertTrue(ws.openedPaths.isEmpty())
 
-        val goodOpen = client.openSessionSocket("sess_ok-1", sampleRateHz = 16000)
+        val goodOpen = client.openSessionSocket("sess_ok-1")
         assertTrue(goodOpen.isSuccess)
-        assertEquals("/ws/speech/live/v2/sess_ok-1?sampleRateHz=16000", ws.openedPaths.single())
+        assertEquals("/ws/speech/live/v2/sess_ok-1", ws.openedPaths.single())
     }
 
     @Test
@@ -333,12 +333,14 @@ class LiveVoiceV2WireClientTest {
         assertTrue(raw.contains("\"outputGeneration\":\"gen_9\""))
         assertTrue(raw.contains("\"scopeRevision\":2"))
 
-        // Reject odd-length PCM16 chunk or empty chunk
+        // Reject odd-length, empty, or > 32 KiB PCM16 chunk (host LIVE_V2_CLIENT_MAX_BYTES)
         assertTrue(client.sendAudioChunk(conn, ByteArray(0)).isFailure)
         assertTrue(client.sendAudioChunk(conn, ByteArray(3)).isFailure)
-        // Accept valid PCM16 chunk
+        assertTrue(client.sendAudioChunk(conn, ByteArray(LIVE_V2_CLIENT_MAX_BYTES + 2)).isFailure)
+        // Accept valid PCM16 chunks up to 32 KiB
         assertTrue(client.sendAudioChunk(conn, ByteArray(320)).isSuccess)
-        assertEquals(1, conn.sentAudio.size)
+        assertTrue(client.sendAudioChunk(conn, ByteArray(LIVE_V2_CLIENT_MAX_BYTES)).isSuccess)
+        assertEquals(2, conn.sentAudio.size)
     }
 
     @Test
@@ -347,7 +349,7 @@ class LiveVoiceV2WireClientTest {
             when {
                 call.path.endsWith("/barge-in") -> LiveVoiceHttpResponse(
                     status = 200,
-                    body = """{"interrupted":true,"turnId":7,"cancelledTurnId":6}""".toByteArray(),
+                    body = """{"sessionId":"sess_99","accepted":true,"cancelledTurnId":6,"activeTurnId":7,"state":"interrupted"}""".toByteArray(),
                 )
                 call.path.endsWith("/stop") -> LiveVoiceHttpResponse(
                     status = 200,
@@ -358,11 +360,14 @@ class LiveVoiceV2WireClientTest {
         }
         val client = LiveVoiceV2WireClient(http, FakeWebSocketTransport())
 
-        val barge = client.bargeIn("sess_99").getOrThrow()
-        assertTrue(barge.interrupted)
-        assertEquals(7L, barge.turnId)
+        val barge = client.bargeIn("sess_99", si.goat.mobile.features.voiceinput.live.LiveV2BargeInRequest(expectedTurnId = 6L)).getOrThrow()
+        assertTrue(barge.accepted)
+        assertEquals("sess_99", barge.sessionId)
         assertEquals(6L, barge.cancelledTurnId)
+        assertEquals(7L, barge.activeTurnId)
+        assertEquals("interrupted", barge.state)
         assertEquals("/api/speech/live/sessions/sess_99/barge-in", http.calls[0].path)
+        assertTrue(http.calls[0].body!!.contains("\"expectedTurnId\":6"))
 
         assertTrue(client.stopSession("sess_99").isSuccess)
         assertEquals("/api/speech/live/sessions/sess_99/stop", http.calls[1].path)
@@ -371,6 +376,12 @@ class LiveVoiceV2WireClientTest {
         assertEquals(LiveV2ErrorCode.REVOKED, forbidden.code)
         assertFalse(forbidden.recoverable)
 
+        // Explicit recoverable flag from host LiveV2Status wins over default code inference
+        val explicitRecoverable = classifyLiveVoiceHttpError(500, """{"code":"start_failed","recoverable":true,"retryAfterMs":1500}""")
+        assertEquals(LiveV2ErrorCode.START_FAILED, explicitRecoverable.code)
+        assertTrue(explicitRecoverable.recoverable)
+        assertEquals(1500L, explicitRecoverable.retryAfterMs)
+
         val overloaded = classifyLiveVoiceHttpError(429, "")
         assertEquals(LiveV2ErrorCode.OVERLOADED, overloaded.code)
         assertTrue(overloaded.recoverable)
@@ -378,6 +389,15 @@ class LiveVoiceV2WireClientTest {
         val outdated = classifyLiveVoiceHttpError(404, "")
         assertEquals(LiveV2ErrorCode.HOST_OUTDATED, outdated.code)
         assertFalse(outdated.recoverable)
+
+        // Oversized HTTP response rejected before UTF-8 decode
+        val hugeClient = LiveVoiceV2WireClient(
+            FakeHttpTransport { LiveVoiceHttpResponse(200, ByteArray(LIVE_V2_SERVER_MAX_BYTES + 1) { 'a'.code.toByte() }) },
+            FakeWebSocketTransport(),
+        )
+        val hugeResult = hugeClient.fetchCapabilities()
+        assertTrue(hugeResult.isFailure)
+        assertEquals(LiveV2ErrorCode.LIMIT, (hugeResult.exceptionOrNull() as LiveVoiceV2Error).code)
     }
 
     @Test

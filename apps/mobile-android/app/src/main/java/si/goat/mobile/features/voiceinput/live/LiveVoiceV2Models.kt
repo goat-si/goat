@@ -15,9 +15,10 @@ const val LIVE_BYOK_SETTINGS_PATH = "/api/speech/live/settings"
 const val LIVE_BYOK_TTS_PATH = "/api/speech/live/tts"
 
 // Contract bounds mirrored from crates/goat2-contracts/src/live_voice_v2.rs
+// and crates/goat2-host-speech/src/speech/realtime/{http,gemini}.rs
 const val LIVE_V2_CLIENT_MAX_BYTES = 32 * 1024
 const val LIVE_V2_SERVER_MAX_BYTES = 256 * 1024
-const val LIVE_V2_PCM_CHUNK_MAX_BYTES = 128 * 1024
+const val LIVE_V2_PCM_CHUNK_MAX_BYTES = LIVE_V2_CLIENT_MAX_BYTES
 const val LIVE_V2_MAX_ID = 256
 const val LIVE_V2_MAX_TEXT = 8192
 const val LIVE_V2_MAX_SDP = 65_536
@@ -409,14 +410,16 @@ sealed interface LiveV2ClientControl {
 }
 
 data class LiveV2BargeInRequest(
+    val expectedTurnId: Long? = null,
     val reason: String? = "user_interrupt",
-    val turnId: Long? = null,
 )
 
 data class LiveV2BargeInResponse(
-    val interrupted: Boolean,
-    val turnId: Long,
-    val cancelledTurnId: Long? = null,
+    val sessionId: String,
+    val accepted: Boolean,
+    val cancelledTurnId: Long,
+    val activeTurnId: Long,
+    val state: String,
 )
 
 data class LiveVoiceVoiceOption(
@@ -486,17 +489,24 @@ class LiveVoiceV2Error(
 fun classifyLiveVoiceHttpError(status: Int, body: String): LiveVoiceV2Error {
     var parsedCode: LiveV2ErrorCode? = null
     var parsedMessage: String? = null
+    var parsedRecoverable: Boolean? = null
     var retryAfterMs: Long? = null
     if (body.isNotBlank() && fitsUtf8Bytes(body, 16 * 1024)) {
         try {
             val json = JSONObject(body)
             parsedCode = LiveV2ErrorCode.fromWire(json.optStringOrNull("code")?.ifBlank { null })
+            parsedRecoverable = json.opt("recoverable") as? Boolean
             val msg = json.optStringOrNull("message")?.trim().orEmpty()
             if (msg.isNotEmpty() && msg.length <= 240) {
                 parsedMessage = msg
             }
             if (json.has("retryAfterMs") && !json.isNull("retryAfterMs")) {
-                val r = json.optLong("retryAfterMs", -1L)
+                val rawRetry = json.opt("retryAfterMs")
+                val r = when (rawRetry) {
+                    is Int -> rawRetry.toLong()
+                    is Long -> rawRetry
+                    else -> -1L
+                }
                 if (r in 0L..MAX_U32) retryAfterMs = r
             }
         } catch (_: JSONException) {
@@ -512,7 +522,7 @@ fun classifyLiveVoiceHttpError(status: Int, body: String): LiveVoiceV2Error {
         502, 503, 504 -> LiveV2ErrorCode.HOST_OFFLINE
         else -> LiveV2ErrorCode.START_FAILED
     }
-    val recoverable = when (resolvedCode) {
+    val recoverable = parsedRecoverable ?: when (resolvedCode) {
         LiveV2ErrorCode.HOST_OFFLINE,
         LiveV2ErrorCode.DISCONNECTED,
         LiveV2ErrorCode.OVERLOADED,
