@@ -1,11 +1,13 @@
 //! Pi RPC process and session lifecycle, ported from v1 rpc.ts and adapter.ts.
 use super::{
     events::{MHC_ALLOW_ONCE, MHC_DENY, Translator},
-    extension, resolve_launch_args,
+    extension,
+    pre_compaction::{PreCompactionCoordinator, PreCompactionPolicy},
+    resolve_launch_args,
 };
 use crate::{
     attachments::AttachmentResolver,
-    jsonl::{CallError, Connection, Dialect, Inbound, RemoteError},
+    jsonl::{CallError, Connection, Dialect, Inbound, RemoteError, WriteCancel},
     process::{ChildProcess, Launch, group_rss_bytes_of},
 };
 use async_trait::async_trait;
@@ -122,6 +124,7 @@ pub struct PiFactory {
     binary: PathBuf,
     cache_dir: Option<PathBuf>,
     attachments: Option<AttachmentResolver>,
+    pre_compaction: Arc<PreCompactionCoordinator>,
 }
 impl PiFactory {
     /// Construct a Pi-family factory for the corresponding engine driver.
@@ -139,7 +142,16 @@ impl PiFactory {
             binary: profile.binary().into(),
             cache_dir: None,
             attachments: None,
+            pre_compaction: Arc::new(PreCompactionCoordinator::new()),
         }
+    }
+    /// Override the pre-compaction coordinator (e.g. with a deterministic test clock).
+    pub fn with_pre_compaction_coordinator(
+        mut self,
+        coordinator: Arc<PreCompactionCoordinator>,
+    ) -> Self {
+        self.pre_compaction = coordinator;
+        self
     }
     /// Override the executable for probes as well as sessions.
     pub fn with_binary(mut self, binary: impl Into<PathBuf>) -> Self {
@@ -260,6 +272,35 @@ impl Client {
         let id = self.next_id();
         record["id"] = json!(id);
         self.conn.call(id, &record, TIMEOUT).await
+    }
+    pub(super) async fn call_bounded(
+        &self,
+        mut record: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallError> {
+        let id = self.next_id();
+        record["id"] = json!(id);
+        self.conn.call_bounded(id, &record, timeout).await
+    }
+    pub(super) async fn call_gated_bounded(
+        &self,
+        mut record: Value,
+        gate: Arc<dyn SendGate>,
+        timeout: Duration,
+    ) -> Result<Value, CallError> {
+        struct CancelOnDrop<'a>(&'a WriteCancel);
+        impl Drop for CancelOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.cancel();
+            }
+        }
+        let id = self.next_id();
+        record["id"] = json!(id);
+        let cancel = WriteCancel::new();
+        let _guard = CancelOnDrop(&cancel);
+        self.conn
+            .call_gated_until(id, &record, gate, timeout, Some(&cancel))
+            .await
     }
     /// Write `record`; under `permit` when there is one (P0-01.8: the writer holds it across
     /// the write and its flush, [Connection::send_with_permit]).
@@ -451,6 +492,9 @@ struct PiSession {
     baseline_thinking: Option<String>,
     service_tier: Mutex<Option<String>>,
     thread_id: ThreadId,
+    provider_instance_id: String,
+    pre_compaction: Arc<PreCompactionCoordinator>,
+    pre_compaction_policy: PreCompactionPolicy,
     cwd: PathBuf,
     attachments: Option<AttachmentResolver>,
     /// Removed when the session is dropped (v1 makeTempFileScoped).
