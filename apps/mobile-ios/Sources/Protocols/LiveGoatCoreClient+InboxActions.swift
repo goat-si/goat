@@ -74,15 +74,9 @@ extension LiveGoatCoreClient {
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
                 clientRequestID: UUID().uuidString
             )
-        case .decline:
-            payload["outcome"] = ThreadApprovalDecision.decline.rawValue
-            _ = try await performCanonicalRPC(
-                environmentID: target.environmentID,
-                method: "resolve_request",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-                clientRequestID: UUID().uuidString
-            )
-        case .cancel:
+        case .decline, .cancel:
+            // Canonical host (`crates/goat2-host-core/src/core/actor/resolve.rs:227-229`) accepts only
+            // `accept` or `cancel` for `RequestKind::Handoff` (never `decline`).
             payload["outcome"] = ThreadApprovalDecision.cancel.rawValue
             _ = try await performCanonicalRPC(
                 environmentID: target.environmentID,

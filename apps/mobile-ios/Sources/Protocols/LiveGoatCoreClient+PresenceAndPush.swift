@@ -95,6 +95,9 @@ final class LivePresenceAndPushState: @unchecked Sendable {
     private static let deviceIDDefaultsKey = "si.goat.native.push.device-id.v1"
 
     private let lock = NSLock()
+    let pushQueue = DispatchQueue(label: "si.goat.native.push-registration", qos: .utility)
+    private var isPushSyncRunning = false
+    private var pushSyncPending = false
     private var presenceSeqBySocket: [String: UInt64] = [:]
     private var latestPresence = ClientPresenceState(focused: true, visible: true, mode: "bots")
     private var apnsTokenHex: String?
@@ -133,6 +136,33 @@ final class LivePresenceAndPushState: @unchecked Sendable {
     func recordPushTarget(_ target: HostPushTarget, for environmentID: String) {
         lock.withLock {
             pushTargetsByEnv[environmentID] = target
+        }
+    }
+
+    func pushTarget(for environmentID: String) -> HostPushTarget? {
+        lock.withLock { pushTargetsByEnv[environmentID] }
+    }
+
+    func enqueuePushSync(_ work: @escaping @Sendable () -> Void) {
+        let shouldStart: Bool = lock.withLock {
+            pushSyncPending = true
+            guard !isPushSyncRunning else { return false }
+            isPushSyncRunning = true
+            return true
+        }
+        guard shouldStart else { return }
+        pushQueue.async { [weak self] in
+            guard let self else { return }
+            while true {
+                self.lock.withLock { self.pushSyncPending = false }
+                work()
+                let keepGoing: Bool = self.lock.withLock {
+                    if self.pushSyncPending { return true }
+                    self.isPushSyncRunning = false
+                    return false
+                }
+                if !keepGoing { return }
+            }
         }
     }
 
@@ -318,6 +348,21 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
     }
 
     func syncPendingPushRegistrations() {
+        presenceAndPush.enqueuePushSync { [weak self] in
+            self?.runPushRegistrationPass()
+        }
+    }
+
+    /// Waits for all queued APNs push registrations on the background serial queue to settle (for deterministic tests).
+    func waitForPushRegistrationIdle() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            presenceAndPush.pushQueue.async {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func runPushRegistrationPass() {
         let pairedIDs = lock.withLock { machineOrder }
         let pending = presenceAndPush.pendingPushRegistrations(pairedEnvironments: pairedIDs)
         guard !pending.isEmpty else { return }

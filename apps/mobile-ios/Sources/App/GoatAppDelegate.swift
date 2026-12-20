@@ -16,7 +16,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     public let bootstrap: GoatAppBootstrap
     private let tokenLock = NSLock()
     private var cachedApnsTokenHex: String?
-    private var dismissObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var dismissObserver: (any NSObjectProtocol)?
 
     public override init() {
         self.bootstrap = GoatAppBootstrap(
@@ -48,9 +48,9 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
             forName: .goatLiveNotificationDismissed,
             object: nil,
             queue: .main
-        ) { [weak self] notification in
+        ) { notification in
             guard let event = notification.userInfo?["event"] as? HostNotificationDismissEvent else { return }
-            self?.applyHostNotificationDismiss(event)
+            Self.applyHostNotificationDismiss(event)
         }
         center.getNotificationSettings { settings in
             let authorized: Bool
@@ -59,8 +59,8 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
             default: authorized = false
             }
             if authorized {
-                DispatchQueue.main.async {
-                    application.registerForRemoteNotifications()
+                Task { @MainActor in
+                    UIApplication.shared.registerForRemoteNotifications()
                 }
             }
         }
@@ -99,7 +99,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
             let ids = GoatDeepLink.notificationDismissIdentifiers(from: userInfo)
             #if canImport(UserNotifications)
-            removeDeliveredNotifications(threadID: ids.threadID, requestID: ids.requestID, asksOnly: false, nonAsksOnly: false)
+            Self.removeDeliveredNotifications(threadID: ids.threadID, requestID: ids.requestID, asksOnly: false, nonAsksOnly: false)
             if let badge = ids.badgeCount {
                 UNUserNotificationCenter.current().setBadgeCount(badge) { _ in }
             }
@@ -134,7 +134,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     #if canImport(UserNotifications)
-    private func applyHostNotificationDismiss(_ event: HostNotificationDismissEvent) {
+    nonisolated private static func applyHostNotificationDismiss(_ event: HostNotificationDismissEvent) {
         switch event.reason {
         case .requestResolved:
             removeDeliveredNotifications(
@@ -156,7 +156,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         }
     }
 
-    private func removeDeliveredNotifications(
+    nonisolated private static func removeDeliveredNotifications(
         threadID: String?,
         requestID: String?,
         asksOnly: Bool,
@@ -181,7 +181,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
                 return nil
             }
             if !matching.isEmpty {
-                center.removeDeliveredNotifications(withIdentifiers: matching)
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: matching)
             }
         }
     }
@@ -190,7 +190,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
 
 #if canImport(UserNotifications)
 extension GoatAppDelegate: UNUserNotificationCenterDelegate {
-    public func userNotificationCenter(
+    nonisolated public func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
@@ -198,7 +198,7 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
         let userInfo = notification.request.content.userInfo
         if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
             let ids = GoatDeepLink.notificationDismissIdentifiers(from: userInfo)
-            removeDeliveredNotifications(threadID: ids.threadID, requestID: ids.requestID, asksOnly: false, nonAsksOnly: false)
+            Self.removeDeliveredNotifications(threadID: ids.threadID, requestID: ids.requestID, asksOnly: false, nonAsksOnly: false)
             if let badge = ids.badgeCount {
                 center.setBadgeCount(badge) { _ in }
             }
@@ -208,7 +208,7 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
         completionHandler([.banner, .list, .sound, .badge])
     }
 
-    public func userNotificationCenter(
+    nonisolated public func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void

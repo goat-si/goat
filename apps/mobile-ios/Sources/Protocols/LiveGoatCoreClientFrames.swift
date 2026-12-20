@@ -77,6 +77,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var threadRequestTargetsByID: [String: (environmentID: String, threadID: String)] = [:]
     private var pendingInboxParts: [String: PendingInboxParts] = [:]
     private var hostLabelsByEnv: [String: String] = [:]
+    private var phoneIDByEnv: [String: String] = [:]
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
@@ -96,6 +97,10 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         }
         let at = (obj["at"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? currentRFC3339UTC()
         return LiveGoatCoreClientProjections.encodeJSON(["type": "pong", "at": at])
+    }
+
+    func phoneID(for environmentID: String) -> String? {
+        lock.withLock { phoneIDByEnv[environmentID] }
     }
 
     func inboxResolutionMeta(for itemID: String) -> InboxResolutionMeta? {
@@ -170,6 +175,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             projectsByEnv.removeValue(forKey: environmentID)
             inboxByEnv.removeValue(forKey: environmentID)
             pendingInboxParts.removeValue(forKey: environmentID)
+            phoneIDByEnv.removeValue(forKey: environmentID)
             inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
         }
@@ -200,6 +206,10 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             let label = (root["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             GoatCoreLog.info("Received phone_hello env=\(environmentID) reportedEnv=\(reportedEnv) label=\(label)")
             if !label.isEmpty { lock.withLock { hostLabelsByEnv[environmentID] = label } }
+            if let phoneID = (root["phoneId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !phoneID.isEmpty {
+                lock.withLock { phoneIDByEnv[environmentID] = phoneID }
+            }
             if let nodeID = (root["nodeId"] as? String) ?? (reportedEnv.isEmpty ? nil : reportedEnv) {
                 catalog.recordLocalNodeID(nodeID, forTransport: environmentID)
             }

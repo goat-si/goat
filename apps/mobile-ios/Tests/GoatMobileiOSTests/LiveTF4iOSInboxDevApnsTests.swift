@@ -44,8 +44,21 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         func subscribeTopic(socketID: String, environmentID: String, topic: String, paramsJSON: String?, cursor: String?) throws {
             try inner.subscribeTopic(socketID: socketID, environmentID: environmentID, topic: topic, paramsJSON: paramsJSON, cursor: cursor)
         }
-        func newPhoneIdentity() throws -> PenPhoneIdentityRecord { try inner.newPhoneIdentity() }
-        func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord { try inner.phoneIdentity(fromNoiseKeyB64: noiseKeyB64) }
+        var valid32ByteIdentity = false
+        func newPhoneIdentity() throws -> PenPhoneIdentityRecord {
+            if valid32ByteIdentity {
+                let b64 = QrApprovalCrypto.encodeBase64URL(Data(repeating: 0x42, count: 32))
+                return PenPhoneIdentityRecord(noiseKeyB64: b64, noisePubB64: b64, signPubB64: b64)
+            }
+            return try inner.newPhoneIdentity()
+        }
+        func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord {
+            if valid32ByteIdentity {
+                let b64 = QrApprovalCrypto.encodeBase64URL(Data(repeating: 0x42, count: 32))
+                return PenPhoneIdentityRecord(noiseKeyB64: noiseKeyB64, noisePubB64: b64, signPubB64: b64)
+            }
+            return try inner.phoneIdentity(fromNoiseKeyB64: noiseKeyB64)
+        }
         func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord { try inner.pairOpen(request: request) }
         func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
             try inner.pairHttp(handleID: handleID, method: method, path: path, bodyText: bodyText, timeoutMs: timeoutMs)
@@ -304,6 +317,12 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         XCTAssertEqual(takeoverParams["requestId"] as? String, "req-handoff-1")
         XCTAssertEqual((takeoverParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-peer-macmini")
 
+        try await client.respondHandoff(decisionID: "pending:thr-remote:req-handoff-1", response: .decline)
+        let declineRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "resolve_request" }))
+        let declineParams = try XCTUnwrap(parseJSON(declineRPC.paramsJSON))
+        XCTAssertEqual(declineParams["outcome"] as? String, "cancel", "Handoff decline must send canonical outcome=cancel")
+        XCTAssertEqual((declineParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-peer-macmini")
+
         try await client.respondHandoff(decisionID: "pending:thr-remote:req-handoff-1", response: .cancel)
         let cancelRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "resolve_request" }))
         let cancelParams = try XCTUnwrap(parseJSON(cancelRPC.paramsJSON))
@@ -385,6 +404,11 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         XCTAssertFalse(detail.hunks.isEmpty, "loadDiffFile must derive hunks from canonical contents.oldContents/newContents")
         XCTAssertEqual(detail.summary.additions, 2)
         XCTAssertEqual(detail.summary.deletions, 1)
+        let diffFileRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "vcs_diff_file_contents" }))
+        let diffFileParams = try XCTUnwrap(parseJSON(diffFileRPC.paramsJSON))
+        XCTAssertEqual(diffFileParams["changeType"] as? String, "rename-changed")
+        XCTAssertEqual(diffFileParams["oldPath"] as? String, "Sources/OldApp.swift")
+        XCTAssertEqual(diffFileParams["newPath"] as? String, "Sources/App.swift")
     }
 
     func testSetDirectoryExpandedMergesChildrenIntoParentTree() async throws {
@@ -517,7 +541,9 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         }
         """)
         client.registerApnsDeviceTokenHex("aabbccdd00112233", environment: "sandbox")
+        await client.waitForPushRegistrationIdle()
         client.registerApnsDeviceTokenHex("aabbccdd00112233", environment: "sandbox")
+        await client.waitForPushRegistrationIdle()
         XCTAssertEqual(pushBridge.recordedPushRegistrations.count, 1)
         XCTAssertEqual(pushBridge.recordedPushRegistrations.first?.baseUrl, "https://push.trygoat.ai")
         XCTAssertEqual(pushBridge.recordedPushRegistrations.first?.environment, "sandbox")
@@ -596,7 +622,7 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
                     return (404, "{\"error\":\"not_found\"}")
                 }
             },
-            phoneContext: { _ in (phoneID: "phone-1", noisePubRaw32: phoneNoisePub, accountID: "acct-1", meshID: "mesh-1") },
+            phoneContext: { _ in (phoneID: "aaaaaaaaaaaaaaaaaaaaaaaaaa", targetNodeID: "node-hub", noisePubRaw32: phoneNoisePub, accountID: "acct-1", meshID: "mesh-1") },
             signer: signer,
             nowMs: { 1_900_000_000_000 }
         )
@@ -639,7 +665,7 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
             newDeviceNoisePub: newDeviceNoise,
             hostFingerprint: "fp-abc",
             verifyCode: "482 917",
-            approverPhoneID: "phone-1",
+            approverPhoneID: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
             approverSignPub: try signer.publicKeyRaw32(),
             approvedAtMs: 1_900_000_000_000
         )
@@ -652,6 +678,166 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
             recorded.value.paths,
             ["/api/account/qr/mesh-join/inspect", "/api/account/qr/mesh-join/approve", "/api/account/phone/bind-sign-key"]
         )
+    }
+
+    func testLiveQrApprovalTempWebWireFormatAndLiveClientPhoneContext() async throws {
+        // 1. TempWebGrantV1 wire format: "v": 1, "sig": ..., "sessionId": state.qrSessionID, "targetNodeId": machine.nodeID
+        let webSign = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        let webNoise = Data(repeating: 0x3C, count: 32)
+        let webHash = try XCTUnwrap(QrApprovalCrypto.devicePubKeyHashBase64URL(signPub: webSign, noisePub: webNoise))
+        let signer = EphemeralSigner()
+        let approveGrantBox = SendableBox<[String: Any]?>(nil)
+
+        let tempWebClient = LiveQrApprovalClient(
+            penTransport: { _, _, _, _ in (404, "{}") },
+            phoneContext: { _ in
+                (
+                    phoneID: "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    targetNodeID: "node-real-pen-id",
+                    noisePubRaw32: Data(repeating: 0x22, count: 32),
+                    accountID: "acct-tempweb-1",
+                    meshID: "mesh-tempweb-1"
+                )
+            },
+            signer: signer,
+            externalTransport: { url, body in
+                if url.path.hasSuffix("/v1/web/qr/inspect") {
+                    return (200, """
+                    {
+                      "qrSessionId": "qrsess_1234567890",
+                      "origin": "https://app.trygoat.ai",
+                      "browserLabel": "Safari",
+                      "ipRegion": "US",
+                      "webSignPub": "\(QrApprovalCrypto.encodeBase64URL(webSign))",
+                      "webNoisePub": "\(QrApprovalCrypto.encodeBase64URL(webNoise))",
+                      "webPubKeyHash": "\(webHash)",
+                      "expiresAtMs": 2000000000000
+                    }
+                    """)
+                }
+                if url.path.hasSuffix("/v1/web/qr/approve") {
+                    approveGrantBox.withValue { $0 = body["grant"] as? [String: Any] }
+                    return (200, "{\"ok\":true,\"grantId\":\"g1\",\"sessionId\":\"qrsess_1234567890\"}")
+                }
+                return (404, "{}")
+            },
+            nowMs: { 1_900_000_000_000 }
+        )
+
+        let webPayload = QrTempWebQrPayload(
+            qrSessionId: "qrsess_1234567890",
+            nonce: "nonce_1234567890123456",
+            webPubKeyHash: webHash,
+            origin: "https://app.trygoat.ai",
+            expSec: 2_000_000_000,
+            raw: "goat2-approve:web/v1"
+        )
+        let webReq = QrApprovalRequest(
+            kind: .tempWeb,
+            challengeID: webPayload.qrSessionId,
+            approverNodeID: nil,
+            payloadExpiresAtMs: webPayload.expSec * 1000,
+            parsedPayload: .tempWeb(webPayload)
+        )
+        let inspected = try await tempWebClient.inspect(webReq, hostID: "env-hub")
+        guard case .tempWeb(let webDetails) = inspected else {
+            XCTFail("Expected tempWeb details")
+            return
+        }
+        XCTAssertEqual(webDetails.origin, "https://app.trygoat.ai")
+
+        try await tempWebClient.approve(webReq, hostID: "env-hub", verifyCode: "42")
+        let grant = try XCTUnwrap(approveGrantBox.value)
+        XCTAssertEqual(grant["v"] as? Int, 1)
+        XCTAssertNil(grant["version"])
+        XCTAssertEqual(grant["sessionId"] as? String, "qrsess_1234567890")
+        XCTAssertEqual(grant["targetNodeId"] as? String, "node-real-pen-id")
+        XCTAssertNil(grant["signature"])
+        let sigB64 = try XCTUnwrap(grant["sig"] as? String)
+        let sigBytes = try XCTUnwrap(QrApprovalCrypto.decodeBase64URL(sigB64))
+        let transcript = QrApprovalCrypto.tempWebGrantV1Transcript(
+            accountID: "acct-tempweb-1",
+            meshID: "mesh-tempweb-1",
+            targetNodeID: "node-real-pen-id",
+            grantID: try XCTUnwrap(grant["grantId"] as? String),
+            sessionID: "qrsess_1234567890",
+            nonce: "nonce_1234567890123456",
+            origin: "https://app.trygoat.ai",
+            webSignPub: webSign,
+            webNoisePub: webNoise,
+            issuedAtMs: try XCTUnwrap(grant["issuedAtMs"] as? UInt64),
+            expiresAtMs: try XCTUnwrap(grant["expiresAtMs"] as? UInt64),
+            idleTimeoutMs: try XCTUnwrap(grant["idleTimeoutMs"] as? UInt64),
+            approverPhoneID: "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            approverSignPub: try signer.publicKeyRaw32()
+        )
+        XCTAssertTrue(signer.privateKey.publicKey.isValidSignature(sigBytes, for: transcript))
+
+        // 2. KeychainQrApprovalSigningKeyProvider must fail closed when Keychain write fails.
+        final class FailingKeychainBackend: KeychainStorageBackend, @unchecked Sendable {
+            func copyMatching(_ query: LegacyKeychainLookupQuery) -> KeychainLookupOutcome { .notFound }
+            func upsert(_ item: NativeKeychainWriteItem) -> OSStatus { errSecAuthFailed }
+            func addIfAbsent(_ item: NativeKeychainWriteItem) -> OSStatus { errSecAuthFailed }
+            func delete(_ query: LegacyKeychainLookupQuery) -> OSStatus { errSecSuccess }
+        }
+        let failingProvider = KeychainQrApprovalSigningKeyProvider(backend: FailingKeychainBackend())
+        XCTAssertThrowsError(try failingProvider.publicKeyRaw32()) { error in
+            XCTAssertEqual((error as? QrApprovalServerError)?.code, "keychain_write_failed")
+        }
+
+        // 3. LiveGoatCoreClient.makeQrApprovalClient resolves real phoneId from phone_hello + accountId/meshId from /api/account/room-key.
+        let bridge = PushRecordingBridge()
+        bridge.valid32ByteIdentity = true
+        let liveClient = try await makeConnectedLiveClient(bridge: bridge, fakeInner: bridge.inner)
+        let socketID = try XCTUnwrap(bridge.inner.openedSockets.first?.socketID)
+        bridge.inner.inboundFrameHandler?("env-hub", socketID, """
+        {
+          "type": "phone_hello",
+          "environmentId": "env-hub",
+          "label": "Studio Hub",
+          "phoneId": "cccccccccccccccccccccccccc"
+        }
+        """)
+        let capturedInspectAccount = SendableBox<String?>(nil)
+        bridge.inner.penHttpRequestHandler = { req in
+            if req.path == "/api/account/room-key" {
+                return PenHttpUploadResponse(
+                    status: 200,
+                    contentType: "application/json",
+                    body: "{\"accountId\":\"acct-live-9\",\"meshId\":\"mesh-live-9\",\"roomKey\":\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\"}"
+                )
+            }
+            if req.path == "/api/account/qr/mesh-join/inspect" {
+                let obj = (try? JSONSerialization.jsonObject(with: Data((req.bodyText ?? "").utf8)) as? [String: Any])
+                capturedInspectAccount.withValue { $0 = obj?["accountId"] as? String }
+                return PenHttpUploadResponse(status: 404, contentType: "application/json", body: "{\"error\":\"qr_challenge_expired\"}")
+            }
+            return PenHttpUploadResponse(status: 404, contentType: "application/json", body: "{}")
+        }
+        let wiredQr = liveClient.makeQrApprovalClient()
+        let probePayload = QrMeshJoinQrPayload(
+            joinChallenge: "challenge_123456789012",
+            newDevicePubKeyHash: webHash,
+            targetMeshId: "mesh-live-9",
+            approverNodeId: "node-hub-123456789012345678",
+            requestId: "req_live_1234567890",
+            expSec: 2_000_000_000,
+            raw: "goat2-approve:mesh/v1"
+        )
+        let probeReq = QrApprovalRequest(
+            kind: .meshJoin,
+            challengeID: probePayload.requestId,
+            approverNodeID: probePayload.approverNodeId,
+            payloadExpiresAtMs: probePayload.expSec * 1000,
+            parsedPayload: .meshJoin(probePayload)
+        )
+        do {
+            _ = try await wiredQr.inspect(probeReq, hostID: "env-hub")
+            XCTFail("Expected qr_challenge_expired")
+        } catch let err as QrApprovalServerError {
+            XCTAssertEqual(err.code, "qr_challenge_expired")
+        }
+        XCTAssertEqual(capturedInspectAccount.value, "acct-live-9")
     }
 
     func testRelayFreeDirectPairingDoesNotInjectFallbackPublicRelays() throws {
@@ -742,6 +928,49 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         XCTAssertEqual(result.items.count, 1)
         XCTAssertEqual(result.items.first?.title, "Server Indexed Match")
         XCTAssertEqual(result.items.first?.previewText, "matched remote log text")
+
+        // When filtering by a single connected machine, federated remote peer hits must be excluded.
+        bridge.rpcResponder = { method, _ in
+            if method == "search_threads" {
+                return (true, """
+                {
+                  "searchThreads": {
+                    "matches": [
+                      {
+                        "threadId": "thr-local-hub",
+                        "title": "Hub Local Match",
+                        "status": "idle",
+                        "updatedAt": "2026-12-20T08:00:00Z",
+                        "archived": false,
+                        "source": "title",
+                        "snippet": "hub match"
+                      },
+                      {
+                        "threadId": "thr-peer-1",
+                        "title": "Peer Federated Match",
+                        "status": "idle",
+                        "updatedAt": "2026-12-20T08:00:00Z",
+                        "archived": false,
+                        "source": "title",
+                        "snippet": "peer match",
+                        "host": "node-peer-macmini",
+                        "hostName": "Mac Mini"
+                      }
+                    ],
+                    "total": 2,
+                    "hasMore": false,
+                    "nextOffset": null,
+                    "truncated": false,
+                    "indexComplete": true
+                  }
+                }
+                """, nil)
+            }
+            return (true, "{}", nil)
+        }
+        let scopedResult = try await client.searchThreads(query: ThreadSearchQuery(query: "match", machineID: "env-hub", limit: 20))
+        XCTAssertEqual(scopedResult.items.map(\.title), ["Hub Local Match"])
+        XCTAssertEqual(scopedResult.totalCount, 1)
 
         // When server RPC fails, searchThreads falls back cleanly to local cached shell cards.
         bridge.rpcResponder = { _, _ in (false, nil, "not_available") }

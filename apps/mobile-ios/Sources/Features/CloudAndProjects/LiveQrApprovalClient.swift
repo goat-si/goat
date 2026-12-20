@@ -62,7 +62,14 @@ public final class KeychainQrApprovalSigningKeyProvider: QrApprovalSigningKeyPro
             accessGroup: accessGroup,
             accessibility: .whenUnlockedThisDeviceOnly
         )
-        _ = backend.upsert(item)
+        let status = backend.upsert(item)
+        guard status == errSecSuccess else {
+            throw QrApprovalServerError(
+                status: 500,
+                code: "keychain_write_failed",
+                message: "Could not persist biometric approval signing key to Keychain (OSStatus \(status))."
+            )
+        }
         lock.withLock { cachedSeed = seed }
         return fresh
     }
@@ -213,7 +220,7 @@ public enum QrApprovalCrypto {
 public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
     public typealias PenHttpTransport = @Sendable (_ hostID: String, _ method: String, _ path: String, _ body: [String: Any]) async throws -> (status: Int, body: String)
     public typealias ExternalHttpTransport = @Sendable (_ url: URL, _ body: [String: Any]) async throws -> (status: Int, body: String)
-    public typealias PhoneContextProvider = @Sendable (_ hostID: String) throws -> (phoneID: String, noisePubRaw32: Data, accountID: String, meshID: String)
+    public typealias PhoneContextProvider = @Sendable (_ hostID: String) async throws -> (phoneID: String, targetNodeID: String, noisePubRaw32: Data, accountID: String, meshID: String)
 
     private struct InspectedMeshState {
         let requestID: String
@@ -289,7 +296,10 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
     }
 
     public func requestKeyBinding(hostID: String, pairingGen: Int) async throws -> QrApprovalKeyBindingResult {
-        let ctx = try phoneContext(hostID)
+        let ctx = try await phoneContext(hostID)
+        guard !ctx.phoneID.isEmpty, !ctx.meshID.isEmpty, ctx.noisePubRaw32.count == 32 else {
+            throw QrApprovalServerError(status: 400, code: "missing_phone_context", message: QrApprovalCopy.connectComputerFirst)
+        }
         let signPub = try signer.publicKeyRaw32()
         let genU64 = UInt64(max(0, pairingGen))
         let transcript = QrApprovalCrypto.phoneBindSessionV1Transcript(
@@ -324,7 +334,10 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
         guard case .meshJoin(let payload) = request.parsedPayload else {
             throw QrApprovalServerError(status: 400, code: "invalid_payload", message: QrApprovalCopy.meshDetailsMissing)
         }
-        let ctx = try phoneContext(targetHostID)
+        let ctx = try await phoneContext(targetHostID)
+        guard !ctx.accountID.isEmpty else {
+            throw QrApprovalServerError(status: 400, code: "missing_account_id", message: "Sign in to your GOAT account on this computer first.")
+        }
         let body: [String: Any] = [
             "requestId": payload.requestId,
             "challenge": payload.joinChallenge,
@@ -386,7 +399,10 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
         guard let state = lock.withLock({ inspectedMeshByID[request.challengeID] }) else {
             throw QrApprovalServerError(status: 400, code: "not_inspected", message: QrApprovalCopy.meshDetailsMissing)
         }
-        let ctx = try phoneContext(hostID)
+        let ctx = try await phoneContext(hostID)
+        guard !ctx.phoneID.isEmpty else {
+            throw QrApprovalServerError(status: 400, code: "missing_phone_id", message: QrApprovalCopy.connectComputerFirst)
+        }
         let signPub = try signer.publicKeyRaw32()
         let approvedAt = UInt64(max(0, nowMs()))
         let transcript = QrApprovalCrypto.meshJoinApproveV1Transcript(
@@ -484,16 +500,19 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
         guard let url = URL(string: "\(loginBaseURL)/v1/web/qr/approve") else {
             throw QrApprovalServerError(status: 400, code: "invalid_url", message: QrApprovalCopy.couldNotComplete)
         }
-        let ctx = try phoneContext(hostID)
+        let ctx = try await phoneContext(hostID)
+        guard !ctx.phoneID.isEmpty, !ctx.accountID.isEmpty, !ctx.meshID.isEmpty, !ctx.targetNodeID.isEmpty else {
+            throw QrApprovalServerError(status: 400, code: "missing_phone_context", message: QrApprovalCopy.connectComputerFirst)
+        }
         let signPub = try signer.publicKeyRaw32()
         let issuedAt = UInt64(max(0, nowMs()))
         let expiresAt = issuedAt &+ Self.tempWebDefaultTTLMs
         let grantID = "grant-\(UUID().uuidString.lowercased())"
-        let sessionID = "web-\(UUID().uuidString.lowercased())"
+        let sessionID = state.qrSessionID
         let transcript = QrApprovalCrypto.tempWebGrantV1Transcript(
             accountID: ctx.accountID,
             meshID: ctx.meshID,
-            targetNodeID: hostID,
+            targetNodeID: ctx.targetNodeID,
             grantID: grantID,
             sessionID: sessionID,
             nonce: state.nonce,
@@ -508,12 +527,12 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
         )
         let sig = try signer.signTranscript(transcript)
         let grant: [String: Any] = [
-            "version": 1,
+            "v": 1,
             "grantId": grantID,
             "sessionId": sessionID,
             "accountId": ctx.accountID,
             "meshId": ctx.meshID,
-            "targetNodeId": hostID,
+            "targetNodeId": ctx.targetNodeID,
             "nonce": state.nonce,
             "origin": state.origin,
             "webSignPub": QrApprovalCrypto.encodeBase64URL(state.webSignPub),
@@ -524,7 +543,7 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
             "idleTimeoutMs": Self.tempWebDefaultIdleMs,
             "approverPhoneId": ctx.phoneID,
             "approverSignPub": QrApprovalCrypto.encodeBase64URL(signPub),
-            "signature": QrApprovalCrypto.encodeBase64URL(sig),
+            "sig": QrApprovalCrypto.encodeBase64URL(sig),
         ]
         let body: [String: Any] = [
             "qrSessionId": state.qrSessionID,
@@ -605,17 +624,84 @@ extension LiveGoatCoreClient: GoatQrApprovalProviding {
                 guard let machine else {
                     throw QrApprovalServerError(status: 400, code: "no_host", message: QrApprovalCopy.pairPhoneFirst)
                 }
+                guard let phoneID = self.frames.phoneID(for: envID), !phoneID.isEmpty else {
+                    throw QrApprovalServerError(
+                        status: 400,
+                        code: "missing_phone_id",
+                        message: "Phone ID for this computer is not recorded yet. Connect to the computer once and retry."
+                    )
+                }
                 let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(
                     for: machine,
                     bridge: self.bridge,
                     store: self.machineStore
                 )
-                let noisePubRaw = QrApprovalCrypto.decodeBase64URL(phoneIdentity.noisePubB64)
-                    ?? Data(base64Encoded: phoneIdentity.noisePubB64)
-                    ?? Data(count: 32)
-                let phoneID = QrApprovalCrypto.encodeBase64URL(Data(SHA256.hash(data: noisePubRaw)))
-                let meshID = machine.nodeID
-                return (phoneID: phoneID, noisePubRaw32: noisePubRaw, accountID: "", meshID: meshID)
+                guard let noisePubRaw = QrApprovalCrypto.decodeBase64URL(phoneIdentity.noisePubB64)
+                    ?? Data(base64Encoded: phoneIdentity.noisePubB64),
+                      noisePubRaw.count == 32 else {
+                    throw QrApprovalServerError(
+                        status: 500,
+                        code: "invalid_phone_identity",
+                        message: "This phone's pairing public key is invalid."
+                    )
+                }
+                var accountID = self.presenceAndPush.pushTarget(for: envID)?.accountID ?? ""
+                var meshID = ""
+                if let roomKeyObj = try? await self.performPenHttpJSON(
+                    environmentID: envID,
+                    method: "GET",
+                    path: "/api/account/room-key",
+                    timeoutMs: 8_000
+                ) {
+                    if accountID.isEmpty {
+                        accountID = ((roomKeyObj["accountId"] as? String) ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    meshID = ((roomKeyObj["meshId"] as? String) ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if accountID.isEmpty || meshID.isEmpty,
+                   let statusObj = try? await self.performPenHttpJSON(
+                    environmentID: envID,
+                    method: "GET",
+                    path: "/api/account/status",
+                    timeoutMs: 8_000
+                   ) {
+                    let acctObj = statusObj["account"] as? [String: Any]
+                    let meshJoinObj = statusObj["meshJoin"] as? [String: Any]
+                    if accountID.isEmpty {
+                        accountID = ((acctObj?["accountId"] as? String)
+                            ?? (statusObj["accountId"] as? String)
+                            ?? (acctObj?["sub"] as? String)
+                            ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    if meshID.isEmpty {
+                        meshID = ((statusObj["meshId"] as? String)
+                            ?? (meshJoinObj?["meshId"] as? String)
+                            ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+                guard !accountID.isEmpty else {
+                    throw QrApprovalServerError(
+                        status: 400,
+                        code: "missing_account_id",
+                        message: "Sign in to your GOAT account on this computer first."
+                    )
+                }
+                guard !meshID.isEmpty else {
+                    throw QrApprovalServerError(
+                        status: 400,
+                        code: "missing_mesh_id",
+                        message: "This computer's mesh ID is unavailable. Reconnect and retry."
+                    )
+                }
+                return (
+                    phoneID: phoneID,
+                    targetNodeID: machine.nodeID,
+                    noisePubRaw32: noisePubRaw,
+                    accountID: accountID,
+                    meshID: meshID
+                )
             },
             signer: KeychainQrApprovalSigningKeyProvider(accessGroup: identity.keychainAccessGroup)
         )

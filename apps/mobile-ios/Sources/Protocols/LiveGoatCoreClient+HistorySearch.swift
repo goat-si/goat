@@ -153,17 +153,37 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
             )
         }
 
-        if !query.includeArchived { projected = projected.filter { !$0.isArchived } }
-        if query.ownedAgentsOnly { projected = projected.filter(\.isOwnedAgent) }
+        var filteredLocally = false
+        if let explicitMachine = query.machineID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicitMachine.isEmpty {
+            let before = projected.count
+            projected = projected.filter { $0.machineID == explicitMachine }
+            if projected.count != before { filteredLocally = true }
+        }
+        if !query.includeArchived {
+            let before = projected.count
+            projected = projected.filter { !$0.isArchived }
+            if projected.count != before { filteredLocally = true }
+        }
+        if query.ownedAgentsOnly {
+            let before = projected.count
+            projected = projected.filter(\.isOwnedAgent)
+            if projected.count != before { filteredLocally = true }
+        }
         if let states = query.runStates, !states.isEmpty {
+            let before = projected.count
             projected = projected.filter { states.contains($0.runState) }
+            if projected.count != before { filteredLocally = true }
         } else if let state = query.runState {
+            let before = projected.count
             projected = projected.filter { $0.runState == state }
+            if projected.count != before { filteredLocally = true }
         }
 
         let hasMore = (container["hasMore"] as? Bool) ?? false
         let nextCursor = LiveGoatCoreClientProjections.uint64Value(container["nextOffset"]).map(String.init)
-        let totalCount = (container["total"] as? Int) ?? projected.count
+        let serverTotal = (container["total"] as? Int) ?? projected.count
+        let totalCount = filteredLocally ? projected.count : serverTotal
         return ThreadPageResult(
             items: projected,
             nextCursor: nextCursor,

@@ -18,6 +18,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let fileTreeCache = LiveFileTreeCache()
     let presenceAndPush = LivePresenceAndPushState()
     var cachedDiffRefsByKey: [String: (from: String?, to: String?)] = [:]
+    var cachedDiffFileMetaByKey: [String: (changeType: String, oldPath: String)] = [:]
     public let suspensionParticipant: NativeClientSuspensionParticipant
     let reconnectBaseDelaySeconds: TimeInterval
     let reconnectMaxDelaySeconds: TimeInterval
