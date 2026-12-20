@@ -41,6 +41,7 @@ targets:
     sources:
       - path: Sources/AppEntry
       - path: Resources/Assets.xcassets
+      - path: Resources/Localizable.xcstrings
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore
@@ -62,6 +63,7 @@ targets:
       Release: Configs/Dev.xcconfig
     sources:
       - path: Sources/AppEntry
+      - path: Resources/Localizable.xcstrings
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore
@@ -83,6 +85,7 @@ targets:
       Release: Configs/ProductionCutover.xcconfig
     sources:
       - path: Sources/AppEntry
+      - path: Resources/Localizable.xcstrings
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore
@@ -104,6 +107,7 @@ targets:
       Release: Configs/DevCutover.xcconfig
     sources:
       - path: Sources/AppEntry
+      - path: Resources/Localizable.xcstrings
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore

@@ -198,15 +198,13 @@ private struct ThreadMarkdownImageGalleryContent: View {
                     unavailable(retrying: false)
                 } else if let url = loader.url(for: item) {
                     // The image keeps loading while "Retrying image…" shows, so the retry ends when it draws or fails.
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let drawn): drawn.resizable().scaledToFit().onAppear { loader.markLoaded(item) }
-                        case .failure: unavailable(retrying: false).onAppear { loader.markFailed(item) }
-                        default:
-                            if loader.isRetrying(item) { unavailable(retrying: true) } else { ProgressView().padding(24) }
-                        }
-                    }
-                    .id(loader.revision(for: item))
+                    ThreadMarkdownCachedThumbnail(
+                        url: url,
+                        revision: loader.revision(for: item),
+                        isRetrying: loader.isRetrying(item),
+                        onLoaded: { loader.markLoaded(item) },
+                        onFailed: { loader.markFailed(item) }
+                    )
                 } else if loader.isRetrying(item) {
                     unavailable(retrying: true)
                 } else {
@@ -229,6 +227,77 @@ private struct ThreadMarkdownImageGalleryContent: View {
 
     private func unavailable(retrying: Bool) -> some View {
         ThreadMarkdownImageUnavailableView(retrying: retrying)
+    }
+}
+
+/// Shared-cache markdown thumbnail eliminating uncached `AsyncImage` reloads on feed scroll.
+private struct ThreadMarkdownCachedThumbnail: View {
+    private static let maxPixelDimension = 1200
+
+    let url: URL
+    let revision: Int
+    let isRetrying: Bool
+    let onLoaded: () -> Void
+    let onFailed: () -> Void
+
+    @State private var loadedImage: GoatCachedImage?
+    @State private var loadedTaskID: String?
+    @State private var failedTaskID: String?
+
+    private var cacheKey: String {
+        GoatImageCache.urlCacheKey(for: url, maxPixelDimension: Self.maxPixelDimension)
+    }
+
+    private var taskID: String {
+        "\(url.absoluteString)|\(revision)"
+    }
+
+    var body: some View {
+        let cached = (loadedTaskID == taskID ? loadedImage : nil)
+            ?? (isRetrying ? nil : GoatImageCache.shared.cachedImage(forKey: cacheKey))
+        Group {
+            if let cached {
+                cached.swiftUIImage
+                    .resizable()
+                    .scaledToFit()
+                    .onAppear { onLoaded() }
+            } else if failedTaskID == taskID {
+                ThreadMarkdownImageUnavailableView(retrying: false)
+            } else if isRetrying {
+                ThreadMarkdownImageUnavailableView(retrying: true)
+            } else {
+                ProgressView().padding(24)
+            }
+        }
+        .task(id: taskID) {
+            let key = cacheKey
+            if isRetrying {
+                GoatImageCache.shared.removeCachedImage(forKey: key)
+            } else if let hit = GoatImageCache.shared.cachedImage(forKey: key) {
+                loadedTaskID = taskID
+                loadedImage = hit
+                failedTaskID = nil
+                onLoaded()
+                return
+            }
+            let decoded = await GoatImageCache.shared.load(
+                url: url,
+                key: key,
+                maxPixelDimension: Self.maxPixelDimension
+            )
+            guard !Task.isCancelled else { return }
+            if let decoded {
+                loadedTaskID = taskID
+                loadedImage = decoded
+                failedTaskID = nil
+                onLoaded()
+            } else {
+                loadedTaskID = nil
+                loadedImage = nil
+                failedTaskID = taskID
+                onFailed()
+            }
+        }
     }
 }
 

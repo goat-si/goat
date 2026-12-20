@@ -1,10 +1,5 @@
 import Foundation
 import SwiftUI
-#if canImport(UIKit)
-import UIKit
-#elseif canImport(AppKit)
-import AppKit
-#endif
 
 /// Crop framing for custom bot avatar images (`crates/goat2-contracts/src/bot.rs:149`, RN `GoatBotFace.tsx:312-317`).
 public enum BotAvatarCropMode: String, Sendable, Equatable, Hashable {
@@ -224,7 +219,7 @@ public struct BotFaceAvatarView: View {
     public let eyeColor: Color?
     public let loadAvatar: BotAvatarImageLoader?
 
-    @State private var loadedImageData: Data?
+    @State private var loadedImage: GoatCachedImage?
     @State private var loadedKey: String?
     @State private var retryNonce = 0
 
@@ -258,13 +253,16 @@ public struct BotFaceAvatarView: View {
         switch resolved {
         case .image(let path, let crop, let fallback):
             let env = machineID ?? ""
-            let requestKey = "\(env)|\(path)"
-            let taskID = "\(requestKey)#\(retryNonce)"
+            let maxPixelDimension = max(64, Int(ceil(size * 3)))
+            let imageCacheKey = "bot-avatar|\(env)|\(path)|\(maxPixelDimension)"
+            let taskID = "\(imageCacheKey)#\(retryNonce)"
+            let cached = (loadedKey == imageCacheKey ? loadedImage : nil)
+                ?? GoatImageCache.shared.cachedImage(forKey: imageCacheKey)
             Group {
-                if loadedKey == requestKey, let data = loadedImageData, let image = Self.decodeImage(data) {
+                if let cached {
                     let radius = crop.cornerRadius(for: size)
                     let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    image
+                    cached.swiftUIImage
                         .resizable()
                         .scaledToFill()
                         .frame(width: size, height: size)
@@ -274,23 +272,35 @@ public struct BotFaceAvatarView: View {
                 }
             }
             .task(id: taskID) {
-                guard loadedKey != requestKey,
+                if let hit = GoatImageCache.shared.cachedImage(forKey: imageCacheKey) {
+                    loadedKey = imageCacheKey
+                    loadedImage = hit
+                    return
+                }
+                guard loadedKey != imageCacheKey,
                       let loadAvatar,
                       !env.isEmpty || path.hasPrefix("file://") || path.hasPrefix("data:image/") else {
                     return
                 }
-                if let data = await BotAvatarImageCache.shared.load(
+                guard let data = await BotAvatarImageCache.shared.load(
                     environmentID: env,
                     path: path,
                     fetcher: loadAvatar
-                ) {
-                    loadedKey = requestKey
-                    loadedImageData = data
+                ), !Task.isCancelled else {
+                    return
+                }
+                if let decoded = await GoatImageCache.shared.decode(
+                    data: data,
+                    key: imageCacheKey,
+                    maxPixelDimension: maxPixelDimension
+                ), !Task.isCancelled {
+                    loadedKey = imageCacheKey
+                    loadedImage = decoded
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
                 // Retry once a cold-launch connecting socket finishes coming online.
-                if loadedKey != requestKey {
+                if loadedKey != imageCacheKey && GoatImageCache.shared.cachedImage(forKey: imageCacheKey) == nil {
                     retryNonce &+= 1
                 }
             }
@@ -333,15 +343,5 @@ public struct BotFaceAvatarView: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
-    }
-
-    private static func decodeImage(_ data: Data) -> Image? {
-        #if canImport(UIKit)
-        return UIImage(data: data).map { Image(uiImage: $0) }
-        #elseif canImport(AppKit)
-        return NSImage(data: data).map { Image(nsImage: $0) }
-        #else
-        return nil
-        #endif
     }
 }
