@@ -57,9 +57,18 @@ fun GoatCoreClient.settingsLockScreenStore(): SettingsLockScreenPreviewStore {
  * Which agents may alert at all, a setting of the paired computer (RN HostNotificationSettings.agentScope). The
  * computer applies it to pushes, this phone's alerts, the badge and desktop banners.
  */
-enum class SettingsAgentAlertScope(val wire: String) {
-    ALL_AGENTS("all_agents"),
-    OWNED_AGENTS_ONLY("owned_agents_only"),
+enum class SettingsAgentAlertScope(
+    val wire: String,
+    val label: String,
+    val description: String,
+) {
+    ALL_AGENTS("all_agents", "All agents", "Your threads, your bots and agents others share with you."),
+    OWNED_AGENTS_ONLY("owned_agents_only", "Only my agents", "Only your own threads and your own bots."),
+
+    companion object {
+        // W2A's parity vocabulary aliases the existing Wave12F5 value without adding a third choice.
+        val ONLY_MY_AGENTS: SettingsAgentAlertScope get() = OWNED_AGENTS_ONLY
+    }
 }
 
 /** Why the last "Alerts from agents" save did not stick (RN GoatBotLocalNotificationsSettings.tsx AgentAlertScopeSection). */
