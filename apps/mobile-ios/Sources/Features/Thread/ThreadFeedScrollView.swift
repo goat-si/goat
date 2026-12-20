@@ -391,7 +391,32 @@ public struct ThreadFeedRowView: View {
 
     @ViewBuilder
     private func workLog(_ model: ThreadWorkLogRowsModel) -> some View {
-        if model.isGroupDetail {
+        // RN `ThreadWorkLog` (`thread-work-log.tsx:582-598`): an expanded reasoning-only group renders
+        // its indented reasoning markdown directly under the "Thought" toggle instead of nesting a
+        // second collapsed reasoning row.
+        if model.isGroupDetail, !model.rows.isEmpty, model.rows.allSatisfy({ $0.activity.kind == .reasoning }) {
+            ThreadFeedScrollBox(maxHeight: ThreadWorkLogMetrics.reasoningGroupMaxHeight) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(model.rows) { row in
+                        if let detail = row.activity.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !detail.isEmpty {
+                            ThreadMarkdownRendererView(
+                                blocks: MarkdownBlockParser.parseCached(detail),
+                                isMutedProse: true,
+                                trailingFenceOpen: row.activity.isStreaming || row.activity.lifecycle == .inProgress
+                                    ? ThreadRichFenceRoute.endsInsideOpenFence(detail)
+                                    : false
+                            )
+                            .environment(\.genUiHost, GenUiHostActions(openFile: viewModel.openFeedFile))
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 8)
+            }
+            .padding(.leading, ThreadWorkLogMetrics.detailIndent)
+            .padding(.vertical, 4)
+        } else if model.isGroupDetail {
             ThreadWorkGroupDetailList(
                 groupID: model.id,
                 savedOffset: Binding(

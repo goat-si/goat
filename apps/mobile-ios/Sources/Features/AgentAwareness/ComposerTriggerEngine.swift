@@ -6,8 +6,76 @@ public enum ComposerMentionPrefix: String, Sendable, Equatable { case capability
 public struct ParsedComposerMentionQuery: Sendable, Equatable { public var prefix: ComposerMentionPrefix?; public var query: String; public var rawQuery: String }
 public enum ComposerTriggerAction: Sendable, Equatable { case insert(String); case insertPrefix(String); case clearToken(command: String) }
 public enum ComposerTriggerRowKind: String, Sendable, Equatable { case category, skill, app, thread, file, model, capability, slashCommand, pullRequest }
-public struct ComposerTriggerCandidate: Identifiable, Sendable, Equatable { public var id: String; public var kind: ComposerTriggerRowKind; public var title: String; public var subtitle: String?; public var symbol: String; public var aliases: [String]; public var action: ComposerTriggerAction }
-public struct ComposerTriggerRow: Identifiable, Sendable, Equatable { public var id: String; public var section: String?; public var title: String; public var subtitle: String?; public var symbol: String; public var action: ComposerTriggerAction }
+public struct ComposerTriggerCandidate: Identifiable, Sendable, Equatable {
+    public var id: String
+    public var kind: ComposerTriggerRowKind
+    public var title: String
+    public var subtitle: String?
+    public var symbol: String
+    public var aliases: [String]
+    public var action: ComposerTriggerAction
+    public var isInactive: Bool
+    public var isInert: Bool
+    public var trailingBadge: String?
+
+    public init(
+        id: String,
+        kind: ComposerTriggerRowKind,
+        title: String,
+        subtitle: String?,
+        symbol: String,
+        aliases: [String],
+        action: ComposerTriggerAction,
+        isInactive: Bool = false,
+        isInert: Bool = false,
+        trailingBadge: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.symbol = symbol
+        self.aliases = aliases
+        self.action = action
+        self.isInactive = isInactive
+        self.isInert = isInert
+        self.trailingBadge = trailingBadge
+    }
+}
+
+public struct ComposerTriggerRow: Identifiable, Sendable, Equatable {
+    public var id: String
+    public var section: String?
+    public var title: String
+    public var subtitle: String?
+    public var symbol: String
+    public var action: ComposerTriggerAction
+    public var isInactive: Bool
+    public var isInert: Bool
+    public var trailingBadge: String?
+
+    public init(
+        id: String,
+        section: String?,
+        title: String,
+        subtitle: String?,
+        symbol: String,
+        action: ComposerTriggerAction,
+        isInactive: Bool = false,
+        isInert: Bool = false,
+        trailingBadge: String? = nil
+    ) {
+        self.id = id
+        self.section = section
+        self.title = title
+        self.subtitle = subtitle
+        self.symbol = symbol
+        self.action = action
+        self.isInactive = isInactive
+        self.isInert = isInert
+        self.trailingBadge = trailingBadge
+    }
+}
 
 let posix = Locale(identifier: "en_US_POSIX")
 

@@ -14,8 +14,9 @@ public extension EnvironmentValues {
 }
 
 /// The thread screen's nav-bar items as system toolbar items (RN `unstable_headerRightItems`,
-/// `ThreadGitControls.tsx:347-519`, `ThreadHeader.tsx:112-134`). On iOS 26 they take the system glass; Git,
-/// Files and Terminal share one background and Thread actions sits apart, as RN's `sharesBackground` does.
+/// `ThreadGitControls.tsx:347-519`, `ThreadHeader.tsx:112-134`). UIKit's `rightBarButtonItems` lays out RN's
+/// array right-to-left inside one shared glass capsule (`[ •••  >_  folder  branch ]` on phone), so SwiftUI's
+/// left-to-right `ToolbarItemGroup` renders `visualTrailingItems(from:)` in one unified group.
 struct ThreadHeaderToolbar: ToolbarContent {
     let items: [ThreadHeaderItem]
     let gitEntries: [ThreadMenuEntry]
@@ -28,7 +29,14 @@ struct ThreadHeaderToolbar: ToolbarContent {
     let showsNewTask: Bool
     let onAction: (ThreadChromeAction) -> Void
 
-    /// Trailing nav-bar items, laid out leading to trailing in declaration order (RN's visual order).
+    /// Leading-to-trailing visual order matching RN's UIKit `rightBarButtonItems`:
+    /// phone `[.threadActions, .terminalButton, .files, .git]` (`[ •••  >_  folder  branch ]`),
+    /// split view `[.threadActions, .terminalMenu, .git, .files]`.
+    static func visualTrailingItems(from items: [ThreadHeaderItem]) -> [ThreadHeaderItem] {
+        Array(items.reversed())
+    }
+
+    /// Leading nav-bar placement.
     private static var leadingPlacement: ToolbarItemPlacement {
         #if os(iOS)
         .topBarLeading
@@ -45,10 +53,6 @@ struct ThreadHeaderToolbar: ToolbarContent {
         #endif
     }
 
-    private var sharedItems: [ThreadHeaderItem] {
-        items.filter { $0 != .threadActions }
-    }
-
     var body: some ToolbarContent {
         if showsNewTask {
             ToolbarItem(placement: Self.leadingPlacement) {
@@ -63,21 +67,9 @@ struct ThreadHeaderToolbar: ToolbarContent {
             }
         }
         ToolbarItemGroup(placement: Self.placement) {
-            ForEach(sharedItems) { item in
+            ForEach(Self.visualTrailingItems(from: items)) { item in
                 itemView(item)
                     .tint(tint)
-            }
-        }
-        if items.contains(.threadActions) {
-            ToolbarItem(placement: Self.placement) {
-                Menu {
-                    ThreadMenuEntriesView(title: "Thread actions", entries: threadActionEntries, onAction: onAction)
-                } label: {
-                    Label("Thread actions", systemImage: "ellipsis")
-                }
-                .tint(tint)
-                .accessibilityLabel("Thread actions")
-                .accessibilityIdentifier("thread-actions")
             }
         }
     }
@@ -121,7 +113,13 @@ struct ThreadHeaderToolbar: ToolbarContent {
             .accessibilityLabel("Open terminal")
             .accessibilityIdentifier(item.id)
         case .threadActions:
-            EmptyView()
+            Menu {
+                ThreadMenuEntriesView(title: "Thread actions", entries: threadActionEntries, onAction: onAction)
+            } label: {
+                Label("Thread actions", systemImage: "ellipsis")
+            }
+            .accessibilityLabel("Thread actions")
+            .accessibilityIdentifier(item.id)
         }
     }
 }
@@ -166,15 +164,22 @@ struct ThreadMenuEntriesView: View {
     }
 
     /// iOS menus read the first `Text` as the row title and the second as its description line.
+    /// Text-only entries (such as RN `Thread actions` items) omit `Label`'s icon slot cleanly.
+    @ViewBuilder
     private func rowLabel(_ entry: ThreadMenuEntry) -> some View {
-        Label {
+        if let symbol = entry.symbol {
+            Label {
+                Text(entry.title)
+                if let subtitle = entry.subtitle {
+                    Text(subtitle)
+                }
+            } icon: {
+                Image(systemName: symbol)
+            }
+        } else {
             Text(entry.title)
             if let subtitle = entry.subtitle {
                 Text(subtitle)
-            }
-        } icon: {
-            if let symbol = entry.symbol {
-                Image(systemName: symbol)
             }
         }
     }
