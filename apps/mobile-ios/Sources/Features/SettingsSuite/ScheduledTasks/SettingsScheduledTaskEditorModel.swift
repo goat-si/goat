@@ -38,10 +38,16 @@ public final class SettingsScheduledTaskEditorModel {
     @ObservationIgnored private var connectedIDs: Set<String>?
     @ObservationIgnored private var lastObservedDigest: ScheduledTasksMachineDigest?
     @ObservationIgnored private var connectionRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var connectionRefreshTaskID: UInt64 = 0
     @ObservationIgnored private var isRefreshingAccess = false
     @ObservationIgnored private var needsAccessRecovery = false
     @ObservationIgnored private var lastAccessErrorAt: Date?
     @ObservationIgnored var connectionDebounceNanoseconds: UInt64 = 250_000_000
+    @ObservationIgnored var debounceWait: @MainActor (UInt64) async throws -> Void = { delay in
+        if delay > 0 {
+            try await Task.sleep(nanoseconds: delay)
+        }
+    }
     @ObservationIgnored var transientErrorRetryCooldownSeconds: TimeInterval = 2.0
     @ObservationIgnored var currentMachines: (@MainActor () -> [SettingsMachineRecord])?
     @ObservationIgnored private var saveQueued = false
@@ -226,6 +232,7 @@ public final class SettingsScheduledTaskEditorModel {
         accessGeneration += 1
         connectionRefreshTask?.cancel()
         connectionRefreshTask = nil
+        connectionRefreshTaskID &+= 1
         lastObservedDigest = nil
         needsAccessRecovery = false
         lastAccessErrorAt = nil
@@ -340,6 +347,7 @@ public final class SettingsScheduledTaskEditorModel {
         guard environmentID == draft.environmentID else { return }
         connectionRefreshTask?.cancel()
         connectionRefreshTask = nil
+        connectionRefreshTaskID &+= 1
         connectionGeneration += 1
         accessGeneration += 1
         isEnvironmentDisconnected = true
@@ -367,8 +375,8 @@ public final class SettingsScheduledTaskEditorModel {
 
     /// Reconciles live machine updates for the active environment without locking out the editor on
     /// unchanged 80 ms `.goatLiveWorkspaceDidChange` churn (`IOS-P0-1`). Only real disconnects fail
-    /// closed immediately; online metadata/capability changes and transient-error recovery use a
-    /// single-flight debounced refresh.
+    /// closed immediately; online metadata/capability changes and reconnect/transient-error recovery
+    /// use a starvation-free single-flight debounced refresh.
     func connectionChanged(_ machines: [SettingsMachineRecord]) {
         let envID = draft.environmentID
         connectedIDs = Set(machines.filter(\.isOnline).map(\.id))
@@ -397,17 +405,33 @@ public final class SettingsScheduledTaskEditorModel {
         guard digestChanged || recoveringFromDisconnect || recoveringFromTransientError || needsInitialBootstrap else {
             return
         }
-        if isRefreshingAccess && !digestChanged && !recoveringFromDisconnect {
+        // Single-flight & starvation guard: if a refresh for this exact online digest is already
+        // debouncing or in flight (including reconnect or transient-error recovery), never cancel it
+        // or reset the debounce timer on unchanged 80 ms workspace churn ticks.
+        if !digestChanged && (isRefreshingAccess || connectionRefreshTask != nil) {
             return
         }
         connectionRefreshTask?.cancel()
+        connectionRefreshTaskID &+= 1
+        let taskID = connectionRefreshTaskID
         let delay = connectionDebounceNanoseconds
+        let wait = debounceWait
         let expectedConnectionGeneration = connectionGeneration
         connectionRefreshTask = Task { [weak self] in
+            defer {
+                if let self, self.connectionRefreshTaskID == taskID {
+                    self.connectionRefreshTask = nil
+                }
+            }
             if delay > 0 {
-                try? await Task.sleep(nanoseconds: delay)
+                do {
+                    try await wait(delay)
+                } catch {
+                    return
+                }
             }
             guard !Task.isCancelled, let self,
+                  self.connectionRefreshTaskID == taskID,
                   self.connectionGeneration == expectedConnectionGeneration,
                   self.draft.environmentID == envID else {
                 return
@@ -417,7 +441,9 @@ public final class SettingsScheduledTaskEditorModel {
     }
 
     func waitForPendingConnectionRefreshForTesting() async {
-        await connectionRefreshTask?.value
+        while let task = connectionRefreshTask {
+            await task.value
+        }
     }
 
     public func syncConnectionStates(_ machines: [SettingsMachineRecord]) async {
@@ -491,6 +517,7 @@ public final class SettingsScheduledTaskEditorModel {
         isPageActive = false
         connectionRefreshTask?.cancel()
         connectionRefreshTask = nil
+        connectionRefreshTaskID &+= 1
         rotationGeneration += 1
         rotationTask?.cancel()
         rotationTask = nil

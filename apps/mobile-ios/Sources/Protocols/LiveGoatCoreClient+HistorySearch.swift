@@ -90,7 +90,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
             return .empty(threadId: HostScopedThreadID.rawThreadID(from: threadID))
         }
 
-        let transportEnvID: String
+        var transportEnvID: String
         let wireThreadID: String
         let remoteMachineWire: [String: Any]?
         if let target = try? resolveReadPageTarget(threadID: threadID, machineID: environmentID) {
@@ -124,6 +124,20 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
             transportEnvID = envID
             wireThreadID = HostScopedThreadID.rawThreadID(from: threadID)
             remoteMachineWire = nil
+        }
+
+        // If `transportEnvID` is an unpaired fleet peer without a direct socket, route via its connected hub.
+        if let remoteNode = (remoteMachineWire?["nodeId"] as? String)
+            ?? HistorySearchWire.decodeRemoteThreadID(threadID)?.nodeId,
+           !remoteNode.isEmpty {
+            let rerouted: String? = lock.withLock {
+                guard socketIDByEnv[transportEnvID] == nil else { return nil }
+                let connected = Set(socketIDByEnv.keys)
+                return frames.catalog.fleetPeer(nodeID: remoteNode, connectedTransports: connected)?.transportEnvironmentID
+            }
+            if let rerouted, !rerouted.isEmpty {
+                transportEnvID = rerouted
+            }
         }
 
         guard let params = HistorySearchWire.findInThreadRequestParams(

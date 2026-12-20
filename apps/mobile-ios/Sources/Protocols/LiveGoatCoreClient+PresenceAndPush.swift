@@ -288,6 +288,13 @@ final class LivePresenceAndPushState: @unchecked Sendable {
         }
     }
 
+    func clearInMemoryCloudEntitlements() {
+        lock.withLock {
+            fallbackCloudEntitlement = nil
+            cloudEntitlementsByAccount.removeAll()
+        }
+    }
+
     func ensureAuthUpdateObserver(onUpdate: @escaping @Sendable (_ entitlement: String?, _ accountID: String?) -> Void) {
         let alreadyAttached = lock.withLock { authUpdateObserver != nil }
         guard !alreadyAttached else { return }
@@ -609,6 +616,10 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
             guard let self else { return }
             if entitlement != nil || accountID != nil {
                 self.presenceAndPush.updateCloudRelayEntitlement(entitlement, accountID: accountID)
+            } else {
+                // Generic auth update (sign-out or Keychain refresh without userInfo): drop stale
+                // in-memory tokens so `resolveEntitlement` re-reads fresh Keychain state or fails closed.
+                self.presenceAndPush.clearInMemoryCloudEntitlements()
             }
             self.syncPendingPushRegistrations()
         }

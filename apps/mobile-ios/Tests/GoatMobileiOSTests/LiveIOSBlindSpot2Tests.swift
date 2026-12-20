@@ -287,6 +287,16 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
         XCTAssertEqual(bridge.pushCalls.count, 2)
         XCTAssertEqual(bridge.pushCalls.last?.entitlement, "ent-cloud-token-v2")
         XCTAssertEqual(bridge.pushCalls.last?.deviceId, "aaaaaaaaaaaaaaaaaaaaaaaaaa")
+
+        // Generic auth update (userInfo: nil) invalidates stale in-memory cache and re-reads fresh Keychain state.
+        try cloudStorage.setSecret(
+            key: "signed-mobile-session",
+            value: #"{"accountId":"acct-real-1","entitlement":"ent-cloud-token-v3"}"#
+        )
+        NotificationCenter.default.post(name: .goatCloudAuthSessionDidUpdate, object: nil)
+        await client.waitForPushRegistrationIdle()
+        XCTAssertEqual(bridge.pushCalls.count, 3)
+        XCTAssertEqual(bridge.pushCalls.last?.entitlement, "ent-cloud-token-v3")
     }
 
     func testApnsRegistrationFallsThroughPairedMachinesForSameAccountWithoutEnvIDThrash() async throws {
@@ -691,6 +701,15 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
         let recordingAfterBackground = await spy.isRecording
         XCTAssertFalse(recordingAfterBackground, "Mic recorder must never stay open after didEnterBackground")
         XCTAssertEqual(voice.state.phase, .error)
+
+        // Idle background transitions must not spuriously invoke cancelRecording / deactivate AVAudioSession.
+        let idleCancelBaseline = await spy.cancelCount
+        center.post(name: ComposerDictationEngine.appDidBecomeActiveNotification, object: nil)
+        center.post(name: ComposerDictationEngine.appWillResignActiveNotification, object: nil)
+        center.post(name: ComposerDictationEngine.appDidEnterBackgroundNotification, object: nil)
+        await Task.yield()
+        let idleCancelAfter = await spy.cancelCount
+        XCTAssertEqual(idleCancelAfter, idleCancelBaseline, "Idle background transitions should not spuriously cancel recorder")
     }
 
     // MARK: - 5. IOS-P0-1: ScheduledTasks Storm Elimination, Bounded Concurrency & Editor Lockout/Recovery
@@ -870,5 +889,220 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
         await model.waitForPendingConnectionRefreshForTesting()
         XCTAssertFalse(model.isEnvironmentDisconnected)
         XCTAssertTrue(model.canSubmit)
+    }
+
+    @MainActor
+    func testScheduledTasksListDoesNotStarveDebounceOnInitialLoadOrFailureRecoveryUnderChurn() async {
+        let target = SettingsScheduledTasksTarget(id: "studio", label: "Mac Studio")
+        let online = [SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .online)]
+        let task = GoatScheduledTask(
+            id: "t1",
+            projectID: "p1",
+            title: "Daily",
+            prompt: "Check",
+            enabled: true,
+            schedule: .interval(everyMilliseconds: 300_000)
+        )
+        @MainActor final class StarvationProbe {
+            var debounceStarts = 0
+            var debounceCancels = 0
+            var loadCalls = 0
+            var shouldFail = false
+            var debounceGate: CheckedContinuation<Void, any Error>?
+        }
+        let probe = StarvationProbe()
+        let model = SettingsScheduledTasksModel(
+            targets: [target],
+            hasAvailableTargets: true,
+            load: { _ in
+                probe.loadCalls += 1
+                if probe.shouldFail {
+                    throw GoatCoreError.rpcFailure(message: "transient")
+                }
+                return GoatScheduledTasksResult(
+                    tasks: [task],
+                    projects: [GoatScheduledTaskProject(id: "p1", title: "GOAT")],
+                    timeZone: "UTC",
+                    canToggle: true,
+                    canRunNow: true,
+                    mobileRoutineCrud: true,
+                    canWrite: true
+                )
+            },
+            readRoutineCrud: { _ in true },
+            setEnabled: { _, _, _ in },
+            runNow: { _, _ in }
+        )
+        model.connectionDebounceNanoseconds = 250_000_000
+        model.transientFailureRetryCooldownSeconds = 0
+        model.debounceWait = { _ in
+            probe.debounceStarts += 1
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    probe.debounceGate = continuation
+                }
+            } onCancel: {
+                Task { @MainActor in
+                    probe.debounceCancels += 1
+                    probe.debounceGate?.resume(throwing: CancellationError())
+                    probe.debounceGate = nil
+                }
+            }
+        }
+
+        // 1. Initial load: fire 15 rapid ticks while debounce timer is armed -> must NOT cancel/starve.
+        model.connectionChanged(online)
+        let deadline1 = ContinuousClock.now.advanced(by: .seconds(2))
+        while probe.debounceGate == nil && ContinuousClock.now < deadline1 { await Task.yield() }
+        for _ in 0..<15 {
+            model.connectionChanged(online)
+        }
+        XCTAssertEqual(probe.debounceStarts, 1, "Initial load debounce must not be restarted by unchanged churn ticks")
+        XCTAssertEqual(probe.debounceCancels, 0)
+        probe.shouldFail = true
+        probe.debounceGate?.resume(returning: ())
+        probe.debounceGate = nil
+        await model.waitForPendingConnectionRefreshesForTesting()
+        XCTAssertEqual(probe.loadCalls, 1)
+        if case .failed = model.states[target.id] {
+            // Expected transient failure
+        } else {
+            XCTFail("Expected transient .failed state")
+        }
+
+        // 2. Transient failure recovery: fire 15 rapid ticks while recovery debounce is armed -> must NOT starve.
+        probe.shouldFail = false
+        model.connectionChanged(online)
+        let deadline2 = ContinuousClock.now.advanced(by: .seconds(2))
+        while probe.debounceGate == nil && ContinuousClock.now < deadline2 { await Task.yield() }
+        for _ in 0..<15 {
+            model.connectionChanged(online)
+        }
+        XCTAssertEqual(probe.debounceStarts, 2)
+        XCTAssertEqual(probe.debounceCancels, 0, "Recovery debounce must not be cancelled by unchanged churn ticks")
+        probe.debounceGate?.resume(returning: ())
+        probe.debounceGate = nil
+        await model.waitForPendingConnectionRefreshesForTesting()
+        XCTAssertEqual(probe.loadCalls, 2)
+        XCTAssertTrue(model.canManage(target))
+    }
+
+    @MainActor
+    func testScheduledTaskEditorReconnectDoesNotStarveOrCancelInFlightRPCUnderChurn() async {
+        let project = GoatScheduledTaskProject(id: "p1", title: "GOAT 2")
+        let task = GoatScheduledTask(
+            id: "t1",
+            projectID: "p1",
+            title: "Daily",
+            prompt: "Check",
+            enabled: true,
+            schedule: .interval(everyMilliseconds: 300_000)
+        )
+        let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: [project], timeZone: "UTC")
+        @MainActor final class ReconnectProbe {
+            var debounceStarts = 0
+            var debounceCancels = 0
+            var loadCalls = 0
+            var loadCancels = 0
+            var debounceGate: CheckedContinuation<Void, any Error>?
+            var loadGate: CheckedContinuation<GoatScheduledTasksResult, any Error>?
+        }
+        let probe = ReconnectProbe()
+        let result = GoatScheduledTasksResult(
+            tasks: [task],
+            projects: [project],
+            timeZone: "UTC",
+            canToggle: true,
+            canRunNow: true,
+            mobileRoutineCrud: true,
+            canWrite: true
+        )
+        let model = SettingsScheduledTaskEditorModel(
+            session: SettingsScheduledTaskEditorSession(
+                environmentID: "studio",
+                environmentLabel: "Mac Studio",
+                task: task,
+                projects: [project],
+                timeZone: "UTC",
+                mobileRoutineCrud: true,
+                canWrite: true,
+                availableEnvironments: [env]
+            ),
+            createTask: { _, _ in task },
+            updateTask: { _, _ in task },
+            rotateWebhookSecret: { _, _ in fatalError() },
+            loadTasks: { _ in
+                probe.loadCalls += 1
+                return try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { continuation in
+                        probe.loadGate = continuation
+                    }
+                } onCancel: {
+                    Task { @MainActor in
+                        probe.loadCancels += 1
+                        probe.loadGate?.resume(throwing: CancellationError())
+                        probe.loadGate = nil
+                    }
+                }
+            },
+            readRoutineCrud: { _ in true }
+        )
+        model.connectionDebounceNanoseconds = 250_000_000
+        model.debounceWait = { _ in
+            probe.debounceStarts += 1
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    probe.debounceGate = continuation
+                }
+            } onCancel: {
+                Task { @MainActor in
+                    probe.debounceCancels += 1
+                    probe.debounceGate?.resume(throwing: CancellationError())
+                    probe.debounceGate = nil
+                }
+            }
+        }
+
+        let offline = [SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .offline)]
+        let online = [SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .online)]
+
+        // Disconnect first, then reconnect under continuous 80 ms workspace churn.
+        model.connectionChanged(offline)
+        XCTAssertTrue(model.isEnvironmentDisconnected)
+        XCTAssertFalse(model.canSubmit)
+
+        // Phase A: churn ticks during the 250 ms reconnect debounce window must NOT cancel/starve it.
+        model.connectionChanged(online)
+        let deadline1 = ContinuousClock.now.advanced(by: .seconds(2))
+        while probe.debounceGate == nil && ContinuousClock.now < deadline1 { await Task.yield() }
+        for _ in 0..<15 {
+            model.connectionChanged(online)
+        }
+        XCTAssertEqual(probe.debounceStarts, 1)
+        XCTAssertEqual(probe.debounceCancels, 0, "Reconnect debounce must not starve under unchanged online churn")
+
+        // Release debounce -> reconnect RPC starts and suspends while isEnvironmentDisconnected is still true.
+        probe.debounceGate?.resume(returning: ())
+        probe.debounceGate = nil
+        let deadline2 = ContinuousClock.now.advanced(by: .seconds(2))
+        while probe.loadGate == nil && ContinuousClock.now < deadline2 { await Task.yield() }
+        XCTAssertTrue(model.isEnvironmentDisconnected, "Still awaiting host reconnect RPC")
+
+        // Phase B: churn ticks while reconnect RPC is in flight must NOT cancel the in-flight RPC!
+        for _ in 0..<15 {
+            model.connectionChanged(online)
+        }
+        XCTAssertEqual(probe.loadCalls, 1)
+        XCTAssertEqual(probe.loadCancels, 0, "In-flight reconnect RPC must not be cancelled by unchanged online churn")
+        XCTAssertEqual(probe.debounceStarts, 1)
+
+        // Complete reconnect RPC -> editor recovers cleanly in 1 RPC.
+        probe.loadGate?.resume(returning: result)
+        probe.loadGate = nil
+        await model.waitForPendingConnectionRefreshForTesting()
+        XCTAssertFalse(model.isEnvironmentDisconnected)
+        XCTAssertTrue(model.canManage)
+        XCTAssertTrue(model.canSubmit)
+        XCTAssertEqual(probe.loadCalls, 1)
     }
 }

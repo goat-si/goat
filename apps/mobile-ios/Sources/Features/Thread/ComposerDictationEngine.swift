@@ -17,6 +17,7 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
         private let lock = NSLock()
         private var backgrounded = false
         private var recordingActive = false
+        private var generation: UInt64 = 0
         private var observers: [any NSObjectProtocol] = []
         private var onBackgroundStop: (@Sendable () -> Void)?
         private var onInterruptionStop: (@Sendable () -> Void)?
@@ -50,6 +51,7 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
         }
 
         var isBackgrounded: Bool { lock.withLock { backgrounded } }
+        var currentGeneration: UInt64 { lock.withLock { generation } }
 
         func setBackgrounded(_ value: Bool) {
             lock.withLock { backgrounded = value }
@@ -57,6 +59,21 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
 
         func setRecordingActive(_ value: Bool) {
             lock.withLock { recordingActive = value }
+        }
+
+        /// Atomically clears `recordingActive`, bumps the lifecycle generation (fencing any in-flight
+        /// `prepareToRecord`/`startRecording` await), optionally updates `backgrounded`, and returns
+        /// `true` iff recording was active so idle app switches never deactivate `AVAudioSession`.
+        func takeRecordingActiveAndBumpGeneration(setBackgrounded newBackgrounded: Bool?) -> Bool {
+            lock.withLock {
+                if let newBackgrounded {
+                    backgrounded = newBackgrounded
+                }
+                generation &+= 1
+                let wasActive = recordingActive
+                recordingActive = false
+                return wasActive
+            }
         }
 
         func setHandlers(
@@ -79,8 +96,10 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
             for name in backgroundNames {
                 let token = notificationCenter.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
                     guard let self else { return }
-                    self.setBackgrounded(true)
-                    onBackgroundEvent()
+                    let wasActive = self.takeRecordingActiveAndBumpGeneration(setBackgrounded: true)
+                    if wasActive {
+                        onBackgroundEvent()
+                    }
                     let cb = self.lock.withLock { self.onBackgroundStop }
                     cb?()
                 }
@@ -101,7 +120,10 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
                 guard let self else { return }
                 let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
                 guard rawType == AVAudioSession.InterruptionType.began.rawValue else { return }
-                onInterruptionEvent()
+                let wasActive = self.takeRecordingActiveAndBumpGeneration(setBackgrounded: nil)
+                if wasActive {
+                    onInterruptionEvent()
+                }
                 let cb = self.lock.withLock { self.onInterruptionStop }
                 cb?()
             }
@@ -134,14 +156,12 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
         state.installObservers(
             backgroundNames: backgroundNotifications,
             foregroundNames: foregroundNotifications,
-            onBackgroundEvent: { [weak state] in
-                state?.setRecordingActive(false)
+            onBackgroundEvent: {
                 Task.detached(priority: .userInitiated) {
                     await underlyingRecorder.cancelRecording()
                 }
             },
-            onInterruptionEvent: { [weak state] in
-                state?.setRecordingActive(false)
+            onInterruptionEvent: {
                 Task.detached(priority: .userInitiated) {
                     await underlyingRecorder.cancelRecording()
                 }
@@ -166,6 +186,7 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
             await underlying.cancelRecording()
             throw VoiceInputError.recordingInterrupted("Voice input stopped when the app moved to the background.")
         }
+        let startGeneration = lifecycle.currentGeneration
         lifecycle.setRecordingActive(true)
         do {
             try await underlying.prepareToRecord()
@@ -173,7 +194,7 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
             lifecycle.setRecordingActive(false)
             throw error
         }
-        if lifecycle.isBackgrounded {
+        if lifecycle.isBackgrounded || lifecycle.currentGeneration != startGeneration {
             lifecycle.setRecordingActive(false)
             await underlying.cancelRecording()
             throw VoiceInputError.recordingInterrupted("Voice input stopped when the app moved to the background.")
@@ -190,6 +211,7 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
             await underlying.cancelRecording()
             throw VoiceInputError.recordingInterrupted("Voice input stopped when the app moved to the background.")
         }
+        let startGeneration = lifecycle.currentGeneration
         lifecycle.setRecordingActive(true)
         do {
             try await underlying.startRecording(sessionID: sessionID, maxDurationSeconds: maxDurationSeconds)
@@ -197,7 +219,7 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
             lifecycle.setRecordingActive(false)
             throw error
         }
-        if lifecycle.isBackgrounded {
+        if lifecycle.isBackgrounded || lifecycle.currentGeneration != startGeneration {
             lifecycle.setRecordingActive(false)
             await underlying.cancelRecording()
             throw VoiceInputError.recordingInterrupted("Voice input stopped when the app moved to the background.")
