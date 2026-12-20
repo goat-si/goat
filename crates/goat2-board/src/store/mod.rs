@@ -6,6 +6,7 @@ pub mod journal;
 pub mod layout;
 mod ops;
 mod ops_admin;
+mod ops_wakes;
 pub mod records;
 pub mod snapshot;
 
