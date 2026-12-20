@@ -54,6 +54,13 @@ public final class CloudWorkspacesViewModel {
     }
 
     public func startGoogleSignIn() async {
+        if !account.hasAccount {
+            var opening = account
+            opening.status = .signingIn
+            opening.browserSignIn = .inBrowser
+            opening.error = nil
+            account = opening
+        }
         await performAccount { try await self.accountClient.startGoogleSignIn() }
     }
 
@@ -174,10 +181,23 @@ public final class CloudWorkspacesViewModel {
             let snapshot = try await operation()
             guard token == generation else { return }
             apply(snapshot)
+        } catch is CancellationError {
+            guard token == generation else { return }
+            resetTransientSignInState()
         } catch {
             guard token == generation else { return }
             failAccount(error)
         }
+    }
+
+    private func resetTransientSignInState() {
+        var copy = account
+        if copy.status == .signingIn {
+            copy.status = copy.hasAccount ? .signedIn : .signedOut
+        }
+        copy.browserSignIn = .none
+        copy.error = nil
+        account = copy
     }
 
     private func apply(_ snapshot: CloudAccountSnapshot) {
@@ -190,6 +210,10 @@ public final class CloudWorkspacesViewModel {
 
     private func failAccount(_ error: any Error) {
         var copy = account
+        if copy.status == .signingIn {
+            copy.status = copy.hasAccount ? .signedIn : .signedOut
+        }
+        copy.browserSignIn = .none
         let message = (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription
         copy.error = sanitizeCloudAccountError(message)
         account = copy
