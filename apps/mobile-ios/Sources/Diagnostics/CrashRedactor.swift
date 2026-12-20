@@ -19,6 +19,16 @@ public enum CrashRedactor {
     public static let redactedPathMarker = "[REDACTED_PATH]"
     public static let failClosedMarker = "[REDACTED_REDACTION_ENGINE_FAILURE]"
 
+    private static let knownRedactionMarkers: Set<String> = [
+        redactedMarker,
+        redactedCredentialsMarker,
+        redactedJWTMarker,
+        redactedPrivateKeyMarker,
+        redactedEmailMarker,
+        redactedPathMarker,
+        failClosedMarker,
+    ]
+
     private struct CompiledRule: @unchecked Sendable {
         let regex: NSRegularExpression?
         let replacement: String
@@ -73,13 +83,13 @@ public enum CrashRedactor {
         ),
         // 2a. Wrapped/percent-encoded pairingUrl (bounded encoding depth for strict O(n) time)
         CompiledRule(
-            pattern: #"((?:\b|%(?:25){0,4}(?:3F|26|23|3B|20))pairing[_-]?url(?:=|%(?:25){0,4}3D))(?!\[REDACTED\])[^\s&"'<>`]+"#,
+            pattern: #"((?:\b|%(?:25){0,4}(?:3F|26|23|3B|20))pairing[_-]?url(?:=|%(?:25){0,4}3D))(?!\[REDACTED\](?:[\s&"'<>`]|$))[^\s&"'<>`]+"#,
             replacement: "$1[REDACTED]",
             options: [.caseInsensitive]
         ),
         // 2b. URL query/fragment secret parameters (raw & percent-encoded, bounded O(n) lookahead)
         CompiledRule(
-            pattern: #"((?:[?&#;]|%(?:25){0,4}(?:3F|26|23|3B))(?:\#(secretKeyAlternation))(?:=|%(?:25){0,4}3D))(?!\[REDACTED(?:_[A-Z_]+)?\])(?:(?!%(?:25){0,4}(?:26|23))[^\s&#;,"'<>\\])+"#,
+            pattern: #"((?:[?&#;]|%(?:25){0,4}(?:3F|26|23|3B))(?:\#(secretKeyAlternation))(?:=|%(?:25){0,4}3D))(?!\[REDACTED(?:_[A-Z_]+)?\](?:[\s&#;,"'<>\\]|%(?:25){0,4}(?:26|23)|$))(?:(?!%(?:25){0,4}(?:26|23))[^\s&#;,"'<>\\])+"#,
             replacement: "$1[REDACTED]",
             options: [.caseInsensitive]
         ),
@@ -112,7 +122,7 @@ public enum CrashRedactor {
         ),
         // 4. Standalone Bearer / Basic / Token / DPoP / ApiKey credentials (raw or %20-encoded space)
         CompiledRule(
-            pattern: #"\b(Bearer|Basic|Token|DPoP|ApiKey)(?:[ \t]+|%(?:25){0,4}20)(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{4,}"#,
+            pattern: #"\b(Bearer|Basic|Token|DPoP|ApiKey)(?:[ \t]+|%(?:25){0,4}20)(?!\[REDACTED\](?:[\s,;}\]"')\r\n]|$))[A-Za-z0-9._~+/=\[\]-]{4,}"#,
             replacement: "$1 [REDACTED]",
             options: [.caseInsensitive]
         ),
@@ -138,9 +148,11 @@ public enum CrashRedactor {
             replacement: "$1[REDACTED]'",
             options: [.caseInsensitive]
         ),
-        // 7c. Unquoted KV secret assignments on the same line (preserves [REDACTED...])
+        // 7c. Unquoted KV & embedded/truncated numeric JSON secret assignments on the same line
+        //     (supports optional quotes around key, preserves Swift signatures like `refresh(code:)`,
+        //     prevents `[REDACTED]spoof` prefix bypasses, and preserves URL `&`/`#` delimiters)
         CompiledRule(
-            pattern: #"\b((?:\#(secretKeyAlternation))\b[ \t]*[:=][ \t]*)(?!\[REDACTED(?:_[A-Z_]+)?\])[^\s,;}\]"'\r\n]+"#,
+            pattern: #"(["']?\b(?:\#(secretKeyAlternation))\b["']?[ \t]*[:=][ \t]*)(?!\[REDACTED(?:_[A-Z_]+)?\](?:[\s,;}\]"')&#\r\n]|$))(?:\[REDACTED(?:_[A-Z_]+)?\][^\s,;}\]"')&#\r\n]+|[^\s,;}\]"')&#\r\n]+)"#,
             replacement: "$1[REDACTED]",
             options: [.caseInsensitive]
         ),
@@ -149,9 +161,9 @@ public enum CrashRedactor {
             pattern: #"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b"#,
             replacement: "[REDACTED_EMAIL]"
         ),
-        // 9a. file:// URIs (raw and JSON-escaped file:\/\/)
+        // 9a. file:// URIs (raw file:///... and JSON-escaped file:\/\/\/...)
         CompiledRule(
-            pattern: #"\bfile:(?://|\\\/\\\/)(?!\[REDACTED_PATH\])[^\s"',;:\])}>\\\r\n]+(?:\\\/[^\s"',;:\])}>\\\r\n]+)*"#,
+            pattern: #"\bfile:(?://|\\\/\\\/)(?!\[REDACTED_PATH\](?:[\s"',;\])}>\\\r\n]|$))(?:\\\/)?[^\s"',;\])}>\\\r\n]+(?:\\\/[^\s"',;\])}>\\\r\n]+)*"#,
             replacement: "file://[REDACTED_PATH]",
             options: [.caseInsensitive]
         ),
@@ -319,7 +331,7 @@ public enum CrashRedactor {
                 if isSensitiveKey(k) {
                     if v is NSNull {
                         next[k] = v
-                    } else if let str = v as? String, str.hasPrefix("[REDACTED") {
+                    } else if let str = v as? String, knownRedactionMarkers.contains(str) {
                         next[k] = str
                     } else {
                         next[k] = redactedMarker

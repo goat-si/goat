@@ -1,9 +1,6 @@
 import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
-#if canImport(MetricKit)
-import MetricKit
-#endif
 
 final class ZeroSdkCrashCaptureTests: XCTestCase {
 
@@ -40,32 +37,45 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
         )
     }
 
-    #if canImport(MetricKit)
+    private struct SpySubscriptionToken: MetricKitSubscriptionToken, Sendable {
+        let id: Int
+    }
+
     private final class SpyMetricKitRegistrationBackend: MetricKitRegistrationBackend, @unchecked Sendable {
         private let lock = NSLock()
         private var _registerCount = 0
         private var _unregisterCount = 0
         private var _activeCount = 0
+        private var _latestHandler: (@Sendable ([MetricKitDiagnosticEvent]) -> Void)?
 
         var registerCount: Int { lock.withLock { _registerCount } }
         var unregisterCount: Int { lock.withLock { _unregisterCount } }
         var activeCount: Int { lock.withLock { _activeCount } }
 
-        func register(_ subscriber: any MXMetricManagerSubscriber) {
+        func register(
+            onDiagnostics: @escaping @Sendable ([MetricKitDiagnosticEvent]) -> Void
+        ) -> any MetricKitSubscriptionToken {
             lock.withLock {
                 _registerCount += 1
                 _activeCount += 1
+                _latestHandler = onDiagnostics
+                return SpySubscriptionToken(id: _registerCount)
             }
         }
 
-        func unregister(_ subscriber: any MXMetricManagerSubscriber) {
+        func unregister(_ token: any MetricKitSubscriptionToken) {
             lock.withLock {
                 _unregisterCount += 1
                 _activeCount -= 1
+                _latestHandler = nil
             }
         }
+
+        func simulateDelivery(_ events: [MetricKitDiagnosticEvent]) {
+            let handler = lock.withLock { _latestHandler }
+            handler?(events)
+        }
     }
-    #endif
 
     // MARK: - 1. Bounded Ring Store, Eviction & iCloud Backup Exclusion
 
@@ -272,11 +282,14 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
         XCTAssertNil(store.readReport(id: "wrong-schema"))
         XCTAssertNil(store.readReport(id: "filename-id"))
         XCTAssertEqual(store.readReport(id: "good-1")?.id, "good-1")
+        XCTAssertEqual(store.listReports().map(\.id), ["good-1"])
 
-        // Next save triggers cleanup of corrupt JSON and stale temp files.
+        // Next save triggers cleanup of corrupt JSON, mismatched-ID files, and stale temp files.
         XCTAssertNotNil(store.save(makeSampleReport(id: "good-2", timestampMs: 1_700_000_010_000)))
+        XCTAssertEqual(store.listReports().map(\.id), ["good-2", "good-1"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: canonicalDir.appendingPathComponent("crash-corrupt.json").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: canonicalDir.appendingPathComponent("crash-oversized.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: canonicalDir.appendingPathComponent("crash-filename-id.json").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: canonicalDir.appendingPathComponent(".stale.1234.tmp").path))
     }
 
@@ -287,13 +300,17 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
 
         let rawText = """
         0 GoatMobileiOSCore 0x0000000104a1b2c0 CrashCaptureManager.ingestDiagnostics(_:) + 48
-        1 Foundation 0x000000019b221000 NSRunLoopRun + 120
+        1 GoatMobileiOSCore 0x0000000104a1b300 TokenManager.refresh(code:) + 24
+        2 Foundation 0x000000019b221000 NSRunLoopRun + 120
         HTTP status code: 200 exit code: 1 error code: 500 status_code=200
         Authorization: Bearer ghp_SuperSecretToken1234567890
         Proxy-Authorization: Basic dXNlcjpwYXNzMTIz
         Cookie: session_id=cookie_secret_val; theme=dark
         Set-Cookie: sid=live_cookie_999; HttpOnly
         X-Api-Key: sk-live-secret-9876543210abcdef
+        spoofBearer=Bearer [REDACTED]spoof_bearer_tok
+        spoofQuery=https://relay.goat.si/cb?token=[REDACTED]spoof_query_val&ok=1
+        truncatedJSON={"pair_code": 849201, "code": 774411
         token=ghr_RefreshSecretToken1234567890
         jwt=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJqdW4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
         keys=goat_live_secret999 tskey-auth-secret1234 AIzaSyD-ExampleKey123456789012345 AKIAIOSFODNN7EXAMPLE xoxb-1234567890-secret
@@ -308,6 +325,7 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
         iosBundle=/private/var/containers/Bundle/Application/AAAA-BBBB/GOAT.app/GOAT
         escapedPath=\\/Users\\/alice\\/workspace\\/notes.md
         escapedUrl=https:\\/\\/bob:pw99@host.example.com\\/path
+        escapedFileUri=file:\\/\\/\\/tmp\\/ephemeral-secret.txt
         uri=file:///Users/alice/private.key
         win=C:\\Users\\alice\\AppData\\Local\\secret.json
         -----BEGIN malformed header without close
@@ -326,6 +344,10 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
             "cookie_secret_val",
             "live_cookie_999",
             "sk-live-secret-9876543210abcdef",
+            "spoof_bearer_tok",
+            "spoof_query_val",
+            "849201",
+            "774411",
             "ghr_RefreshSecretToken1234567890",
             "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
             "goat_live_secret999",
@@ -349,6 +371,7 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
             "AAAA-BBBB",
             "notes.md",
             "pw99",
+            "ephemeral-secret.txt",
             "private.key",
             "secret.json",
             "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCSecretKeyBody",
@@ -358,13 +381,16 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
             XCTAssertFalse(scrubbed.contains(secret), "Secret/path leaked after redaction: \(secret)")
         }
 
-        // Stack frames and benign diagnostic status codes must stay intact.
+        // Stack frames (including Swift parameter labels like `refresh(code:)`) and benign status codes stay intact.
         XCTAssertTrue(scrubbed.contains("0 GoatMobileiOSCore 0x0000000104a1b2c0 CrashCaptureManager.ingestDiagnostics(_:) + 48"))
-        XCTAssertTrue(scrubbed.contains("1 Foundation 0x000000019b221000 NSRunLoopRun + 120"))
+        XCTAssertTrue(scrubbed.contains("1 GoatMobileiOSCore 0x0000000104a1b300 TokenManager.refresh(code:) + 24"))
+        XCTAssertTrue(scrubbed.contains("2 Foundation 0x000000019b221000 NSRunLoopRun + 120"))
         XCTAssertTrue(scrubbed.contains("HTTP status code: 200"))
         XCTAssertTrue(scrubbed.contains("exit code: 1"))
         XCTAssertTrue(scrubbed.contains("error code: 500"))
         XCTAssertTrue(scrubbed.contains("status_code=200"))
+        XCTAssertFalse(scrubbed.contains("[REDACTED]]"))
+        XCTAssertTrue(scrubbed.contains("spoofQuery=https://relay.goat.si/cb?token=[REDACTED]&ok=1"))
         XCTAssertTrue(scrubbed.contains(CrashRedactor.redactedPrivateKeyMarker))
         XCTAssertTrue(scrubbed.contains(CrashRedactor.redactedJWTMarker))
         XCTAssertTrue(scrubbed.contains(CrashRedactor.redactedEmailMarker))
@@ -373,12 +399,13 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
         // Strict idempotency.
         XCTAssertEqual(CrashRedactor.redactText(scrubbed), scrubbed)
 
-        // MetricKit NSJSONSerialization escaped-slash JSON payload scrubbing.
-        let metricKitJSON = #"{"callStacks":[{"binaryName":"GoatMobileiOSCore","binaryPath":"\/Users\/alice\/DerivedData\/GOAT.app\/GOAT","note":"https:\/\/u:p@relay.goat.si?token=mk_secret_1"}],"access_token":"raw_json_tok"}"#
+        // MetricKit NSJSONSerialization escaped-slash JSON payload scrubbing + prefix-spoofing defense.
+        let metricKitJSON = #"{"callStacks":[{"binaryName":"GoatMobileiOSCore","binaryPath":"\/Users\/alice\/DerivedData\/GOAT.app\/GOAT","note":"https:\/\/u:p@relay.goat.si?token=mk_secret_1"}],"access_token":"raw_json_tok","token":"[REDACTED] ghp_SpoofedSecret1234567890"}"#
         let scrubbedJSON = CrashRedactor.redactText(metricKitJSON)
         XCTAssertFalse(scrubbedJSON.contains("alice"))
         XCTAssertFalse(scrubbedJSON.contains("mk_secret_1"))
         XCTAssertFalse(scrubbedJSON.contains("raw_json_tok"))
+        XCTAssertFalse(scrubbedJSON.contains("ghp_SpoofedSecret1234567890"))
         XCTAssertTrue(scrubbedJSON.contains("GoatMobileiOSCore"))
         XCTAssertEqual(CrashRedactor.redactText(scrubbedJSON), scrubbedJSON)
     }
@@ -397,7 +424,6 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
         let storeDir = tempRoot.appendingPathComponent("CrashReports", isDirectory: true)
         let store = AtomicBoundedCrashStore(storeDirectoryProvider: { storeDir })
 
-        #if canImport(MetricKit)
         let spyBackend = SpyMetricKitRegistrationBackend()
         let manager = CrashCaptureManager(
             store: store,
@@ -407,15 +433,6 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
             clock: { 1_700_000_100_000 },
             registrationBackend: spyBackend
         )
-        #else
-        let manager = CrashCaptureManager(
-            store: store,
-            optInStore: optInStore,
-            appVersion: "1.0.0",
-            appBuild: "7",
-            clock: { 1_700_000_100_000 }
-        )
-        #endif
 
         // Default opt-in MUST be false.
         XCTAssertFalse(manager.isOptedIn())
@@ -502,7 +519,6 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
         let store = AtomicBoundedCrashStore(storeDirectoryProvider: { storeDir })
         let optInStore = InMemoryCrashOptInStore()
 
-        #if canImport(MetricKit)
         let spyBackend = SpyMetricKitRegistrationBackend()
         let manager = CrashCaptureManager(
             store: store,
@@ -512,15 +528,6 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
             clock: { 1_700_000_500_000 },
             registrationBackend: spyBackend
         )
-        #else
-        let manager = CrashCaptureManager(
-            store: store,
-            optInStore: optInStore,
-            appVersion: "1.0.0",
-            appBuild: "7",
-            clock: { 1_700_000_500_000 }
-        )
-        #endif
 
         // Idempotent start/stop must perform zero disk I/O (CrashReports dir still absent).
         XCTAssertFalse(manager.isStarted)
@@ -528,33 +535,21 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
         XCTAssertTrue(manager.isStarted)
         XCTAssertTrue(manager.start()) // idempotent second call
         XCTAssertFalse(FileManager.default.fileExists(atPath: storeDir.path))
-        #if canImport(MetricKit)
         XCTAssertEqual(spyBackend.registerCount, 1)
         XCTAssertEqual(spyBackend.activeCount, 1)
-        #endif
 
         manager.stop()
         XCTAssertFalse(manager.isStarted)
         manager.stop() // idempotent second stop
-        #if canImport(MetricKit)
         XCTAssertEqual(spyBackend.unregisterCount, 1)
         XCTAssertEqual(spyBackend.activeCount, 0)
-        #endif
 
         // Re-starting after stop must cleanly re-register.
         XCTAssertTrue(manager.start())
-        #if canImport(MetricKit)
         XCTAssertEqual(spyBackend.registerCount, 2)
         XCTAssertEqual(spyBackend.activeCount, 1)
-        #endif
 
-        // Deliver all 4 MetricKit diagnostic kinds through an injectable MetricKitCrashSubscriber.
-        #if canImport(MetricKit)
-        let subscriber = MetricKitCrashSubscriber(ingester: manager, backend: spyBackend)
-        #else
-        let subscriber = MetricKitCrashSubscriber(ingester: manager)
-        #endif
-
+        // Deliver all 4 MetricKit diagnostic kinds through the registered callback path.
         let events: [MetricKitDiagnosticEvent] = [
             MetricKitDiagnosticEvent(
                 kind: .metricKitCrash,
@@ -595,7 +590,7 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
             ),
         ]
 
-        XCTAssertEqual(subscriber.deliverSyntheticEvents(events), 4)
+        spyBackend.simulateDelivery(events)
         let summaries = manager.listPendingReports()
         XCTAssertEqual(summaries.count, 4)
         XCTAssertEqual(
@@ -639,8 +634,6 @@ final class ZeroSdkCrashCaptureTests: XCTestCase {
         }
 
         manager.stop()
-        #if canImport(MetricKit)
         XCTAssertEqual(spyBackend.activeCount, 0)
-        #endif
     }
 }

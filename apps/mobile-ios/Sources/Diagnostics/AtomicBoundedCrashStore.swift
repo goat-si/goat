@@ -331,7 +331,8 @@ public final class AtomicBoundedCrashStore: @unchecked Sendable {
             if name.hasSuffix(Self.tempSuffix) {
                 staleTemp.append(fileURL)
             } else if name.hasSuffix(Self.jsonSuffix) {
-                if let report = readBoundedReportFile(at: fileURL) {
+                if let report = readBoundedReportFile(at: fileURL),
+                   name == Self.fileName(for: report.id) {
                     valid.append(StoredEntry(url: fileURL, report: report))
                 } else {
                     corruptJSON.append(fileURL)

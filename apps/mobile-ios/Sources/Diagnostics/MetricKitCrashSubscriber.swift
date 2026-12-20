@@ -11,31 +11,43 @@ public protocol CrashDiagnosticIngesting: Sendable {
     func ingestDiagnostics(_ events: [MetricKitDiagnosticEvent]) -> Int
 }
 
-#if canImport(MetricKit)
-/// Injectable registration seam around `MXMetricManager.shared.add(_:)` / `remove(_:)` so unit
-/// tests can verify idempotent registration, teardown, and failure isolation deterministically.
+/// Opaque handle representing an active MetricKit diagnostic registration.
+public protocol MetricKitSubscriptionToken: Sendable {}
+
+/// Pure-Swift registration seam around MetricKit subscriber registration so public APIs and
+/// unit tests stay decoupled from legacy Objective-C `MXMetricManagerSubscriber` types.
 public protocol MetricKitRegistrationBackend: Sendable {
-    func register(_ subscriber: any MXMetricManagerSubscriber)
-    func unregister(_ subscriber: any MXMetricManagerSubscriber)
+    func register(
+        onDiagnostics: @escaping @Sendable ([MetricKitDiagnosticEvent]) -> Void
+    ) -> any MetricKitSubscriptionToken
+    func unregister(_ token: any MetricKitSubscriptionToken)
 }
 
-/// Production `MetricKitRegistrationBackend` delegating to `MXMetricManager.shared`.
-public struct LiveMetricKitRegistrationBackend: MetricKitRegistrationBackend, Sendable {
-    public init() {}
+#if canImport(MetricKit)
+/// Private non-deprecated protocol isolating legacy `MX*` MetricKit witness methods so
+/// iOS 18-26 / macOS 15-26 compatibility compiles with zero deprecation warnings on
+/// Xcode 27.2 under `-warnings-as-errors`.
+private protocol LegacyMetricKitBridge: Sendable {
+    func addSubscriber(
+        onDiagnostics: @escaping @Sendable ([MetricKitDiagnosticEvent]) -> Void
+    ) -> any MetricKitSubscriptionToken
+    func removeSubscriber(_ token: any MetricKitSubscriptionToken)
+}
 
-    public func register(_ subscriber: any MXMetricManagerSubscriber) {
-        MXMetricManager.shared.add(subscriber)
-    }
+@available(*, deprecated, message: "Legacy MetricKit diagnostic subscriber token for iOS 18-26 / macOS 15-26")
+private final class LegacyMetricKitToken: MetricKitSubscriptionToken, @unchecked Sendable {
+    let proxy: MetricKitSubscriberProxy
 
-    public func unregister(_ subscriber: any MXMetricManagerSubscriber) {
-        MXMetricManager.shared.remove(subscriber)
+    init(proxy: MetricKitSubscriberProxy) {
+        self.proxy = proxy
     }
 }
 
-/// Internal Objective-C `NSObject` delegate proxy owned by `MetricKitCrashSubscriber`.
+/// Internal Objective-C `NSObject` delegate proxy owned by `LegacyMetricKitToken`.
 ///
-/// Using a separate proxy avoids passing `self` to Objective-C `MXMetricManager.shared.remove(_:)`
-/// inside `MetricKitCrashSubscriber.deinit`, preventing Obj-C weak/retain resurrection crashes.
+/// Using a dedicated proxy avoids passing `MetricKitCrashSubscriber` itself to Objective-C
+/// `MXMetricManager.shared.remove(_:)` inside `deinit`, preventing Obj-C self-resurrection crashes.
+@available(*, deprecated, message: "Legacy MetricKit diagnostic subscriber proxy for iOS 18-26 / macOS 15-26")
 private final class MetricKitSubscriberProxy: NSObject, MXMetricManagerSubscriber, @unchecked Sendable {
     private let lock = NSLock()
     private var handler: (@Sendable ([MetricKitDiagnosticEvent]) -> Void)?
@@ -50,14 +62,14 @@ private final class MetricKitSubscriberProxy: NSObject, MXMetricManagerSubscribe
     }
 
     /// MetricKit invokes `didReceive(_ payloads: [MXDiagnosticPayload])` on a background queue.
-    /// Synchronously extracts pure-Swift `Sendable` `MetricKitDiagnosticEvent` structs here so
+    /// Synchronously extracts pure-Swift `Sendable` `MetricKitDiagnosticEvent` values here so
     /// non-`Sendable` Objective-C MetricKit objects never cross Swift 6 concurrency boundaries.
     ///
     /// Intentionally omits `didReceive(_ payloads: [MXMetricPayload])` (`API_UNAVAILABLE(macos)`).
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
         let activeHandler = lock.withLock { handler }
         guard let activeHandler else { return }
-        let events = MetricKitPayloadNormalizer.normalize(payloads)
+        let events = LegacyMetricKitPayloadNormalizer.normalize(payloads)
         guard !events.isEmpty else { return }
         activeHandler(events)
     }
@@ -66,11 +78,9 @@ private final class MetricKitSubscriberProxy: NSObject, MXMetricManagerSubscribe
 /// Extracts pure-Swift `Sendable` `MetricKitDiagnosticEvent` records from Apple `MXDiagnosticPayload`
 /// batches (`crashDiagnostics`, `hangDiagnostics`, `cpuExceptionDiagnostics`,
 /// `diskWriteExceptionDiagnostics`).
-///
-/// MetricKit diagnostic APIs require iOS 14.0+ / macOS 12.0+ (satisfied by `Package.swift`
-/// deployment targets iOS 18.0 / macOS 15.0).
-public enum MetricKitPayloadNormalizer {
-    public static func normalize(
+@available(*, deprecated, message: "Legacy MetricKit diagnostic payload normalizer for iOS 18-26 / macOS 15-26")
+private enum LegacyMetricKitPayloadNormalizer {
+    static func normalize(
         _ payloads: [MXDiagnosticPayload],
         maxEvents: Int = CrashCaptureConfig.defaultMaxDiagnosticsPerDelivery
     ) -> [MetricKitDiagnosticEvent] {
@@ -230,16 +240,71 @@ public enum MetricKitPayloadNormalizer {
     }
 }
 
+private struct LiveLegacyMetricKitBridge: LegacyMetricKitBridge, Sendable {
+    @available(*, deprecated, message: "Legacy MetricKit diagnostic subscriber for iOS 18-26 / macOS 15-26")
+    func addSubscriber(
+        onDiagnostics: @escaping @Sendable ([MetricKitDiagnosticEvent]) -> Void
+    ) -> any MetricKitSubscriptionToken {
+        let proxy = MetricKitSubscriberProxy(handler: onDiagnostics)
+        MXMetricManager.shared.add(proxy)
+        return LegacyMetricKitToken(proxy: proxy)
+    }
+
+    @available(*, deprecated, message: "Legacy MetricKit diagnostic subscriber for iOS 18-26 / macOS 15-26")
+    func removeSubscriber(_ token: any MetricKitSubscriptionToken) {
+        guard let legacyToken = token as? LegacyMetricKitToken else { return }
+        legacyToken.proxy.invalidate()
+        MXMetricManager.shared.remove(legacyToken.proxy)
+    }
+}
+
+/// Production `MetricKitRegistrationBackend` delegating to `MXMetricManager.shared` through a
+/// deprecation-isolated witness bridge.
+public struct LiveMetricKitRegistrationBackend: MetricKitRegistrationBackend, Sendable {
+    private let bridge: any LegacyMetricKitBridge
+
+    public init() {
+        self.bridge = LiveLegacyMetricKitBridge()
+    }
+
+    public func register(
+        onDiagnostics: @escaping @Sendable ([MetricKitDiagnosticEvent]) -> Void
+    ) -> any MetricKitSubscriptionToken {
+        bridge.addSubscriber(onDiagnostics: onDiagnostics)
+    }
+
+    public func unregister(_ token: any MetricKitSubscriptionToken) {
+        bridge.removeSubscriber(token)
+    }
+}
+#else
+private struct NoOpMetricKitSubscriptionToken: MetricKitSubscriptionToken, Sendable {}
+
+/// Fallback `MetricKitRegistrationBackend` for platforms where Apple's `MetricKit` framework
+/// is unavailable.
+public struct LiveMetricKitRegistrationBackend: MetricKitRegistrationBackend, Sendable {
+    public init() {}
+
+    public func register(
+        onDiagnostics: @escaping @Sendable ([MetricKitDiagnosticEvent]) -> Void
+    ) -> any MetricKitSubscriptionToken {
+        NoOpMetricKitSubscriptionToken()
+    }
+
+    public func unregister(_ token: any MetricKitSubscriptionToken) {}
+}
+#endif
+
 /// Zero-SDK MetricKit diagnostic subscriber managing idempotent registration and forwarding
 /// normalized `MetricKitDiagnosticEvent` batches into an injectable `CrashDiagnosticIngesting` sink.
 ///
-/// Kept strictly nonisolated so Objective-C `MXMetricManagerSubscriber` delivery callbacks run
-/// safely off the main thread under Swift 6 concurrency.
+/// Kept strictly nonisolated so MetricKit background delivery callbacks run safely off the main
+/// thread under Swift 6 strict concurrency.
 public final class MetricKitCrashSubscriber: @unchecked Sendable {
     private let lock = NSLock()
     private let backend: any MetricKitRegistrationBackend
     private let ingester: any CrashDiagnosticIngesting
-    private var activeProxy: MetricKitSubscriberProxy?
+    private var activeToken: (any MetricKitSubscriptionToken)?
 
     public init(
         ingester: any CrashDiagnosticIngesting,
@@ -254,37 +319,42 @@ public final class MetricKitCrashSubscriber: @unchecked Sendable {
     }
 
     public var isRegistered: Bool {
-        lock.withLock { activeProxy != nil }
+        lock.withLock { activeToken != nil }
     }
 
-    /// Registers an internal delegate proxy with `MXMetricManager` idempotently (zero disk I/O).
+    /// Registers a diagnostic subscriber idempotently (zero disk I/O).
     @discardableResult
     public func start() -> Bool {
-        let proxyToRegister: MetricKitSubscriberProxy? = lock.withLock {
-            guard activeProxy == nil else { return nil }
-            let ingester = self.ingester
-            let created = MetricKitSubscriberProxy { events in
-                _ = ingester.ingestDiagnostics(events)
-            }
-            activeProxy = created
-            return created
+        let shouldRegister = lock.withLock { activeToken == nil }
+        guard shouldRegister else { return true }
+
+        let ingester = self.ingester
+        let token = backend.register { events in
+            _ = ingester.ingestDiagnostics(events)
         }
-        if let proxyToRegister {
-            backend.register(proxyToRegister)
+        let duplicateToken: (any MetricKitSubscriptionToken)? = lock.withLock {
+            if activeToken == nil {
+                activeToken = token
+                return nil
+            }
+            return token
+        }
+        if let duplicateToken {
+            backend.unregister(duplicateToken)
         }
         return true
     }
 
-    /// Unregisters the active delegate proxy idempotently. Safe to call repeatedly or re-start later.
+    /// Unregisters the active diagnostic subscriber idempotently. Safe to call repeatedly or re-start later.
     public func stop() {
-        let proxyToUnregister: MetricKitSubscriberProxy? = lock.withLock {
-            let current = activeProxy
-            activeProxy = nil
+        let tokenToUnregister: (any MetricKitSubscriptionToken)? = lock.withLock {
+            let current = activeToken
+            activeToken = nil
             return current
         }
-        guard let proxyToUnregister else { return }
-        proxyToUnregister.invalidate()
-        backend.unregister(proxyToUnregister)
+        if let tokenToUnregister {
+            backend.unregister(tokenToUnregister)
+        }
     }
 
     /// Direct synthetic event injection entry point for deterministic unit tests and
@@ -295,35 +365,3 @@ public final class MetricKitCrashSubscriber: @unchecked Sendable {
         return ingester.ingestDiagnostics(events)
     }
 }
-#else
-/// Fallback subscriber shim for platforms where Apple's `MetricKit` framework is unavailable.
-public final class MetricKitCrashSubscriber: @unchecked Sendable {
-    private let lock = NSLock()
-    private let ingester: any CrashDiagnosticIngesting
-    private var registered = false
-
-    public init(ingester: any CrashDiagnosticIngesting) {
-        self.ingester = ingester
-    }
-
-    public var isRegistered: Bool {
-        lock.withLock { registered }
-    }
-
-    @discardableResult
-    public func start() -> Bool {
-        lock.withLock { registered = true }
-        return true
-    }
-
-    public func stop() {
-        lock.withLock { registered = false }
-    }
-
-    @discardableResult
-    public func deliverSyntheticEvents(_ events: [MetricKitDiagnosticEvent]) -> Int {
-        guard !events.isEmpty else { return 0 }
-        return ingester.ingestDiagnostics(events)
-    }
-}
-#endif

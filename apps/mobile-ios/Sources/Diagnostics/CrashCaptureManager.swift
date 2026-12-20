@@ -16,13 +16,11 @@ public final class CrashCaptureManager: CrashDiagnosticIngesting, @unchecked Sen
     private let appVersion: String
     private let appBuild: String
     private let clock: @Sendable () -> Int64
+    private let registrationBackend: any MetricKitRegistrationBackend
     private let ioQueue: DispatchQueue
     private let stateLock = NSLock()
     private var idSequence: UInt64 = 0
     private var subscriber: MetricKitCrashSubscriber?
-
-    #if canImport(MetricKit)
-    private let registrationBackend: any MetricKitRegistrationBackend
 
     public init(
         store: AtomicBoundedCrashStore,
@@ -45,27 +43,6 @@ public final class CrashCaptureManager: CrashDiagnosticIngesting, @unchecked Sen
             qos: .utility
         )
     }
-    #else
-    public init(
-        store: AtomicBoundedCrashStore,
-        optInStore: any CrashOptInStore,
-        appVersion: String,
-        appBuild: String,
-        clock: @escaping @Sendable () -> Int64 = {
-            Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
-        }
-    ) {
-        self.store = store
-        self.optInStore = optInStore
-        self.appVersion = appVersion
-        self.appBuild = appBuild
-        self.clock = clock
-        self.ioQueue = DispatchQueue(
-            label: "si.goat.mobile.crash-capture.io",
-            qos: .utility
-        )
-    }
-    #endif
 
     /// Creates a production `CrashCaptureManager` lazily targeting `Library/Caches/CrashReports`
     /// and lazy `UserDefaults` opt-in storage (zero disk I/O during construction).
@@ -114,14 +91,10 @@ public final class CrashCaptureManager: CrashDiagnosticIngesting, @unchecked Sen
                 return existing
             }
             let bridge = WeakIngesterBridge(owner: self)
-            #if canImport(MetricKit)
             let created = MetricKitCrashSubscriber(
                 ingester: bridge,
                 backend: registrationBackend
             )
-            #else
-            let created = MetricKitCrashSubscriber(ingester: bridge)
-            #endif
             subscriber = created
             return created
         }
