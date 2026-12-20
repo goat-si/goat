@@ -38,6 +38,7 @@ import type { EnvironmentId, ProjectId, SnoozePresetSetting, ThreadId } from "@g
 import { isSideChatThread } from "@goat2/contracts";
 
 import type { SafeGTFn } from "../../i18n/safeGT";
+import type { RustLauncherCardSummary } from "../../persistence/rustShellStore";
 import {
   getLaunchChildrenByLauncherKey,
   type RustThreadListQueryPage,
@@ -63,10 +64,12 @@ import {
   threadListV2Settled,
   threadListV2Snoozed,
   THREAD_LIST_V2_LAUNCH_PAGE,
+  type LaunchLift,
   type LaunchSubagentRow,
   type ThreadListV2LaunchGroupState,
   type ThreadListV2LaunchMarker,
 } from "./threadListV2LaunchFold";
+import { moreUrgentLaunchLift } from "@goat2/shared/threadLaunchState";
 import {
   foldedUnseenUnder,
   foldsUnderLauncherRow,
@@ -426,6 +429,12 @@ export function buildThreadListV2Items(input: {
   readonly launchGroups?: ThreadListV2LaunchGroupState;
   /** Per launcher row key, the quiet launched threads the host counted but has not sent. */
   readonly launchUnsent?: ReadonlyMap<string, number>;
+  /** Per launcher row key, total launched count reported by host launch_pages (prevents double-counting with SQLite). */
+  readonly launchHostTotal?: ReadonlyMap<string, number>;
+  /** Per launcher row key, O(launchers) SQLite child counts and lift summary. */
+  readonly launcherRollup?: ReadonlyMap<string, RustLauncherCardSummary> | null;
+  /** Lazily-loaded children for currently-expanded launcher groups (25-row SQLite paging). */
+  readonly expandedLauncherChildren?: ReadonlyArray<EnvironmentThreadShell>;
   /** Rows every reorder path leaves out (threadListV2ReorderExcludedKeys). */
   readonly reorderExcludedKeys?: ReadonlySet<string>;
   /** Rows Priority showed last, kept there once read until Clear read releases them. */
@@ -445,6 +454,8 @@ export function buildThreadListV2Items(input: {
   const now = input.now;
   const rustQuery = input.rustCardQuery ?? null;
   const useRustPage = rustQuery !== null && rustQuery.scopeFiltered;
+  const effectiveLauncherRollup =
+    input.launcherRollup !== undefined ? input.launcherRollup : (rustQuery?.launcherRollup ?? null);
   const lifecycle = {
     now,
     settlementEnvironmentIds: input.settlementEnvironmentIds,
@@ -544,7 +555,15 @@ export function buildThreadListV2Items(input: {
         }
       }
       if (input.selectedThreadKey != null) {
-        addExemption(lookupByColonKey(input.selectedThreadKey));
+        let cursorKey: string | null = input.selectedThreadKey;
+        const visitedRoute = new Set<string>();
+        for (let depth = 0; depth < 16 && cursorKey !== null && !visitedRoute.has(cursorKey); depth += 1) {
+          visitedRoute.add(cursorKey);
+          const routeThread = lookupByColonKey(cursorKey);
+          if (routeThread === undefined) break;
+          addExemption(routeThread);
+          cursorKey = launcherKeyOf(routeThread);
+        }
       }
       if (queuedThreadKeys !== undefined) {
         for (const qk of queuedThreadKeys) {
@@ -573,45 +592,90 @@ export function buildThreadListV2Items(input: {
   // on other machines (another machine key) or in another folder, so its group counts every child and every running one.
   let launchedJoins = new Set<string>();
   let listedThreads: EnvironmentThreadShell[] = scopedThreads;
-  if (query.length === 0 && (input.environmentId !== null || projectKeys !== null)) {
-    if (useRustPage) {
-      // O(page + descendants) BFS via WeakMap-cached launcher index built with `buildThreadByKeyMap`
-      // (zero accesses to full `input.threads` array).
-      const childrenIndex =
-        input.threadByKey !== undefined ? getLaunchChildrenByLauncherKey(input.threadByKey) : null;
+  if (query.length === 0 && useRustPage) {
+    const listedKeys = new Set(scopedThreads.map((t) => `${t.environmentId}:${t.id}`));
+    const joinedThreads: EnvironmentThreadShell[] = [];
+
+    // Merge lazily-loaded children for currently-expanded launcher groups (25 at a time from SQLite).
+    if (input.expandedLauncherChildren && input.expandedLauncherChildren.length > 0) {
+      for (const child of input.expandedLauncherChildren) {
+        if (!listable(child)) continue;
+        const childKey = `${child.environmentId}:${child.id}`;
+        if (listedKeys.has(childKey)) continue;
+        listedKeys.add(childKey);
+        if (!inScope(child)) launchedJoins.add(childKey);
+        joinedThreads.push(child);
+      }
+    }
+
+    if (effectiveLauncherRollup === null) {
+      // Legacy v2 native binary (no O(launchers) SQLite rollup): preserve existing cross-scope BFS join.
+      if (input.environmentId !== null || projectKeys !== null) {
+        const childrenIndex =
+          input.threadByKey !== undefined ? getLaunchChildrenByLauncherKey(input.threadByKey) : null;
+        if (childrenIndex !== null && childrenIndex.size > 0) {
+          const queue = [...listedKeys];
+          for (let i = 0; i < queue.length; i += 1) {
+            const children = childrenIndex.get(queue[i]!);
+            if (children === undefined) continue;
+            for (const child of children) {
+              if (!listable(child) || !foldsUnderLauncherRow(child)) continue;
+              const childKey = `${child.environmentId}:${child.id}`;
+              if (listedKeys.has(childKey)) continue;
+              listedKeys.add(childKey);
+              launchedJoins.add(childKey);
+              joinedThreads.push(child);
+              queue.push(childKey);
+            }
+          }
+        }
+      }
+    } else if (
+      input.expandedLauncherChildren === undefined &&
+      input.launchGroups !== undefined &&
+      input.threadByKey !== undefined
+    ) {
+      // V3 direct-call fallback: when `expandedLauncherChildren` wasn't passed externally, pull
+      // ONLY explicitly-expanded launcher groups (capped to their page limit, ZERO collapsed loads!).
+      const childrenIndex = getLaunchChildrenByLauncherKey(input.threadByKey);
       if (childrenIndex !== null && childrenIndex.size > 0) {
-        const listedKeys = new Set(scopedThreads.map((t) => `${t.environmentId}:${t.id}`));
-        const queue = [...listedKeys];
-        const joinedThreads: EnvironmentThreadShell[] = [];
-        for (let i = 0; i < queue.length; i += 1) {
-          const children = childrenIndex.get(queue[i]!);
+        const expandedKeys = Object.entries(input.launchGroups.expanded)
+          .filter(([k, open]) => open === true && !input.launchGroups?.routeCollapsed.has(k))
+          .map(([k]) => k);
+        for (const parentKey of expandedKeys) {
+          if (!listedKeys.has(parentKey)) continue;
+          const children = childrenIndex.get(parentKey);
           if (children === undefined) continue;
+          const cap = input.launchGroups.limits?.get(parentKey) ?? THREAD_LIST_V2_LAUNCH_PAGE;
+          let added = 0;
           for (const child of children) {
+            if (added >= cap) break;
             if (!listable(child) || !foldsUnderLauncherRow(child)) continue;
             const childKey = `${child.environmentId}:${child.id}`;
             if (listedKeys.has(childKey)) continue;
             listedKeys.add(childKey);
-            launchedJoins.add(childKey);
+            if (!inScope(child)) launchedJoins.add(childKey);
             joinedThreads.push(child);
-            queue.push(childKey);
+            added += 1;
           }
         }
-        if (joinedThreads.length > 0) {
-          listedThreads = [...scopedThreads, ...joinedThreads];
-        }
       }
-    } else {
-      launchedJoins = new Set(
-        launchedThreadsOfListed(input.threads.filter(listable), scopedThreads),
-      );
-      if (launchedJoins.size > 0) {
-        listedThreads = [
-          ...scopedThreads,
-          ...input.threads.filter((thread) =>
-            launchedJoins.has(`${thread.environmentId}:${thread.id}`),
-          ),
-        ];
-      }
+    }
+
+    if (joinedThreads.length > 0) {
+      listedThreads = [...scopedThreads, ...joinedThreads];
+    }
+  } else if (query.length === 0 && (input.environmentId !== null || projectKeys !== null)) {
+    launchedJoins = new Set(
+      launchedThreadsOfListed(input.threads.filter(listable), scopedThreads),
+    );
+    if (launchedJoins.size > 0) {
+      listedThreads = [
+        ...scopedThreads,
+        ...input.threads.filter((thread) =>
+          launchedJoins.has(`${thread.environmentId}:${thread.id}`),
+        ),
+      ];
     }
   }
   // The same matches as the command palette, typo fallback included. Only
@@ -659,6 +723,46 @@ export function buildThreadListV2Items(input: {
       : launchedJoins.size === 0
         ? fold.roots
         : fold.roots.filter((thread) => !launchedJoins.has(`${thread.environmentId}:${thread.id}`));
+  const unfoldedByLauncher = new Map<
+    string,
+    { readonly total: number; readonly running: number; readonly attention: number }
+  >();
+  if (fold !== null && effectiveLauncherRollup !== null) {
+    for (const root of fold.roots) {
+      const lk = launcherKeyOf(root);
+      if (lk === null) continue;
+      const state = fold.stateByKey.get(`${root.environmentId}:${root.id}`) ?? "finished";
+      const prev = unfoldedByLauncher.get(lk) ?? { total: 0, running: 0, attention: 0 };
+      unfoldedByLauncher.set(lk, {
+        total: prev.total + 1,
+        running: prev.running + (state === "working" ? 1 : 0),
+        attention: prev.attention + (state === "attention" ? 1 : 0),
+      });
+    }
+  }
+
+  const effectiveLiftFor = (thread: EnvironmentThreadShell): LaunchLift | null => {
+    const key = `${thread.environmentId}:${thread.id}`;
+    const foldLift = fold?.liftByKey.get(key) ?? null;
+    if (fold === null || effectiveLauncherRollup === null) return foldLift;
+    if (threadListV2Snoozed(thread, lifecycle)) return foldLift;
+    const rollup = effectiveLauncherRollup.get(key);
+    if (rollup === undefined) return foldLift;
+    const unfolded = unfoldedByLauncher.get(key);
+    let rollupLift: LaunchLift | null = null;
+    if (rollup.needsYouCards - (unfolded?.attention ?? 0) > 0) {
+      rollupLift = "approval";
+    } else if (rollup.liftRunningCards - (unfolded?.running ?? 0) > 0) {
+      rollupLift = "working";
+    } else if (
+      rollup.unreadCards > 0 &&
+      !threadListV2Settled(thread, lifecycle)
+    ) {
+      rollupLift = "unseen";
+    }
+    return moreUrgentLaunchLift(foldLift, rollupLift);
+  };
+
   for (const thread of rootThreads) {
     if (matchingThreads !== null && !matchingThreads.has(thread)) {
       const key = threadSearchMatchKey({
@@ -669,8 +773,9 @@ export function buildThreadListV2Items(input: {
       contentOnlyThreadKeys.add(key);
     }
     const key = `${thread.environmentId}:${thread.id}`;
+    const effectiveLift = effectiveLiftFor(thread);
     const rank = holdThreadPriorityRank({
-      rank: threadListV2PriorityRank(thread, fold?.liftByKey.get(key), lifecycle),
+      rank: threadListV2PriorityRank(thread, effectiveLift ?? undefined, lifecycle),
       key,
       settledOverride: thread.settledOverride,
       holds: input.priorityHolds ?? NO_PRIORITY_HOLDS,
@@ -770,6 +875,28 @@ export function buildThreadListV2Items(input: {
     isListedSettled === undefined ? orderedSettled : orderedSettled.filter(listedWithFolded);
   const settledTotal = orderedSettled.length + (input.unloadedSettledCount ?? 0);
   const settledLimit = input.settledLimit ?? Number.POSITIVE_INFINITY;
+  const familyKeys: ReadonlyMap<string, unknown> | undefined =
+    fold === null && effectiveLauncherRollup === null && input.launchUnsent === undefined
+      ? undefined
+      : (() => {
+          const map = new Map<string, unknown>();
+          if (fold !== null) {
+            for (const [k, v] of fold.childrenByParentKey) map.set(k, v);
+          }
+          if (effectiveLauncherRollup !== null) {
+            for (const [k, rollup] of effectiveLauncherRollup) {
+              if (rollup.totalCards - (unfoldedByLauncher.get(k)?.total ?? 0) > 0) {
+                map.set(k, true);
+              }
+            }
+          }
+          if (input.launchUnsent !== undefined) {
+            for (const [k, count] of input.launchUnsent) {
+              if (count > 0) map.set(k, true);
+            }
+          }
+          return map;
+        })();
   const projectWindow = input.pageProjectThreads
     ? projectThreadWindow({
         unread: priority.filter(thread => priorityRanks.get(`${thread.environmentId}:${thread.id}`) === 2),
@@ -779,7 +906,7 @@ export function buildThreadListV2Items(input: {
         limit: settledLimit,
         selected: isSelectedRow,
         queued: queuedThreadKeys,
-        families: fold?.childrenByParentKey,
+        families: familyKeys,
       })
     : null;
   const limitedSettled = projectWindow?.settled ??
@@ -816,13 +943,13 @@ export function buildThreadListV2Items(input: {
       wokeAt: slim ? null : resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
       depth,
-      lift: fold?.liftByKey.get(`${thread.environmentId}:${thread.id}`) ?? null,
+      lift: effectiveLiftFor(thread),
     };
   };
   const items: ThreadListV2Item[] = [];
   const launchMarkers: ThreadListV2LaunchMarker[] = [];
   const push = (item: Omit<ThreadListV2Item, "isLast" | "depth" | "lift">) => {
-    const lift = fold?.liftByKey.get(`${item.thread.environmentId}:${item.thread.id}`) ?? null;
+    const lift = effectiveLiftFor(item.thread);
     const entry: ThreadListV2Item = { ...item, isLast: false, depth: 0, lift };
     if (fold === null) items.push(entry);
     else
@@ -831,6 +958,9 @@ export function buildThreadListV2Items(input: {
         isExpanded,
         limit: (parentKey) => groups?.limits?.get(parentKey) ?? THREAD_LIST_V2_LAUNCH_PAGE,
         unsent: (parentKey) => input.launchUnsent?.get(parentKey) ?? 0,
+        hostTotal: (parentKey) => input.launchHostTotal?.get(parentKey),
+        rollup: (parentKey) => effectiveLauncherRollup?.get(parentKey),
+        unfoldedSummary: (parentKey) => unfoldedByLauncher.get(parentKey),
         routeKeys: new Set(
           selectedThreadKey === null ? [] : [selectedThreadKey, ...routeAncestorKeys],
         ),

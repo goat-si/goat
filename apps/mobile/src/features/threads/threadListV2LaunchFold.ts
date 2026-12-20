@@ -18,6 +18,7 @@ import { effectiveSnoozed, threadWokeAt } from "@goat2/client-runtime/state/thre
 import type { EnvironmentId } from "@goat2/contracts";
 import { isSideChatThread } from "@goat2/contracts";
 
+import type { RustLauncherCardSummary } from "../../persistence/rustShellStore";
 import { heldPriorityKeys } from "./threadListV2PriorityHolds";
 
 export { LAUNCH_GROUP_CHILD_LIMIT, threadHasUnseenCompletion, type LaunchLift };
@@ -258,8 +259,16 @@ export interface LaunchTreeContext<Item> {
   readonly fold: LaunchFold<EnvironmentThreadShell>;
   readonly isExpanded: (parentKey: string) => boolean;
   readonly limit: (parentKey: string) => number;
-  /** Quiet launched threads the host counted but has not sent yet (launch_pages/1). */
+  /** Quiet launched threads the host counted but has not sent yet (launch_pages/1 or /2). */
   readonly unsent?: (parentKey: string) => number;
+  /** Total launched count reported by host launch_pages when available, to prevent double-counting with SQLite. */
+  readonly hostTotal?: (parentKey: string) => number | undefined;
+  /** O(launchers) SQLite rollup summary for this launcher (all local + cross-machine children in SQLite). */
+  readonly rollup?: (parentKey: string) => RustLauncherCardSummary | undefined;
+  /** Counts of this launcher's children that unfolded into top-level roots (e.g. snoozed/settled launcher). */
+  readonly unfoldedSummary?: (
+    parentKey: string,
+  ) => { readonly total: number; readonly running: number; readonly attention: number } | undefined;
   /** The selected thread and its launchers; their row stays listed past the limit. */
   readonly routeKeys: ReadonlySet<string>;
   readonly childItem: (thread: EnvironmentThreadShell, depth: number, parent: Item) => Item;
@@ -269,6 +278,25 @@ export interface LaunchTreeContext<Item> {
 export interface ThreadListV2LaunchMarker {
   readonly afterIndex: number;
   readonly entry: ThreadListV2LaunchGroupEntry | ThreadListV2LaunchMoreEntry;
+}
+
+/**
+ * Computes exact launcher child totals combining loaded JS children, SQLite O(launchers) rollup,
+ * and host `launch_pages` without double-counting (handles both `launch_pages/2` cross-machine
+ * totals and older `launch_pages/1` local-only totals cleanly).
+ */
+export function resolveLauncherChildCounts(input: {
+  readonly loadedCount: number;
+  readonly sqliteTotal: number;
+  readonly unsent: number;
+  readonly hostTotal?: number | undefined;
+}): { readonly localTotal: number; readonly hostUnsent: number; readonly totalCount: number } {
+  const localTotal = Math.max(input.loadedCount, input.sqliteTotal);
+  const hostUnsent =
+    input.hostTotal !== undefined && input.hostTotal >= localTotal
+      ? Math.max(0, Math.min(input.unsent, input.hostTotal - localTotal))
+      : input.unsent;
+  return { localTotal, hostUnsent, totalCount: localTotal + hostUnsent };
 }
 
 /** Appends a row, then its launch group and the children it lists, depth first. */
@@ -286,13 +314,45 @@ export function appendWithLaunchChildren<
   const parentKey = keyOf(item.thread);
   const children = context.fold.childrenByParentKey.get(parentKey) ?? [];
   const unsent = context.unsent?.(parentKey) ?? 0;
-  if (children.length === 0 && unsent <= 0) return;
+  const hostTotal = context.hostTotal?.(parentKey);
+  const rollup = context.rollup?.(parentKey);
+  const unfolded = context.unfoldedSummary?.(parentKey);
+  const sqliteTotal = Math.max(0, (rollup?.totalCards ?? 0) - (unfolded?.total ?? 0));
+  const { totalCount } = resolveLauncherChildCounts({
+    loadedCount: children.length,
+    sqliteTotal,
+    unsent,
+    hostTotal,
+  });
+  if (totalCount <= 0) return;
   const expanded = context.isExpanded(parentKey);
   const loaded = summarizeLaunchGroup(
     children.map((child) => context.fold.stateByKey.get(keyOf(child)) ?? "finished"),
   );
+  const running = Math.max(
+    loaded.running,
+    Math.max(0, (rollup?.runningCards ?? 0) - (unfolded?.running ?? 0)),
+  );
+  const attention = Math.max(
+    loaded.attention,
+    Math.max(0, (rollup?.needsYouCards ?? 0) - (unfolded?.attention ?? 0)),
+  );
+  const states: LaunchChildState[] = [...loaded.states];
+  if (rollup !== undefined && states.length < MAX_DOTS && sqliteTotal > states.length) {
+    const extraAttention = Math.max(0, attention - loaded.attention);
+    const extraRunning = Math.max(0, running - loaded.running);
+    const extraFinished = Math.max(0, sqliteTotal - states.length - extraAttention - extraRunning);
+    for (let i = 0; i < extraAttention && states.length < MAX_DOTS; i += 1) states.push("attention");
+    for (let i = 0; i < extraRunning && states.length < MAX_DOTS; i += 1) states.push("working");
+    for (let i = 0; i < extraFinished && states.length < MAX_DOTS; i += 1) states.push("finished");
+  }
   // The host holds back only finished threads, so they add to the count and nothing else.
-  const summary = unsent > 0 ? { ...loaded, count: loaded.count + unsent } : loaded;
+  const summary = {
+    count: totalCount,
+    running,
+    attention,
+    states,
+  };
   mark({
     kind: "launch-group",
     parentKey,
@@ -315,6 +375,6 @@ export function appendWithLaunchChildren<
       context,
     );
   }
-  const hidden = expanded ? children.length - shown.length + unsent : 0;
+  const hidden = expanded ? Math.max(0, totalCount - shown.length) : 0;
   if (hidden > 0) mark({ kind: "launch-more", parentKey, depth: item.depth ?? 0, hidden });
 }

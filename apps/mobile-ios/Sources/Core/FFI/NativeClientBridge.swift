@@ -237,6 +237,14 @@ public struct NativeShellCardRecord: Sendable, Equatable {
     public let ownedAgent: Bool
     public let unreadCount: Int
     public let updatedAtMs: Int64
+    public let botSession: Bool?
+    public let botWorkKind: String?
+    public let launchedBy: String?
+    public let launchedByVia: String?
+    public let launchedByEnvironmentID: String?
+    public let lineageParentThreadID: String?
+    public let lineageRelationship: String?
+    public let sideChatOfThreadID: String?
 
     public init(
         environmentID: String,
@@ -251,7 +259,15 @@ public struct NativeShellCardRecord: Sendable, Equatable {
         pinned: Bool,
         ownedAgent: Bool,
         unreadCount: Int,
-        updatedAtMs: Int64
+        updatedAtMs: Int64,
+        botSession: Bool? = nil,
+        botWorkKind: String? = nil,
+        launchedBy: String? = nil,
+        launchedByVia: String? = nil,
+        launchedByEnvironmentID: String? = nil,
+        lineageParentThreadID: String? = nil,
+        lineageRelationship: String? = nil,
+        sideChatOfThreadID: String? = nil
     ) {
         self.environmentID = environmentID
         self.threadID = threadID
@@ -266,6 +282,14 @@ public struct NativeShellCardRecord: Sendable, Equatable {
         self.ownedAgent = ownedAgent
         self.unreadCount = unreadCount
         self.updatedAtMs = updatedAtMs
+        self.botSession = botSession
+        self.botWorkKind = botWorkKind
+        self.launchedBy = launchedBy
+        self.launchedByVia = launchedByVia
+        self.launchedByEnvironmentID = launchedByEnvironmentID
+        self.lineageParentThreadID = lineageParentThreadID
+        self.lineageRelationship = lineageRelationship
+        self.sideChatOfThreadID = sideChatOfThreadID
     }
 }
 
@@ -313,6 +337,7 @@ public struct NativeShellMachineCountRecord: Sendable, Equatable {
     public let runningCards: UInt64
     public let needsYouCards: UInt64
     public let latestUpdatedAtMs: Int64?
+    public let rootCards: UInt64?
 
     public init(
         machineID: String,
@@ -320,7 +345,8 @@ public struct NativeShellMachineCountRecord: Sendable, Equatable {
         archivedCards: UInt64,
         runningCards: UInt64,
         needsYouCards: UInt64,
-        latestUpdatedAtMs: Int64? = nil
+        latestUpdatedAtMs: Int64? = nil,
+        rootCards: UInt64? = nil
     ) {
         self.machineID = machineID
         self.totalCards = totalCards
@@ -328,6 +354,7 @@ public struct NativeShellMachineCountRecord: Sendable, Equatable {
         self.runningCards = runningCards
         self.needsYouCards = needsYouCards
         self.latestUpdatedAtMs = latestUpdatedAtMs
+        self.rootCards = rootCards
     }
 }
 
@@ -337,19 +364,22 @@ public struct NativeShellSummaryRecord: Sendable, Equatable {
     public let totalRunning: UInt64
     public let totalNeedsYou: UInt64
     public let machines: [NativeShellMachineCountRecord]
+    public let totalRoots: UInt64?
 
     public init(
         totalCards: UInt64 = 0,
         archivedCards: UInt64 = 0,
         totalRunning: UInt64 = 0,
         totalNeedsYou: UInt64 = 0,
-        machines: [NativeShellMachineCountRecord] = []
+        machines: [NativeShellMachineCountRecord] = [],
+        totalRoots: UInt64? = nil
     ) {
         self.totalCards = totalCards
         self.archivedCards = archivedCards
         self.totalRunning = totalRunning
         self.totalNeedsYou = totalNeedsYou
         self.machines = machines
+        self.totalRoots = totalRoots
     }
 }
 

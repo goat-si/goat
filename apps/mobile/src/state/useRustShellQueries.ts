@@ -26,6 +26,7 @@ import {
 import {
   EMPTY_RUST_MACHINE_COUNTS,
   EMPTY_RUST_THREAD_LIST_PAGE,
+  queryRustLauncherChildrenPage,
   queryRustShellThreadPage,
   summarizeRustShellMachines,
   syncLiveShellThreadsToRustIndex,
@@ -97,9 +98,13 @@ export function useRustShellCardQuery(input: {
   const running = input.filter.running ?? null;
   const searchQuery = input.filter.searchQuery ?? null;
   const archived = input.filter.archived ?? null;
+  const rootOnly = input.filter.rootOnly ?? null;
+  const priorityOnly = input.filter.priorityOnly ?? null;
+  const launcherKey = input.filter.launcherKey ?? null;
   const cursorUpdatedAtMs = input.cursor?.updatedAtMs ?? null;
   const cursorThreadId = input.cursor?.threadId ?? null;
   const cursorMachineId = input.cursor?.machineId ?? null;
+  const cursorSortRank = input.cursor?.sortRank ?? null;
   const limit = input.limit ?? RUST_SHELL_DEFAULT_PAGE_LIMIT;
   const fallbackCards = input.fallbackCards;
   const { store, storeRevision } = useActiveRustShellStoreState();
@@ -113,8 +118,22 @@ export function useRustShellCardQuery(input: {
       running,
       searchQuery,
       archived,
+      ...(rootOnly !== null ? { rootOnly } : {}),
+      ...(priorityOnly !== null ? { priorityOnly } : {}),
+      ...(launcherKey !== null ? { launcherKey } : {}),
     }),
-    [machineId, projectId, parentThreadId, needsYou, running, searchQuery, archived],
+    [
+      machineId,
+      projectId,
+      parentThreadId,
+      needsYou,
+      running,
+      searchQuery,
+      archived,
+      rootOnly,
+      priorityOnly,
+      launcherKey,
+    ],
   );
   const normalizedCursor = useMemo<RustCardQueryCursor | null>(
     () =>
@@ -123,9 +142,10 @@ export function useRustShellCardQuery(input: {
             updatedAtMs: cursorUpdatedAtMs,
             threadId: cursorThreadId,
             machineId: cursorMachineId,
+            ...(cursorSortRank !== null ? { sortRank: cursorSortRank } : {}),
           }
         : null,
-    [cursorUpdatedAtMs, cursorThreadId, cursorMachineId],
+    [cursorUpdatedAtMs, cursorThreadId, cursorMachineId, cursorSortRank],
   );
   const requestKey = JSON.stringify([normalizedFilter, normalizedCursor, limit, storeRevision]);
   const fallbackPage = useMemo(
@@ -308,6 +328,124 @@ export function useRustShellMachineCounts(enabled = true): RustShellMachineCount
   if (!enabled || store === null) return EMPTY_RUST_MACHINE_COUNTS;
   if (state.store !== store || state.status === "error") return EMPTY_RUST_MACHINE_COUNTS;
   return state.counts;
+}
+
+export interface RustExpandedLauncherRequest {
+  readonly launcherKey: string;
+  readonly limit: number;
+}
+
+const EMPTY_EXPANDED_LAUNCHER_CHILDREN: ReadonlyArray<EnvironmentThreadShell> = Object.freeze([]);
+const EMPTY_EXPANDED_HAS_MORE: ReadonlyMap<string, boolean> = new Map();
+
+/**
+ * Lazily queries children ONLY for currently-expanded launcher groups via SQLite's active-first
+ * `launcher_key` index (25 rows per page). Collapsed launchers load ZERO children into JS memory.
+ */
+export function useRustShellExpandedLauncherChildren(input: {
+  readonly expandedRequests: ReadonlyArray<RustExpandedLauncherRequest>;
+  readonly threadByKey: ReadonlyMap<string, EnvironmentThreadShell>;
+}): {
+  readonly children: ReadonlyArray<EnvironmentThreadShell>;
+  readonly hasMoreByLauncherKey: ReadonlyMap<string, boolean>;
+  readonly isPending: boolean;
+} {
+  const { store, storeRevision } = useActiveRustShellStoreState();
+  const requestsKey = useMemo(
+    () =>
+      input.expandedRequests.length === 0
+        ? ""
+        : JSON.stringify(
+            [...input.expandedRequests]
+              .sort((a, b) => (a.launcherKey < b.launcherKey ? -1 : a.launcherKey > b.launcherKey ? 1 : 0))
+              .map((r) => [r.launcherKey, r.limit]),
+          ),
+    [input.expandedRequests],
+  );
+  const normalizedRequests = useMemo<ReadonlyArray<RustExpandedLauncherRequest>>(
+    () =>
+      requestsKey.length === 0
+        ? []
+        : (JSON.parse(requestsKey) as ReadonlyArray<readonly [string, number]>).map(
+            ([launcherKey, limit]) => ({ launcherKey, limit }),
+          ),
+    [requestsKey],
+  );
+  const fullKey =
+    store === null || requestsKey.length === 0 ? null : `${requestsKey}|${storeRevision}`;
+
+  const [state, setState] = useState<{
+    readonly key: string | null;
+    readonly store: typeof store;
+    readonly children: ReadonlyArray<EnvironmentThreadShell>;
+    readonly hasMoreByLauncherKey: ReadonlyMap<string, boolean>;
+  }>({
+    key: null,
+    store: null,
+    children: EMPTY_EXPANDED_LAUNCHER_CHILDREN,
+    hasMoreByLauncherKey: EMPTY_EXPANDED_HAS_MORE,
+  });
+
+  useEffect(() => {
+    if (store === null || fullKey === null || normalizedRequests.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      normalizedRequests.map(async (req) => ({
+        launcherKey: req.launcherKey,
+        page: await queryRustLauncherChildrenPage(store, {
+          launcherKey: req.launcherKey,
+          cursor: null,
+          limit: req.limit,
+          threadByKey: input.threadByKey,
+        }),
+      })),
+    )
+      .then((results) => {
+        if (cancelled) return;
+        const merged: Array<EnvironmentThreadShell> = [];
+        const seen = new Set<string>();
+        const hasMoreByLauncherKey = new Map<string, boolean>();
+        for (const { launcherKey, page } of results) {
+          hasMoreByLauncherKey.set(launcherKey, page.hasMore);
+          for (const thread of page.threads) {
+            const tk = `${thread.environmentId}:${thread.id}`;
+            if (!seen.has(tk)) {
+              seen.add(tk);
+              merged.push(thread);
+            }
+          }
+        }
+        setState({ key: fullKey, store, children: merged, hasMoreByLauncherKey });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setState({
+            key: fullKey,
+            store,
+            children: EMPTY_EXPANDED_LAUNCHER_CHILDREN,
+            hasMoreByLauncherKey: EMPTY_EXPANDED_HAS_MORE,
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [store, fullKey, normalizedRequests, input.threadByKey]);
+
+  if (store === null || normalizedRequests.length === 0) {
+    return {
+      children: EMPTY_EXPANDED_LAUNCHER_CHILDREN,
+      hasMoreByLauncherKey: EMPTY_EXPANDED_HAS_MORE,
+      isPending: false,
+    };
+  }
+  const sameStore = state.store === store;
+  const settled = sameStore && state.key === fullKey;
+  return {
+    children: sameStore ? state.children : EMPTY_EXPANDED_LAUNCHER_CHILDREN,
+    hasMoreByLauncherKey: sameStore ? state.hasMoreByLauncherKey : EMPTY_EXPANDED_HAS_MORE,
+    isPending: !settled,
+  };
 }
 
 /**

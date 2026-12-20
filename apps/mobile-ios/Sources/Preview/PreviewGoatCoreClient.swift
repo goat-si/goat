@@ -282,16 +282,67 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
             let combined = snapshot.threads + (query.cursor == "cursor-page-2" ? page2Threads : [])
             let allAvailable = snapshot.threads + page2Threads
             let source = query.cursor == nil ? snapshot.threads : combined
-            let filtered = filterThreads(source, by: query)
-            let totalFiltered = filterThreads(allAvailable, by: query).count
-            let hasMore = (query.cursor == nil) && !filterThreads(page2Threads, by: query).isEmpty
+            let filteredSource = matchingThreads(in: source, allPool: allAvailable, by: query)
+            let filteredAll = matchingThreads(in: allAvailable, allPool: allAvailable, by: query)
+            let pageLimit = max(1, query.limit)
+            let page = Array(filteredSource.prefix(pageLimit))
+            let hasMoreFromPage2 = (query.cursor == nil)
+                && !matchingThreads(in: page2Threads, allPool: allAvailable, by: query).isEmpty
+            let hasMore = hasMoreFromPage2 || filteredSource.count > page.count
             return ThreadPageResult(
-                items: filtered,
-                nextCursor: hasMore ? "cursor-page-2" : nil,
+                items: page,
+                nextCursor: hasMoreFromPage2 ? "cursor-page-2" : nil,
                 hasMore: hasMore,
-                totalCount: totalFiltered
+                totalCount: filteredAll.count
             )
         }
+    }
+
+    private func matchingThreads(
+        in source: [ThreadSummary],
+        allPool: [ThreadSummary],
+        by query: ThreadSearchQuery
+    ) -> [ThreadSummary] {
+        guard query.rootOnly else {
+            return filterThreads(source, by: query)
+        }
+        let hasStateFilter = (query.runStates.map { !$0.isEmpty } ?? false) || query.runState != nil
+        if !hasStateFilter {
+            return filterThreads(source.filter(\.isTopLevelRoot), by: query)
+        }
+        let matching = filterThreads(source, by: query)
+        let poolQuery = ThreadSearchQuery(
+            query: "",
+            machineID: query.machineID,
+            runState: nil,
+            runStates: nil,
+            ownedAgentsOnly: query.ownedAgentsOnly,
+            includeArchived: query.includeArchived,
+            cursor: nil,
+            limit: max(allPool.count, 1),
+            rootOnly: false
+        )
+        let scopedPool = filterThreads(allPool, by: poolQuery)
+        var byID: [String: ThreadSummary] = [:]
+        var byScopedKey: [String: ThreadSummary] = [:]
+        byID.reserveCapacity(scopedPool.count)
+        byScopedKey.reserveCapacity(scopedPool.count)
+        for thread in scopedPool {
+            byID[thread.id] = thread
+            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+            byScopedKey[HostScopedThreadID.format(environmentID: thread.machineID, threadID: rawID)] = thread
+        }
+        var result: [ThreadSummary] = []
+        var seen = Set<String>()
+        for thread in matching {
+            if thread.isTopLevelRoot {
+                if seen.insert(thread.id).inserted { result.append(thread) }
+            } else if let launcher = ThreadSummary.rootLauncher(for: thread, byID: byID, byScopedKey: byScopedKey),
+                      seen.insert(launcher.id).inserted {
+                result.append(launcher)
+            }
+        }
+        return result
     }
 
     public func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary {

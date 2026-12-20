@@ -35,8 +35,9 @@ final class ThreadsSearchPagingTests: XCTestCase {
         XCTAssertEqual(host.queries.map(\.query), ["fix"])
         XCTAssertEqual(host.queries.map(\.limit), [60])
         XCTAssertTrue(host.queries.allSatisfy { $0.runStates == nil })
+        XCTAssertTrue(host.queries.allSatisfy { !$0.rootOnly }, "search keeps folded children searchable")
         let paging = vm.paging(layout: vm.layout(threads: vm.listedThreads(snapshot: nil), selectedThreadID: nil))
-        XCTAssertEqual(paging?.label, "Show more (1)", "RN counts an unfinished search page as one (usePagedThreadList.ts:244-245)")
+        XCTAssertEqual(paging?.label, "Show more (20)", "exact remaining host matches (80 - 60)")
         XCTAssertEqual(paging?.canShowLess, false)
         vm.showMore()
         XCTAssertEqual(vm.pageLimit, 10, "search pages the host only")
@@ -97,5 +98,17 @@ final class ThreadsSearchPagingTests: XCTestCase {
         let other = searching("zzqx")
         await other.loadPage(fetch: onlyBody.fetch)
         XCTAssertEqual(rowIDs(other), ["x", "y"], "the host's page stays when scoring matches nothing")
+    }
+
+    func testSearchWithUnknownTotalShowsPlainShowMore() async {
+        let host = ThreadsHostDouble { _ in
+            ThreadPageResult(items: [self.titled("t0", "fix")], nextCursor: "next", hasMore: true, totalCount: 0)
+        }
+        let vm = searching("fix")
+        await vm.loadPage(fetch: host.fetch)
+        let paging = vm.paging(layout: vm.layout(threads: vm.listedThreads(snapshot: nil), selectedThreadID: nil))
+        XCTAssertEqual(paging?.label, "Show more")
+        XCTAssertEqual(paging?.hasUnknownMore, true)
+        XCTAssertEqual(paging?.hidden, 0)
     }
 }

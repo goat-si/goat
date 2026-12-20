@@ -49,12 +49,14 @@ public enum ThreadListPartition {
     public static func build(_ input: ThreadListPartitionInput) -> ThreadListLayout {
         let query = input.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let lifecycle = input.lifecycle
-        // RN drops the hidden GOAT Bot threads only while not searching (`threadListV2.ts:490-495`)
-        // and always excludes archived threads and side chats.
+        // RN drops the hidden GOAT Bot threads only while not searching (`threadListV2.ts:490-495`),
+        // always excludes archived threads and side chats, and hides non-coding subagents in browse mode
+        // while keeping foldable launched children so `foldChildren` collapses them under their launcher.
         let hidesBots = input.hidesGoatBotThreads && query.isEmpty
         let live = input.threads.filter {
             !$0.isArchived
                 && $0.sideChatOfThreadID == nil
+                && !(query.isEmpty && $0.lineageRelationship?.lowercased() == "subagent" && $0.botWorkKind?.lowercased() != "coding")
                 && !(hidesBots && ThreadGoatBotVisibility.isGoatBotThread(id: $0.id))
         }
         let scoped = live.filter { thread in

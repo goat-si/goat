@@ -165,8 +165,10 @@ extension UniFFINativeClientBridge {
     static func mapShellCard(_ card: FfiShellCard) -> NativeShellCardRecord {
         let lowerStatus = card.status.lowercased()
         let blob = LiveGoatCoreClientProjections.parseJSONObject(card.jsonBlob)
-        let isPinned = (blob?["pinned"] as? Bool) ?? (blob?["isPinned"] as? Bool) ?? false
-        let isArchived = (blob?["archived"] as? Bool) ?? (blob?["isArchived"] as? Bool) ?? (lowerStatus == "archived")
+        let hasPinnedAt = ((blob?["pinnedAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        let hasArchivedAt = ((blob?["archivedAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        let isPinned = (blob?["pinned"] as? Bool) ?? (blob?["isPinned"] as? Bool) ?? hasPinnedAt
+        let isArchived = (blob?["archived"] as? Bool) ?? (blob?["isArchived"] as? Bool) ?? (hasArchivedAt || lowerStatus == "archived")
         let explicitNeedsYou = (blob?["needsYou"] as? [String: Any]) != nil
         let rawProject = (blob?["projectName"] as? String) ?? ""
         let resolvedProject: String
@@ -180,6 +182,7 @@ extension UniFFINativeClientBridge {
         } else {
             resolvedProject = ""
         }
+        let lineage = LiveGoatCoreClientProjections.extractShellCardLineage(from: blob, cardKind: card.kind)
         return NativeShellCardRecord(
             environmentID: card.environmentId,
             threadID: card.threadId,
@@ -193,7 +196,15 @@ extension UniFFINativeClientBridge {
             pinned: isPinned,
             ownedAgent: card.owned,
             unreadCount: Int(card.unreadCount),
-            updatedAtMs: card.sortTsMs
+            updatedAtMs: card.sortTsMs,
+            botSession: lineage.botSession,
+            botWorkKind: lineage.botWorkKind,
+            launchedBy: lineage.launchedBy,
+            launchedByVia: lineage.launchedByVia,
+            launchedByEnvironmentID: lineage.launchedByEnvironmentID,
+            lineageParentThreadID: lineage.lineageParentThreadID,
+            lineageRelationship: lineage.lineageRelationship,
+            sideChatOfThreadID: lineage.sideChatOfThreadID
         )
     }
 

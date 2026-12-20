@@ -5908,6 +5908,10 @@
           "additionalProperties": false,
           "description": "First ten ordinary roots per project, plus priority and context cards.",
           "properties": {
+            "crossMachineLaunchChildren": {
+              "description": "Also fold and page quiet launched threads across local and linked remote machines\n([CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]). Omitted when false.",
+              "type": "boolean"
+            },
             "kind": {
               "const": "initial",
               "type": "string"

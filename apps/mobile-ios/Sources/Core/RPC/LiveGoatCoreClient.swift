@@ -389,7 +389,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             liveThreads = frames.liveThreads()
         }
         let caughtUpConnectedEnvs = frames.caughtUpCardEnvironments()
-        var threads: [ThreadSummary]
+        var candidates: [ThreadSummary]
         if !liveThreads.isEmpty {
             // Preserve cached hot-shell cards for machines that have not yet delivered live cards
             // or `cards_caught_up` so partial 1/21 connects never wipe other machines' cards.
@@ -399,9 +399,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             let cachedRemainder = hydratedHotShellThreads(machineIDFilter: query.machineID).filter {
                 !authoritativeEnvs.contains($0.machineID) && !liveIDs.contains($0.id)
             }
-            threads = liveThreads + cachedRemainder
+            candidates = liveThreads + cachedRemainder
         } else {
-            let cards = (try? bridge.queryShellCards(environmentID: query.machineID, limit: UInt32(max(query.limit, 50)))) ?? []
+            let baseLimit = max(query.limit, 50)
+            let fetchLimit = query.rootOnly ? max(min(baseLimit, 1_000_000) * 4, 200) : baseLimit
+            let cards = (try? bridge.queryShellCards(environmentID: query.machineID, limit: UInt32(clamping: fetchLimit))) ?? []
             var hydrated = cards.map { card in
                 LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
             }
@@ -411,15 +413,26 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                 !sqliteEnvIDs.contains($0.machineID) && !sqliteIDs.contains($0.id)
             }
             hydrated.append(contentsOf: hotShellRemainder)
-            threads = hydrated
+            candidates = hydrated
         }
-        if !query.includeArchived { threads = threads.filter { !$0.isArchived } }
-        if query.ownedAgentsOnly { threads = threads.filter(\.isOwnedAgent) }
+        if !query.includeArchived { candidates = candidates.filter { !$0.isArchived } }
+        if query.ownedAgentsOnly { candidates = candidates.filter(\.isOwnedAgent) }
+
+        var threads: [ThreadSummary]
         if let states = query.runStates, !states.isEmpty {
-            threads = threads.filter { states.contains($0.runState) }
+            let matching = candidates.filter { states.contains($0.runState) }
+            threads = query.rootOnly
+                ? Self.rootRowsWithActiveLaunchers(matching: matching, allCandidates: candidates)
+                : matching
         } else if let state = query.runState {
-            threads = threads.filter { $0.runState == state }
+            let matching = candidates.filter { $0.runState == state }
+            threads = query.rootOnly
+                ? Self.rootRowsWithActiveLaunchers(matching: matching, allCandidates: candidates)
+                : matching
+        } else {
+            threads = query.rootOnly ? candidates.filter(\.isTopLevelRoot) : candidates
         }
+
         let needle = query.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !needle.isEmpty {
             threads = threads.filter {
@@ -430,6 +443,34 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         let page = Array(threads.prefix(max(1, query.limit)))
         return ThreadPageResult(items: page, nextCursor: nil, hasMore: threads.count > page.count, totalCount: threads.count)
+    }
+
+    private static func rootRowsWithActiveLaunchers(
+        matching: [ThreadSummary],
+        allCandidates: [ThreadSummary]
+    ) -> [ThreadSummary] {
+        var byID: [String: ThreadSummary] = [:]
+        var byScopedKey: [String: ThreadSummary] = [:]
+        byID.reserveCapacity(allCandidates.count)
+        byScopedKey.reserveCapacity(allCandidates.count)
+        for thread in allCandidates {
+            byID[thread.id] = thread
+            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+            byScopedKey[HostScopedThreadID.format(environmentID: thread.machineID, threadID: rawID)] = thread
+        }
+        var result: [ThreadSummary] = []
+        var seen = Set<String>()
+        for thread in matching {
+            if thread.isTopLevelRoot {
+                if seen.insert(thread.id).inserted {
+                    result.append(thread)
+                }
+            } else if let launcher = ThreadSummary.rootLauncher(for: thread, byID: byID, byScopedKey: byScopedKey),
+                      seen.insert(launcher.id).inserted {
+                result.append(launcher)
+            }
+        }
+        return result
     }
 
     public func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary {

@@ -20,8 +20,9 @@ final class ThreadsPagingTests: XCTestCase {
         let browse = host.queries.filter { $0.runStates == nil }
         XCTAssertEqual(browse.map(\.limit), [60])
         XCTAssertEqual(browse.first?.query, "")
+        XCTAssertEqual(browse.first?.rootOnly, true)
         let paging = vm.paging(layout: vm.layout(threads: vm.listedThreads(snapshot: nil), selectedThreadID: nil))
-        XCTAssertEqual(paging?.label, "Show more (51)", "50 rows past the window, and RN counts an unfinished host page as one (usePagedThreadList.ts:222-226)")
+        XCTAssertEqual(paging?.label, "Show more (70)", "50 rows past the window plus 20 remaining unloaded host rows (80 - 60)")
         XCTAssertFalse(vm.showLessAvailable)
     }
 
@@ -70,6 +71,142 @@ final class ThreadsPagingTests: XCTestCase {
         vm.selectMachine("mbp")
         await vm.loadPage(fetch: host.fetch)
         XCTAssertEqual(host.queries.first?.machineID, "mbp")
+    }
+
+    func testUnknownTotalHasMoreShowsPlainShowMoreWithoutFakePlusOne() async {
+        let host = ThreadsHostDouble { query in
+            guard query.runStates == nil else {
+                return ThreadPageResult(items: [], nextCursor: nil, hasMore: false, totalCount: 0)
+            }
+            return ThreadPageResult(items: (0..<5).map { F.thread("t\($0)") }, nextCursor: "c1",
+                                    hasMore: true, totalCount: 0)
+        }
+        let vm = F.viewModel()
+        await vm.loadPage(fetch: host.fetch)
+        XCTAssertEqual(vm.pager.unloadedCount, 0)
+        XCTAssertTrue(vm.pager.hasUnknownMore)
+        let paging = vm.paging(layout: vm.layout(threads: vm.listedThreads(snapshot: nil), selectedThreadID: nil))
+        XCTAssertEqual(paging?.label, "Show more", "unknown totalCount must never fabricate a +1 count")
+        XCTAssertEqual(paging?.hasUnknownMore, true)
+        XCTAssertEqual(paging?.hidden, 0)
+    }
+
+    func testThousandFoldedChildrenDoNotStarveBrowsePageOneRoots() async throws {
+        let foldedChildren = (0..<1_000).map { idx in
+            ThreadSummary(
+                id: "child-\(idx)",
+                title: "Launched child \(idx)",
+                projectName: "goat",
+                machineName: "mac-studio",
+                previewText: "",
+                runState: .idle,
+                unreadCount: 0,
+                isPinned: false,
+                isArchived: false,
+                machineID: "mac-studio",
+                launchedBy: "launch",
+                launchedByVia: "thread_launch",
+                lineageParentThreadID: "root-0"
+            )
+        }
+        let roots = (0..<15).map { F.thread("root-\($0)") }
+        let snapshot = WorkspaceSnapshot(
+            accountInitials: "J",
+            activeMachine: nil,
+            machines: [],
+            bots: [],
+            threads: foldedChildren + roots,
+            inboxItems: [],
+            librarySections: []
+        )
+        let client = PreviewGoatCoreClient(snapshot: snapshot, page2Threads: [], messagesByThreadID: [:])
+        let vm = F.viewModel()
+        await F.loadHostPage(vm, client)
+
+        XCTAssertEqual(vm.pager.hostCount, 15, "folded children must not consume browse page 1 slots")
+        XCTAssertEqual(vm.pager.totalCount, 15)
+        XCTAssertFalse(vm.pager.hasMore)
+        let listed = vm.listedThreads(snapshot: snapshot)
+        XCTAssertEqual(listed.map(\.id), roots.map(\.id))
+        let layout = vm.layout(threads: listed, selectedThreadID: nil)
+        XCTAssertEqual(layout.rows.count, 10)
+        XCTAssertEqual(vm.paging(layout: layout)?.label, "Show more (5)")
+
+        // Searching keeps rootOnly == false so folded children stay searchable.
+        let searchResult = try await client.searchThreads(
+            query: ThreadSearchQuery(query: "Launched child 999", limit: 20, rootOnly: false)
+        )
+        XCTAssertEqual(searchResult.items.map(\.id), ["child-999"])
+    }
+
+    func testRootClassificationAndColdStartShellCardLineage() {
+        let regular = F.thread("root")
+        XCTAssertTrue(regular.isTopLevelRoot)
+
+        let sideChat = ThreadSummary(
+            id: "side", title: "Side", projectName: "goat", machineName: "mac", previewText: "",
+            runState: .idle, unreadCount: 0, isPinned: true, machineID: "mac", sideChatOfThreadID: "root"
+        )
+        XCTAssertFalse(sideChat.isTopLevelRoot)
+
+        let subagent = ThreadSummary(
+            id: "sub", title: "Sub", projectName: "goat", machineName: "mac", previewText: "",
+            runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac", lineageRelationship: "subagent"
+        )
+        XCTAssertFalse(subagent.isTopLevelRoot)
+
+        let codingBotSubagent = ThreadSummary(
+            id: "bot-code", title: "Bot Code", projectName: "goat", machineName: "mac", previewText: "",
+            runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac",
+            botWorkKind: "coding", lineageRelationship: "subagent"
+        )
+        XCTAssertTrue(codingBotSubagent.isTopLevelRoot)
+
+        let pinnedLaunch = ThreadSummary(
+            id: "pinned-launch", title: "Pinned", projectName: "goat", machineName: "mac", previewText: "",
+            runState: .idle, unreadCount: 0, isPinned: true, machineID: "mac", launchedBy: "launch"
+        )
+        XCTAssertTrue(pinnedLaunch.isTopLevelRoot)
+
+        let promoted = ThreadSummary(
+            id: "promoted", title: "Promoted", projectName: "goat", machineName: "mac", previewText: "",
+            runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac", launchedBy: "promotion"
+        )
+        XCTAssertTrue(promoted.isTopLevelRoot)
+
+        let remoteDelegated = ThreadSummary(
+            id: "remote-del", title: "Remote", projectName: "goat", machineName: "mac-2", previewText: "",
+            runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac-2",
+            launchedBy: "launch", launchedByVia: "delegate_task", launchedByEnvironmentID: "mac-1"
+        )
+        XCTAssertFalse(remoteDelegated.isTopLevelRoot)
+
+        // Cold-start SQLite jsonBlob lineage extraction carries through NativeShellCardRecord -> ThreadSummary.
+        let blob = LiveGoatCoreClientProjections.parseJSONObject("""
+        {"parent":{"threadId":"thr-root","relationship":"subagent"},
+         "launchedBy":{"kind":"launch","threadId":"thr-root","via":"delegate_task","environmentId":"env-1"},
+         "sideChatOf":"thr-main"}
+        """)
+        let lineage = LiveGoatCoreClientProjections.extractShellCardLineage(from: blob, cardKind: "thread")
+        let card = NativeShellCardRecord(
+            environmentID: "env-2", threadID: "thr-child", title: "Child", projectName: "goat",
+            previewText: "", status: "ready", running: false, needsYou: false, archived: false,
+            pinned: false, ownedAgent: true, unreadCount: 0, updatedAtMs: 1_000,
+            botSession: lineage.botSession, botWorkKind: lineage.botWorkKind,
+            launchedBy: lineage.launchedBy, launchedByVia: lineage.launchedByVia,
+            launchedByEnvironmentID: lineage.launchedByEnvironmentID,
+            lineageParentThreadID: lineage.lineageParentThreadID,
+            lineageRelationship: lineage.lineageRelationship,
+            sideChatOfThreadID: lineage.sideChatOfThreadID
+        )
+        let projected = LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: { $0 })
+        XCTAssertEqual(projected.lineageParentThreadID, "thr-root")
+        XCTAssertEqual(projected.lineageRelationship, "subagent")
+        XCTAssertEqual(projected.launchedBy, "launch")
+        XCTAssertEqual(projected.launchedByVia, "delegate_task")
+        XCTAssertEqual(projected.launchedByEnvironmentID, "env-1")
+        XCTAssertEqual(projected.sideChatOfThreadID, "thr-main")
+        XCTAssertFalse(projected.isTopLevelRoot)
     }
 }
 

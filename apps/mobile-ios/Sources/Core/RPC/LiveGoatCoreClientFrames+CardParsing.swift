@@ -72,6 +72,8 @@ extension LiveGoatCoreClientFrames {
         let launchedByObj = obj["launchedBy"] as? [String: Any]
         let launchedBy = (launchedByObj?["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
             ?? (launchedByObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+        let launchedByVia = (launchedByObj?["via"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+        let launchedByEnvironmentID = (launchedByObj?["environmentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
         let lineageParent = (parentObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
             ?? (forkedFromObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
             ?? (launchedByObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
@@ -162,6 +164,8 @@ extension LiveGoatCoreClientFrames {
             botSession: botSession,
             botWorkKind: botWorkKind,
             launchedBy: launchedBy,
+            launchedByVia: launchedByVia,
+            launchedByEnvironmentID: launchedByEnvironmentID,
             lineageParentThreadID: lineageParent,
             lineageRelationship: lineageRelationship,
             sideChatOfThreadID: sideChatOf,

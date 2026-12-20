@@ -18,6 +18,7 @@ import {
 import {
   applyCardCursorCaughtUp,
   foldInboxSnapshot,
+  GOAT2_CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY,
   GOAT2_FLEET_THREAD_PAGES_CAPABILITY,
   GOAT2_LAUNCH_PAGES_CAPABILITY,
   isStaleCardUpdate,
@@ -370,6 +371,8 @@ export function subscribeGoat2Shell(
         const envId = hello.environmentId;
         // A host that pages launched threads sends each launcher's newest few and counts the rest (card_page).
         const launchPages = hello.hello.capabilities.includes(GOAT2_LAUNCH_PAGES_CAPABILITY);
+        const crossMachineLaunchPages =
+          launchPages && hello.hello.capabilities.includes(GOAT2_CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY);
         const fleetThreadPages = hello.hello.capabilities.includes(GOAT2_FLEET_THREAD_PAGES_CAPABILITY);
         const owner = retiredOwners.get(envId);
         const retired = () => owner !== retiredOwners.get(envId);
@@ -852,7 +855,12 @@ export function subscribeGoat2Shell(
               .subscribe({
                 type: "subscribe_cards", after: subscribeAfter, includeRemote,
                 ...(subscribeAfter === null ? {
-                  projectPage: { kind: "initial" as const, sort: "settled", ...(launchPages ? { launchChildren: true } : {}) },
+                  projectPage: {
+                    kind: "initial" as const,
+                    sort: "settled",
+                    ...(launchPages ? { launchChildren: true } : {}),
+                    ...(crossMachineLaunchPages ? { crossMachineLaunchChildren: true } : {}),
+                  },
                 } : {}),
               }, roster.cards, roster.answer)
               .pipe(Stream.map((frame): Signal => ({ source: "cards", frame }))),

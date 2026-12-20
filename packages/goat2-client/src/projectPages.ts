@@ -5,6 +5,9 @@ import type { ProjectCardPage, ProjectCardRequest, ProjectCardScope, ThreadCard 
 /** The host pages quiet launched threads per launcher (crates/goat2-contracts project_cards.rs). A client asks for it
  * (projectPage initial launchChildren) only from a host that advertises it: an older host refuses the field. */
 export const GOAT2_LAUNCH_PAGES_CAPABILITY = "launch_pages/1";
+/** The host rolls up and pages quiet launched threads per launcher across local and linked remote machines
+ * (projectPage initial crossMachineLaunchChildren). */
+export const GOAT2_CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY = "launch_pages/2";
 /** The host serves cursor-paged all-threads / per-machine listing across the fleet (projectPage list). */
 export const GOAT2_FLEET_THREAD_PAGES_CAPABILITY = "fleet_thread_pages/1";
 

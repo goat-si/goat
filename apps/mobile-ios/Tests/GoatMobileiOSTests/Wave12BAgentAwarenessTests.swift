@@ -308,6 +308,64 @@ final class Wave12BAgentAwarenessTests: XCTestCase {
         XCTAssertEqual(launchMoreLabel(hidden: 30).accessibility, "Show 25 more of 30 launched threads")
     }
 
+    func testLaunchSummaryAndLayoutWithAuthoritativeTotalAndUnloadedCounts() {
+        // Collapsed group with zero loaded rows displays authoritative totals without loading 1,000 rows.
+        let collapsedSummary = summarizeLaunchGroup([], totalCount: 1_000, runningCount: 25, attentionCount: 3)
+        XCTAssertEqual(collapsedSummary.count, 1_000)
+        XCTAssertEqual(collapsedSummary.running, 25)
+        XCTAssertEqual(collapsedSummary.attention, 3)
+        XCTAssertEqual(collapsedSummary.dots, [])
+        XCTAssertEqual(collapsedSummary.text, "1000 threads · 25 running · 3 need you")
+
+        // Partially loaded group (25 of 1,000 loaded) avoids double counting when both totalCount and unloadedCount are supplied.
+        let partialStates = Array(repeating: LaunchChildState.working, count: 5)
+            + Array(repeating: LaunchChildState.finished, count: 20)
+        let partialSummary = summarizeLaunchGroup(
+            partialStates,
+            totalCount: 1_000,
+            runningCount: 25,
+            unloadedCount: 975
+        )
+        XCTAssertEqual(partialSummary.count, 1_000)
+        XCTAssertEqual(partialSummary.running, 25)
+        XCTAssertEqual(partialSummary.attention, 0)
+        XCTAssertEqual(partialSummary.dots.count, LaunchFoldConstants.maxDots)
+        XCTAssertEqual(partialSummary.text, "1000 threads · 25 running")
+
+        let partialLayout = layoutLaunchGroup(
+            Array(0..<25),
+            expanded: true,
+            limit: 25,
+            totalCount: 1_000,
+            unloadedCount: 975
+        )
+        XCTAssertEqual(partialLayout.shown, Array(0..<25))
+        XCTAssertEqual(partialLayout.hiddenCount, 975)
+        XCTAssertEqual(launchMoreLabel(hidden: partialLayout.hiddenCount).text, "+25 more")
+        XCTAssertEqual(launchMoreLabel(hidden: partialLayout.hiddenCount).accessibility, "Show 25 more of 975 launched threads")
+
+        // More loaded items than page limit still report exact total - shown without double counting.
+        let overLimitLayout = layoutLaunchGroup(
+            Array(0..<30),
+            expanded: true,
+            limit: 25,
+            totalCount: 1_000,
+            unloadedCount: 970
+        )
+        XCTAssertEqual(overLimitLayout.shown, Array(0..<25))
+        XCTAssertEqual(overLimitLayout.hiddenCount, 975)
+
+        // Without totalCount, unloadedCount alone supplies remaining hidden rows.
+        let unloadedOnlyLayout = layoutLaunchGroup(
+            Array(0..<25),
+            expanded: true,
+            limit: 25,
+            unloadedCount: 975
+        )
+        XCTAssertEqual(unloadedOnlyLayout.shown, Array(0..<25))
+        XCTAssertEqual(unloadedOnlyLayout.hiddenCount, 975)
+    }
+
     func testLaunchFoldPredicates() {
         XCTAssertTrue(foldsUnderLauncher(launchedByKind: "launch", via: nil, isSubagentLineage: false, pinned: false))
         XCTAssertTrue(foldsUnderLauncher(launchedByKind: "launch", via: "ssh", isSubagentLineage: false, pinned: false))

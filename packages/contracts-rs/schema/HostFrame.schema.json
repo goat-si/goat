@@ -41423,6 +41423,10 @@
           "description": "True when this host answers `rewind_branch` and `switch_branch` (`< 1/2 >`\nin-thread conversation rewind & turn branching). Omitted when false.",
           "type": "boolean"
         },
+        "crossMachineLaunchPages": {
+          "description": "This host rolls up and pages quiet launched threads per launcher across local\nand linked remote machines (capability\n[crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:\n`projectPage.initial.crossMachineLaunchChildren`). Omitted when false.",
+          "type": "boolean"
+        },
         "decisionFreeText": {
           "description": "This host takes a typed answer to a durable decision: `resolve_request` with outcome\n`answered`, `text` and no `optionId` on a `decision` request, and `decision.answer`\nwith `text`. Clients offer the answer box on a decision only when this is true (a host\nbefore it refuses that outcome). Omitted when false.",
           "type": "boolean"

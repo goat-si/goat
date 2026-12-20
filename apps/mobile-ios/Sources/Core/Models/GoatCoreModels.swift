@@ -390,6 +390,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let botWorkKind: String?
     /// Origin launcher kind or thread id from `launchedBy`, nil when started directly.
     public let launchedBy: String?
+    /// Origin launcher mechanism from `launchedBy.via` (e.g. `"thread_launch"`, `"delegate_task"`), nil when absent.
+    public let launchedByVia: String?
+    /// Origin launcher environment id from `launchedBy.environmentId` for cross-machine launches, nil when local/absent.
+    public let launchedByEnvironmentID: String?
     /// Parent thread id from `parent.threadId` or `launchedBy.threadId`.
     public let lineageParentThreadID: String?
     /// Lineage relationship kind (`parent.relationship` / `launchedBy.kind`), nil when absent.
@@ -406,6 +410,77 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let childCounts: ThreadChildCounts
 
     public var runState: ThreadRunState { status.runState }
+
+    /// True when this thread is a hidden subagent, side chat, or unpinned folded launched child
+    /// (not a top-level browse root).
+    public var isFoldedChild: Bool {
+        if let sideChat = sideChatOfThreadID, !sideChat.isEmpty {
+            return true
+        }
+        let isSubagent = lineageRelationship?.lowercased() == "subagent"
+        if isSubagent && botWorkKind?.lowercased() != "coding" {
+            return true
+        }
+        guard !isPinned, let launchedBy, !launchedBy.isEmpty else {
+            return false
+        }
+        if launchedBy.lowercased() == "promotion" {
+            return false
+        }
+        if launchedByVia != "delegate_task" {
+            return true
+        }
+        return launchedByEnvironmentID.map { !$0.isEmpty } ?? false
+    }
+
+    /// True when this thread belongs in top-level browse root listings (excludes hidden subagents,
+    /// side chats, and unpinned folded launched children).
+    public var isTopLevelRoot: Bool {
+        !isFoldedChild
+    }
+
+    /// Walks `sideChatOfThreadID` / `lineageParentThreadID` from a folded child to find its top-level root launcher
+    /// in `byID` / `byScopedKey`, with cycle protection.
+    public static func rootLauncher(
+        for child: ThreadSummary,
+        byID: [String: ThreadSummary],
+        byScopedKey: [String: ThreadSummary]
+    ) -> ThreadSummary? {
+        guard !child.isTopLevelRoot else { return nil }
+        var visited: Set<String> = [child.id]
+        var current = child
+        while true {
+            let parentRef: String?
+            if let sideChat = current.sideChatOfThreadID, !sideChat.isEmpty {
+                parentRef = sideChat
+            } else if let lineageParent = current.lineageParentThreadID, !lineageParent.isEmpty {
+                parentRef = lineageParent
+            } else {
+                parentRef = nil
+            }
+            guard let parentRef else { return nil }
+            let parentEnv: String
+            if let env = current.launchedByEnvironmentID, !env.isEmpty {
+                parentEnv = env
+            } else {
+                parentEnv = current.machineID
+            }
+            let scopedKey = HostScopedThreadID.format(
+                environmentID: parentEnv,
+                threadID: HostScopedThreadID.rawThreadID(from: parentRef)
+            )
+            guard let parent = byID[parentRef] ?? byScopedKey[scopedKey] else {
+                return nil
+            }
+            guard visited.insert(parent.id).inserted else {
+                return nil
+            }
+            if parent.isTopLevelRoot {
+                return parent
+            }
+            current = parent
+        }
+    }
 
     /// The same thread under a new title (every other field kept).
     public func renamed(_ title: String) -> ThreadSummary {
@@ -461,6 +536,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             botSession: botSession,
             botWorkKind: botWorkKind,
             launchedBy: launchedBy,
+            launchedByVia: launchedByVia,
+            launchedByEnvironmentID: launchedByEnvironmentID,
             lineageParentThreadID: lineageParentThreadID,
             lineageRelationship: lineageRelationship,
             sideChatOfThreadID: sideChatOfThreadID,
@@ -493,6 +570,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         botSession: Bool? = nil,
         botWorkKind: String? = nil,
         launchedBy: String? = nil,
+        launchedByVia: String? = nil,
+        launchedByEnvironmentID: String? = nil,
         lineageParentThreadID: String? = nil,
         lineageRelationship: String? = nil,
         sideChatOfThreadID: String? = nil,
@@ -521,6 +600,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.botSession = botSession
         self.botWorkKind = botWorkKind
         self.launchedBy = launchedBy
+        self.launchedByVia = launchedByVia
+        self.launchedByEnvironmentID = launchedByEnvironmentID
         self.lineageParentThreadID = lineageParentThreadID
         self.lineageRelationship = lineageRelationship
         self.sideChatOfThreadID = sideChatOfThreadID

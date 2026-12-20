@@ -800,3 +800,653 @@ async fn a_removed_remote_launcher_sends_its_hidden_launched_threads() {
         }
     }
 }
+
+fn remote_launched_cards(
+    prefix: &str,
+    count: usize,
+    launch: serde_json::Value,
+    base_minute: usize,
+) -> Vec<ThreadCard> {
+    (0..count)
+        .map(|i| {
+            let mut card = remote_card(&format!("{prefix}-{i:04}"), (i + 1) as u64);
+            card.kind = ThreadKind::User;
+            card.project_id = Some("p".into());
+            card.children = Default::default();
+            let total_sec = base_minute * 60 + i;
+            let day = 1 + (total_sec / 86_400);
+            let rem = total_sec % 86_400;
+            let hour = rem / 3600;
+            let min = (rem % 3600) / 60;
+            let sec = rem % 60;
+            card.updated_at = format!("2026-12-{day:02}T{hour:02}:{min:02}:{sec:02}Z");
+            let mut value = serde_json::to_value(&card).unwrap();
+            value["launchedBy"] = launch.clone();
+            serde_json::from_value(value).unwrap()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn cross_machine_launch_rollup_counts_and_pages_fleet_children_for_local_launcher() {
+    let (_dir, host, url) = push_host().await;
+    let local_node = host.this_machine().unwrap().node_id;
+    host.store
+        .create(
+            &ThreadId::from("GOAT2GOAT"),
+            ThreadCreated {
+                title: "GOAT2GOAT".into(),
+                project_id: Some("p".into()),
+                ..created()
+            },
+        )
+        .unwrap();
+    let local_lineage: goat2_contracts::LaunchLineage = serde_json::from_value(json!({
+        "kind": "launch",
+        "threadId": "GOAT2GOAT",
+        "environmentId": null,
+        "environmentLabel": null,
+        "threadTitle": null
+    }))
+    .unwrap();
+    for i in 0..131 {
+        let id = format!("mbp-{i:04}");
+        host.store
+            .create(
+                &ThreadId::from(id.clone()),
+                ThreadCreated {
+                    title: id,
+                    project_id: Some("p".into()),
+                    launched_by: Some(local_lineage.clone()),
+                    ..created()
+                },
+            )
+            .unwrap();
+    }
+    let remote_lineage = json!({
+        "kind": "launch",
+        "threadId": "GOAT2GOAT",
+        "environmentId": local_node,
+        "environmentLabel": null,
+        "threadTitle": null
+    });
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut feed_lidge = hub.attach(machine("lidge")).unwrap();
+    sync(
+        &mut feed_lidge,
+        &remote_launched_cards("lidge", 400, remote_lineage.clone(), 100),
+    );
+    let mut feed_studio = hub.attach(machine("mac-studio")).unwrap();
+    sync(
+        &mut feed_studio,
+        &remote_launched_cards("studio", 300, remote_lineage.clone(), 50),
+    );
+    let mut feed_mbp2 = hub.attach(machine("macbookpro2")).unwrap();
+    sync(
+        &mut feed_mbp2,
+        &remote_launched_cards("mbp2", 169, remote_lineage, 10),
+    );
+
+    // Without crossMachineLaunchChildren, preserve launch_pages/1 behavior: only 131 same-machine children counted.
+    let mut legacy_ws = connect(&url).await;
+    let mut legacy_req = initial_request();
+    legacy_req["projectPage"]["launchChildren"] = json!(true);
+    let legacy_first = subscribe(&mut legacy_ws, None, legacy_req).await;
+    let legacy_page = metadata(&legacy_first)["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p.get("parentThreadId") == Some(&json!("GOAT2GOAT")))
+        .expect("legacy local launch page");
+    assert_eq!(legacy_page["totalCount"], 131);
+    assert_eq!(legacy_page["remaining"], 121);
+
+    // With crossMachineLaunchChildren: true, all 1,000 children across local + 3 remotes roll up under GOAT2GOAT.
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    request["projectPage"]["crossMachineLaunchChildren"] = json!(true);
+    let first = subscribe(&mut ws, None, request).await;
+    let pages = metadata(&first)["pages"].as_array().unwrap();
+    let launch_page = pages
+        .iter()
+        .find(|p| p.get("parentThreadId") == Some(&json!("GOAT2GOAT")) && p.get("nodeId").is_none())
+        .expect("cross-machine launch page for GOAT2GOAT");
+    assert_eq!(launch_page["totalCount"], 1000);
+    assert_eq!(launch_page["remaining"], 990);
+    assert!(launch_page["before"].is_string());
+
+    let mut seen: HashSet<(Option<String>, String)> = first
+        .iter()
+        .filter_map(|(f, _)| {
+            let card = f.get("card")?;
+            let id = card.get("id")?.as_str()?.to_owned();
+            let node = card
+                .get("machine")
+                .and_then(|m| m.get("nodeId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            card.get("launchedBy").map(|_| (node, id))
+        })
+        .collect();
+    assert_eq!(seen.len(), 10);
+
+    // Page through the first two steps (25 + 25) and verify cross-machine paging works.
+    let mut cursor = launch_page["before"].clone();
+    let mut expected_remaining = 990u64;
+    for step_idx in 0..40 {
+        let sub = format!("child-step-{step_idx}");
+        write(
+            &mut ws,
+            json!({
+                "type": "subscribe_cards",
+                "subId": sub,
+                "includeRemote": true,
+                "projectPage": {
+                    "kind": "children",
+                    "parentThreadId": "GOAT2GOAT",
+                    "before": cursor
+                }
+            }),
+        )
+        .await;
+        let frames = until_type(&mut ws, "card_page").await;
+        let page = &frames.last().unwrap().0["pages"][0];
+        let returned: Vec<(Option<String>, String)> = frames
+            .iter()
+            .filter_map(|(f, _)| {
+                let card = f.get("card")?;
+                let id = card.get("id")?.as_str()?.to_owned();
+                let node = card
+                    .get("machine")
+                    .and_then(|m| m.get("nodeId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                Some((node, id))
+            })
+            .collect();
+        let expected_step = expected_remaining.min(25) as usize;
+        assert_eq!(returned.len(), expected_step, "step {step_idx}");
+        for key in returned {
+            assert!(seen.insert(key.clone()), "duplicate child {key:?}");
+        }
+        expected_remaining -= expected_step as u64;
+        assert_eq!(page["totalCount"], 1000);
+        assert_eq!(page["remaining"], expected_remaining);
+        cursor = page["before"].clone();
+        if expected_remaining == 0 {
+            assert!(cursor.is_null());
+            break;
+        }
+        assert!(cursor.is_string());
+    }
+    assert_eq!(seen.len(), 1000);
+    assert!(seen.iter().any(|(n, _)| n.is_none()));
+    assert!(seen.iter().any(|(n, _)| n.as_deref() == Some("lidge")));
+    assert!(seen.iter().any(|(n, _)| n.as_deref() == Some("mac-studio")));
+    assert!(seen.iter().any(|(n, _)| n.as_deref() == Some("macbookpro2")));
+}
+
+#[tokio::test]
+async fn cross_machine_launch_rollup_for_remote_launcher_spans_local_and_other_remotes() {
+    let (_dir, host, url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+
+    // Launcher on node-a with 15 children on node-a (environmentId: null)
+    let mut feed_a = hub.attach(machine("node-a")).unwrap();
+    let mut cards_a = remote_launched_cards(
+        "a-child",
+        15,
+        json!({"kind":"launch","threadId":"launcher-a","environmentId":null,"environmentLabel":null,"threadTitle":null}),
+        20,
+    );
+    let mut launcher_a = remote_card("launcher-a", 100);
+    launcher_a.kind = ThreadKind::User;
+    launcher_a.project_id = Some("p".into());
+    launcher_a.children = Default::default();
+    cards_a.push(launcher_a);
+    sync(&mut feed_a, &cards_a);
+
+    // 13 children on node-b pointing at launcher-a on node-a
+    let mut feed_b = hub.attach(machine("node-b")).unwrap();
+    let cards_b = remote_launched_cards(
+        "b-child",
+        13,
+        json!({"kind":"launch","threadId":"launcher-a","environmentId":"node-a","environmentLabel":null,"threadTitle":null}),
+        40,
+    );
+    sync(&mut feed_b, &cards_b);
+
+    // 12 local children pointing at launcher-a on node-a
+    let local_lineage: goat2_contracts::LaunchLineage = serde_json::from_value(json!({
+        "kind": "launch",
+        "threadId": "launcher-a",
+        "environmentId": "node-a",
+        "environmentLabel": null,
+        "threadTitle": null
+    }))
+    .unwrap();
+    for i in 0..12 {
+        let id = format!("local-child-{i:04}");
+        host.store
+            .create(
+                &ThreadId::from(id.clone()),
+                ThreadCreated {
+                    title: id,
+                    project_id: Some("p".into()),
+                    launched_by: Some(local_lineage.clone()),
+                    ..created()
+                },
+            )
+            .unwrap();
+    }
+
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    request["projectPage"]["crossMachineLaunchChildren"] = json!(true);
+    let first = subscribe(&mut ws, None, request).await;
+    let launch_page = metadata(&first)["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| {
+            p.get("parentThreadId") == Some(&json!("launcher-a"))
+                && p.get("nodeId") == Some(&json!("node-a"))
+        })
+        .expect("cross-machine launch page for node-a/launcher-a");
+    assert_eq!(launch_page["totalCount"], 40);
+    assert_eq!(launch_page["remaining"], 30);
+
+    let mut seen: HashSet<(Option<String>, String)> = first
+        .iter()
+        .filter_map(|(f, _)| {
+            let card = f.get("card")?;
+            let id = card.get("id")?.as_str()?.to_owned();
+            let node = card
+                .get("machine")
+                .and_then(|m| m.get("nodeId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            card.get("launchedBy").map(|_| (node, id))
+        })
+        .collect();
+    assert_eq!(seen.len(), 10);
+
+    let mut cursor = launch_page["before"].clone();
+    for (sub, expected_count, expected_rem) in [("p1", 25, 5), ("p2", 5, 0)] {
+        write(
+            &mut ws,
+            json!({
+                "type": "subscribe_cards",
+                "subId": sub,
+                "includeRemote": true,
+                "projectPage": {
+                    "kind": "children",
+                    "parentThreadId": "launcher-a",
+                    "nodeId": "node-a",
+                    "before": cursor
+                }
+            }),
+        )
+        .await;
+        let frames = until_type(&mut ws, "card_page").await;
+        let page = &frames.last().unwrap().0["pages"][0];
+        assert_eq!(page["totalCount"], 40);
+        assert_eq!(page["remaining"], expected_rem);
+        let returned: Vec<(Option<String>, String)> = frames
+            .iter()
+            .filter_map(|(f, _)| {
+                let card = f.get("card")?;
+                let id = card.get("id")?.as_str()?.to_owned();
+                let node = card
+                    .get("machine")
+                    .and_then(|m| m.get("nodeId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                Some((node, id))
+            })
+            .collect();
+        assert_eq!(returned.len(), expected_count);
+        for key in returned {
+            assert!(seen.insert(key.clone()), "duplicate child {key:?}");
+        }
+        cursor = page["before"].clone();
+    }
+    assert!(cursor.is_null());
+    assert_eq!(seen.len(), 40);
+    assert!(seen.iter().any(|(n, _)| n.is_none()));
+    assert!(seen.iter().any(|(n, _)| n.as_deref() == Some("node-a")));
+    assert!(seen.iter().any(|(n, _)| n.as_deref() == Some("node-b")));
+
+    // Children with before: null on a cross-machine opted-in connection also gathers across local + remotes.
+    write(
+        &mut ws,
+        json!({
+            "type": "subscribe_cards",
+            "subId": "fresh-null",
+            "includeRemote": true,
+            "projectPage": {
+                "kind": "children",
+                "parentThreadId": "launcher-a",
+                "nodeId": "node-a",
+                "before": null
+            }
+        }),
+    )
+    .await;
+    let fresh = until_type(&mut ws, "card_page").await;
+    assert_eq!(ids(&fresh).len(), 25);
+    assert_eq!(fresh.last().unwrap().0["pages"][0]["totalCount"], 40);
+    assert_eq!(fresh.last().unwrap().0["pages"][0]["remaining"], 15);
+}
+
+#[tokio::test]
+async fn cross_machine_launch_unfolding_releases_hidden_children_across_all_machines() {
+    // 1) Local launcher archived releases both local and remote hidden children.
+    let (_dir, host, url) = push_host().await;
+    let local_node = host.this_machine().unwrap().node_id;
+    let local_lineage: goat2_contracts::LaunchLineage = serde_json::from_value(json!({
+        "kind": "launch",
+        "threadId": "t",
+        "environmentId": null,
+        "environmentLabel": null,
+        "threadTitle": null
+    }))
+    .unwrap();
+    for i in 0..8 {
+        let id = format!("loc-c-{i:04}");
+        host.store
+            .create(
+                &ThreadId::from(id.clone()),
+                ThreadCreated {
+                    title: id,
+                    project_id: Some("p".into()),
+                    launched_by: Some(local_lineage.clone()),
+                    ..created()
+                },
+            )
+            .unwrap();
+    }
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut feed = hub.attach(machine("peer-1")).unwrap();
+    let remote_children = remote_launched_cards(
+        "rem-c",
+        8,
+        json!({"kind":"launch","threadId":"t","environmentId":local_node,"environmentLabel":null,"threadTitle":null}),
+        50,
+    );
+    sync(&mut feed, &remote_children);
+
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    request["projectPage"]["crossMachineLaunchChildren"] = json!(true);
+    let first = subscribe(&mut ws, None, request).await;
+    let shown: HashSet<(Option<String>, String)> = first
+        .iter()
+        .filter_map(|(f, _)| {
+            let card = f.get("card")?;
+            let id = card.get("id")?.as_str()?.to_owned();
+            let node = card
+                .get("machine")
+                .and_then(|m| m.get("nodeId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Some((node, id))
+        })
+        .collect();
+    let expected_hidden: HashSet<(Option<String>, String)> = host
+        .store
+        .cards()
+        .into_iter()
+        .filter(|c| c.launched_by.is_some())
+        .map(|c| (None, c.id.0))
+        .chain(
+            remote_children
+                .iter()
+                .map(|c| (Some("peer-1".to_owned()), c.id.0.clone())),
+        )
+        .filter(|key| !shown.contains(key))
+        .collect();
+    assert_eq!(expected_hidden.len(), 6);
+
+    let mut launcher = host
+        .store
+        .cards()
+        .into_iter()
+        .find(|c| c.id.0 == "t")
+        .unwrap();
+    launcher.archived_at = Some("2026-12-20T00:00:00Z".into());
+    launcher.card_seq += 100;
+    host.cards
+        .send(CardUpdate::Changed(Arc::new(launcher)))
+        .unwrap();
+    let mut released = HashSet::new();
+    while !expected_hidden.iter().all(|k| released.contains(k)) {
+        let frame = read(&mut ws).await;
+        if let Some(card) = frame.get("card") {
+            let id = card["id"].as_str().unwrap().to_owned();
+            let node = card
+                .get("machine")
+                .and_then(|m| m.get("nodeId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            released.insert((node, id));
+        }
+    }
+
+    // 2) Remote launcher archived releases hidden children on local AND another remote machine.
+    let (_dir2, host2, url2) = push_host().await;
+    let hub2 = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host2.remote.lock().unwrap() = Some(hub2.clone());
+    let mut feed_a = hub2.attach(machine("node-a")).unwrap();
+    let mut launcher_a = remote_card("launcher-a", 1);
+    launcher_a.kind = ThreadKind::User;
+    launcher_a.project_id = Some("p".into());
+    launcher_a.children = Default::default();
+    sync(&mut feed_a, std::slice::from_ref(&launcher_a));
+
+    let mut feed_b = hub2.attach(machine("node-b")).unwrap();
+    let b_children = remote_launched_cards(
+        "b-c",
+        8,
+        json!({"kind":"launch","threadId":"launcher-a","environmentId":"node-a","environmentLabel":null,"threadTitle":null}),
+        50,
+    );
+    sync(&mut feed_b, &b_children);
+    let loc_lineage: goat2_contracts::LaunchLineage = serde_json::from_value(json!({
+        "kind": "launch",
+        "threadId": "launcher-a",
+        "environmentId": "node-a",
+        "environmentLabel": null,
+        "threadTitle": null
+    }))
+    .unwrap();
+    for i in 0..8 {
+        let id = format!("loc-b-{i:04}");
+        host2
+            .store
+            .create(
+                &ThreadId::from(id.clone()),
+                ThreadCreated {
+                    title: id,
+                    project_id: Some("p".into()),
+                    launched_by: Some(loc_lineage.clone()),
+                    ..created()
+                },
+            )
+            .unwrap();
+    }
+
+    let mut ws2 = connect(&url2).await;
+    let mut req2 = initial_request();
+    req2["projectPage"]["launchChildren"] = json!(true);
+    req2["projectPage"]["crossMachineLaunchChildren"] = json!(true);
+    let first2 = subscribe(&mut ws2, None, req2).await;
+    let shown2: HashSet<(Option<String>, String)> = first2
+        .iter()
+        .filter_map(|(f, _)| {
+            let card = f.get("card")?;
+            let id = card.get("id")?.as_str()?.to_owned();
+            let node = card
+                .get("machine")
+                .and_then(|m| m.get("nodeId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Some((node, id))
+        })
+        .collect();
+    let expected_hidden2: HashSet<(Option<String>, String)> = host2
+        .store
+        .cards()
+        .into_iter()
+        .filter(|c| c.launched_by.is_some())
+        .map(|c| (None, c.id.0))
+        .chain(
+            b_children
+                .iter()
+                .map(|c| (Some("node-b".to_owned()), c.id.0.clone())),
+        )
+        .filter(|key| !shown2.contains(key))
+        .collect();
+    assert_eq!(expected_hidden2.len(), 6);
+
+    launcher_a.archived_at = Some("2026-12-20T00:00:00Z".into());
+    launcher_a.card_seq = 50;
+    feed_a.apply(|p| (p.changed(launcher_a.clone()), ()));
+    let mut released2 = HashSet::new();
+    while !expected_hidden2.iter().all(|k| released2.contains(k)) {
+        let frame = read(&mut ws2).await;
+        if let Some(card) = frame.get("card") {
+            let id = card["id"].as_str().unwrap().to_owned();
+            let node = card
+                .get("machine")
+                .and_then(|m| m.get("nodeId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            released2.insert((node, id));
+        }
+    }
+}
+
+#[tokio::test]
+async fn cross_machine_late_remote_sync_and_forget_emit_full_card_page_and_propagate_omitted() {
+    let (_dir, host, url) = push_host().await;
+    let local_node = host.this_machine().unwrap().node_id;
+    let local_lineage: goat2_contracts::LaunchLineage = serde_json::from_value(json!({
+        "kind": "launch",
+        "threadId": "t",
+        "environmentId": null,
+        "environmentLabel": null,
+        "threadTitle": null
+    }))
+    .unwrap();
+    for i in 0..15 {
+        let id = format!("loc-{i:04}");
+        host.store
+            .create(
+                &ThreadId::from(id.clone()),
+                ThreadCreated {
+                    title: id,
+                    project_id: Some("p".into()),
+                    launched_by: Some(local_lineage.clone()),
+                    ..created()
+                },
+            )
+            .unwrap();
+    }
+    // Cap remote peer at 20 cards so pushing 30 produces omitted_count = 10.
+    let hub = RemoteCards::new(NonZeroUsize::new(20).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    request["projectPage"]["crossMachineLaunchChildren"] = json!(true);
+    let first = subscribe(&mut ws, None, request).await;
+    let page0 = metadata(&first)["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p.get("parentThreadId") == Some(&json!("t")))
+        .expect("initial local launch page");
+    assert_eq!(page0["totalCount"], 15);
+    assert_eq!(page0["remaining"], 5);
+    assert!(page0.get("omittedCount").is_none());
+
+    // Late peer attaches and syncs 30 children of local launcher `t` (20 held, 10 omitted).
+    let mut feed = hub.attach(machine("late-peer")).unwrap();
+    let remote_children = remote_launched_cards(
+        "late",
+        30,
+        json!({"kind":"launch","threadId":"t","environmentId":local_node,"environmentLabel":null,"threadTitle":null}),
+        200,
+    );
+    sync(&mut feed, &remote_children);
+    let synced_frames = until_type(&mut ws, "cards_caught_up").await;
+    let ack = metadata(&synced_frames);
+    // Changing local launcher `t`'s cross-machine launch page emits a full card_page (nodeId absent).
+    assert!(ack.get("nodeId").is_none(), "expected full card_page ack: {ack}");
+    let updated_page = ack["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p.get("parentThreadId") == Some(&json!("t")) && p.get("nodeId").is_none())
+        .expect("updated cross-machine launch page for local t");
+    assert_eq!(updated_page["totalCount"], 35); // 15 local + 20 held remote
+    assert_eq!(updated_page["remaining"], 25);
+    assert_eq!(updated_page["omittedCount"], 10);
+
+    // Forgetting late-peer emits a full card_page restoring local count 15 / remaining 5 / no omittedCount.
+    assert!(hub.forget("late-peer"));
+    let gone_frames = until_type(&mut ws, "cards_caught_up").await;
+    let gone_ack = metadata(&gone_frames);
+    assert!(gone_ack.get("nodeId").is_none(), "expected full card_page ack after forget: {gone_ack}");
+    let restored_page = gone_ack["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p.get("parentThreadId") == Some(&json!("t")) && p.get("nodeId").is_none())
+        .expect("restored launch page for local t");
+    assert_eq!(restored_page["totalCount"], 15);
+    assert_eq!(restored_page["remaining"], 5);
+    assert!(restored_page.get("omittedCount").is_none());
+}
+
+#[test]
+fn cross_machine_launch_opt_in_round_trips_and_phone_hello_advertises_capability() {
+    for (wire, expected_launch, expected_cross) in [
+        (json!({"kind":"initial"}), false, false),
+        (json!({"kind":"initial","launchChildren":true}), true, false),
+        (
+            json!({"kind":"initial","launchChildren":true,"crossMachineLaunchChildren":true}),
+            true,
+            true,
+        ),
+    ] {
+        let request: goat2_contracts::ProjectCardRequest =
+            serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(
+            &request,
+            goat2_contracts::ProjectCardRequest::Initial {
+                launch_children,
+                cross_machine_launch_children,
+                ..
+            } if *launch_children == expected_launch
+                && *cross_machine_launch_children == expected_cross
+        ));
+        assert_eq!(serde_json::to_value(request).unwrap(), wire);
+    }
+
+    let hello = crate::ws::phone::phone_hello_for(&Default::default(), false, false);
+    assert!(
+        hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_contracts::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY)
+    );
+}

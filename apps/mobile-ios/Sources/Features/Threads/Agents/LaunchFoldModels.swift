@@ -12,10 +12,20 @@ public struct LaunchGroupSummary: Sendable, Equatable { public var count: Int; p
 public struct LaunchGroupLayout<Child: Sendable>: Sendable { public var shown: [Child]; public var hiddenCount: Int }
 extension LaunchGroupLayout: Equatable where Child: Equatable {}
 
-public func summarizeLaunchGroup(_ states: [LaunchChildState], unsent: Int = 0) -> LaunchGroupSummary {
-    let running = states.filter { $0 == .working }.count
-    let attention = states.filter { $0 == .attention }.count
-    let count = states.count + max(unsent, 0)
+public func summarizeLaunchGroup(
+    _ states: [LaunchChildState],
+    unsent: Int = 0,
+    totalCount: Int? = nil,
+    runningCount: Int? = nil,
+    attentionCount: Int? = nil,
+    unloadedCount: Int = 0
+) -> LaunchGroupSummary {
+    let loadedRunning = states.filter { $0 == .working }.count
+    let loadedAttention = states.filter { $0 == .attention }.count
+    let running = max(loadedRunning, runningCount ?? 0)
+    let attention = max(loadedAttention, attentionCount ?? 0)
+    let inferredCount = states.count + max(max(unsent, 0), max(unloadedCount, 0))
+    let count = max(totalCount ?? 0, inferredCount, running + attention)
     return buildLaunchGroupSummary(count: count, running: running, attention: attention, states: states)
 }
 
@@ -121,12 +131,27 @@ public func staysFoldedUnderLauncher(childLift: LaunchLift?, childSettled: Bool,
     let finished = childLift == nil || childLift == .unseen
     return !(finished && launcherSettled && !childSettled)
 }
-public func layoutLaunchGroup<Child: Sendable>(_ children: [Child], expanded: Bool, limit: Int = 25, routeIndex: Int? = nil, unsent: Int = 0) -> LaunchGroupLayout<Child> {
+public func layoutLaunchGroup<Child: Sendable>(
+    _ children: [Child],
+    expanded: Bool,
+    limit: Int = 25,
+    routeIndex: Int? = nil,
+    unsent: Int = 0,
+    totalCount: Int? = nil,
+    unloadedCount: Int = 0
+) -> LaunchGroupLayout<Child> {
     guard expanded else { return LaunchGroupLayout(shown: [], hiddenCount: 0) }
     let bounded = max(limit, 0)
     var shown = Array(children.prefix(min(bounded, children.count)))
     if let routeIndex, routeIndex >= bounded, children.indices.contains(routeIndex) { shown.append(children[routeIndex]) }
-    return LaunchGroupLayout(shown: shown, hiddenCount: children.count - shown.count + unsent)
+    let loadedHidden = max(0, children.count - shown.count)
+    let remainingUnloaded: Int
+    if let totalCount {
+        remainingUnloaded = max(0, totalCount - children.count)
+    } else {
+        remainingUnloaded = max(max(unsent, 0), max(unloadedCount, 0))
+    }
+    return LaunchGroupLayout(shown: shown, hiddenCount: loadedHidden + remainingUnloaded)
 }
 public func launchMoreLabel(hidden: Int) -> (text: String, accessibility: String) {
     let next = min(LaunchFoldConstants.page, max(hidden, 0))

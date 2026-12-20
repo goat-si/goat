@@ -7,16 +7,28 @@
 
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "@goat2/client";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
-import type { EnvironmentId, ProjectId } from "@goat2/contracts";
+import { isSideChatThread, type EnvironmentId, type ProjectId } from "@goat2/contracts";
 
 import { parseRemoteMachineKey, remoteMachineKey } from "../lib/fleetMachineKey";
 import {
+  RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE,
+  RUST_PRIORITY_FLAG_NEEDS_YOU,
+  RUST_PRIORITY_FLAG_PINNED,
+  RUST_PRIORITY_FLAG_PROVIDER_WAIT,
+  RUST_PRIORITY_FLAG_REMOTE_DELEGATED,
+  RUST_PRIORITY_FLAG_RUNNING,
+  RUST_PRIORITY_FLAG_UNREAD,
+  RUST_PRIORITY_FLAG_WOKE,
+  RUST_PRIORITY_RESCUE_MASK,
   RUST_SHELL_DEFAULT_PAGE_LIMIT,
   RUST_SHELL_MAX_CARDS_PER_TX,
   RUST_SHELL_MAX_PAGE_LIMIT,
+  effectiveRustPriorityFlags,
+  isRustCardRoot,
   type ActiveRustShellStore,
   type RustCardQueryCursor,
   type RustCardQueryFilter,
+  type RustLauncherCardSummary,
   type RustMachineCardSummary,
   type RustShellCardKey,
   type RustShellCardRecord,
@@ -43,6 +55,10 @@ export interface RustThreadListQueryPage {
   readonly searchFiltered: boolean;
   /** True when `pageThreads` are already ordered by Rust `(updatedAtMs DESC, threadId ASC)`. */
   readonly ordered: boolean;
+  /** O(machines + launchers + projects) Rust summary fetched alongside page 1 (zero extra FFI round-trips). */
+  readonly summary?: RustShellSummary | null;
+  /** Per-launcher rollup map built from `summary.launchers` (`launcherKey -> RustLauncherCardSummary`). */
+  readonly launcherRollup?: ReadonlyMap<string, RustLauncherCardSummary> | null;
 }
 
 export const EMPTY_RUST_THREAD_LIST_PAGE: RustThreadListQueryPage = Object.freeze({
@@ -53,6 +69,8 @@ export const EMPTY_RUST_THREAD_LIST_PAGE: RustThreadListQueryPage = Object.freez
   scopeFiltered: true,
   searchFiltered: false,
   ordered: true,
+  summary: null,
+  launcherRollup: null,
 });
 
 export interface RustShellMachineCountsSummary {
@@ -212,6 +230,9 @@ export function mapRustSummaryToMachineCounts(
         archivedCards: existing.archivedCards + machine.archivedCards,
         runningCards: existing.runningCards + machine.runningCards,
         needsYouCards: existing.needsYouCards + machine.needsYouCards,
+        ...(existing.rootCards !== undefined || machine.rootCards !== undefined
+          ? { rootCards: (existing.rootCards ?? 0) + (machine.rootCards ?? 0) }
+          : {}),
         latestUpdatedAtMs: Math.max(existing.latestUpdatedAtMs, machine.latestUpdatedAtMs),
       });
     }
@@ -280,12 +301,146 @@ function parseIsoMs(iso: string | null | undefined): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
+const ACTIVE_RUNTIME_STATUSES: ReadonlySet<string> = new Set([
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+]);
+
+const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;
+
+function hasShellUnseenCompletion(shell: EnvironmentThreadShell): boolean {
+  const automatic =
+    shell.notificationCompletedAt === undefined
+      ? shell.latestRun?.status === "interrupted" || shell.latestRun?.status === "cancelled"
+        ? null
+        : shell.latestRun?.completedAt
+      : shell.notificationCompletedAt;
+  const times = [automatic, shell.markedUnreadCompletionAt]
+    .map((at) => Date.parse(at ?? ""))
+    .filter(Number.isFinite);
+  if (times.length === 0 || !shell.lastVisitedAt) return false;
+  const visited = Date.parse(shell.lastVisitedAt);
+  return Number.isNaN(visited) || Math.max(...times) > visited;
+}
+
+function hasShellQueuedTurnStart(shell: EnvironmentThreadShell, nowMs: number): boolean {
+  const runtimeStatus = shell.runtime?.status;
+  if (runtimeStatus === "preparing" || runtimeStatus === "queued" || runtimeStatus === "starting") {
+    return true;
+  }
+  if (shell.latestUserMessageAt == null) return false;
+  const session = (shell as { readonly session?: { readonly status?: string } | null }).session;
+  if (session?.status === "error") return false;
+  const messageAt = Date.parse(shell.latestUserMessageAt);
+  if (Number.isNaN(messageAt)) return false;
+  if (Math.abs(nowMs - messageAt) > QUEUED_TURN_START_GRACE_MS) return false;
+  const turn = shell.latestRun ?? null;
+  if (turn === null) return true;
+  return [turn.requestedAt, turn.startedAt, turn.completedAt].every(
+    (candidate) => candidate == null || Date.parse(candidate) < messageAt,
+  );
+}
+
+function resolveShellWokeFlag(shell: EnvironmentThreadShell, nowMs: number): {
+  readonly snoozed: boolean;
+  readonly woke: boolean;
+} {
+  const visitedMs = shell.lastVisitedAt != null ? Date.parse(shell.lastVisitedAt) : Number.NaN;
+  const isUnvisitedSince = (ts: string | null | undefined): boolean => {
+    if (ts == null) return false;
+    const ms = Date.parse(ts);
+    if (Number.isNaN(ms)) return false;
+    return Number.isNaN(visitedMs) || visitedMs < ms;
+  };
+  const settled = shell.settledOverride === "settled";
+  const snoozedUntil = shell.snoozedUntil;
+  if (snoozedUntil == null) {
+    const wokeAt = (shell as { readonly wokeAt?: string | null }).wokeAt ?? null;
+    return {
+      snoozed: false,
+      woke: !settled && shell.lastVisitedAt !== undefined && isUnvisitedSince(wokeAt),
+    };
+  }
+  const wakeAtMs = Date.parse(snoozedUntil);
+  if (Number.isNaN(wakeAtMs)) return { snoozed: false, woke: false };
+  const request = shell.source?.pendingRuntimeRequest;
+  const snoozedAtMs =
+    (shell as { readonly snoozedAt?: string | null }).snoozedAt != null
+      ? Date.parse((shell as { readonly snoozedAt?: string | null }).snoozedAt!)
+      : Number.NaN;
+  const runtime = shell.runtime ?? null;
+  const runtimeStatusRaw: string | null = runtime?.status ?? null;
+  const failedAt =
+    runtimeStatusRaw === "failed" || runtimeStatusRaw === "error"
+      ? shell.latestRun?.status === "failed"
+        ? (shell.latestRun.completedAt ?? null)
+        : (runtime?.updatedAt ?? null)
+      : undefined;
+  const raisedHand =
+    Boolean(shell.hasPendingApprovals) ||
+    Boolean(shell.hasPendingUserInput) ||
+    (request != null) ||
+    shell.pendingSubagentRequest != null ||
+    ((shell as { readonly pendingGuestMessageCount?: number }).pendingGuestMessageCount ?? 0) > 0 ||
+    (failedAt !== undefined &&
+      (Number.isNaN(snoozedAtMs) || (failedAt != null && Date.parse(failedAt) > snoozedAtMs)));
+  if (raisedHand) {
+    const wakeCandidate =
+      failedAt != null && (Number.isNaN(snoozedAtMs) || Date.parse(failedAt) > snoozedAtMs)
+        ? failedAt
+        : (runtime?.updatedAt ?? (shell as { readonly snoozedAt?: string | null }).snoozedAt ?? null);
+    return {
+      snoozed: false,
+      woke: !settled && shell.lastVisitedAt !== undefined && isUnvisitedSince(wakeCandidate),
+    };
+  }
+  if (wakeAtMs <= nowMs) {
+    return {
+      snoozed: false,
+      woke: !settled && shell.lastVisitedAt !== undefined && isUnvisitedSince(snoozedUntil),
+    };
+  }
+  return { snoozed: true, woke: false };
+}
+
+/** Computes the exact `launcherKey` for a shell, matching `launchFoldParentKey(shell)` 100%. */
+export function computeShellLauncherKey(shell: EnvironmentThreadShell): string | null {
+  const envId = String(shell.environmentId);
+  const rel = shell.lineage?.relationshipToParent ?? null;
+  const organizedParent = (
+    shell as { readonly organizedParentThreadId?: string | null | undefined }
+  ).organizedParentThreadId;
+  if (organizedParent !== undefined) {
+    if (organizedParent === null || shell.pinnedAt != null || rel === "subagent") return null;
+    return `${envId}:${organizedParent}`;
+  }
+  const launchedBy = shell.source?.launchedBy;
+  if (launchedBy === undefined) return null;
+  const foldsUnder =
+    launchedBy.kind === "launch" &&
+    (launchedBy.via !== "delegate_task" || launchedBy.environmentId != null) &&
+    rel !== "subagent" &&
+    shell.pinnedAt == null;
+  if (!foldsUnder) return null;
+  return `${launchedBy.environmentId ?? envId}:${launchedBy.threadId}`;
+}
+
 const projectedRecordCache = new WeakMap<EnvironmentThreadShell, RustShellCardRecord>();
 
-/** Projects a live `EnvironmentThreadShell` into a `RustShellCardRecord` (cached by shell reference). */
-export function projectLiveShellToRustCard(shell: EnvironmentThreadShell): RustShellCardRecord {
-  const cached = projectedRecordCache.get(shell);
-  if (cached !== undefined) return cached;
+/** Projects a live `EnvironmentThreadShell` into a `RustShellCardRecord` (cached by shell reference when time-independent). */
+export function projectLiveShellToRustCard(
+  shell: EnvironmentThreadShell,
+  nowMs?: number,
+): RustShellCardRecord {
+  const canUseCache = nowMs === undefined && shell.snoozedUntil == null;
+  if (canUseCache) {
+    const cached = projectedRecordCache.get(shell);
+    if (cached !== undefined) return cached;
+  }
+  const effectiveNowMs = nowMs ?? Date.now();
   const envId = String(shell.environmentId);
   const remoteId = decodeRemoteMachineThreadId(String(shell.id));
   const nodeId = shell.source?.remoteMachine?.nodeId ?? remoteId?.nodeId ?? envId;
@@ -293,16 +448,53 @@ export function projectLiveShellToRustCard(shell: EnvironmentThreadShell): RustS
   const remoteProject = decodeRemoteMachineThreadId(String(shell.projectId));
   const canonicalProjectId = remoteProject ? remoteProject.threadId : String(shell.projectId);
   const archived = shell.archivedAt !== null;
+  const rel = shell.lineage?.relationshipToParent ?? null;
+  const launchedBy = shell.source?.launchedBy;
+  const isRemoteDelegated =
+    launchedBy?.kind === "launch" &&
+    launchedBy.via === "delegate_task" &&
+    launchedBy.environmentId != null &&
+    rel !== "subagent";
+  const launcherKey = computeShellLauncherKey(shell);
+  const isSubagentHidden = rel === "subagent" && shell.source?.botWorkKind !== "coding";
+  const isRoot = launcherKey === null && !isSubagentHidden && !isSideChatThread(shell);
+  const runtimeStatus = shell.runtime?.status ?? null;
   const running =
     !archived &&
     (shell.latestRun?.status === "running" ||
-      shell.runtime?.status === "running" ||
+      (runtimeStatus !== null && ACTIVE_RUNTIME_STATUSES.has(runtimeStatus)) ||
       (shell.pendingBackgroundTasks?.length ?? 0) > 0);
+  const remoteNeedsYou =
+    (shell.source as { readonly remoteNeedsYou?: boolean } | undefined)?.remoteNeedsYou === true;
   const needsYou =
     !archived &&
     (shell.hasPendingApprovals ||
       shell.hasPendingUserInput ||
-      shell.pendingSubagentRequest != null);
+      shell.pendingSubagentRequest != null ||
+      remoteNeedsYou);
+
+  let priorityFlags = 0;
+  if (!archived) {
+    const { snoozed, woke } = resolveShellWokeFlag(shell, effectiveNowMs);
+    if (needsYou) priorityFlags |= RUST_PRIORITY_FLAG_NEEDS_YOU;
+    if (running) priorityFlags |= RUST_PRIORITY_FLAG_RUNNING;
+    if (!snoozed && hasShellUnseenCompletion(shell)) {
+      priorityFlags |= RUST_PRIORITY_FLAG_UNREAD;
+    }
+    if (shell.pinnedAt != null) priorityFlags |= RUST_PRIORITY_FLAG_PINNED;
+    if (shell.settledOverride === "active") priorityFlags |= RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE;
+    if (
+      shell.source?.providerWait != null ||
+      runtimeStatus === "idle" ||
+      (runtimeStatus as string | null) === "retrying" ||
+      hasShellQueuedTurnStart(shell, effectiveNowMs)
+    ) {
+      priorityFlags |= RUST_PRIORITY_FLAG_PROVIDER_WAIT;
+    }
+    if (woke) priorityFlags |= RUST_PRIORITY_FLAG_WOKE;
+    if (isRemoteDelegated) priorityFlags |= RUST_PRIORITY_FLAG_REMOTE_DELEGATED;
+  }
+
   const updatedAtMs = Math.max(
     parseIsoMs(shell.updatedAt),
     parseIsoMs(shell.latestUserMessageAt),
@@ -313,6 +505,9 @@ export function projectLiveShellToRustCard(shell: EnvironmentThreadShell): RustS
     threadId: rawThreadId,
     projectId: canonicalProjectId,
     parentThreadId: shell.lineage?.parentThreadId ?? null,
+    launcherKey,
+    isRoot,
+    priorityFlags,
     title: shell.title ?? "",
     status: running ? "running" : needsYou ? "waiting" : "idle",
     running,
@@ -321,7 +516,9 @@ export function projectLiveShellToRustCard(shell: EnvironmentThreadShell): RustS
     updatedAtMs,
     cardSeq: 0,
   };
-  projectedRecordCache.set(shell, record);
+  if (canUseCache) {
+    projectedRecordCache.set(shell, record);
+  }
   return record;
 }
 
@@ -348,6 +545,7 @@ export function syncLiveShellThreadsToRustIndex(
     readonly cardSync?: ActiveRustShellStore["cardSync"];
   },
   threads: ReadonlyArray<EnvironmentThreadShell>,
+  options?: { readonly nowMs?: number },
 ): Promise<boolean> {
   let state = liveIndexSyncByStore.get(store);
   if (state === undefined) {
@@ -400,11 +598,15 @@ export function syncLiveShellThreadsToRustIndex(
       const k = canonicalThreadLookupKey(String(shell.environmentId), String(shell.id));
       seen.add(k);
       nextTracked.set(k, shell);
-      if (st.tracked.get(k) === shell && st.keys.has(k)) {
+      if (
+        st.tracked.get(k) === shell &&
+        st.keys.has(k) &&
+        (options?.nowMs === undefined || shell.snoozedUntil == null)
+      ) {
         nextKeys.set(k, st.keys.get(k)!);
         continue;
       }
-      const record = projectLiveShellToRustCard(shell);
+      const record = projectLiveShellToRustCard(shell, options?.nowMs);
       const cardKey = { machineId: record.machineId, threadId: record.threadId };
       nextKeys.set(k, cardKey);
       upserts.push(record);
@@ -532,6 +734,9 @@ export function buildRustThreadListFilter(input: {
   readonly searchQuery: string;
   readonly needsYou?: boolean | null;
   readonly running?: boolean | null;
+  readonly rootOnly?: boolean | null;
+  readonly priorityOnly?: boolean | null;
+  readonly launcherKey?: string | null;
   readonly rawMachineId?: string | null;
 }): RustCardQueryFilter | null {
   const trimmedSearch = input.searchQuery.trim();
@@ -558,6 +763,9 @@ export function buildRustThreadListFilter(input: {
     ...(trimmedSearch.length > 0 ? { searchQuery: trimmedSearch } : {}),
     ...(input.needsYou != null ? { needsYou: input.needsYou } : {}),
     ...(input.running != null ? { running: input.running } : {}),
+    ...(input.rootOnly != null ? { rootOnly: input.rootOnly } : {}),
+    ...(input.priorityOnly != null ? { priorityOnly: input.priorityOnly } : {}),
+    ...(input.launcherKey != null ? { launcherKey: input.launcherKey } : {}),
   };
 }
 
@@ -614,6 +822,173 @@ async function queryPagedCardsFromRust(
   return { cards: collected, nextCursor: hasMore ? cursor : null, hasMore };
 }
 
+const ACTIVE_CHILD_UNFOLD_MASK =
+  RUST_PRIORITY_FLAG_NEEDS_YOU |
+  RUST_PRIORITY_FLAG_RUNNING |
+  RUST_PRIORITY_FLAG_UNREAD |
+  RUST_PRIORITY_FLAG_WOKE;
+
+const MAX_ANCESTOR_WALK_DEPTH = 16;
+const SNOOZED_LAUNCHER_ACTIVE_CHILDREN_CAP = 50;
+const DEFAULT_LAUNCHER_CHILDREN_LIMIT = 25;
+
+/** Parses a `launcherKey` (`"<envId>:<uiThreadId>"`) into its Rust PK and canonical lookup key. */
+export function parseLauncherKeyToCardKey(launcherKey: string): {
+  readonly environmentId: string;
+  readonly uiThreadId: string;
+  readonly cardKey: RustShellCardKey;
+  readonly lookupKey: string;
+} | null {
+  const sep = launcherKey.indexOf(":");
+  if (sep <= 0 || sep >= launcherKey.length - 1) return null;
+  const environmentId = launcherKey.slice(0, sep);
+  const uiThreadId = launcherKey.slice(sep + 1);
+  const remote = decodeRemoteMachineThreadId(uiThreadId);
+  const machineId = remote
+    ? rustShellScopedMachineId(environmentId, remote.nodeId)
+    : rustShellScopedMachineId(environmentId, environmentId);
+  const threadId = remote ? remote.threadId : uiThreadId;
+  return {
+    environmentId,
+    uiThreadId,
+    cardKey: { machineId, threadId },
+    lookupKey: canonicalThreadLookupKey(environmentId, uiThreadId),
+  };
+}
+
+/** Computes total non-archived root cards in SQLite for the active view scope from `shellSummary()`. */
+export function computeRustScopeTotalRoots(
+  summary: RustShellSummary | null | undefined,
+  scope: {
+    readonly environmentId: EnvironmentId | null;
+    readonly projectRefs?: ReadonlyArray<RustShellProjectScopeRef> | null;
+  },
+): number | null {
+  if (summary == null || summary.totalRoots === undefined) return null;
+  const machineOverride = resolveRustShellMachineId(scope.environmentId);
+  if (scope.projectRefs != null && scope.projectRefs.length > 0) {
+    const allowed = new Set<string>();
+    for (const ref of scope.projectRefs) {
+      const scoped = resolveRustProjectFilter(ref);
+      if (machineOverride !== null && scoped.machineId !== machineOverride) continue;
+      allowed.add(`${scoped.machineId}\0${scoped.projectId}`);
+    }
+    if (allowed.size === 0) return 0;
+    let total = 0;
+    for (const proj of summary.projects ?? []) {
+      if (allowed.has(`${proj.machineId}\0${proj.projectId}`)) {
+        total += proj.rootCards;
+      }
+    }
+    return total;
+  }
+  if (scope.environmentId !== null) {
+    const uiKey = String(scope.environmentId);
+    let total = 0;
+    for (const machine of summary.machines) {
+      if (
+        machine.machineId === machineOverride ||
+        resolveUiMachineKeyFromRustMachineId(machine.machineId) === uiKey
+      ) {
+        total += machine.rootCards ?? 0;
+      }
+    }
+    return total;
+  }
+  return summary.totalRoots;
+}
+
+/** Counts unique root cards loaded in a Rust page that match the active machine/project scope. */
+export function countLoadedRustRootsInScope(
+  cards: ReadonlyArray<RustShellCardRecord>,
+  scope: {
+    readonly environmentId: EnvironmentId | null;
+    readonly projectRefs?: ReadonlyArray<RustShellProjectScopeRef> | null;
+  },
+): number {
+  const machineOverride = resolveRustShellMachineId(scope.environmentId);
+  let allowedProjects: Set<string> | null = null;
+  if (scope.projectRefs != null && scope.projectRefs.length > 0) {
+    allowedProjects = new Set<string>();
+    for (const ref of scope.projectRefs) {
+      const scoped = resolveRustProjectFilter(ref);
+      if (machineOverride !== null && scoped.machineId !== machineOverride) continue;
+      allowedProjects.add(`${scoped.machineId}\0${scoped.projectId}`);
+    }
+    if (allowedProjects.size === 0) return 0;
+  }
+  const seen = new Set<string>();
+  for (const card of cards) {
+    if (card.archived || !isRustCardRoot(card)) continue;
+    if (machineOverride !== null && card.machineId !== machineOverride) continue;
+    if (allowedProjects !== null && !allowedProjects.has(`${card.machineId}\0${card.projectId}`)) {
+      continue;
+    }
+    seen.add(`${card.machineId}\0${card.threadId}`);
+  }
+  return seen.size;
+}
+
+/**
+ * Lazily queries one active-first page of children for an expanded launcher group via SQLite's
+ * `launcher_key` index (`needsYou` -> `running`/`wait` -> `unread`/`woke` -> `quiet`, 25 at a time).
+ */
+export async function queryRustLauncherChildrenPage(
+  store: Pick<ActiveRustShellStore, "query">,
+  input: {
+    readonly launcherKey: string;
+    readonly cursor?: RustCardQueryCursor | null;
+    readonly limit?: number;
+    readonly threadByKey: ReadonlyMap<string, EnvironmentThreadShell>;
+    readonly decodeColdCard?: (card: RustShellCardRecord) => EnvironmentThreadShell | null;
+  },
+): Promise<{
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly cards: ReadonlyArray<RustShellCardRecord>;
+  readonly nextCursor: RustCardQueryCursor | null;
+  readonly hasMore: boolean;
+}> {
+  const limit = Math.max(1, Math.floor(input.limit ?? DEFAULT_LAUNCHER_CHILDREN_LIMIT));
+  const page = await queryPagedCardsFromRust(
+    store.query,
+    { archived: false, launcherKey: input.launcherKey },
+    input.cursor ?? null,
+    limit,
+  );
+  const threads: Array<EnvironmentThreadShell> = [];
+  const seenKeys = new Set<string>();
+  for (const card of page.cards) {
+    const key = resolveRustCardShellKey(card);
+    if (seenKeys.has(key)) continue;
+    const shell = input.threadByKey.get(key) ?? input.decodeColdCard?.(card) ?? null;
+    if (shell !== null) {
+      seenKeys.add(key);
+      threads.push(shell);
+    }
+  }
+  return {
+    threads,
+    cards: page.cards,
+    nextCursor: page.nextCursor,
+    hasMore: page.hasMore,
+  };
+}
+
+function buildLauncherRollupMap(
+  summary: RustShellSummary | null | undefined,
+): Map<string, RustLauncherCardSummary> | null {
+  if (summary?.launchers === undefined) return null;
+  const map = new Map<string, RustLauncherCardSummary>();
+  for (const entry of summary.launchers) {
+    map.set(entry.launcherKey, entry);
+  }
+  return map;
+}
+
+function launcherRollupIsActive(entry: RustLauncherCardSummary): boolean {
+  return entry.needsYouCards > 0 || entry.liftRunningCards > 0 || entry.unreadCards > 0;
+}
+
 /**
  * Queries a cursor-paged slice of thread cards from Rust `CardIndexes` / `query_cards` (B-tree +
  * FTS5), supporting limits > 256 via cursor chaining and deterministic multi-project continuation
@@ -637,32 +1012,57 @@ export async function queryRustShellThreadPage(
   const limit = Math.max(1, Math.floor(input.limit ?? RUST_SHELL_DEFAULT_PAGE_LIMIT));
   const trimmedSearch = input.searchQuery.trim();
   const projectRefs = input.projectRefs ?? null;
+  const isBrowseMode = trimmedSearch.length === 0 && input.needsYou == null && input.running == null;
+
+  const singleProjectFilter =
+    projectRefs !== null && projectRefs.length === 1
+      ? resolveRustProjectFilter(projectRefs[0]!)
+      : null;
+  const machineFilter =
+    input.rawMachineId !== undefined
+      ? input.rawMachineId
+      : resolveRustShellMachineId(input.environmentId) ?? singleProjectFilter?.machineId ?? null;
 
   let cards: ReadonlyArray<RustShellCardRecord> = [];
   let nextCursor: RustCardQueryCursor | null = null;
   let hasMore = false;
   let ordered = true;
   let scopeDisjoint = false;
+  let summary: RustShellSummary | null = null;
 
+  // Determine disjointness upfront so disjoint scopes skip summary/priority work completely.
+  let multiMatchingRefs: Array<{ readonly machineId: string; readonly projectId: string }> | null =
+    null;
+  let singleFilter: RustCardQueryFilter | null = null;
   if (projectRefs !== null && projectRefs.length > 1) {
     const machineOverride =
       input.rawMachineId !== undefined
         ? input.rawMachineId
         : resolveRustShellMachineId(input.environmentId);
-    const matchingRefs = projectRefs
+    multiMatchingRefs = projectRefs
       .map((ref) => resolveRustProjectFilter(ref))
       .filter((scoped) => machineOverride === null || scoped.machineId === machineOverride);
-    if (matchingRefs.length === 0) {
-      scopeDisjoint = true;
-    } else {
+    if (multiMatchingRefs.length === 0) scopeDisjoint = true;
+  } else {
+    singleFilter = buildRustThreadListFilter({
+      ...input,
+      ...(isBrowseMode ? { rootOnly: true } : {}),
+    });
+    if (singleFilter === null) scopeDisjoint = true;
+  }
+
+  const runPrimaryPage = async () => {
+    if (scopeDisjoint) return;
+    if (multiMatchingRefs !== null) {
       const pages = await Promise.all(
-        matchingRefs.map((scoped) =>
+        multiMatchingRefs.map((scoped) =>
           queryPagedCardsFromRust(
             store.query,
             {
               archived: false,
               machineId: scoped.machineId,
               projectId: scoped.projectId,
+              ...(isBrowseMode ? { rootOnly: true } : {}),
               ...(trimmedSearch.length > 0 ? { searchQuery: trimmedSearch } : {}),
               ...(input.needsYou != null ? { needsYou: input.needsYou } : {}),
               ...(input.running != null ? { running: input.running } : {}),
@@ -689,15 +1089,10 @@ export async function queryRustShellThreadPage(
       const lastCard = cards[cards.length - 1];
       nextCursor = hasMore && lastCard !== undefined ? cursorFromCard(lastCard) : null;
       ordered = true;
-    }
-  } else {
-    const filter = buildRustThreadListFilter(input);
-    if (filter === null) {
-      scopeDisjoint = true;
-    } else {
+    } else if (singleFilter !== null) {
       const page = await queryPagedCardsFromRust(
         store.query,
-        filter,
+        singleFilter,
         input.cursor ?? null,
         limit,
       );
@@ -705,71 +1100,282 @@ export async function queryRustShellThreadPage(
       nextCursor = page.nextCursor;
       hasMore = page.hasMore;
     }
-  }
+  };
 
-  // In non-disjoint non-search browse views, active priority work (`needsYou` / `running`) stays
-  // visible via Rust's partial indexes so older priority rows are never hidden behind newer idle
-  // rows. Disjoint machine+project intersections must return strictly empty (zero active leakage).
-  if (
-    !scopeDisjoint &&
-    trimmedSearch.length === 0 &&
-    input.cursor == null &&
-    input.needsYou == null &&
-    input.running == null
-  ) {
-    const singleProjectFilter =
-      projectRefs !== null && projectRefs.length === 1
-        ? resolveRustProjectFilter(projectRefs[0]!)
-        : null;
-    const machineFilter =
-      input.rawMachineId !== undefined
-        ? input.rawMachineId
-        : resolveRustShellMachineId(input.environmentId) ?? singleProjectFilter?.machineId ?? null;
-    const [needsYouPage, runningPage] = await Promise.all([
-      queryPagedCardsFromRust(
-        store.query,
-        { archived: false, ...(machineFilter !== null ? { machineId: machineFilter } : {}), needsYou: true },
-        null,
-        512,
-      ),
-      queryPagedCardsFromRust(
-        store.query,
-        { archived: false, ...(machineFilter !== null ? { machineId: machineFilter } : {}), running: true },
-        null,
-        512,
-      ),
-    ]);
-    if (needsYouPage.cards.length > 0 || runningPage.cards.length > 0) {
-      const seen = new Set(cards.map((c) => `${c.machineId}\0${c.threadId}`));
-      const extra: Array<RustShellCardRecord> = [];
-      for (const c of [...needsYouPage.cards, ...runningPage.cards]) {
-        const k = `${c.machineId}\0${c.threadId}`;
-        if (!seen.has(k)) {
-          seen.add(k);
-          extra.push(c);
+  // On browse mode, batch `shellSummary()` (and v3 `priorityOnly` on page 1 when `getShellCards`
+  // signals v3 native support) in parallel with Page 1 — zero extra sequential round-trips!
+  const hasV3DirectHint = typeof store.query.getShellCards === "function";
+  let priorityCards: ReadonlyArray<RustShellCardRecord> = [];
+
+  if (!scopeDisjoint && isBrowseMode) {
+    if (input.cursor == null && hasV3DirectHint) {
+      const [, fetchedSummary, priorityPage] = await Promise.all([
+        runPrimaryPage(),
+        store.query.shellSummary(),
+        queryPagedCardsFromRust(
+          store.query,
+          {
+            archived: false,
+            ...(machineFilter !== null ? { machineId: machineFilter } : {}),
+            rootOnly: true,
+            priorityOnly: true,
+          },
+          null,
+          512,
+        ),
+      ]);
+      summary = fetchedSummary;
+      priorityCards = priorityPage.cards;
+    } else {
+      const [, fetchedSummary] = await Promise.all([
+        runPrimaryPage(),
+        store.query.shellSummary(),
+      ]);
+      summary = fetchedSummary;
+      if (input.cursor == null) {
+        const hasV3Summary =
+          summary.totalRoots !== undefined || summary.launchers !== undefined;
+        if (hasV3Summary) {
+          const priorityPage = await queryPagedCardsFromRust(
+            store.query,
+            {
+              archived: false,
+              ...(machineFilter !== null ? { machineId: machineFilter } : {}),
+              rootOnly: true,
+              priorityOnly: true,
+            },
+            null,
+            512,
+          );
+          priorityCards = priorityPage.cards;
+        } else {
+          // Graceful fallback for older v2 native binaries lacking `priorityOnly`/`totalRoots`.
+          const [needsYouPage, runningPage] = await Promise.all([
+            queryPagedCardsFromRust(
+              store.query,
+              {
+                archived: false,
+                ...(machineFilter !== null ? { machineId: machineFilter } : {}),
+                needsYou: true,
+              },
+              null,
+              512,
+            ),
+            queryPagedCardsFromRust(
+              store.query,
+              {
+                archived: false,
+                ...(machineFilter !== null ? { machineId: machineFilter } : {}),
+                running: true,
+              },
+              null,
+              512,
+            ),
+          ]);
+          priorityCards = [...needsYouPage.cards, ...runningPage.cards];
         }
       }
-      if (extra.length > 0) {
-        cards = [...cards, ...extra];
-        ordered = false;
+    }
+  } else {
+    await runPrimaryPage();
+  }
+
+  const launcherRollup = buildLauncherRollupMap(summary);
+
+  // Merge rescued priority cards + ancestor launcher roots + snoozed/settled launcher active children
+  // on browse Page 1.
+  if (!scopeDisjoint && isBrowseMode && input.cursor == null) {
+    const seen = new Set(cards.map((c) => `${c.machineId}\0${c.threadId}`));
+    const cardByPk = new Map<string, RustShellCardRecord>(
+      cards.map((c) => [`${c.machineId}\0${c.threadId}`, c]),
+    );
+    const extra: Array<RustShellCardRecord> = [];
+
+    const appendUniqueCard = (c: RustShellCardRecord) => {
+      const k = `${c.machineId}\0${c.threadId}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        cardByPk.set(k, c);
+        extra.push(c);
+      }
+    };
+
+    for (const c of priorityCards) {
+      appendUniqueCard(c);
+    }
+
+    // O(active_launchers) Ancestor Launcher Root Rescue: ensure every quiet parent launcher (up to
+    // depth 16, cycle-protected) whose folded children have active/needsYou/unread work appears on Page 1.
+    if (launcherRollup !== null && launcherRollup.size > 0) {
+      let frontier: Array<{
+        readonly launcherKey: string;
+        readonly childRollup: RustLauncherCardSummary;
+      }> = [];
+      for (const entry of launcherRollup.values()) {
+        if (launcherRollupIsActive(entry)) {
+          frontier.push({ launcherKey: entry.launcherKey, childRollup: entry });
+        }
+      }
+      const visited = new Set<string>();
+      for (let depth = 0; depth < MAX_ANCESTOR_WALK_DEPTH && frontier.length > 0; depth += 1) {
+        const stepItems: Array<{
+          readonly launcherKey: string;
+          readonly childRollup: RustLauncherCardSummary;
+          readonly parsed: NonNullable<ReturnType<typeof parseLauncherKeyToCardKey>>;
+        }> = [];
+        for (const item of frontier) {
+          if (visited.has(item.launcherKey)) continue;
+          visited.add(item.launcherKey);
+          const parsed = parseLauncherKeyToCardKey(item.launcherKey);
+          if (parsed !== null) {
+            stepItems.push({ ...item, parsed });
+          }
+        }
+        if (stepItems.length === 0) break;
+
+        // Resolve launcher records in O(1) from already-loaded cards or `threadByKey`, batching
+        // any cold misses into a single `getShellCards` PK lookup.
+        const resolvedByLauncherKey = new Map<string, RustShellCardRecord>();
+        const missingKeys: Array<RustShellCardKey> = [];
+        const missingByPk = new Map<string, string>();
+        for (const { launcherKey, parsed } of stepItems) {
+          const pk = `${parsed.cardKey.machineId}\0${parsed.cardKey.threadId}`;
+          const existing = cardByPk.get(pk);
+          if (existing !== undefined) {
+            resolvedByLauncherKey.set(launcherKey, existing);
+            continue;
+          }
+          const shell = input.threadByKey.get(parsed.lookupKey);
+          if (shell !== undefined) {
+            const projected = projectLiveShellToRustCard(shell);
+            resolvedByLauncherKey.set(launcherKey, projected);
+            continue;
+          }
+          if (!missingByPk.has(pk)) {
+            missingByPk.set(pk, launcherKey);
+            missingKeys.push(parsed.cardKey);
+          }
+        }
+        if (missingKeys.length > 0 && typeof store.query.getShellCards === "function") {
+          const fetched = await store.query.getShellCards(missingKeys);
+          for (const rec of fetched) {
+            const pk = `${rec.machineId}\0${rec.threadId}`;
+            const lk = missingByPk.get(pk);
+            if (lk !== undefined) {
+              resolvedByLauncherKey.set(lk, rec);
+            }
+          }
+        }
+
+        const nextFrontier: Array<{
+          readonly launcherKey: string;
+          readonly childRollup: RustLauncherCardSummary;
+        }> = [];
+        for (const { launcherKey, childRollup } of stepItems) {
+          const card = resolvedByLauncherKey.get(launcherKey);
+          if (card === undefined || card.archived) continue;
+          const parentLk = card.launcherKey ?? null;
+          if (parentLk !== null && parentLk.length > 0 && !visited.has(parentLk)) {
+            // Propagate nested active lift counts up to the enclosing launcher so collapsed
+            // top-level ancestors receive Priority lift even when intermediate launchers stay collapsed.
+            const existingParentRollup = launcherRollup.get(parentLk);
+            if (existingParentRollup !== undefined) {
+              launcherRollup.set(parentLk, {
+                ...existingParentRollup,
+                needsYouCards: Math.max(
+                  existingParentRollup.needsYouCards,
+                  childRollup.needsYouCards,
+                ),
+                liftRunningCards: Math.max(
+                  existingParentRollup.liftRunningCards,
+                  childRollup.liftRunningCards,
+                ),
+                unreadCards: Math.max(
+                  existingParentRollup.unreadCards,
+                  childRollup.unreadCards,
+                ),
+              });
+            }
+            nextFrontier.push({ launcherKey: parentLk, childRollup });
+          } else if (
+            isRustCardRoot(card) &&
+            (machineFilter === null || card.machineId === machineFilter)
+          ) {
+            appendUniqueCard(card);
+          }
+        }
+        frontier = nextFrontier;
+      }
+    }
+
+    if (extra.length > 0) {
+      cards = [...cards, ...extra];
+      ordered = false;
+    }
+
+    // Snoozed / settled launcher unfolding rescue: if a visible or rescued launcher root is
+    // snoozed or settled AND has active/unread children in `launcherRollup`, query ONLY that
+    // launcher's top active children via the `launcherKey` index so `staysFoldedUnderLauncher`
+    // unfolds them cleanly without loading quiet children.
+    if (launcherRollup !== null && launcherRollup.size > 0) {
+      const launchersToUnfold: Array<string> = [];
+      for (const card of cards) {
+        if (card.archived || !isRustCardRoot(card)) continue;
+        const shellKey = resolveRustCardShellKey(card);
+        const shell = input.threadByKey.get(shellKey) ?? input.decodeColdCard?.(card) ?? null;
+        if (shell === null) continue;
+        if (shell.snoozedUntil == null && shell.settledOverride !== "settled") continue;
+        const rowKey = `${shell.environmentId}:${shell.id}`;
+        const rollup = launcherRollup.get(rowKey);
+        if (rollup !== undefined && launcherRollupIsActive(rollup)) {
+          launchersToUnfold.push(rowKey);
+        }
+      }
+      if (launchersToUnfold.length > 0) {
+        const unfoldPages = await Promise.all(
+          launchersToUnfold.map((launcherKey) =>
+            queryPagedCardsFromRust(
+              store.query,
+              { archived: false, launcherKey },
+              null,
+              SNOOZED_LAUNCHER_ACTIVE_CHILDREN_CAP,
+            ),
+          ),
+        );
+        const unfoldExtra: Array<RustShellCardRecord> = [];
+        for (const page of unfoldPages) {
+          for (const child of page.cards) {
+            const flags = effectiveRustPriorityFlags(child);
+            if ((flags & ACTIVE_CHILD_UNFOLD_MASK) === 0 && !child.needsYou && !child.running) {
+              continue;
+            }
+            const k = `${child.machineId}\0${child.threadId}`;
+            if (!seen.has(k)) {
+              seen.add(k);
+              unfoldExtra.push(child);
+            }
+          }
+        }
+        if (unfoldExtra.length > 0) {
+          cards = [...cards, ...unfoldExtra];
+          ordered = false;
+        }
       }
     }
   }
 
-  // On cursor continuation browse pages (`cursor != null`), exclude `needsYou`/`running` rows
-  // ONLY when O(machines) `shellSummary()` confirms all active rows fit within page 1's 512 cap
+  // On cursor continuation browse pages (`cursor != null`), exclude priority rows already
+  // rescued on Page 1 ONLY when `shellSummary()` confirms they fit within Page 1's 512 cap
   // (deduplicates normal browse pages while never dropping priority rows #513+).
-  if (
-    !scopeDisjoint &&
-    trimmedSearch.length === 0 &&
-    input.cursor != null &&
-    input.needsYou == null &&
-    input.running == null
-  ) {
-    const summary = await store.query.shellSummary();
+  if (!scopeDisjoint && isBrowseMode && input.cursor != null && summary !== null) {
+    const allRootsFitCap = summary.totalRoots !== undefined && summary.totalRoots <= 512;
     const excludeNeedsYou = summary.totalNeedsYou <= 512;
     const excludeRunning = summary.totalRunning <= 512;
-    if (excludeNeedsYou || excludeRunning) {
+    if (allRootsFitCap) {
+      cards = cards.filter(
+        (card) => (effectiveRustPriorityFlags(card) & RUST_PRIORITY_RESCUE_MASK) === 0,
+      );
+    } else if (excludeNeedsYou || excludeRunning) {
       cards = cards.filter(
         (card) => !(excludeNeedsYou && card.needsYou) && !(excludeRunning && card.running),
       );
@@ -796,5 +1402,7 @@ export async function queryRustShellThreadPage(
     scopeFiltered: true,
     searchFiltered: trimmedSearch.length > 0,
     ordered,
+    summary,
+    launcherRollup,
   };
 }

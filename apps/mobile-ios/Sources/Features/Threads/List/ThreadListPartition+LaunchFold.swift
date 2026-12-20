@@ -68,6 +68,26 @@ extension ThreadListPartition {
                     }
                     return resolveSameMachine(machineID: thread.machineID, rawID: origin.threadID, excluding: thread.id)
                 }
+            } else if let launchedBy = thread.launchedBy,
+                      let parentRaw = thread.lineageParentThreadID,
+                      !parentRaw.isEmpty,
+                      foldsUnderLauncherRow(
+                          launchedByKind: launchedBy,
+                          via: thread.launchedByVia,
+                          launcherEnvironmentID: thread.launchedByEnvironmentID,
+                          isSubagentLineage: thread.parentThreadID != nil || thread.lineageRelationship?.lowercased() == "subagent",
+                          pinned: thread.isPinned
+                      ) {
+                if let targetEnv = thread.launchedByEnvironmentID, !targetEnv.isEmpty {
+                    if let exact = resolveSameMachine(machineID: targetEnv, rawID: parentRaw, excluding: thread.id) {
+                        return exact
+                    }
+                    if let unique = uniqueIDByRaw[parentRaw] ?? nil, unique != thread.id {
+                        return unique
+                    }
+                    return nil
+                }
+                return resolveSameMachine(machineID: thread.machineID, rawID: parentRaw, excluding: thread.id)
             }
 
             // Local `parent.threadId` child threads (`task.create` / `thread.start`) collapse cleanly

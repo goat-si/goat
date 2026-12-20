@@ -135,6 +135,8 @@ extension ThreadsViewModel {
                         botSession: fresher.botSession,
                         botWorkKind: fresher.botWorkKind,
                         launchedBy: fresher.launchedBy,
+                        launchedByVia: fresher.launchedByVia,
+                        launchedByEnvironmentID: fresher.launchedByEnvironmentID,
                         lineageParentThreadID: fresher.lineageParentThreadID,
                         lineageRelationship: fresher.lineageRelationship,
                         sideChatOfThreadID: fresher.sideChatOfThreadID,
@@ -160,13 +162,43 @@ extension ThreadsViewModel {
                 listed.append(thread)
             }
         }
-        add { priorityHolds[$0.id] != nil }
-        if let selectedThreadID { add { $0.id == selectedThreadID } }
-        add { lifecycle.lifecycle(for: $0.id).hasQueuedSend }
+        add { $0.isTopLevelRoot && priorityHolds[$0.id] != nil }
+        if let selectedThreadID { add { $0.isTopLevelRoot && $0.id == selectedThreadID } }
+        add { $0.isTopLevelRoot && lifecycle.lifecycle(for: $0.id).hasQueuedSend }
+
+        // Rescue quiet top-level parent launchers in `snapshot.threads` when any folded child is active,
+        // selected, or has a queued send, so active child work is never orphaned off page 1.
+        let childrenNeedingLauncher = candidates.filter { thread in
+            guard !thread.isTopLevelRoot else { return false }
+            let life = lifecycle.lifecycle(for: thread.id)
+            return thread.runState == .running
+                || thread.runState == .needsApproval
+                || life.needsInput
+                || life.hasQueuedSend
+                || (selectedThreadID != nil && thread.id == selectedThreadID)
+        }
+        if !childrenNeedingLauncher.isEmpty {
+            var byID: [String: ThreadSummary] = [:]
+            var byScopedKey: [String: ThreadSummary] = [:]
+            byID.reserveCapacity(candidates.count)
+            byScopedKey.reserveCapacity(candidates.count)
+            for thread in candidates {
+                byID[thread.id] = thread
+                let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+                byScopedKey[HostScopedThreadID.format(environmentID: thread.machineID, threadID: rawID)] = thread
+            }
+            for child in childrenNeedingLauncher {
+                if let launcher = ThreadSummary.rootLauncher(for: child, byID: byID, byScopedKey: byScopedKey),
+                   seen.insert(launcher.id).inserted,
+                   seenCanonical.insert(canonicalDedupKey(launcher)).inserted {
+                    listed.append(launcher)
+                }
+            }
+        }
         // Only overlay new live active/child cards once the host page has hydrated at least one row
         // (or when the host page finished non-pending with empty/partial data), preserving fail-closed tests.
         if !pager.isPending || !pager.threads.isEmpty {
-            add { [.approval, .input, .working, .waiting].contains($0.status) }
+            add { $0.isTopLevelRoot && [.approval, .input, .working, .waiting].contains($0.status) }
             // C-Gate P1-2: resolve only foldable descendants whose ancestor is already in `listed`
             // (spanning machines so cross-machine children stay attached to their launcher when a
             // machine filter is active, without injecting orphaned/detached children past pagination).
@@ -200,21 +232,35 @@ extension ThreadsViewModel {
         guard browsing else {
             // Search pages only the host's matches (RN `usePagedThreadList.ts:244-257`).
             let failed = !pageIsStale && pager.failed
-            let hidden = pageIsStale ? 0 : pager.unloadedCount
-            let offersMore = hidden > 0 || pageLoading || failed
+            let unloaded = pageIsStale ? 0 : pager.unloadedCount
+            let unknownMore = !pageIsStale && pager.hasUnknownMore
+            let offersMore = unloaded > 0 || unknownMore || pageLoading || failed
             guard offersMore else { return nil }
-            return ThreadListPaging(hidden: hidden, loading: pageLoading, failed: failed,
-                                    canShowLess: false, offersMore: true)
+            return ThreadListPaging(
+                hidden: unloaded,
+                loading: pageLoading,
+                failed: failed,
+                canShowLess: false,
+                offersMore: true,
+                hasUnknownMore: unknownMore
+            )
         }
         let expanded = preferences.shelves.settledShelfExpanded
         let failed = !pageIsStale && pager.failed
         let unloaded = pageIsStale ? 0 : pager.unloadedCount
-        let canPage = expanded || layout.idleCount > 0 || layout.settledCount == 0 || unloaded > 0
+        let unknownMore = !pageIsStale && pager.hasUnknownMore
+        let canPage = expanded || layout.idleCount > 0 || layout.settledCount == 0 || unloaded > 0 || unknownMore
         let hidden = layout.hiddenIdleCount + (expanded ? layout.hiddenSettledCount : 0) + unloaded
-        let offersMore = canPage && (hidden > 0 || pageLoading || failed)
+        let offersMore = canPage && (hidden > 0 || unknownMore || pageLoading || failed)
         guard offersMore || showLessAvailable else { return nil }
-        return ThreadListPaging(hidden: hidden, loading: pageLoading, failed: failed,
-                                canShowLess: showLessAvailable, offersMore: offersMore)
+        return ThreadListPaging(
+            hidden: hidden,
+            loading: pageLoading,
+            failed: failed,
+            canShowLess: showLessAvailable,
+            offersMore: offersMore,
+            hasUnknownMore: unknownMore
+        )
     }
 
     /// RN `more`: a failed page is asked for again; otherwise 20 more window rows and 50 more host rows. Search asks
