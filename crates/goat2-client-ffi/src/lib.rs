@@ -77,6 +77,9 @@ pub use cache::{
     DEFAULT_DRAIN_BUDGET_MS, MAX_CACHE_READERS, MAX_DRAIN_BUDGET_MS,
     default_conversation_cache_config,
 };
+pub use domains_parity_ffi::bot_session::{
+    BotSessionStoreHandle, FfiBotSessionEnvelope, FfiBotSessionError,
+};
 pub use dpop_signer_ffi::{
     DpopSignerBridge, DpopSignerBridgeAdapter, FfiDpopPublicJwk, FfiDpopSignerError,
 };
