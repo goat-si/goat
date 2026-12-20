@@ -3,7 +3,6 @@ package si.goat.mobile.navigation
 import android.util.Log
 import androidx.compose.runtime.staticCompositionLocalOf
 import si.goat.mobile.BuildConfig
-import si.goat.mobile.ui.workspace.WorkspaceTab
 
 /** Side effects the navigator triggers, injectable for tests. */
 class GoatNavigatorEffects(

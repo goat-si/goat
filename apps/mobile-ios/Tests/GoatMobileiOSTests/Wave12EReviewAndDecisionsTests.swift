@@ -273,7 +273,7 @@ final class Wave12EReviewAndDecisionsTests: XCTestCase, Wave12EFixtures {
     // MARK: - Design gate
 
     func testWave12EFilesPassTheNativeDesignGate() throws {
-        let directory = NativeDesignGateTests.sourcesDirectory.appendingPathComponent("Features/ReviewAndDecisions", isDirectory: true)
+        let directory = NativeDesignGateTests.sourcesDirectory.appendingPathComponent("Features/PRs", isDirectory: true)
         let names = [
             "ReviewAndDecisionsModels.swift",
             "ReviewAndDecisionsViewModel.swift",

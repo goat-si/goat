@@ -46,8 +46,8 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.features.richcontent.genui.GenUiEvaluatedBindings
 import si.goat.mobile.features.richcontent.genui.GenUiNode
 import si.goat.mobile.features.richcontent.genui.GenUiStateValue
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 @Composable
 internal fun ToggleNodeView(

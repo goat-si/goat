@@ -12,19 +12,20 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PendingReviewComment
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewMode
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewPosition
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewVerdict
-import si.goat.mobile.features.pullrequests.data.PullRequestSubmitReviewInput
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.ReviewDraft
-import si.goat.mobile.features.pullrequests.data.ReviewDraftPersistence
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PendingReviewComment
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.prs.data.PullRequestReviewMode
+import si.goat.mobile.features.prs.data.PullRequestReviewPosition
+import si.goat.mobile.features.prs.data.PullRequestReviewVerdict
+import si.goat.mobile.features.prs.data.PullRequestSubmitReviewInput
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.ReviewDraft
+import si.goat.mobile.features.prs.data.ReviewDraftPersistence
+import si.goat.mobile.features.prs.sheets.PullRequestReviewStateHolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestReviewStateHolderTest {

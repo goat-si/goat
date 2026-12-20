@@ -1,0 +1,131 @@
+import Foundation
+
+public enum GoatScheduledTaskSchedule: Equatable, Sendable {
+    case interval(everyMilliseconds: Int)
+    case fixedTime(timeOfDay: String, weekdays: [Int]?)
+    case webhook
+}
+
+public struct GoatScheduledTaskRun: Equatable, Sendable {
+    public var status, dispatchStatus: String
+    public init(status: String, dispatchStatus: String) { self.status = status; self.dispatchStatus = dispatchStatus }
+}
+
+public struct GoatScheduledTaskProject: Identifiable, Equatable, Hashable, Sendable {
+    public var id, title: String
+    public init(id: String, title: String) { self.id = id; self.title = title }
+}
+
+public struct GoatScheduledTaskWebhookDetails: Equatable, Sendable {
+    public var path, url: String?
+    public var signatureConfigured, hasSecret: Bool
+    public init(path: String? = nil, url: String? = nil, signatureConfigured: Bool = false, hasSecret: Bool = false) {
+        self.path = path; self.url = url; self.signatureConfigured = signatureConfigured; self.hasSecret = hasSecret
+    }
+}
+
+public enum GoatScheduledTaskNotificationPolicy: String, CaseIterable, Equatable, Hashable, Sendable {
+    case allRuns = "all_runs", failedRunsOnly = "failed_runs_only", importantUpdates = "important_updates"
+}
+
+public struct GoatScheduledTask: Identifiable, Equatable, Sendable {
+    public var id, projectID, title, prompt, notificationPolicy, lastRunStatus: String
+    public var enabled, goatBotRoutine: Bool
+    public var schedule: GoatScheduledTaskSchedule
+    public var threadID, nextRunAt, lastRunError: String?
+    public var webhook: GoatScheduledTaskWebhookDetails?
+    public var lastRun: GoatScheduledTaskRun?
+
+    public init(
+        id: String, projectID: String, title: String, prompt: String = "", enabled: Bool,
+        schedule: GoatScheduledTaskSchedule, notificationPolicy: String = GoatScheduledTaskNotificationPolicy.allRuns.rawValue,
+        threadID: String? = nil, goatBotRoutine: Bool = false, webhook: GoatScheduledTaskWebhookDetails? = nil,
+        nextRunAt: String? = nil, lastRunStatus: String = "never", lastRun: GoatScheduledTaskRun? = nil, lastRunError: String? = nil
+    ) {
+        self.id = id; self.projectID = projectID; self.title = title; self.prompt = prompt; self.enabled = enabled
+        self.schedule = schedule; self.notificationPolicy = notificationPolicy; self.threadID = threadID
+        self.goatBotRoutine = goatBotRoutine; self.webhook = webhook; self.nextRunAt = nextRunAt
+        self.lastRunStatus = lastRunStatus; self.lastRun = lastRun; self.lastRunError = lastRunError
+    }
+}
+
+public struct GoatScheduledTasksResult: Equatable, Sendable {
+    public var tasks: [GoatScheduledTask]
+    public var projects: [GoatScheduledTaskProject]
+    public var timeZone: String?
+    public var canToggle, canRunNow, canWrite: Bool
+    public var mobileRoutineCrud: Bool?
+
+    public init(
+        tasks: [GoatScheduledTask], projects: [GoatScheduledTaskProject] = [], timeZone: String?,
+        canToggle: Bool, canRunNow: Bool, mobileRoutineCrud: Bool? = nil, canWrite: Bool = false
+    ) {
+        self.tasks = tasks; self.projects = projects; self.timeZone = timeZone; self.canToggle = canToggle
+        self.canRunNow = canRunNow; self.mobileRoutineCrud = mobileRoutineCrud; self.canWrite = canWrite
+    }
+}
+
+public struct GoatScheduledTaskCreateInput: Equatable, Sendable {
+    public var projectID, title, prompt: String
+    public var schedule: GoatScheduledTaskSchedule
+    public var enabled: Bool
+    public var notificationPolicy, boundThreadID: String?
+
+    public init(
+        projectID: String, title: String, prompt: String, schedule: GoatScheduledTaskSchedule,
+        enabled: Bool, notificationPolicy: String? = nil, boundThreadID: String? = nil
+    ) {
+        self.projectID = projectID; self.title = title; self.prompt = prompt; self.schedule = schedule
+        self.enabled = enabled; self.notificationPolicy = notificationPolicy; self.boundThreadID = boundThreadID
+    }
+}
+
+public struct GoatScheduledTaskUpdateInput: Equatable, Sendable {
+    public static let teamRoutineRedactedPrompt = "[team routine definition available on desktop]"
+    public var id: String
+    public var title, prompt, notificationPolicy: String?
+    public var schedule: GoatScheduledTaskSchedule?
+    public var enabled: Bool?
+
+    public init(id: String, title: String? = nil, prompt: String? = nil, schedule: GoatScheduledTaskSchedule? = nil, enabled: Bool? = nil, notificationPolicy: String? = nil) {
+        self.id = id; self.title = title; self.prompt = prompt; self.schedule = schedule; self.enabled = enabled; self.notificationPolicy = notificationPolicy
+    }
+
+    public var hasChanges: Bool { title != nil || prompt != nil || schedule != nil || enabled != nil || notificationPolicy != nil }
+
+    public static func changedFields(
+        from baseline: GoatScheduledTask, title: String, prompt: String,
+        schedule: GoatScheduledTaskSchedule, enabled: Bool, notificationPolicy: String?
+    ) -> GoatScheduledTaskUpdateInput {
+        GoatScheduledTaskUpdateInput(
+            id: baseline.id,
+            title: title == baseline.title ? nil : title,
+            prompt: (prompt != Self.teamRoutineRedactedPrompt && prompt != baseline.prompt) ? prompt : nil,
+            schedule: normalize(baseline.schedule) == normalize(schedule) ? nil : schedule,
+            enabled: enabled == baseline.enabled ? nil : enabled,
+            notificationPolicy: (notificationPolicy != nil && notificationPolicy != baseline.notificationPolicy) ? notificationPolicy : nil
+        )
+    }
+
+    private static func normalize(_ schedule: GoatScheduledTaskSchedule) -> GoatScheduledTaskSchedule {
+        guard case let .fixedTime(timeOfDay, weekdays) = schedule, let weekdays else { return schedule }
+        let sorted = Array(Set(weekdays)).sorted()
+        return .fixedTime(timeOfDay: timeOfDay, weekdays: (sorted.count == 7 || sorted.isEmpty) ? nil : sorted)
+    }
+}
+
+/// Reply for `rotate_scheduled_task_webhook_token`. Ephemeral `webhookSecretOnce` is redacted from string descriptions.
+public struct GoatScheduledTaskWebhookRotationResult: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    public var task: GoatScheduledTask
+    public var webhookSecretOnce: String?
+    public var secretAlreadyRevealed: Bool
+
+    public init(task: GoatScheduledTask, webhookSecretOnce: String? = nil, secretAlreadyRevealed: Bool) {
+        self.task = task; self.webhookSecretOnce = webhookSecretOnce; self.secretAlreadyRevealed = secretAlreadyRevealed
+    }
+
+    public var description: String {
+        "GoatScheduledTaskWebhookRotationResult(taskID: \(task.id), hasSecretOnce: \(webhookSecretOnce != nil), secretAlreadyRevealed: \(secretAlreadyRevealed))"
+    }
+    public var debugDescription: String { description }
+}

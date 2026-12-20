@@ -7,10 +7,19 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.ComposerModelOption
-import si.goat.mobile.core.ComposerSelection
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.designsystem.theme.GoatTokens
 import java.io.File
+import si.goat.mobile.features.threads.detail.ComposerProviderGlyph
+import si.goat.mobile.features.threads.detail.ComposerProviderMarks
+import si.goat.mobile.features.threads.detail.ModelPickerStage
+import si.goat.mobile.features.threads.detail.ModelPickerState
+import si.goat.mobile.features.threads.detail.PersistenceSource
+import si.goat.mobile.features.threads.detail.composerChipAccessibilityLabel
+import si.goat.mobile.features.threads.detail.composerChipIndicators
+import si.goat.mobile.features.threads.detail.composerProviderGlyph
+import si.goat.mobile.features.threads.detail.modelRowColors
 
 /**
  * Wave 7B: Option A one-sheet, two-stage model and effort picker (DESIGN.md §5.1, PHIL-01/02/04/07),
@@ -342,7 +351,7 @@ class OptionAModelPickerTest {
     }
 
     private fun source(name: String): String {
-        val relative = "src/main/java/si/goat/mobile/ui/features/thread/" + name
+        val relative = "src/main/java/si/goat/mobile/features/threads/detail/" + name
         val file = listOf(File(relative), File("app/" + relative), File("apps/mobile-android/app/" + relative))
             .firstOrNull { it.isFile } ?: error("missing " + relative)
         return file.readText()

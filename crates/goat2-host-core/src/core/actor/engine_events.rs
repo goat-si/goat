@@ -41,26 +41,14 @@ impl Actor {
                 text,
             } => {
                 // Live text only for the running turn; a late item arrives whole.
-                if matches!(&self.phase, Phase::Running(run) if run.turn_id == turn_id) {
-                    self.host.stream_text(
-                        &self.id,
-                        &item_id,
-                        goat2_contracts::ContentStreamKind::AssistantText,
-                        &text,
-                    );
-                }
+                self.stream_delta(&turn_id, &item_id, ContentStreamKind::AssistantText, &text);
             }
             EngineEvent::ContentDelta {
                 turn_id,
                 item_id,
                 stream_kind,
                 text,
-            } => {
-                if matches!(&self.phase, Phase::Running(run) if run.turn_id == turn_id) {
-                    self.host
-                        .stream_text(&self.id, &item_id, stream_kind, &text);
-                }
-            }
+            } => self.stream_delta(&turn_id, &item_id, stream_kind, &text),
             EngineEvent::ItemStarted { turn_id, mut item } => {
                 if let Phase::Running(run) = &self.phase
                     && run.turn_id == turn_id
@@ -198,6 +186,25 @@ impl Actor {
                         }
                     }
                 }
+                let mut pre_events = Vec::new();
+                if active && let Phase::Running(active_run) = &mut self.phase {
+                    let (retire, flushed) = active_run.retry_recovery.reconcile_assistant_item(
+                        &self.id,
+                        &run_id,
+                        &turn_id,
+                        &mut item,
+                        crate::util::now_rfc3339,
+                    );
+                    for stale in retire {
+                        self.host.stream_done(&self.id, &stale);
+                    }
+                    for partial in flushed {
+                        self.host.stream_done(&self.id, &partial.item.id);
+                        self.cut_items
+                            .insert(partial.item.id.clone(), turn_id.clone());
+                        pre_events.push(LogEvent::ItemCompleted(Box::new(partial)));
+                    }
+                }
                 if active
                     && let TurnItemBody::AssistantMessage { phase, text, .. } = &item.body
                     && !matches!(phase, Some(AssistantMessagePhase::Commentary))
@@ -242,12 +249,13 @@ impl Actor {
                 // The stream leaves the live set before its item.completed is appended: a
                 // subscriber never sends its text after that line (core/mod.rs StreamingText).
                 self.host.stream_done(&self.id, &item_id);
-                self.append(vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                pre_events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
                     run_id,
                     item,
                     engine_locator: locator,
                     blob: None,
-                }))]);
+                })));
+                self.append(pre_events);
             }
             EngineEvent::RequestOpened {
                 turn_id,

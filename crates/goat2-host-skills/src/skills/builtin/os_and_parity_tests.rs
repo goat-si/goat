@@ -728,6 +728,8 @@ fn single_source_of_truth_runtime_parity_across_skills_and_references() {
         "goat.load",
         "goat.delete",
         "goat.notify",
+        "goat.withBudget",
+        "goat.BudgetExceeded",
         "16 KiB",
     ] {
         assert!(
@@ -820,6 +822,7 @@ fn single_source_of_truth_runtime_parity_across_skills_and_references() {
         "goat.load(",
         "goat.delete(",
         "goat.notify(",
+        "goat.withBudget(",
     ] {
         assert!(
             corpus.contains(method),

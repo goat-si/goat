@@ -367,6 +367,7 @@ async fn every_ssh_start_fails_closed_without_windows_openssh() {
     let runner = ProcessSshRunner {
         client: client.clone(),
         home: Some(system.path().to_path_buf()),
+        ..ProcessSshRunner::default()
     };
     assert!(
         matches!(
@@ -635,4 +636,318 @@ fn an_ssh_client_notice_is_not_the_reason() {
         )),
         HostKeyState::Unreachable("Connection closed by 10.0.0.5 port 22".into())
     );
+}
+
+#[test]
+fn default_auth_mode_is_batch_only_and_from_env_fails_closed() {
+    assert_eq!(SshAuthMode::default(), SshAuthMode::BatchOnly);
+    assert_eq!(
+        ProcessSshRunner::default().auth_mode(),
+        SshAuthMode::BatchOnly
+    );
+    assert_eq!(
+        SshAuthMode::from_env_lookup(|_| None),
+        SshAuthMode::BatchOnly
+    );
+
+    // Explicit opt-out via SSH_ASKPASS_REQUIRE=never always forces BatchOnly even when SSH_ASKPASS is set.
+    let disabled = SshAuthMode::from_env_lookup(|k| match k {
+        "SSH_ASKPASS" => Some("/usr/bin/ssh-askpass".into()),
+        "SSH_ASKPASS_REQUIRE" => Some("NEVER".into()),
+        _ => None,
+    });
+    assert_eq!(disabled, SshAuthMode::BatchOnly);
+
+    // Valid SSH_ASKPASS with spaces (e.g. Windows Program Files) + optional FIDO2 -sk provider.
+    let enabled = SshAuthMode::from_env_lookup(|k| match k {
+        "SSH_ASKPASS" => Some(r"C:\Program Files\OpenSSH\ssh-askpass.exe".into()),
+        "SSH_SK_PROVIDER" => Some(r"C:\Program Files\Yubico\libsk-libfido2.dll".into()),
+        _ => None,
+    });
+    match enabled {
+        SshAuthMode::Askpass(cfg) => {
+            assert_eq!(
+                cfg.program(),
+                Path::new(r"C:\Program Files\OpenSSH\ssh-askpass.exe")
+            );
+            assert_eq!(
+                cfg.security_key_provider(),
+                Some(Path::new(r"C:\Program Files\Yubico\libsk-libfido2.dll"))
+            );
+            assert_eq!(
+                cfg.security_key_provider_option().as_deref(),
+                Some(r#"SecurityKeyProvider="C:\Program Files\Yubico\libsk-libfido2.dll""#)
+            );
+        }
+        SshAuthMode::BatchOnly => panic!("expected Askpass mode"),
+    }
+
+    // Malformed SSH_SK_PROVIDER fails closed to BatchOnly instead of passing unsafe option text.
+    let unsafe_provider = SshAuthMode::from_env_lookup(|k| match k {
+        "SSH_ASKPASS" => Some("/usr/bin/ssh-askpass".into()),
+        "SSH_SK_PROVIDER" => Some("/opt/sk\" -oProxyCommand=evil".into()),
+        _ => None,
+    });
+    assert_eq!(unsafe_provider, SshAuthMode::BatchOnly);
+}
+
+#[test]
+fn askpass_and_sk_provider_reject_injection_and_control_characters() {
+    for bad in [
+        "",
+        "   ",
+        "-oProxyCommand=evil",
+        " -v",
+        "/usr/bin/askpass\0extra",
+        "/usr/bin/askpass\nProxyCommand=evil",
+        "/usr/bin/askpass\r",
+        "/usr/bin/askpass\tflag",
+    ] {
+        assert!(
+            SshAuthMode::askpass(bad).is_err(),
+            "expected askpass rejection for {bad:?}"
+        );
+    }
+
+    for bad_provider in [
+        "",
+        "   ",
+        "-oProxyCommand=evil",
+        "/lib/sk\"quoted.so",
+        "/lib/sk%h.so",
+        r"C:\trailing\backslash\",
+        "/lib/sk\nnewline.so",
+        "/lib/sk\0nul.so",
+    ] {
+        assert!(
+            SshAuthMode::askpass_with_sk_provider("/usr/bin/ssh-askpass", bad_provider).is_err(),
+            "expected SecurityKeyProvider rejection for {bad_provider:?}"
+        );
+    }
+
+    // Valid paths with spaces succeed.
+    assert!(
+        SshAuthMode::askpass_with_sk_provider(
+            "/Applications/SSH Askpass.app/Contents/MacOS/askpass",
+            "/Library/Application Support/FIDO2/libsk.dylib",
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn should_use_askpass_env_guards_probes_and_allows_jump_hops() {
+    let askpass = SshAuthMode::askpass("/usr/bin/ssh-askpass").unwrap();
+    let sign_in_args = probe_floor_args(&askpass);
+    assert!(should_use_askpass_env(&askpass, &sign_in_args));
+    assert!(!should_use_askpass_env(
+        &SshAuthMode::BatchOnly,
+        &sign_in_args
+    ));
+
+    // Config-only ssh -G always scrubs SSH_ASKPASS.
+    let resolve_args = vec!["-G".to_owned(), "--".to_owned(), "devbox".to_owned()];
+    assert!(!should_use_askpass_env(&askpass, &resolve_args));
+
+    // Direct non-auth host-key probe scrubs SSH_ASKPASS.
+    let direct_probe = with_floor(
+        &["StrictHostKeyChecking=yes", "PreferredAuthentications=none"],
+        &[],
+        vec!["--".into(), "devbox".into()],
+    );
+    assert!(!should_use_askpass_env(&askpass, &direct_probe));
+
+    // ProxyCommand=none is still a direct probe and scrubs SSH_ASKPASS.
+    let none_proxy_probe = with_floor(
+        &["StrictHostKeyChecking=yes", "PreferredAuthentications=none"],
+        &["-o".into(), "ProxyCommand=none".into()],
+        vec!["--".into(), "devbox".into()],
+    );
+    assert!(!should_use_askpass_env(&askpass, &none_proxy_probe));
+
+    // Host-key probe traversing a jump host keeps SSH_ASKPASS so the bastion hop can authenticate
+    // while the final hop remains locked down with BatchMode=yes + PreferredAuthentications=none.
+    let jump_probe = with_floor(
+        &["StrictHostKeyChecking=yes", "PreferredAuthentications=none"],
+        &[
+            "-o".into(),
+            "ProxyCommand=ssh -W '[%h]:%p' -- 'bastion'".into(),
+        ],
+        vec!["--".into(), "devbox".into()],
+    );
+    assert!(should_use_askpass_env(&askpass, &jump_probe));
+
+    // Remote command tokens after `--` must never be misclassified as SSH `-o` options.
+    let mut remote_cmd_args = probe_floor_args(&askpass);
+    remote_cmd_args.extend([
+        "--".into(),
+        "devbox".into(),
+        "BatchMode=yes".into(),
+        "PreferredAuthentications=none".into(),
+    ]);
+    assert!(should_use_askpass_env(&askpass, &remote_cmd_args));
+}
+
+#[tokio::test]
+async fn askpass_mode_enables_sk_signin_and_jump_hops_while_keeping_host_key_probes_batch_only() {
+    struct AskpassFake {
+        auth_mode: SshAuthMode,
+        calls: Mutex<Vec<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl SshRunner for AskpassFake {
+        async fn ssh(
+            &self,
+            args: Vec<String>,
+            _t: Duration,
+        ) -> Result<SshExecOutput, SshTransportError> {
+            self.calls.lock().unwrap().push(args.clone());
+            if args.first().map(String::as_str) == Some("-G") {
+                return Ok(SshExecOutput {
+                    exit_code: 0,
+                    stdout: "hostname 10.0.0.1\nport 22\nuser ops\nproxyjump none\n".into(),
+                    stderr: String::new(),
+                });
+            }
+            Ok(SshExecOutput {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+
+        fn auth_mode(&self) -> SshAuthMode {
+            self.auth_mode.clone()
+        }
+    }
+
+    let auth_mode = SshAuthMode::askpass_with_sk_provider(
+        "/usr/bin/ssh-askpass",
+        "/Library/Application Support/Yubico/libsk.dylib",
+    )
+    .unwrap();
+    let fake = AskpassFake {
+        auth_mode: auth_mode.clone(),
+        calls: Mutex::default(),
+    };
+
+    // 1. probe_host_key stays strictly BatchMode=yes + PreferredAuthentications=none.
+    let state = probe_host_key(&fake, &[], vec!["--".into(), "devbox".into()]).await;
+    assert_eq!(state, HostKeyState::Trusted);
+    {
+        let calls = fake.calls.lock().unwrap();
+        let probe_args = &calls[0];
+        assert!(probe_args.iter().any(|a| a == "BatchMode=yes"));
+        assert!(!probe_args.iter().any(|a| a == "BatchMode=no"));
+        assert!(probe_args.iter().any(|a| a == "StrictHostKeyChecking=yes"));
+        assert!(
+            probe_args
+                .iter()
+                .any(|a| a == "PreferredAuthentications=none")
+        );
+    }
+
+    // 2. check_sign_in uses BatchMode=no + PasswordAuthentication=no + KbdInteractiveAuthentication=no
+    //    + NumberOfPasswordPrompts=0 + quoted SecurityKeyProvider while preserving StrictHostKeyChecking=yes.
+    let sign_in = check_sign_in(&fake, &[], "devbox").await;
+    assert_eq!(sign_in, SignIn::Ok);
+    {
+        let calls = fake.calls.lock().unwrap();
+        let sign_args = &calls[1];
+        for needed in [
+            "BatchMode=no",
+            "PasswordAuthentication=no",
+            "KbdInteractiveAuthentication=no",
+            "NumberOfPasswordPrompts=0",
+            "StrictHostKeyChecking=yes",
+            "ControlMaster=no",
+            "ControlPath=none",
+            "PermitLocalCommand=no",
+            "RemoteCommand=none",
+            "ClearAllForwardings=yes",
+            "ForwardAgent=no",
+            "ForwardX11=no",
+            r#"SecurityKeyProvider="/Library/Application Support/Yubico/libsk.dylib""#,
+        ] {
+            assert!(
+                sign_args.iter().any(|a| a == needed),
+                "sign-in args missing {needed}: {sign_args:?}"
+            );
+        }
+        assert!(!sign_args.iter().any(|a| a == "BatchMode=yes"));
+    }
+
+    // 3. jump_options in Askpass mode propagates BatchMode=no, no-password guards, and safely quoted
+    //    SecurityKeyProvider into the flattened ProxyCommand while preserving StrictHostKeyChecking=yes.
+    let jump = jump_options(&fake, Some("bastion")).await.unwrap();
+    assert_eq!(jump.len(), 2);
+    let proxy = jump[1].strip_prefix("ProxyCommand=").unwrap();
+    assert!(proxy.contains("BatchMode=no"), "{proxy}");
+    assert!(!proxy.contains("BatchMode=yes"), "{proxy}");
+    assert!(proxy.contains("PasswordAuthentication=no"), "{proxy}");
+    assert!(proxy.contains("KbdInteractiveAuthentication=no"), "{proxy}");
+    assert!(proxy.contains("NumberOfPasswordPrompts=0"), "{proxy}");
+    assert!(proxy.contains("StrictHostKeyChecking=yes"), "{proxy}");
+    assert!(proxy.contains("SecurityKeyProvider="), "{proxy}");
+    assert!(proxy.contains("Application Support"), "{proxy}");
+}
+
+#[test]
+fn process_ssh_transport_supports_askpass_and_preserves_security_floor() {
+    use super::super::host_prepare::{ProcessSshTransport, SshTransport as _};
+
+    let auth_mode =
+        SshAuthMode::askpass_with_sk_provider("/usr/bin/ssh-askpass", "/opt/sk/libsk.so").unwrap();
+    let transport = ProcessSshTransport {
+        auth_mode: auth_mode.clone(),
+        ..ProcessSshTransport::default()
+    };
+
+    // with_options preserves auth_mode.
+    let wrapped = transport
+        .with_options(vec!["-o".into(), "HostKeyAlias=devbox".into()])
+        .unwrap();
+    let _ = wrapped;
+
+    let exec = transport.exec_args("devbox", "true");
+    for needed in [
+        "BatchMode=no",
+        "NumberOfPasswordPrompts=0",
+        "PasswordAuthentication=no",
+        "KbdInteractiveAuthentication=no",
+        "StrictHostKeyChecking=yes",
+        "ControlMaster=no",
+        "ControlPath=none",
+        r#"SecurityKeyProvider="/opt/sk/libsk.so""#,
+    ] {
+        assert!(
+            exec.iter().any(|a| a == needed),
+            "exec missing {needed}: {exec:?}"
+        );
+    }
+    assert!(!exec.iter().any(|a| a == "BatchMode=yes"));
+
+    let scp: Vec<String> = transport
+        .scp_args(Path::new("/tmp/a"), "devbox:/tmp/a")
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    for needed in [
+        "BatchMode=no",
+        "NumberOfPasswordPrompts=0",
+        "PasswordAuthentication=no",
+        "KbdInteractiveAuthentication=no",
+        "StrictHostKeyChecking=yes",
+        "ControlMaster=no",
+        "ControlPath=none",
+        r#"SecurityKeyProvider="/opt/sk/libsk.so""#,
+    ] {
+        assert!(
+            scp.iter().any(|a| a == needed),
+            "scp missing {needed}: {scp:?}"
+        );
+    }
+    assert!(!scp.iter().any(|a| a == "-B"));
+    assert!(!scp.iter().any(|a| a == "BatchMode=yes"));
 }

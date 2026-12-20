@@ -48,6 +48,7 @@ pub(super) async fn start_codex_session(
     rejected: Arc<crate::auth::Rejections>,
     mode: CodexOpenMode,
     hooks_generations: Arc<crate::hooks::HooksGenerations>,
+    async_compaction_latch: Arc<crate::compaction::AsyncCompactionLatch>,
     warm: Option<Arc<prewarm::Reservation>>,
 ) -> Result<
     (
@@ -62,6 +63,7 @@ pub(super) async fn start_codex_session(
     let spawn_hooks_gen = hooks_gen.load(std::sync::atomic::Ordering::Acquire);
     let hook_trust = super::hook_trust::HookTrust::new(hooks_generations, &config_home);
     let (mut launch, redact) = launch_for(&options, &spec)?;
+    let compaction_home = crate::compaction::resolved_codex_home(&launch, &config_home);
     // B-14: a narrowed skill scope starts its own app-server with the other skills off (a warm
     // one was started without them).
     let mut warm = warm;
@@ -82,6 +84,8 @@ pub(super) async fn start_codex_session(
         hooks_gen,
         spawn_hooks_gen,
         hook_trust,
+        compaction_home,
+        async_compaction_latch,
         warm,
     )
     .await
@@ -94,10 +98,19 @@ pub(super) async fn start_session(
     rejected: Arc<crate::auth::Rejections>,
     mode: CodexOpenMode,
     hooks_generations: Arc<crate::hooks::HooksGenerations>,
+    async_compaction_latch: Arc<crate::compaction::AsyncCompactionLatch>,
     warm: Option<Arc<prewarm::Reservation>>,
 ) -> Result<EngineHandle, EngineError> {
-    let (session, events, engine_ref) =
-        start_codex_session(options, spec, rejected, mode, hooks_generations, warm).await?;
+    let (session, events, engine_ref) = start_codex_session(
+        options,
+        spec,
+        rejected,
+        mode,
+        hooks_generations,
+        async_compaction_latch,
+        warm,
+    )
+    .await?;
     Ok(EngineHandle {
         session: Box::new(session),
         events,
@@ -116,6 +129,8 @@ pub(super) async fn start_launched_codex(
     hooks_gen: Arc<std::sync::atomic::AtomicU64>,
     spawn_hooks_gen: u64,
     hook_trust: super::hook_trust::HookTrust,
+    compaction_home: PathBuf,
+    async_compaction_latch: Arc<crate::compaction::AsyncCompactionLatch>,
     warm: Option<Arc<prewarm::Reservation>>,
 ) -> Result<
     (
@@ -176,6 +191,13 @@ pub(super) async fn start_launched_codex(
         );
         let init = initialize(&conn, &options).await;
         let closed = matches!(init, Err(CallError::Closed));
+        let compaction = CompactionContext {
+            config_home: &compaction_home,
+            launch_args: &candidate.args,
+            env_opt_out: crate::compaction::env_async_compaction_opt_out(&candidate),
+            instance_key: &instance_key,
+            latch: &async_compaction_latch,
+        };
         let opened = match init {
             Ok(initialized) => {
                 attempts.started();
@@ -186,6 +208,7 @@ pub(super) async fn start_launched_codex(
                     &spec,
                     strict_mcp_only_tools.as_deref(),
                     bot_api_confined,
+                    Some(&compaction),
                 )
                 .await
             }
@@ -527,6 +550,14 @@ pub(super) fn collect_codex_skill_extra_roots(
     roots
 }
 
+pub(super) struct CompactionContext<'a> {
+    pub(super) config_home: &'a Path,
+    pub(super) launch_args: &'a [OsString],
+    pub(super) env_opt_out: bool,
+    pub(super) instance_key: &'a str,
+    pub(super) latch: &'a crate::compaction::AsyncCompactionLatch,
+}
+
 /// initialize, initialized, config/read (when external MCP servers are present),
 /// skills/extraRoots/set (when host skill directories are present), thread/start or thread/resume.
 #[cfg(test)]
@@ -538,7 +569,29 @@ pub(super) async fn open_thread(
     let initialized = initialize(conn, options)
         .await
         .map_err(|e| ("initialize", e.to_string()))?;
-    open_initialized_thread(conn, initialized, options, spec, None, false).await
+    open_initialized_thread(conn, initialized, options, spec, None, false, None).await
+}
+
+#[cfg(test)]
+pub(super) async fn open_thread_with_compaction(
+    conn: &Connection,
+    options: &CodexEngineOptions,
+    spec: &SessionSpec,
+    compaction: &CompactionContext<'_>,
+) -> Result<(String, bool, Option<bool>), (&'static str, String)> {
+    let initialized = initialize(conn, options)
+        .await
+        .map_err(|e| ("initialize", e.to_string()))?;
+    open_initialized_thread(
+        conn,
+        initialized,
+        options,
+        spec,
+        None,
+        false,
+        Some(compaction),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -550,7 +603,7 @@ pub(super) async fn open_thread_bot_api(
     let initialized = initialize(conn, options)
         .await
         .map_err(|e| ("initialize", e.to_string()))?;
-    open_initialized_thread(conn, initialized, options, spec, None, true).await
+    open_initialized_thread(conn, initialized, options, spec, None, true, None).await
 }
 
 pub(super) async fn initialize(
@@ -571,6 +624,7 @@ async fn open_initialized_thread(
     spec: &SessionSpec,
     strict_mcp_only_tools: Option<&[String]>,
     bot_api_confined: bool,
+    compaction: Option<&CompactionContext<'_>>,
 ) -> Result<(String, bool, Option<bool>), (&'static str, String)> {
     // The Codex version decides which subagent keys it accepts (v1 CodexAdapterV2.ts:951).
     let codex_version = initialized
@@ -580,6 +634,7 @@ async fn open_initialized_thread(
     conn.notify(methods::INITIALIZED, &Value::Null)
         .map_err(|e| ("initialized", e.to_string()))?;
     let mut native_code_mode = None;
+    let mut config_read_reply: Option<Value> = None;
     let mut disabled_user_mcp_servers = Vec::new();
     let isolate = strict_mcp_only_tools.is_some() || bot_api_confined;
     let external_mcp = if isolate {
@@ -628,6 +683,7 @@ async fn open_initialized_thread(
             .await;
         if let Ok(response) = &configured_result {
             native_code_mode = extract_codex_native_code_mode(response);
+            config_read_reply = Some(response.clone());
         }
         let configured_map = match &configured_result {
             Ok(response) => extract_codex_user_mcp_servers(response).ok(),
@@ -697,7 +753,24 @@ async fn open_initialized_thread(
     if strict_mcp_only_tools.is_none() && !spec.skills.skill_scope.is_all() {
         super::skill_scope::check_scope(conn, spec).await?;
     }
-    let thread = ThreadOptions {
+    let async_compaction_config = if !isolate && let Some(ctx) = compaction {
+        let overrides = crate::compaction::resolve_user_overrides(
+            ctx.config_home,
+            Path::new(&spec.engine.cwd),
+            ctx.launch_args,
+            ctx.env_opt_out,
+            config_read_reply.as_ref(),
+        );
+        crate::compaction::async_compaction_config(
+            codex_version.as_deref(),
+            &overrides,
+            ctx.latch.is_latched_off(ctx.instance_key),
+        )
+        .config
+    } else {
+        Map::new()
+    };
+    let mut thread = ThreadOptions {
         runtime_workspace_roots: spec.engine.additional_workspace_roots.as_ref().map(
             |additional| {
                 std::iter::once(spec.engine.cwd.clone())
@@ -722,27 +795,55 @@ async fn open_initialized_thread(
             spec.native_subagent_limit
         },
         codex_version,
+        async_compaction_config,
         strict_mcp_only_tools: strict_mcp_only_tools.map(<[String]>::to_vec),
         bot_api_confined,
         disabled_user_mcp_servers,
     };
-    let format_rpc_err = |e: CallError| -> String {
-        match &e {
-            CallError::Rpc(rpc) => crate::retry::active_writer_message(rpc.code, &rpc.message)
-                .map(str::to_owned)
-                .unwrap_or_else(|| e.to_string()),
-            _ => e.to_string(),
+    let opened = match open_thread_rpc(conn, options, spec, &thread).await {
+        Ok(opened) => opened,
+        Err((_, OpenRpcError::Call(CallError::Rpc(rpc))))
+            if !thread.async_compaction_config.is_empty()
+                && crate::compaction::is_rejection_error(&rpc.message) =>
+        {
+            if let Some(ctx) = compaction {
+                ctx.latch.latch_off(ctx.instance_key);
+            }
+            thread.async_compaction_config.clear();
+            open_thread_rpc(conn, options, spec, &thread)
+                .await
+                .map_err(|(stage, e)| format_open_error(stage, e))?
         }
+        Err((stage, e)) => return Err(format_open_error(stage, e)),
     };
-    let opened: ThreadOpenResponse = match &spec.resume {
+    let active = opened
+        .thread
+        .status
+        .as_ref()
+        .is_some_and(ThreadStatusWire::is_active);
+    Ok((opened.thread.id, active, native_code_mode))
+}
+
+enum OpenRpcError {
+    Call(CallError),
+    Message(String),
+}
+
+async fn open_thread_rpc(
+    conn: &Connection,
+    options: &CodexEngineOptions,
+    spec: &SessionSpec,
+    thread: &ThreadOptions,
+) -> Result<ThreadOpenResponse, (&'static str, OpenRpcError)> {
+    match &spec.resume {
         Some(engine_ref) => match conn
-            .request(
+            .request::<_, ThreadOpenResponse>(
                 methods::THREAD_RESUME,
                 &thread.resume_params(&engine_ref.id),
             )
             .await
         {
-            Ok(resumed) => resumed,
+            Ok(resumed) => Ok(resumed),
             Err(CallError::Rpc(rpc)) if crate::retry::is_model_provider_mismatch(&rpc) => {
                 if let Some(sink) = &options.diagnostics {
                     let _ = sink(CodexDiagnostic {
@@ -755,26 +856,38 @@ async fn open_initialized_thread(
                 let forked: ThreadOpenResponse = conn
                     .request(methods::THREAD_FORK, &thread.fork_params(&engine_ref.id))
                     .await
-                    .map_err(|e| ("thread/fork", format_rpc_err(e)))?;
+                    .map_err(|e| ("thread/fork", OpenRpcError::Call(e)))?;
                 if forked.thread.id.trim().is_empty() {
                     return Err((
                         "thread/fork",
-                        "Codex answered thread/fork without a thread id".to_string(),
+                        OpenRpcError::Message(
+                            "Codex answered thread/fork without a thread id".to_string(),
+                        ),
                     ));
                 }
-                forked
+                Ok(forked)
             }
-            Err(e) => return Err(("thread/resume", format_rpc_err(e))),
+            Err(e) => Err(("thread/resume", OpenRpcError::Call(e))),
         },
         None => conn
-            .request(methods::THREAD_START, &thread.start_params())
+            .request::<_, ThreadOpenResponse>(methods::THREAD_START, &thread.start_params())
             .await
-            .map_err(|e| ("thread/start", e.to_string()))?,
-    };
-    let active = opened
-        .thread
-        .status
-        .as_ref()
-        .is_some_and(ThreadStatusWire::is_active);
-    Ok((opened.thread.id, active, native_code_mode))
+            .map_err(|e| ("thread/start", OpenRpcError::Call(e))),
+    }
+}
+
+fn format_open_error(stage: &'static str, error: OpenRpcError) -> (&'static str, String) {
+    match error {
+        OpenRpcError::Message(msg) => (stage, msg),
+        OpenRpcError::Call(err) if stage == "thread/resume" || stage == "thread/fork" => {
+            let msg = match &err {
+                CallError::Rpc(rpc) => crate::retry::active_writer_message(rpc.code, &rpc.message)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| err.to_string()),
+                _ => err.to_string(),
+            };
+            (stage, msg)
+        }
+        OpenRpcError::Call(err) => (stage, err.to_string()),
+    }
 }

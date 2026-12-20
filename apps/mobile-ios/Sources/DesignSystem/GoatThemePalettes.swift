@@ -1,9 +1,266 @@
 import Foundation
 import SwiftUI
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
+
+/// Platform-independent mirror of Rust `FfiMobileThemePaletteTokens` (`LANE-RS-8`,
+/// `crates/goat2-client-ffi/src/mobile_ui_contracts_ffi.rs`).
+public struct RustMobileThemePaletteTokensDTO: Sendable, Equatable, Hashable {
+    public let id: String
+    public let label: String
+    public let isDark: Bool
+    public let screen: String
+    public let canvas: String
+    public let surface: String
+    public let surfaceRaised: String
+    public let card: String
+    public let groupedCard: String
+    public let recessedTray: String
+    public let rowSelected: String
+    public let border: String
+    public let foreground: String
+    public let foregroundMuted: String
+    public let foregroundTertiary: String
+    public let primary: String
+    public let primaryForeground: String
+    public let accent: String
+    public let focus: String
+    public let statusOnline: String
+    public let error: String
+    public let warning: String
+    public let prOpen: String
+    public let prMerged: String
+    public let prClosed: String
+    public let prDraft: String
+    public let terminalBackground: String
+    public let terminalForeground: String
+    public let terminalMuted: String
+}
+
+/// Canonical bridge to Rust `mobile_ui_contracts_ffi` (`LANE-RS-8`: `normalize_mobile_theme_id`,
+/// `resolve_mobile_theme_palette`, `all_mobile_theme_palettes`).
+public enum GoatThemePaletteBridge {
+    private static let cacheLock = NSLock()
+    private static let paletteCache = PaletteCacheBox()
+
+    private final class PaletteCacheBox: @unchecked Sendable {
+        var quads: [String: GoatThemeSurfaceQuad] = [:]
+        var palettes: [String: GoatColorPalette] = [:]
+    }
+
+    public static func parseHex(_ raw: String, fallback: UInt32) -> GoatHexColor {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = trimmed.hasPrefix("#") ? trimmed.dropFirst() : trimmed[...]
+        guard digits.count == 6, let value = UInt32(digits, radix: 16) else {
+            return GoatHexColor(hex: fallback)
+        }
+        return GoatHexColor(hex: value)
+    }
+
+    public static func normalizeThemeID(_ rawID: String?) -> GoatThemePaletteID {
+        guard let trimmed = rawID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return .stock
+        }
+        #if canImport(GoatClientCore)
+        switch GoatClientCore.normalizeMobileThemeId(rawId: trimmed) {
+        case .goatCode: return .stock
+        case .goatChat: return .goatChat
+        case .grove: return .grove
+        case .ocean: return .ocean
+        case .ember: return .ember
+        case .iris: return .iris
+        }
+        #else
+        switch trimmed.lowercased() {
+        case "goat-code", "goat-code-light", "goat-code-dark", "stock", "default", "goat":
+            return .stock
+        case "goat-chat", "goat-chat-light", "goat-chat-dark":
+            return .goatChat
+        case "grove", "grove-light", "grove-dark":
+            return .grove
+        case "ocean", "ocean-light", "ocean-dark":
+            return .ocean
+        case "ember", "ember-light", "ember-dark":
+            return .ember
+        case "iris", "iris-light", "iris-dark":
+            return .iris
+        default:
+            return .stock
+        }
+        #endif
+    }
+
+    public static func resolveTokens(themeID: String, isDark: Bool) -> RustMobileThemePaletteTokensDTO {
+        #if canImport(GoatClientCore)
+        return mapFFITokens(GoatClientCore.resolveMobileThemePalette(themeId: themeID, isDark: isDark))
+        #else
+        return fallbackTokens(for: normalizeThemeID(themeID), isDark: isDark)
+        #endif
+    }
+
+    public static func allPalettes() -> [RustMobileThemePaletteTokensDTO] {
+        #if canImport(GoatClientCore)
+        return GoatClientCore.allMobileThemePalettes().map(mapFFITokens)
+        #else
+        return GoatThemePaletteID.allCases.flatMap { theme in
+            [fallbackTokens(for: theme, isDark: false), fallbackTokens(for: theme, isDark: true)]
+        }
+        #endif
+    }
+
+    public static func quad(for theme: GoatThemePaletteID, isDark: Bool) -> GoatThemeSurfaceQuad {
+        let key = "\(theme.rawValue)|\(isDark ? 1 : 0)"
+        return cacheLock.withLock {
+            if let cached = paletteCache.quads[key] { return cached }
+            let tokens = resolveTokens(themeID: theme.rawValue, isDark: isDark)
+            let resolved = GoatThemeSurfaceQuad(
+                canvas: parseHex(tokens.canvas, fallback: isDark ? 0x16171A : 0xFBFCFD),
+                surface: parseHex(tokens.surface, fallback: isDark ? 0x24262C : 0xEFF1F5),
+                surfaceRaised: parseHex(tokens.surfaceRaised, fallback: isDark ? 0x2B2E35 : 0xFDFDFE),
+                accent: parseHex(tokens.accent, fallback: isDark ? 0x83C1FF : 0x115EA6)
+            )
+            paletteCache.quads[key] = resolved
+            return resolved
+        }
+    }
+
+    public static func palette(for theme: GoatThemePaletteID, isDark: Bool) -> GoatColorPalette {
+        let key = "\(theme.rawValue)|\(isDark ? 1 : 0)"
+        return cacheLock.withLock {
+            if let cached = paletteCache.palettes[key] { return cached }
+            let resolved = colorPalette(from: resolveTokens(themeID: theme.rawValue, isDark: isDark))
+            paletteCache.palettes[key] = resolved
+            return resolved
+        }
+    }
+
+    public static func colorPalette(from tokens: RustMobileThemePaletteTokensDTO) -> GoatColorPalette {
+        let dark = tokens.isDark
+        let screen = parseHex(tokens.screen, fallback: dark ? 0x0B0B0D : 0xF1F2F4)
+        let foreground = parseHex(tokens.foreground, fallback: dark ? 0xF1F2F5 : 0x15171B)
+        let statusOnline = parseHex(tokens.statusOnline, fallback: dark ? 0x6EE7B7 : 0x0F6D43)
+        let warning = parseHex(tokens.warning, fallback: dark ? 0xFCD34D : 0x9A4708)
+        let error = parseHex(tokens.error, fallback: dark ? 0xFF7B86 : 0xB51D2B)
+        return GoatColorPalette(
+            screen: screen,
+            card: parseHex(tokens.card, fallback: dark ? 0x24262C : 0xFDFDFE),
+            groupedCard: parseHex(tokens.groupedCard, fallback: dark ? 0x2B2E35 : 0xEFF1F5),
+            border: parseHex(tokens.border, fallback: dark ? 0x2D3038 : 0xDCDFE5),
+            sheet: screen,
+            recessedTray: parseHex(tokens.recessedTray, fallback: dark ? 0x23262D : 0xE0E4EB),
+            rowSelected: parseHex(tokens.rowSelected, fallback: dark ? 0x2C3038 : 0xE0E4EB),
+            foreground: foreground,
+            foregroundMuted: parseHex(tokens.foregroundMuted, fallback: dark ? 0xBCC2CF : 0x363E49),
+            primary: parseHex(tokens.primary, fallback: dark ? 0xF1F2F5 : 0x15171B),
+            primaryForeground: parseHex(tokens.primaryForeground, fallback: dark ? 0x15171B : 0xFFFFFF),
+            icon: foreground,
+            iconMuted: parseHex(tokens.foregroundTertiary, fallback: dark ? 0x9BA3B3 : 0x555E6B),
+            focus: parseHex(tokens.focus, fallback: dark ? 0x83C1FF : 0x115EA6),
+            attention: warning,
+            statusOnline: statusOnline,
+            warning: warning,
+            danger: error,
+            prOpen: parseHex(tokens.prOpen, fallback: dark ? 0x6EE7B7 : 0x0F6D43),
+            prMerged: parseHex(tokens.prMerged, fallback: dark ? 0xC1AFFF : 0x6242A6),
+            prClosed: parseHex(tokens.prClosed, fallback: dark ? 0xFF7B86 : 0xB51D2B),
+            prDraft: parseHex(tokens.prDraft, fallback: dark ? 0xBCC2CF : 0x555E6B),
+            diffAddForeground: statusOnline,
+            diffAddSurface: GoatHexColor(hex: dark ? 0x132A22 : 0xECFDF5),
+            diffRemoveForeground: error,
+            diffRemoveSurface: GoatHexColor(hex: dark ? 0x30181A : 0xFEF2F2),
+            diffHunkForeground: GoatHexColor(hex: dark ? 0x83C1FF : 0x115EA6),
+            diffHunkSurface: GoatHexColor(hex: dark ? 0x192433 : 0xEFF6FF),
+            terminalCanvas: parseHex(tokens.terminalBackground, fallback: dark ? 0x101114 : 0xF5F6F8),
+            terminalForeground: parseHex(tokens.terminalForeground, fallback: dark ? 0xF1F2F5 : 0x15171B),
+            terminalMuted: parseHex(tokens.terminalMuted, fallback: dark ? 0x9BA3B3 : 0x555E6B)
+        )
+    }
+
+    #if canImport(GoatClientCore)
+    private static func mapFFITokens(_ t: FfiMobileThemePaletteTokens) -> RustMobileThemePaletteTokensDTO {
+        RustMobileThemePaletteTokensDTO(
+            id: t.id,
+            label: t.label,
+            isDark: t.isDark,
+            screen: t.screen,
+            canvas: t.canvas,
+            surface: t.surface,
+            surfaceRaised: t.surfaceRaised,
+            card: t.card,
+            groupedCard: t.groupedCard,
+            recessedTray: t.recessedTray,
+            rowSelected: t.rowSelected,
+            border: t.border,
+            foreground: t.foreground,
+            foregroundMuted: t.foregroundMuted,
+            foregroundTertiary: t.foregroundTertiary,
+            primary: t.primary,
+            primaryForeground: t.primaryForeground,
+            accent: t.accent,
+            focus: t.focus,
+            statusOnline: t.statusOnline,
+            error: t.error,
+            warning: t.warning,
+            prOpen: t.prOpen,
+            prMerged: t.prMerged,
+            prClosed: t.prClosed,
+            prDraft: t.prDraft,
+            terminalBackground: t.terminalBackground,
+            terminalForeground: t.terminalForeground,
+            terminalMuted: t.terminalMuted
+        )
+    }
+    #else
+    private static let hostFallbackQuads: [GoatThemePaletteID: (light: (String, String, String, String), dark: (String, String, String, String))] = [
+        .stock: (("#FBFCFD", "#EFF1F5", "#FDFDFE", "#115EA6"), ("#16171A", "#24262C", "#2B2E35", "#83C1FF")),
+        .goatChat: (("#FDFBFC", "#F3EEF2", "#FEFCFD", "#9E315C"), ("#19161A", "#28242C", "#302B34", "#F3A1C5")),
+        .grove: (("#F9FCFA", "#ECF2EE", "#FCFEFD", "#126847"), ("#141916", "#222924", "#29322C", "#80D6A1")),
+        .ocean: (("#F9FBFE", "#ECF1F6", "#FCFDFD", "#105E9C"), ("#14181D", "#222831", "#29303B", "#84C5FF")),
+        .ember: (("#FDFBF9", "#F4EFEB", "#FEFDFC", "#99421C"), ("#1B1614", "#2B2521", "#342D28", "#F8B08A")),
+        .iris: (("#FBFAFE", "#F0EEF7", "#FDFCFF", "#6242A6"), ("#18161E", "#272431", "#302C3A", "#C1AFFF")),
+    ]
+
+    private static func fallbackTokens(for theme: GoatThemePaletteID, isDark: Bool) -> RustMobileThemePaletteTokensDTO {
+        let entry = hostFallbackQuads[theme] ?? hostFallbackQuads[.stock]!
+        let q = isDark ? entry.dark : entry.light
+        return RustMobileThemePaletteTokensDTO(
+            id: theme.rawValue,
+            label: theme.displayName,
+            isDark: isDark,
+            screen: isDark ? "#0B0B0D" : "#F1F2F4",
+            canvas: q.0,
+            surface: q.1,
+            surfaceRaised: q.2,
+            card: isDark ? q.1 : q.2,
+            groupedCard: isDark ? q.2 : q.1,
+            recessedTray: isDark ? "#23262D" : "#E0E4EB",
+            rowSelected: isDark ? "#2C3038" : "#E0E4EB",
+            border: isDark ? "#2D3038" : "#DCDFE5",
+            foreground: isDark ? "#F1F2F5" : "#15171B",
+            foregroundMuted: isDark ? "#BCC2CF" : "#363E49",
+            foregroundTertiary: isDark ? "#9BA3B3" : "#555E6B",
+            primary: isDark ? "#F1F2F5" : "#15171B",
+            primaryForeground: isDark ? "#15171B" : "#FFFFFF",
+            accent: q.3,
+            focus: q.3,
+            statusOnline: isDark ? "#6EE7B7" : "#0F6D43",
+            error: isDark ? "#FF7B86" : "#B51D2B",
+            warning: isDark ? "#FCD34D" : "#9A4708",
+            prOpen: isDark ? "#6EE7B7" : "#0F6D43",
+            prMerged: isDark ? "#C1AFFF" : "#6242A6",
+            prClosed: isDark ? "#FF7B86" : "#B51D2B",
+            prDraft: isDark ? "#BCC2CF" : "#555E6B",
+            terminalBackground: isDark ? "#101114" : "#F5F6F8",
+            terminalForeground: isDark ? "#F1F2F5" : "#15171B",
+            terminalMuted: isDark ? "#9BA3B3" : "#555E6B"
+        )
+    }
+    #endif
+}
 
 /// The four theme-specific color tokens varied by each curated GOAT 2 Recessed Precision palette
-/// (`DESIGN.md` §2.1.1, 1:1 synced with `packages/goat2-client/src/shared/themePalettes.ts`
-/// and `apps/mobile/src/lib/mobileThemePaletteColors.ts`).
+/// (`DESIGN.md` §2.1.1, sourced canonically from Rust `resolve_mobile_theme_palette`).
 ///
 /// All six curated palettes share the neutral chrome, floor, ink, border, and semantic signal
 /// tokens (`FE-COLOR-RESTRAINT-01`) and vary strictly these four tokens.
@@ -48,7 +305,7 @@ public struct GoatThemePreviewSwatch: Sendable, Equatable, Hashable {
 
 /// Canonical 6-palette Recessed Precision theme registry for GOAT 2 Native iOS.
 ///
-/// Raw values match `MOBILE_THEME_IDS` (`packages/goat2-client/src/shared/themePalettes.ts`):
+/// Raw values match `MOBILE_THEME_IDS` (`crates/goat2-client-core/src/mobile_ui_contracts/theme_registry.rs`):
 /// `goat-code` (Stock Obsidian/Porcelain default), `goat-chat`, `grove`, `ocean`, `ember`, `iris`.
 public enum GoatThemePaletteID: String, CaseIterable, Identifiable, Sendable, Equatable, Hashable, Codable {
     case stock = "goat-code"
@@ -63,177 +320,59 @@ public enum GoatThemePaletteID: String, CaseIterable, Identifiable, Sendable, Eq
     /// User-facing theme label matching desktop/web/RN Settings -> Appearance.
     public var displayName: String {
         switch self {
-        case .stock:
-            return "GOAT"
-        case .goatChat:
-            return "GOAT Chat"
-        case .grove:
-            return "Grove"
-        case .ocean:
-            return "Ocean"
-        case .ember:
-            return "Ember"
-        case .iris:
-            return "Iris"
+        case .stock: return "GOAT"
+        case .goatChat: return "GOAT Chat"
+        case .grove: return "Grove"
+        case .ocean: return "Ocean"
+        case .ember: return "Ember"
+        case .iris: return "Iris"
         }
     }
 
     /// Concise tactile subtitle describing the neutral + accent pairing.
     public var subtitle: String {
         switch self {
-        case .stock:
-            return "Obsidian & Porcelain"
-        case .goatChat:
-            return "Rose & Plum"
-        case .grove:
-            return "Sage & Pine"
-        case .ocean:
-            return "Slate & Cobalt"
-        case .ember:
-            return "Sand & Terracotta"
-        case .iris:
-            return "Lavender & Violet"
+        case .stock: return "Obsidian & Porcelain"
+        case .goatChat: return "Rose & Plum"
+        case .grove: return "Sage & Pine"
+        case .ocean: return "Slate & Cobalt"
+        case .ember: return "Sand & Terracotta"
+        case .iris: return "Lavender & Violet"
         }
     }
 
-    /// Normalizes persisted or cross-platform theme IDs (`goat-code`, `stock`, `default`, `goat`,
-    /// `goat-chat`, `grove`, `ocean`, `ember`, `iris`), falling back cleanly to `.stock`.
+    /// Normalizes persisted or cross-platform theme IDs via Rust `normalize_mobile_theme_id`,
+    /// falling back cleanly to `.stock`.
     public static func normalize(_ rawID: String?) -> GoatThemePaletteID {
-        guard let trimmed = rawID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !trimmed.isEmpty
-        else {
-            return .stock
-        }
-        switch trimmed {
-        case "goat-code", "stock", "default", "goat":
-            return .stock
-        case "goat-chat":
-            return .goatChat
-        case "grove":
-            return .grove
-        case "ocean":
-            return .ocean
-        case "ember":
-            return .ember
-        case "iris":
-            return .iris
-        default:
-            return .stock
-        }
+        GoatThemePaletteBridge.normalizeThemeID(rawID)
     }
 
-    /// Verified Recessed Precision Light quad (`DESIGN.md` §2.1.1).
+    /// Verified Recessed Precision Light quad resolved from Rust `resolve_mobile_theme_palette`.
     public var lightQuad: GoatThemeSurfaceQuad {
-        switch self {
-        case .stock:
-            return GoatThemeSurfaceQuad(
-                canvas: GoatHexColor(hex: 0xFBFCFD),
-                surface: GoatHexColor(hex: 0xEFF1F5),
-                surfaceRaised: GoatHexColor(hex: 0xFDFDFE),
-                accent: GoatHexColor(hex: 0x115EA6)
-            )
-        case .goatChat:
-            return GoatThemeSurfaceQuad(
-                canvas: GoatHexColor(hex: 0xFDFBFC),
-                surface: GoatHexColor(hex: 0xF3EEF2),
-                surfaceRaised: GoatHexColor(hex: 0xFEFCFD),
-                accent: GoatHexColor(hex: 0x9E315C)
-            )
-        case .grove:
-            return GoatThemeSurfaceQuad(
-                canvas: GoatHexColor(hex: 0xF9FCFA),
-                surface: GoatHexColor(hex: 0xECF2EE),
-                surfaceRaised: GoatHexColor(hex: 0xFCFEFD),
-                accent: GoatHexColor(hex: 0x126847)
-            )
-        case .ocean:
-            return GoatThemeSurfaceQuad(
-                canvas: GoatHexColor(hex: 0xF9FBFE),
-                surface: GoatHexColor(hex: 0xECF1F6),
-                surfaceRaised: GoatHexColor(hex: 0xFCFDFD),
-                accent: GoatHexColor(hex: 0x105E9C)
-            )
-        case .ember:
-            return GoatThemeSurfaceQuad(
-                canvas: GoatHexColor(hex: 0xFDFBF9),
-                surface: GoatHexColor(hex: 0xF4EFEB),
-                surfaceRaised: GoatHexColor(hex: 0xFEFDFC),
-                accent: GoatHexColor(hex: 0x99421C)
-            )
-        case .iris:
-            return GoatThemeSurfaceQuad(
-                canvas: GoatHexColor(hex: 0xFBFAFE),
-                surface: GoatHexColor(hex: 0xF0EEF7),
-                surfaceRaised: GoatHexColor(hex: 0xFDFCFF),
-                accent: GoatHexColor(hex: 0x6242A6)
-            )
-        }
+        GoatThemePaletteBridge.quad(for: self, isDark: false)
     }
 
-    /// Verified Recessed Precision Dark quad (`DESIGN.md` §2.1.1).
+    /// Verified Recessed Precision Dark quad resolved from Rust `resolve_mobile_theme_palette`.
     public var darkQuad: GoatThemeSurfaceQuad {
-        switch self {
-        case .stock:
-            return GoatThemeSurfaceQuad(
-                canvas: GoatHexColor(hex: 0x16171A),
-                surface: GoatHexColor(hex: 0x24262C),
-                surfaceRaised: GoatHexColor(hex: 0x2B2E35),
-                accent: GoatHexColor(hex: 0x83C1FF)
-            )
-        case .goatChat:
-            return GoatThemeSurfaceQuad(
-                canvas: GoatHexColor(hex: 0x19161A),
-                surface: GoatHexColor(hex: 0x28242C),
-                surfaceRaised: GoatHexColor(hex: 0x302B34),
-                accent: GoatHexColor(hex: 0xF3A1C5)
-            )
-        case .grove:
-            return GoatThemeSurfaceQuad(
-                canvas: GoatHexColor(hex: 0x141916),
-                surface: GoatHexColor(hex: 0x222924),
-                surfaceRaised: GoatHexColor(hex: 0x29322C),
-                accent: GoatHexColor(hex: 0x80D6A1)
-            )
-        case .ocean:
-            return GoatThemeSurfaceQuad(
-                canvas: GoatHexColor(hex: 0x14181D),
-                surface: GoatHexColor(hex: 0x222831),
-                surfaceRaised: GoatHexColor(hex: 0x29303B),
-                accent: GoatHexColor(hex: 0x84C5FF)
-            )
-        case .ember:
-            return GoatThemeSurfaceQuad(
-                canvas: GoatHexColor(hex: 0x1B1614),
-                surface: GoatHexColor(hex: 0x2B2521),
-                surfaceRaised: GoatHexColor(hex: 0x342D28),
-                accent: GoatHexColor(hex: 0xF8B08A)
-            )
-        case .iris:
-            return GoatThemeSurfaceQuad(
-                canvas: GoatHexColor(hex: 0x18161E),
-                surface: GoatHexColor(hex: 0x272431),
-                surfaceRaised: GoatHexColor(hex: 0x302C3A),
-                accent: GoatHexColor(hex: 0xC1AFFF)
-            )
-        }
+        GoatThemePaletteBridge.quad(for: self, isDark: true)
     }
 
     public func quad(for colorScheme: ColorScheme) -> GoatThemeSurfaceQuad {
-        colorScheme == .dark ? darkQuad : lightQuad
+        GoatThemePaletteBridge.quad(for: self, isDark: colorScheme == .dark)
     }
 
-    /// Full WCAG 2.2 AA verified Light `GoatColorPalette` for this curated theme.
+    /// Full WCAG 2.2 AA verified Light `GoatColorPalette` resolved from Rust `resolve_mobile_theme_palette`.
     public var lightPalette: GoatColorPalette {
-        Self.buildLightPalette(from: lightQuad)
+        GoatThemePaletteBridge.palette(for: self, isDark: false)
     }
 
-    /// Full WCAG 2.2 AA verified Dark `GoatColorPalette` for this curated theme.
+    /// Full WCAG 2.2 AA verified Dark `GoatColorPalette` resolved from Rust `resolve_mobile_theme_palette`.
     public var darkPalette: GoatColorPalette {
-        Self.buildDarkPalette(from: darkQuad)
+        GoatThemePaletteBridge.palette(for: self, isDark: true)
     }
 
     public func palette(for colorScheme: ColorScheme) -> GoatColorPalette {
-        colorScheme == .dark ? darkPalette : lightPalette
+        GoatThemePaletteBridge.palette(for: self, isDark: colorScheme == .dark)
     }
 
     public func previewSwatch(for colorScheme: ColorScheme) -> GoatThemePreviewSwatch {
@@ -244,85 +383,6 @@ public enum GoatThemePaletteID: String, CaseIterable, Identifiable, Sendable, Eq
             surface: q.surface,
             accent: q.accent,
             primaryInk: ink
-        )
-    }
-
-    private static func buildLightPalette(from quad: GoatThemeSurfaceQuad) -> GoatColorPalette {
-        // Recessed Precision Light canon (DESIGN.md §2.1, §2.2, §10.2):
-        // Porcelain #F1F2F4 L0 floor; raised cards step up to quad.surfaceRaised; grouped wells use quad.surface;
-        // zero legacy #181818 terminal canvas (uses canonical #101114 code well).
-        GoatColorPalette(
-            screen: GoatHexColor(hex: 0xF1F2F4),
-            card: quad.surfaceRaised,
-            groupedCard: quad.surface,
-            border: GoatHexColor(hex: 0xDCDFE5),
-            sheet: GoatHexColor(hex: 0xF1F2F4),
-            recessedTray: GoatHexColor(hex: 0xE0E4EB),
-            rowSelected: GoatHexColor(hex: 0xE0E4EB),
-            foreground: GoatHexColor(hex: 0x15171B),
-            foregroundMuted: GoatHexColor(hex: 0x363E49),
-            primary: GoatHexColor(hex: 0x15171B),
-            primaryForeground: GoatHexColor(hex: 0xFFFFFF),
-            icon: GoatHexColor(hex: 0x15171B),
-            iconMuted: GoatHexColor(hex: 0x555E6B),
-            focus: quad.accent,
-            attention: GoatHexColor(hex: 0x9A4708),
-            statusOnline: GoatHexColor(hex: 0x0F6D43),
-            warning: GoatHexColor(hex: 0x9A4708),
-            danger: GoatHexColor(hex: 0xB51D2B),
-            prOpen: GoatHexColor(hex: 0x0F6D43),
-            prMerged: GoatHexColor(hex: 0x6242A6),
-            prClosed: GoatHexColor(hex: 0xB51D2B),
-            prDraft: GoatHexColor(hex: 0x555E6B),
-            diffAddForeground: GoatHexColor(hex: 0x0F6D43),
-            diffAddSurface: GoatHexColor(hex: 0xECFDF5),
-            diffRemoveForeground: GoatHexColor(hex: 0xB51D2B),
-            diffRemoveSurface: GoatHexColor(hex: 0xFEF2F2),
-            diffHunkForeground: GoatHexColor(hex: 0x115EA6),
-            diffHunkSurface: GoatHexColor(hex: 0xEFF6FF),
-            terminalCanvas: GoatHexColor(hex: 0xF5F6F8),
-            terminalForeground: GoatHexColor(hex: 0x15171B),
-            terminalMuted: GoatHexColor(hex: 0x555E6B)
-        )
-    }
-
-    private static func buildDarkPalette(from quad: GoatThemeSurfaceQuad) -> GoatColorPalette {
-        // Recessed Precision Dark canon (DESIGN.md §2.1, §2.2, §10.2):
-        // Obsidian #0B0B0D L0 floor; raised cards step up to quad.surface; grouped wells use quad.surfaceRaised;
-        // neutral #2C3038 rowSelected & #23262D recessedTray (shared across all 6 palettes per DESIGN.md §2.1.1 & GoatTokens.swift);
-        // zero pure #000000 or legacy #181818 canvas (terminal uses canonical #101114 code well).
-        GoatColorPalette(
-            screen: GoatHexColor(hex: 0x0B0B0D),
-            card: quad.surface,
-            groupedCard: quad.surfaceRaised,
-            border: GoatHexColor(hex: 0x2D3038),
-            sheet: GoatHexColor(hex: 0x0B0B0D),
-            recessedTray: GoatHexColor(hex: 0x23262D),
-            rowSelected: GoatHexColor(hex: 0x2C3038),
-            foreground: GoatHexColor(hex: 0xF1F2F5),
-            foregroundMuted: GoatHexColor(hex: 0xBCC2CF),
-            primary: GoatHexColor(hex: 0xF1F2F5),
-            primaryForeground: GoatHexColor(hex: 0x15171B),
-            icon: GoatHexColor(hex: 0xF1F2F5),
-            iconMuted: GoatHexColor(hex: 0x9BA3B3),
-            focus: quad.accent,
-            attention: GoatHexColor(hex: 0xFCD34D),
-            statusOnline: GoatHexColor(hex: 0x6EE7B7),
-            warning: GoatHexColor(hex: 0xFCD34D),
-            danger: GoatHexColor(hex: 0xFF7B86),
-            prOpen: GoatHexColor(hex: 0x6EE7B7),
-            prMerged: GoatHexColor(hex: 0xC1AFFF),
-            prClosed: GoatHexColor(hex: 0xFF7B86),
-            prDraft: GoatHexColor(hex: 0xBCC2CF),
-            diffAddForeground: GoatHexColor(hex: 0x6EE7B7),
-            diffAddSurface: GoatHexColor(hex: 0x132A22),
-            diffRemoveForeground: GoatHexColor(hex: 0xFF7B86),
-            diffRemoveSurface: GoatHexColor(hex: 0x30181A),
-            diffHunkForeground: GoatHexColor(hex: 0x83C1FF),
-            diffHunkSurface: GoatHexColor(hex: 0x192433),
-            terminalCanvas: GoatHexColor(hex: 0x101114),
-            terminalForeground: GoatHexColor(hex: 0xF1F2F5),
-            terminalMuted: GoatHexColor(hex: 0x9BA3B3)
         )
     }
 }

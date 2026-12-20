@@ -13,7 +13,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
+import si.goat.mobile.app.MainActivity
 import java.time.Duration
 
 /**

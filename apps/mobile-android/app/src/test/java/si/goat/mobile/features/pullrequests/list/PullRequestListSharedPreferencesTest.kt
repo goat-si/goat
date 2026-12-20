@@ -11,8 +11,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.pullrequests.data.PullRequestInvolvement
-import si.goat.mobile.features.pullrequests.data.PullRequestListState
+import si.goat.mobile.features.prs.data.PullRequestInvolvement
+import si.goat.mobile.features.prs.data.PullRequestListState
+import si.goat.mobile.features.prs.list.DEFAULT_PR_LIST_CONTROLS
+import si.goat.mobile.features.prs.list.PullRequestListPreferences
+import si.goat.mobile.features.prs.list.PullRequestSavedView
+import si.goat.mobile.features.prs.list.SavedViewsStatus
+import si.goat.mobile.features.prs.list.SharedPreferencesPullRequestListPreferencesStore
 
 /**
  * Robolectric persistence tests verifying [SharedPreferencesPullRequestListPreferencesStore]

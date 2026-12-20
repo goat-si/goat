@@ -13,14 +13,22 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.junit.Test
 import org.junit.runner.RunWith
-import si.goat.mobile.core.*
-import si.goat.mobile.ui.features.library.MemoryBrowser
-import si.goat.mobile.ui.features.library.LibraryScreen
-import si.goat.mobile.ui.features.library.LibrarySearchState
-import si.goat.mobile.ui.features.library.LibrarySegment
+import si.goat.mobile.features.library.BotNotes
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.library.GoatLibraryClient
+import si.goat.mobile.features.library.GoatMemoryClient
+import si.goat.mobile.features.library.LibraryPhoneCapabilities
+import si.goat.mobile.features.library.MemoryDocument
+import si.goat.mobile.features.library.MemoryFile
+import si.goat.mobile.features.library.MemoryStatus
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.library.memory.MemoryBrowser
+import si.goat.mobile.features.library.memory.LibraryScreen
+import si.goat.mobile.features.library.memory.LibrarySearchState
+import si.goat.mobile.features.library.memory.LibrarySegment
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CompletableDeferred
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /** RN features/library/HostMemoryBrowser.tsx:270-687. */
 @RunWith(RobolectricTestRunner::class)

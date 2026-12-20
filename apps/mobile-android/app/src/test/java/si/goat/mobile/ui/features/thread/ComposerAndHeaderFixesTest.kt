@@ -5,20 +5,23 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.InlineApprovalPayload
-import si.goat.mobile.core.InlineDecisionState
-import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.features.goatbotfull.GoatBotApprovalKind
-import si.goat.mobile.features.goatbotfull.GoatBotApprovalRequest
-import si.goat.mobile.features.goatbotfull.GoatBotChatRow
-import si.goat.mobile.features.goatbotfull.GoatBotEntry
-import si.goat.mobile.features.goatbotfull.GoatBotFullUiState
-import si.goat.mobile.features.goatbotfull.GoatBotGroupPosition
-import si.goat.mobile.features.goatbotfull.goatBotComposerPlaceholder
-import si.goat.mobile.ui.components.HeaderCircleShadowOffsetY
-import si.goat.mobile.ui.components.HeaderCircleShadowRadius
-import si.goat.mobile.ui.theme.GoatLayout
+import si.goat.mobile.features.threads.InlineApprovalPayload
+import si.goat.mobile.features.threads.InlineDecisionState
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
+import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
+import si.goat.mobile.features.bots.chat.GoatBotChatRow
+import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotFullUiState
+import si.goat.mobile.features.bots.chat.GoatBotGroupPosition
+import si.goat.mobile.features.bots.chat.goatBotComposerPlaceholder
+import si.goat.mobile.designsystem.components.HeaderCircleShadowOffsetY
+import si.goat.mobile.designsystem.components.HeaderCircleShadowRadius
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.features.threads.detail.ThreadUiState
+import si.goat.mobile.features.threads.detail.composerPlaceholderText
+import si.goat.mobile.features.threads.detail.pendingRequestSlotMaxHeightDp
 
 /**
  * Focused regression tests for:
@@ -147,14 +150,14 @@ class ComposerAndHeaderFixesTest {
             )
         }
 
-        val threadComposer = mainRoot.resolve("si/goat/mobile/ui/features/thread/ThreadComposerComponents.kt").readText()
+        val threadComposer = mainRoot.resolve("si/goat/mobile/features/threads/detail/ThreadComposerComponents.kt").readText()
         assertTrue("ThreadComposerBar must use GoatComposerCapsule", threadComposer.contains("GoatComposerCapsule("))
         assertFalse("ThreadComposerBar must not use OutlinedTextField", threadComposer.contains("OutlinedTextField("))
 
-        val botComposer = mainRoot.resolve("si/goat/mobile/features/goatbotfull/GoatBotComposerBar.kt").readText()
+        val botComposer = mainRoot.resolve("si/goat/mobile/features/bots/chat/GoatBotComposerBar.kt").readText()
         assertTrue("GoatBotComposerBar must use GoatComposerCapsule", botComposer.contains("GoatComposerCapsule("))
 
-        val header = mainRoot.resolve("si/goat/mobile/ui/components/GoatHeader.kt").readText()
+        val header = mainRoot.resolve("si/goat/mobile/designsystem/components/GoatHeader.kt").readText()
         assertFalse(
             "GoatHeaderCircleButtonFrame must not use clipping Modifier.alpha",
             header.contains(".alpha(DISABLED_ALPHA)"),

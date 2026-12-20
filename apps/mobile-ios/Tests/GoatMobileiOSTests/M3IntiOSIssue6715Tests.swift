@@ -353,9 +353,9 @@ final class M3IntiOSIssue6715Tests: XCTestCase {
         )
 
         for rel in [
-            "Sources/Protocols/LiveGoatCoreClientPairing.swift",
-            "Sources/Protocols/GoatCorePenPairingService.swift",
-            "Sources/Protocols/UniFFINativeClientBridge.swift",
+            "Sources/Core/Transport/LiveGoatCoreClientPairing.swift",
+            "Sources/Core/Transport/GoatCorePenPairingService.swift",
+            "Sources/Core/FFI/UniFFINativeClientBridge.swift",
         ] {
             let source = try String(contentsOf: Self.mobileIOSRoot.appendingPathComponent(rel), encoding: .utf8)
             for line in source.components(separatedBy: .newlines) where line.contains("GoatCoreLog.") {

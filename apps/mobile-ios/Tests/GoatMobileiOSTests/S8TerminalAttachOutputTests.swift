@@ -56,7 +56,7 @@ final class S8TerminalAttachOutputTests: XCTestCase {
     func testTheRouteAttachesTheSurfaceCaptureNotTheSnapshot() throws {
         let terminal = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Terminal")
+            .appendingPathComponent("Sources/Features/DevTools/Terminal")
         let route = try String(contentsOf: terminal.appendingPathComponent("TerminalRouteScreen.swift"), encoding: .utf8)
         XCTAssertFalse(route.contains("outputLines"), "the snapshot misses output streamed since it loaded")
         let surface = try String(contentsOf: terminal.appendingPathComponent("TerminalGhosttySurface.swift"), encoding: .utf8)

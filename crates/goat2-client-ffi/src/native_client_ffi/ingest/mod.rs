@@ -12,14 +12,14 @@ use crate::cache::{CacheReadClass, CacheWriteClass};
 use crate::cache_shell_ffi::{FfiKvDurability, FfiKvWrite, FfiShellCard};
 use crate::error::redact_error_message;
 use crate::rpc_ffi::FfiRpcErrorPayload;
-use crate::thread_session_ffi::{
-    FfiActivityBucket, FfiActivityFilter, FfiActivityTab, FfiNeedsYouReason,
-};
+use crate::thread_session_ffi::{FfiActivityBucket, FfiNeedsYouReason};
 
 use super::convert::{meta_to_activity_input, meta_to_shell_card, meta_to_thread_summary};
 use super::pipeline::MegazordInner;
 use super::types::{FfiNativeChangeBatch, FfiNativeClientError, FfiNativeIngestOutcome};
 
+#[cfg(test)]
+mod hotpath_tests;
 mod streams;
 #[cfg(test)]
 mod tests;
@@ -214,7 +214,9 @@ impl MegazordInner {
         }
 
         // Step 4: Feed legacy/routed stream engine (resync detection & backward compat).
-        if let Ok(decision) = self.engine.classify_and_ingest_raw(raw_json.clone())
+        // Skip cloning `raw_json` on the hot path when no legacy routes are registered.
+        if self.engine.has_routes()
+            && let Ok(decision) = self.engine.classify_and_ingest_raw(raw_json.clone())
             && let Some(resync) = decision.resync_needed
         {
             let mut guard = self.lock_runtime()?;
@@ -279,9 +281,10 @@ impl MegazordInner {
                     decision.has_actionable_proposed_plan,
                     now_ms,
                 );
-                let _ = self
+                let summary = self
                     .thread_session
-                    .upsert_activity_item(activity_input, now_ms);
+                    .upsert_activity_item_and_summary(activity_input, now_ms)
+                    .ok();
 
                 if !authoritative_card_persisted {
                     let card = meta_to_shell_card(meta);
@@ -302,7 +305,7 @@ impl MegazordInner {
                     }
                 }
 
-                if let Ok(summary) = self.thread_session.activity_summary(false, now_ms) {
+                if let Some(summary) = summary {
                     let mut guard = self.lock_runtime()?;
                     guard.runtime.push_inbox_summary(
                         summary.needs_you_count,
@@ -393,24 +396,9 @@ impl MegazordInner {
         }
         let existing = self
             .thread_session
-            .list_activity_items(
-                FfiActivityFilter {
-                    tab: FfiActivityTab::All,
-                    owned_agents_only: false,
-                    include_snoozed: true,
-                    include_settled: true,
-                    include_archived: true,
-                    environment_id: Some(meta.environment_id.clone()),
-                },
-                now_ms,
-            )
+            .get_activity_item(&meta.environment_id, &meta.thread_id, now_ms)
             .ok()
-            .and_then(|items| {
-                items.into_iter().find(|item| {
-                    item.key.environment_id == meta.environment_id
-                        && item.key.item_id == meta.thread_id
-                })
-            });
+            .flatten();
 
         if let Some(prev) = existing {
             if !meta.title_explicit && !prev.title.is_empty() {

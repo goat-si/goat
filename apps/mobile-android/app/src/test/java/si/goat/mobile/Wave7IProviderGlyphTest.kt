@@ -7,16 +7,16 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.ComposerModelOption
-import si.goat.mobile.core.ComposerSelection
-import si.goat.mobile.ui.components.GoatChannelKind
-import si.goat.mobile.ui.components.GoatGlyphRenderingMode
-import si.goat.mobile.ui.components.GoatProviderKind
-import si.goat.mobile.ui.components.GoatSvgPathCommand
-import si.goat.mobile.ui.components.GoatSvgPathParser
-import si.goat.mobile.ui.features.thread.ModelPickerProviderTab
-import si.goat.mobile.ui.features.thread.ModelPickerStage
-import si.goat.mobile.ui.features.thread.ModelPickerState
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.designsystem.components.GoatChannelKind
+import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
+import si.goat.mobile.designsystem.components.GoatProviderKind
+import si.goat.mobile.designsystem.components.GoatSvgPathCommand
+import si.goat.mobile.designsystem.components.GoatSvgPathParser
+import si.goat.mobile.features.threads.detail.ModelPickerProviderTab
+import si.goat.mobile.features.threads.detail.ModelPickerStage
+import si.goat.mobile.features.threads.detail.ModelPickerState
 import java.io.File
 import kotlin.math.abs
 
@@ -371,16 +371,16 @@ class Wave7IProviderGlyphTest {
 
     @Test
     fun glyphFileHasZeroExternalSvgDepsAndComposerAndSheetsWireGoatProviderGlyph() {
-        val glyphSource = readMainSource("ui/components/GoatProviderGlyph.kt")
+        val glyphSource = readMainSource("designsystem/components/GoatProviderGlyph.kt")
         assertFalse("Zero Coil SVG dependency", glyphSource.contains("coil", ignoreCase = true))
         assertFalse("Zero AndroidSVG dependency", glyphSource.contains("androidsvg", ignoreCase = true))
         assertFalse("Zero Lottie dependency", glyphSource.contains("lottie", ignoreCase = true))
 
-        val componentsSource = readMainSource("ui/features/thread/ThreadComposerComponents.kt")
+        val componentsSource = readMainSource("features/threads/detail/ThreadComposerComponents.kt")
         assertTrue("Composer components must wire GoatProviderGlyph", componentsSource.contains("GoatProviderGlyph("))
         assertFalse("Legacy Hexagon fallback must be replaced by GoatProviderGlyph", componentsSource.contains("Icons.Outlined.Hexagon"))
 
-        val sheetsSource = readMainSource("ui/features/thread/ThreadComposerSheets.kt")
+        val sheetsSource = readMainSource("features/threads/detail/ThreadComposerSheets.kt")
         assertTrue("Stage 1/2 sheets must wire GoatProviderGlyph", sheetsSource.contains("GoatProviderGlyph("))
         assertTrue("Stage 2 must render provider dock tabs", sheetsSource.contains("ModelPickerProviderTab"))
         assertTrue("Stage 2 must wire favorites toggle", sheetsSource.contains("toggleFavorite"))

@@ -48,21 +48,19 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NotesEnvironmentAccess
-import si.goat.mobile.core.NotesFeedSnapshot
-import si.goat.mobile.features.domainkit.DomainButton
-import si.goat.mobile.features.domainkit.DomainButtonTone
-import si.goat.mobile.features.domainkit.DomainEmptyState
-import si.goat.mobile.features.domainkit.DomainHeader
-import si.goat.mobile.features.domainkit.DomainTextField
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.DomainButton
+import si.goat.mobile.designsystem.components.DomainButtonTone
+import si.goat.mobile.designsystem.components.DomainEmptyState
+import si.goat.mobile.designsystem.components.DomainHeader
+import si.goat.mobile.designsystem.components.DomainTextField
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.components.GoatFeedbackBanner
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.components.GoatFeedbackBanner
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
  * Notes index screen — RN `apps/mobile/src/features/notes/NotesRouteScreen.tsx` (Android card).

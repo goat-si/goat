@@ -12,8 +12,24 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.*
-import si.goat.mobile.ui.features.thread.ThreadPendingRequestsState
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.ffi.LivePenHttp
+import si.goat.mobile.core.auth.PairingState
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.features.threads.PendingUserInput
+import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.features.threads.UserInputQuestion
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.media.attachmentUploader
+import si.goat.mobile.features.threads.detail.ThreadPendingRequestsState
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])

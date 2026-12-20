@@ -82,12 +82,18 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let control = registry.control_for(&t.address, t.lease_epoch_seed);
-        // Reset streaming OSC parser state on a fresh attach while preserving monotonic lease epochs.
+        // Reset streaming OSC and DEC 9001 parser state on a fresh attach while preserving
+        // monotonic lease epochs.
         control
             .program_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .reset_parser();
+        control
+            .dec9001
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reset();
         control
     };
     let attached = Arc::new_cyclic(|me| Attached {
@@ -193,6 +199,12 @@ async fn pump(
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let changed = ps.feed_bytes(&bytes);
+                    let _ = attached
+                        .control
+                        .dec9001
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .feed(&bytes);
                     let _ = attached.events.send(TerminalEvent::Output {
                         epoch: state.epoch,
                         start,

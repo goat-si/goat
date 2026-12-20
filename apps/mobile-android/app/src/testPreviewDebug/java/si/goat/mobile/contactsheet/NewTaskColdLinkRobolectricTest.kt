@@ -17,10 +17,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -28,9 +28,9 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.open
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.registerWorkspaceDestinations
 
 /** Review finding 5 in the running app: a cold prompt link resolves only once the machine's projects arrive. */
 @RunWith(RobolectricTestRunner::class)

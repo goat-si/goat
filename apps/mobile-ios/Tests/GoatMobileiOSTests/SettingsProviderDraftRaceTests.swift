@@ -51,7 +51,7 @@ struct SettingsProviderDraftRaceTests {
     }
     @Test func inputsAreDisabledWhilePending() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let view = try String(contentsOf: root.appendingPathComponent("Sources/Features/SettingsSuite/ProviderAccounts/SettingsProviderAccountAuthView.swift"), encoding: .utf8)
+        let view = try String(contentsOf: root.appendingPathComponent("Sources/Features/Settings/ProviderAccounts/SettingsProviderAccountAuthView.swift"), encoding: .utf8)
         let disabledInputs = view.contains(".providerUncorrectedInput().disabled(disabled)")
         #expect(disabledInputs)
     }

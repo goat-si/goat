@@ -7,6 +7,7 @@ mod operation;
 mod pr_create;
 mod registry_contract;
 mod slack_tiers;
+mod tasks_protocol;
 mod tool_listing;
 use async_trait::async_trait;
 use goat2_contracts::{RunId, ThreadId, ThreadKind};
@@ -84,6 +85,13 @@ struct Fake {
     telegram_calls: std::sync::Mutex<Vec<String>>,
     /// Computer use, agent browser access and agent device access are all off on this host.
     screen_surfaces_off: std::sync::atomic::AtomicBool,
+    /// Optional task-protocol hooks for `tasks/*` tests.
+    task_read_responses: std::sync::Mutex<HashMap<(String, String), SurfaceResult>>,
+    task_list_responses: std::sync::Mutex<HashMap<String, SurfaceResult>>,
+    task_cancel_responses: std::sync::Mutex<HashMap<(String, String), SurfaceResult>>,
+    task_cancel_calls: std::sync::Mutex<Vec<(String, String)>>,
+    plan_mode_threads: std::sync::Mutex<std::collections::HashSet<String>>,
+    caller_plan_mode_threads: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Fake {

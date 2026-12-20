@@ -264,10 +264,10 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
 
     func testStaticRegexHoistingAcrossThreadAndRichRendererSources() throws {
         let files = [
-            "Sources/Features/Thread/ThreadFeedLink.swift",
-            "Sources/Features/Thread/ThreadArtifactTemplate.swift",
-            "Sources/Features/RichRenderers/MermaidDiagramView.swift",
-            "Sources/Features/RichRenderers/RichBlockDetector.swift",
+            "Sources/Features/Threads/Detail/ThreadFeedLink.swift",
+            "Sources/Features/Threads/Detail/ThreadArtifactTemplate.swift",
+            "Sources/Features/RichContent/Renderers/MermaidDiagramView.swift",
+            "Sources/Features/RichContent/Renderers/RichBlockDetector.swift",
         ]
         for file in files {
             let text = try sourceText(file)
@@ -294,12 +294,12 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
     // MARK: - iOS-Perf-D #5 & #6: ThreadScreenFocusEffects main queue + ThreadAgentsRouteScreen LazyVStack
 
     func testThreadAgentsRouteScreenUsesLazyVStack() throws {
-        let text = try sourceText("Sources/Features/ThreadAgents/ThreadAgentsRouteScreen.swift")
+        let text = try sourceText("Sources/Features/Threads/Agents/ThreadAgentsRouteScreen.swift")
         XCTAssertTrue(text.contains("LazyVStack(spacing: 0)"), "ThreadAgentsRouteScreen roster must use LazyVStack")
     }
 
     func testThreadScreenFocusEffectsReceivesLiveNotificationsOnMainQueue() throws {
-        let text = try sourceText("Sources/Features/Workspace/ThreadScreenFocusEffects.swift")
+        let text = try sourceText("Sources/Navigation/ThreadScreenFocusEffects.swift")
         XCTAssertTrue(
             text.contains(".goatLiveThreadDidChange)\n                    .receive(on: DispatchQueue.main)")
                 || text.contains(".goatLiveThreadDidChange).receive(on: DispatchQueue.main)"),

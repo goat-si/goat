@@ -14,13 +14,13 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsActions
-import si.goat.mobile.features.settingssuite.SettingsRoute
-import si.goat.mobile.features.settingssuite.SettingsSubScreen
-import si.goat.mobile.features.settingssuite.SettingsSuiteViewModel
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.SettingsActions
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.pages.SettingsSubScreen
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 /**
  * Headless Light and Dark renders of Settings > Notifications with R13's lock-screen switch and "Alerts from

@@ -4,8 +4,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.InboxQueueItem
-import si.goat.mobile.core.InboxQueueKind
+import si.goat.mobile.features.inbox.InboxQueueItem
+import si.goat.mobile.features.inbox.InboxQueueKind
+import si.goat.mobile.features.inbox.InboxCountKind
+import si.goat.mobile.features.inbox.InboxDisplayMode
+import si.goat.mobile.features.inbox.InboxQueueState
+import si.goat.mobile.features.inbox.inboxVisibleKinds
 
 class InboxQueueRulesTest {
     private val approval = InboxQueueItem("a", InboxQueueKind.APPROVAL, "one", "One", "Thread", "Approve")

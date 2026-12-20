@@ -5,10 +5,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import si.goat.mobile.core.UsageContractMismatchDirection
-import si.goat.mobile.core.UsageEnvProgressKind
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsageProviderKind
 
 /** Deterministic tabular-numeral and status formatters mirroring `@goat2/shared/usageFormat` and RN Usage. */
 object UsageFormatting {

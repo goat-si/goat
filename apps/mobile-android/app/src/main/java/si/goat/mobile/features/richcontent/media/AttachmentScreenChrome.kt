@@ -34,14 +34,14 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
-import si.goat.mobile.ui.components.GoatHeaderCircleButton
-import si.goat.mobile.ui.components.GoatMenu
-import si.goat.mobile.ui.components.GoatMenuAction
-import si.goat.mobile.ui.components.GoatMenuGroup
-import si.goat.mobile.ui.components.GoatMenuItem
-import si.goat.mobile.ui.theme.GoatLayout
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatType
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.components.GoatMenu
+import si.goat.mobile.designsystem.components.GoatMenuAction
+import si.goat.mobile.designsystem.components.GoatMenuGroup
+import si.goat.mobile.designsystem.components.GoatMenuItem
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatType
 
 /**
  * Lineless top app bar matching RN `FileHeader` / `AttachmentFileScreen.tsx` (`ThreadFile--markdown-readme.png`

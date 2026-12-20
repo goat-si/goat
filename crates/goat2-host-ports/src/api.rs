@@ -2513,6 +2513,16 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// MCP `tasks/list`: list delegated child tasks and launches owned by the calling thread.
+    async fn task_list(&self, caller: &Caller, args: TaskListArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "task.list is not supported here",
+            false,
+        )
+    }
     /// `task.cancel`: cancel a running delegated child task or launched thread.
     async fn task_cancel(&self, caller: &Caller, args: TaskCancelArgs) -> SurfaceResult {
         let _ = (caller, args);
@@ -2552,6 +2562,25 @@ pub trait McpHost: Send + Sync + 'static {
     ) -> Option<SurfaceResult> {
         let _ = (caller, path, args);
         None
+    }
+    /// Peer-authorized host-level `repo.map` (`projectId` or absolute `path` outside a thread),
+    /// called only after the owning host verified the bound full peer (`RemoteThreads` + `ControlThreads`).
+    async fn peer_repo_map(&self, _peer_id: &str, _args: serde_json::Value) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "peer repo.map is not supported here",
+            false,
+        )
+    }
+    /// Calling-machine check for remote `repo.map` targeting another machine's project or
+    /// outside-workspace absolute path (called before handshake and rechecked before send).
+    async fn authorize_remote_repo_map(
+        &self,
+        _caller: &Caller,
+        _target: &crate::remote_symmetry::RemoteRepoMapTarget,
+    ) -> Result<(), SurfaceResult> {
+        Ok(())
     }
     /// Recheck live authority before a keyed channel action, including cached receipts.
     async fn authorize_channel_action(

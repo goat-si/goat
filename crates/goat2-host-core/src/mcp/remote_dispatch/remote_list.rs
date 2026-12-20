@@ -16,61 +16,66 @@ pub async fn thread_list_remote(
     }
     args.host = None;
     args.all_hosts = None;
-    match call_peer_rpc(
-        host.inner.mesh.remote_dispatch(),
-        peer_host,
-        PeerRpcBody::ListThreads {
-            caller_thread_id: caller.thread_id.clone(),
-            args,
-        },
-        BrainStamp::NotGated,
-    )
-    .await
-    {
+    let rpc = if args.client_request_id.is_some() {
+        let client =
+            match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+                Ok(c) => c,
+                Err(e) => return e,
+            };
+        if !client.supports_remote_list_client_request_id {
+            let mut socket = client.socket;
+            let _ = tokio::time::timeout(Duration::from_millis(500), socket.close(None)).await;
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "remote_outdated",
+                format!(
+                    "Peer '{peer_host}' does not support thread.list clientRequestId filtering; update GOAT 2 on that host."
+                ),
+                false,
+            );
+        }
+        send_peer_rpc(
+            client,
+            PeerRpcBody::ListThreads {
+                caller_thread_id: caller.thread_id.clone(),
+                args,
+            },
+        )
+        .await
+    } else {
+        call_peer_rpc(
+            host.inner.mesh.remote_dispatch(),
+            peer_host,
+            PeerRpcBody::ListThreads {
+                caller_thread_id: caller.thread_id.clone(),
+                args,
+            },
+            BrainStamp::NotGated,
+        )
+        .await
+    };
+    match rpc {
         Ok((resp, peer_node_id, _)) if resp.ok => {
-            let mut value = resp.value.unwrap_or_else(|| json!({}));
-            let Some(obj) = value.as_object_mut() else {
-                return SurfaceResult::err(
+            let value = resp.value.unwrap_or_else(|| json!({}));
+            match crate::core::thread_list::stamp_and_cap_remote_thread_list_page(
+                value,
+                &peer_node_id,
+                crate::mcp::outbound::MCP_LIST_PAGE_MAX_BYTES,
+            ) {
+                Ok(capped) => SurfaceResult::ok(capped),
+                Err("payload_too_large") => SurfaceResult::err(
+                    ErrorCode::ResourceExhausted,
+                    "payload_too_large",
+                    "One remote thread exceeds the response budget",
+                    false,
+                ),
+                Err(_) => SurfaceResult::err(
                     ErrorCode::Internal,
                     "invalid_peer_response",
                     "Peer returned an invalid thread list",
                     false,
-                );
-            };
-            obj.insert("host".into(), json!(peer_node_id));
-            if let Some(threads) = obj.get_mut("threads").and_then(Value::as_array_mut) {
-                for item in threads {
-                    if let Some(item) = item.as_object_mut() {
-                        item.insert("host".into(), json!(peer_node_id));
-                    }
-                }
+                ),
             }
-            // Adding the host label must not invalidate the existing 8 KiB page budget.
-            while value.to_string().len() > crate::mcp::outbound::MCP_LIST_PAGE_MAX_BYTES {
-                let Some(threads) = value.get_mut("threads").and_then(Value::as_array_mut) else {
-                    break;
-                };
-                if threads.len() <= 1 {
-                    return SurfaceResult::err(
-                        ErrorCode::ResourceExhausted,
-                        "payload_too_large",
-                        "One remote thread exceeds the response budget",
-                        false,
-                    );
-                }
-                threads.pop();
-                let last = threads.last().cloned().unwrap_or(Value::Null);
-                let returned = threads.len();
-                let next =
-                    json!({"updatedAt": last["updatedAt"], "id": last["threadId"]}).to_string();
-                value["children"] = json!([]);
-                value["returned"] = json!(returned);
-                value["hasMore"] = json!(true);
-                value["truncated"] = json!(true);
-                value["truncatedByBudget"] = json!(true);
-                value["nextCursor"] = json!(next);
-            }
-            SurfaceResult::ok(value)
         }
         Ok((resp, _, _)) => resp.into_surface(),
         Err(e) => e,
@@ -113,7 +118,8 @@ pub(super) async fn handle_remote_list(
         process_generation: 0,
         kind: ThreadKind::Bot,
     };
-    host.thread_list_peer_authorized(None, &caller, args).await
+    host.thread_list_with_peer_scope(None, &caller, Some(&peer.node_id), args)
+        .await
 }
 
 #[derive(Default, Serialize, Deserialize)]

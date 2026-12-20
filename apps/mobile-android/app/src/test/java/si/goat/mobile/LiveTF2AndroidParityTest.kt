@@ -33,25 +33,25 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.BotRosterPhase
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.ComposerSelection
-import si.goat.mobile.core.ConnectionRouteKind
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CutoverGatedGoatCoreClient
-import si.goat.mobile.core.FleetKeyValueStore
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.LiveGoatCoreClient
-import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.ThreadFeedAnswerPhase
-import si.goat.mobile.core.ThreadsFilterStore
-import si.goat.mobile.cutover.CutoverPairedMachineRecord
-import si.goat.mobile.cutover.CutoverPairedMachineStore
-import si.goat.mobile.cutover.SecureSecretStore
-import si.goat.mobile.features.composerattach.isComposerImageAttachment
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.bots.BotRosterPhase
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.transport.FleetKeyValueStore
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.threads.ThreadFeedAnswerPhase
+import si.goat.mobile.core.storage.ThreadsFilterStore
+import si.goat.mobile.core.storage.CutoverPairedMachineRecord
+import si.goat.mobile.core.storage.CutoverPairedMachineStore
+import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.features.threads.attach.isComposerImageAttachment
 import si.goat.mobile.features.richcontent.markdown.InlineMarkdownColors
 import si.goat.mobile.features.richcontent.markdown.LINK_TAG
 import si.goat.mobile.features.richcontent.markdown.ThreadLinkTarget
@@ -66,18 +66,19 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.SheetAnchor
 import si.goat.mobile.navigation.sheetNestedScroll
-import si.goat.mobile.ui.adaptive.SplitBackRouter
-import si.goat.mobile.ui.features.thread.ThreadFeedRow
-import si.goat.mobile.ui.features.thread.ThreadFeedSourceResolver
-import si.goat.mobile.ui.features.thread.ThreadFeedState
-import si.goat.mobile.ui.features.thread.ThreadHeaderAction
-import si.goat.mobile.ui.features.thread.ThreadHeaderIcon
-import si.goat.mobile.ui.features.thread.ThreadActionsMenuItem
-import si.goat.mobile.ui.features.thread.mergeAndroidHeaderOverflowMenu
-import si.goat.mobile.ui.features.thread.pickerModelListNestedScroll
-import si.goat.mobile.ui.features.thread.splitThreadHeaderPillActions
-import si.goat.mobile.ui.workspace.WorkspaceHomeBackRouter
-import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.features.adaptive.SplitBackRouter
+import si.goat.mobile.features.threads.detail.ThreadFeedRow
+import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
+import si.goat.mobile.features.threads.detail.ThreadFeedState
+import si.goat.mobile.features.threads.detail.ThreadHeaderAction
+import si.goat.mobile.features.threads.detail.ThreadHeaderIcon
+import si.goat.mobile.features.threads.detail.ThreadActionsMenuItem
+import si.goat.mobile.features.threads.detail.mergeAndroidHeaderOverflowMenu
+import si.goat.mobile.features.threads.detail.pickerModelListNestedScroll
+import si.goat.mobile.features.threads.detail.splitThreadHeaderPillActions
+import si.goat.mobile.navigation.WorkspaceHomeBackRouter
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.app.CutoverMigrationState
 
 /**
  * Red-first live-host TF2 parity suite covering all 10 Android live-host defects + Bug 8b
@@ -386,7 +387,7 @@ class LiveTF2AndroidParityTest {
             threadId = "thr-remote-1",
             payloadJson = """{"threadId":"thr-remote-1","text":"Queued on fleet","mode":"followup","machine":{"nodeId":"node-lidge","name":"lidge"}}""",
             nowMs = 1_000L,
-            kind = si.goat.mobile.core.NativeOutboxKind.THREAD_MESSAGE,
+            kind = si.goat.mobile.core.ffi.NativeOutboxKind.THREAD_MESSAGE,
         )
         val remoteFlow = live.observeThread("node-lidge::thr-remote-1")
         runCurrent()
@@ -994,7 +995,7 @@ class LiveTF2AndroidParityTest {
         connectEnv(bridge, "env-mbp", 1L)
         runCurrent()
 
-        suspend fun checkCode(numeric: Long, expectedPredicate: (si.goat.mobile.core.HostCallError) -> Boolean) {
+        suspend fun checkCode(numeric: Long, expectedPredicate: (si.goat.mobile.core.media.HostCallError) -> Boolean) {
             bridge.rpcResponder = null
             val rpcFuture = backgroundScope.launch {
                 val res = live.getArtifact("env-mbp", "art_1")

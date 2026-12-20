@@ -496,9 +496,12 @@ async fn session(
         artifacts: host
             .artifact_render()
             .map(|svc| goat2_host_assets::artifact_render::router(Some(svc))),
-        account_data_dir: push_data_dir,
+        account_data_dir: push_data_dir.clone(),
         account_router: None,
         temp_web_sessions: Some(temp_web_sessions.clone()),
+        host_bound_port: push_data_dir
+            .as_deref()
+            .and_then(|dir| crate::ws::phone::live_host_bound_port(dir, &host.ui_token())),
     };
     let phone_server = tokio::spawn(serve_phones_and_temp_web(
         phone_rx,

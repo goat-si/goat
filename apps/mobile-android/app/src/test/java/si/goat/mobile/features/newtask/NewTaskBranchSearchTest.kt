@@ -7,12 +7,15 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskBranch
-import si.goat.mobile.core.NewTaskBranchPage
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskBranch
+import si.goat.mobile.core.models.NewTaskBranchPage
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.newtask.NewTaskDraftController
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.branchSearchQuery
 
 /** Review finding 9: the Branch picker searches on the host and pages (NewTaskContextPickerScreens.tsx:377-385, 477-484). */
 @OptIn(ExperimentalCoroutinesApi::class)

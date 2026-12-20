@@ -14,21 +14,30 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.LiveGoatCoreClientFeedParser
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.SubagentCallPayload
-import si.goat.mobile.core.SubagentRunStatus
-import si.goat.mobile.core.SuggestionTrigger
-import si.goat.mobile.core.ThreadDetailSnapshot
-import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.ThreadRunBoundary
-import si.goat.mobile.core.ToolCallPayload
-import si.goat.mobile.core.ToolCallStatus
-import si.goat.mobile.features.wave11f.Wave11FBoardSummary
-import si.goat.mobile.features.wave11f.Wave11FThreadActionId
-import si.goat.mobile.features.wave11f.wave11fThreadActionMenuItems
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.SubagentCallPayload
+import si.goat.mobile.features.threads.SubagentRunStatus
+import si.goat.mobile.features.threads.SuggestionTrigger
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.ThreadRunBoundary
+import si.goat.mobile.features.threads.ToolCallPayload
+import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.liveview.overlay.Wave11FBoardSummary
+import si.goat.mobile.features.liveview.overlay.Wave11FThreadActionId
+import si.goat.mobile.features.liveview.overlay.wave11fThreadActionMenuItems
+import si.goat.mobile.features.threads.detail.ComposerPopoverIcon
+import si.goat.mobile.features.threads.detail.ThreadFeedPresentationRow
+import si.goat.mobile.features.threads.detail.ThreadViewModel
+import si.goat.mobile.features.threads.detail.WorkLogMicroGlyphKind
+import si.goat.mobile.features.threads.detail.buildThreadFeedPresentation
+import si.goat.mobile.features.threads.detail.deriveThreadSubagentPill
+import si.goat.mobile.features.threads.detail.resolveWorkLogRowLabel
+import si.goat.mobile.features.threads.detail.subagentGroupElapsedLabel
+import si.goat.mobile.features.threads.detail.summarizeSubagentStatuses
 
 /**
  * Android Wave 3-B parity suite verifying all 8 RN Thread Main Feed & Composer Popover surfaces:

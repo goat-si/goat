@@ -16,7 +16,7 @@ final class S8P12NewTaskPickerRouteTests: XCTestCase {
     /// P12O1-01: the sheet draws its own header, so the route hides the navigation bar as the thread's picker route
     /// does (ComposerPickerRouteView.swift:25-27).
     func testBothNewTaskPickerRoutesHideTheNavigationBar() throws {
-        let file = try source("Sources/Features/NewTask/NewTaskSettingsRoutes.swift")
+        let file = try source("Sources/Features/Threads/NewTask/NewTaskSettingsRoutes.swift")
         XCTAssertEqual(file.components(separatedBy: ".toolbar(.hidden, for: .navigationBar)").count - 1, 2,
                        "NewTaskThreadSettingsScreen and NewTaskModelPickerScreen each hide the bar")
     }

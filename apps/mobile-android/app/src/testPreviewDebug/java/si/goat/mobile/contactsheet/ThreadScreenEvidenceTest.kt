@@ -14,10 +14,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.AppThemeMode
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadFeedSourceEntry
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.auth.AppThemeMode
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.ThreadFeedSourceEntry
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")

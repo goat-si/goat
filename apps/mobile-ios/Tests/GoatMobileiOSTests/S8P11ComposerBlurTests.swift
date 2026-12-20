@@ -23,19 +23,19 @@ final class S8P11ComposerBlurTests: XCTestCase {
         XCTAssertEqual(viewModel.keyboardDismissRequests, dismissals,
                        "no global end-editing: the Find field and the custom answer keep the keyboard")
 
-        let detail = try source("Sources/Features/Thread/ThreadDetailView.swift")
+        let detail = try source("Sources/Features/Threads/Detail/ThreadDetailView.swift")
         XCTAssertTrue(detail.contains("ThreadFeedTapRecognizer { viewModel.requestComposerBlur() }"), "the feed tap is a composer blur")
-        let editor = try source("Sources/Features/Thread/ComposerTextEditor.swift")
+        let editor = try source("Sources/Features/Threads/Detail/ComposerTextEditor.swift")
         XCTAssertTrue(editor.contains("blurRequests"), "the composer's text view answers blur requests")
         XCTAssertTrue(editor.contains("if view.isFirstResponder { view.resignFirstResponder() }"),
                       "it resigns only when it holds the focus itself")
-        XCTAssertTrue(try source("Sources/Features/Thread/ThreadComposerBarView.swift").contains("blurRequests: viewModel.composerBlurRequests"))
+        XCTAssertTrue(try source("Sources/Features/Threads/Detail/ThreadComposerBarView.swift").contains("blurRequests: viewModel.composerBlurRequests"))
     }
 
     // The question card's tap is a behaviour test now: S8P11ComposerSlotIOSTests (fix-check P1-3).
 
     func testTheGapBetweenCardsIsNotAFeedTap() throws {
-        XCTAssertFalse(try source("Sources/Features/Thread/ThreadComposerColumn.swift").contains(".threadFeedTapArea()"),
+        XCTAssertFalse(try source("Sources/Features/Threads/Detail/ThreadComposerColumn.swift").contains(".threadFeedTapArea()"),
                        "the card overlay is not inside RN's feed touch view (ThreadDetailScreen.tsx:1441-1447, 1627-1631)")
     }
 }

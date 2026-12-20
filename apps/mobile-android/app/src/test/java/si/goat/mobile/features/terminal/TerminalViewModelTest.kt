@@ -8,10 +8,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.TerminalMetadata
-import si.goat.mobile.core.TerminalSessionItem
-import si.goat.mobile.core.TerminalStatus
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.devtools.TerminalMetadata
+import si.goat.mobile.features.devtools.TerminalSessionItem
+import si.goat.mobile.features.devtools.TerminalStatus
+import si.goat.mobile.features.devtools.terminal.TerminalAnsiColor
+import si.goat.mobile.features.devtools.terminal.TerminalAnsiParser
+import si.goat.mobile.features.devtools.terminal.TerminalQuickKey
+import si.goat.mobile.features.devtools.terminal.TerminalStyledSpan
+import si.goat.mobile.features.devtools.terminal.TerminalViewModel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TerminalViewModelTest {

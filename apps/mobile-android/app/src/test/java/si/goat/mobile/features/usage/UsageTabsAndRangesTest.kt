@@ -8,14 +8,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.UsageContractMismatchDirection
-import si.goat.mobile.core.UsageEnvProgressKind
-import si.goat.mobile.core.UsageEnvironmentProgress
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsagePeerMachine
-import si.goat.mobile.core.UsageRange
-import si.goat.mobile.core.UsageResolution
-import si.goat.mobile.core.UsageTab
 
 class UsageTabsAndRangesTest {
 

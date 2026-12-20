@@ -3,15 +3,16 @@ package si.goat.mobile.features.newtask
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskBranch
-import si.goat.mobile.core.NewTaskBranchPage
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.NewTaskModelCatalog
-import si.goat.mobile.core.NewTaskStartRequest
-import si.goat.mobile.core.NewTaskStarted
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskBranch
+import si.goat.mobile.core.models.NewTaskBranchPage
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskModelCatalog
+import si.goat.mobile.core.models.NewTaskStartRequest
+import si.goat.mobile.core.models.NewTaskStarted
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.newtask.startNewTask
 
 /**
  * The preview client with host calls the test can hold: a held model load waits until [releaseModels], and
@@ -46,9 +47,9 @@ internal class DelayedNewTaskClient(
 
     val reconnects = mutableListOf<String>()
 
-    override suspend fun reconnectNewTaskEnvironment(environmentId: String): si.goat.mobile.core.CoreActionResult {
+    override suspend fun reconnectNewTaskEnvironment(environmentId: String): si.goat.mobile.core.auth.CoreActionResult {
         reconnects += environmentId
-        return si.goat.mobile.core.CoreActionResult.Accepted
+        return si.goat.mobile.core.auth.CoreActionResult.Accepted
     }
 
     fun releaseModels() {

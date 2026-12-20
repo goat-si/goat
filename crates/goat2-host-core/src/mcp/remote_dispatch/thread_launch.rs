@@ -213,7 +213,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 infer_caller_remote_repo(&host.inner.opts.data_dir, Path::new(&caller_cwd)).await;
             workspace_strategy = apply_inferred_worktree_strategy(workspace_strategy, inferred);
         }
-        if (!is_pending_retry || pinned_strategy.is_none())
+        if !is_pending_retry
             && let Err(refusal) = require_remote_launch_folder(
                 args.project_id.as_ref(),
                 args.cwd.as_deref(),

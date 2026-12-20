@@ -9,9 +9,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.NewTaskInteractionMode
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.NewTaskRuntimeMode
+import si.goat.mobile.core.models.NewTaskInteractionMode
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskRuntimeMode
+import si.goat.mobile.features.threads.newtask.NewTaskDraftController
+import si.goat.mobile.features.threads.newtask.NewTaskDraftState
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.SharedPreferencesNewTaskDraftPersistence
 
 /**
  * Pass 6 N7-205: the draft's Runtime choice is saved with the draft and sent with the start (RN

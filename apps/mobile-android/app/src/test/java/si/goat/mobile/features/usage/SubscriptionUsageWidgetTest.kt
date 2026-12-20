@@ -22,16 +22,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
-import si.goat.mobile.MainActivity
+import si.goat.mobile.app.MainActivity
 import si.goat.mobile.R
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsageLimitAccount
-import si.goat.mobile.core.UsageLimitAccountStatus
-import si.goat.mobile.core.UsageLimitGroup
-import si.goat.mobile.core.UsageLimitOriginKind
-import si.goat.mobile.core.UsageLimitWindow
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsageProviderKind
 import si.goat.mobile.features.usage.widget.ACTION_SUBSCRIPTION_USAGE_WIDGET_EXPIRE
 import si.goat.mobile.features.usage.widget.LOW_REMAINING_THRESHOLD
 import si.goat.mobile.features.usage.widget.SNAPSHOT_MAX_AGE_MS

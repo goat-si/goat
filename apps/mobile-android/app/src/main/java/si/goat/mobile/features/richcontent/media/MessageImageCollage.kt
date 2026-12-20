@@ -41,13 +41,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
-import si.goat.mobile.core.DirectDiskRichMediaHost
-import si.goat.mobile.core.MessageAttachmentRef
-import si.goat.mobile.features.media.UnifiedMediaCache
-import si.goat.mobile.features.media.attachmentMediaCacheKey
+import si.goat.mobile.core.media.DirectDiskRichMediaHost
+import si.goat.mobile.core.media.MessageAttachmentRef
+import si.goat.mobile.features.media.studio.UnifiedMediaCache
+import si.goat.mobile.features.media.studio.attachmentMediaCacheKey
 import si.goat.mobile.features.richcontent.RichContentScope
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private val COLLAGE_MAX_WIDTH = 320.dp
 private val COLLAGE_SINGLE_RADIUS = 18.dp

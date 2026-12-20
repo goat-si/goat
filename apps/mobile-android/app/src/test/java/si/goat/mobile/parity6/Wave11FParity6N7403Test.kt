@@ -36,11 +36,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowTrace
-import si.goat.mobile.MainActivity
+import si.goat.mobile.app.MainActivity
 import si.goat.mobile.R
-import si.goat.mobile.features.conversationfind.*
-import si.goat.mobile.features.wave11f.Wave11FText
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.threads.find.*
+import si.goat.mobile.features.liveview.overlay.Wave11FText
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /**
  * N7-403 (P1):

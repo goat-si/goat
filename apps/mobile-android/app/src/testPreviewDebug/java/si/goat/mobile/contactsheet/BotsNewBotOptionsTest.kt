@@ -21,12 +21,12 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.BotCreationCapabilities
-import si.goat.mobile.core.BotCreationProfile
-import si.goat.mobile.core.GoatBotRosterClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.ui.features.bots.BotsNewBotSheet
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.bots.BotCreationCapabilities
+import si.goat.mobile.features.bots.BotCreationProfile
+import si.goat.mobile.features.bots.GoatBotRosterClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.bots.tab.BotsNewBotSheet
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")

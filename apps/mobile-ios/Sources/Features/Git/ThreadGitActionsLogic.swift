@@ -583,9 +583,6 @@ public enum ThreadGitActionsLogic {
     }
 
     public static func formatDiffCount(_ value: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+        value.formatted(.number.locale(Locale(identifier: "en_US_POSIX")))
     }
 }

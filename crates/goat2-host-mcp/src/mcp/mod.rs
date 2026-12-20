@@ -47,6 +47,7 @@ pub mod pending_request;
 pub mod private_inference_guard;
 pub mod process_supervisor;
 pub mod safety_gate;
+pub mod stdio_pool;
 pub mod storage_ops;
 pub mod thread_search;
 pub mod tool_approval_policy;
@@ -64,6 +65,7 @@ mod listen_sessions;
 mod listing;
 mod outside_client;
 mod server_handler;
+mod tasks_protocol;
 pub(crate) use circuit_guard::circuit_key_for_call;
 #[cfg(test)]
 use circuit_guard::should_trip_circuit;

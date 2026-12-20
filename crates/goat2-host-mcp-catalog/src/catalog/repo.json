@@ -3,8 +3,8 @@
     "path": "repo.map",
     "name": "goat_repo_map",
     "summary": "Ranked symbol outline of a workspace: the files and signatures that matter most, within a token budget.",
-    "description": "Map a live workspace for orientation: its most referenced definitions (Rust, TypeScript/TSX/JS, Swift, Kotlin, Go, Python; Markdown headings and a keyword outline elsewhere), ranked by PageRank over cross-file references, as paths, line ranges and signatures (never values) within budgetTokens. Defaults to the calling thread's workspace; ignored files, .env, keys and .git are never read.",
-    "guide": "When to call: your first look at an unfamiliar repository or module, orientation in a thread's repository on another machine (host + threadId), and before several rounds of ls, rg or workspace.search. Pass focusFiles (the files you edit or read, workspace-relative) and focusIdents (the symbols the task names) to zoom in, and path to map one folder or file; keep budgetTokens at 2048 (256-8192) and raise it only for a wide survey. When not to call: you already know the file:line, the change is a small edit in one file, or you need a function body: read the file at the lines the map gives (workspace.read or your file tools). Calls are cheap after the first (cached by file mtime and size): map again after large changes rather than reading many files. Reading the answer: one 'path:' line per file, then '<line>[-<endLine>] <signature>' per symbol, members indented under their impl, class or trait; truncated means more ranked symbols than the budget holds; unmatchedFocusFiles lists focus entries that are not mapped source files; excludeUnranked drops files no other file references and maxFiles caps the files shown. With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated. projectId is not taken with host: name a thread there.",
+    "description": "Map a live repository for orientation: top referenced definitions (Rust, TS/JS, Swift, Kotlin, Go, Python; Markdown/keyword outline elsewhere) ranked by PageRank as paths, line ranges and signatures within budgetTokens. Maps cwd, any projectId, external local abs path, or remote host (+ threadId/projectId/abs path); secrets and .git are never read.",
+    "guide": "When to call: your first look at an unfamiliar repository or module (inside your workspace, at an external local absolute path, in another registered project via projectId, or on another machine via host + threadId/projectId/absolute path), and before several rounds of ls, rg or workspace.search. Pass focusFiles (workspace-relative) and focusIdents (symbol names) to zoom in, and path to map one folder, file, or external repo; keep budgetTokens at 2048 (256-8192) and raise it only for a wide survey. When not to call: you already know the file:line, the change is a small edit in one file, or you need a function body: read the file at the lines the map gives (workspace.read or your file tools). Calls are cheap after the first (cached by file mtime and size): map again after large changes rather than reading many files. Reading the answer: one 'path:' line per file, then '<line>[-<endLine>] <signature>' per symbol, members indented under their impl, class or trait; truncated means more ranked symbols than the budget holds; unmatchedFocusFiles lists focus entries that are not mapped source files; excludeUnranked drops files no other file references and maxFiles caps the files shown. Outside-cwd & remote rules: absolute paths outside cwd are permitted for personal full-access callers (or inside any registered project for personal non-worker callers) and strictly refused for restricted modes (approval-required/auto/plan outside registered projects), external/worker trust boundaries, and sensitive/system dirs (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, .env*, keys, .git, /etc, /proc, /sys, symlinks into denied dirs). Pass threadId or projectId, never both. With host: threadId reaches a thread you launched there (or any thread for a full peer); projectId or an absolute path requires a full peer (worker members get not_authorized) and full-access personal mode on the caller for arbitrary paths. An older GOAT 2 answers remote_outdated.",
     "effect": "read",
     "requires": "either",
     "hostRoutable": true,
@@ -28,7 +28,7 @@
         "path": {
           "type": "string",
           "maxLength": 4096,
-          "description": "Folder or file to map, workspace-relative or absolute inside the workspace (default: the whole workspace)."
+          "description": "Folder or file to map: workspace-relative inside the target thread/project, or an explicit absolute path to an external repository (full-access personal mode or inside a registered project; default: whole target workspace)."
         },
         "budgetTokens": {
           "type": "integer",
@@ -157,6 +157,29 @@
           "focusIdents": [
             "RepoMapService"
           ],
+          "budgetTokens": 2048
+        }
+      },
+      {
+        "title": "Map an external local repository outside cwd",
+        "args": {
+          "path": "/srv/repos/other-repo",
+          "budgetTokens": 2048
+        }
+      },
+      {
+        "title": "Map a registered project on another machine",
+        "args": {
+          "host": "lidge",
+          "projectId": "proj_example",
+          "budgetTokens": 2048
+        }
+      },
+      {
+        "title": "Map an external repository path on another machine",
+        "args": {
+          "host": "lidge",
+          "path": "/srv/repos/other-repo",
           "budgetTokens": 2048
         }
       },

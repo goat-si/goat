@@ -657,6 +657,11 @@ async fn hello_handshake_detects_stale_and_matching_hc_versions_without_dropping
             expected: super::super::HC_PINNED_VERSION.to_owned(),
         }
     );
+    assert_eq!(super::super::HC_PINNED_VERSION, "0.1.23");
+    assert!(
+        evaluate_hc_version(Some("0.1.22"), super::super::HC_PINNED_VERSION).is_older(),
+        "0.1.22 must be recognized as older than bumped HC_PINNED_VERSION 0.1.23"
+    );
 
     let (client_io, server_io) = tokio::io::duplex(4096);
     let (client_read, client_write) = tokio::io::split(client_io);

@@ -583,3 +583,129 @@ fn smartcase_and_utf8_safe_context_snippets_preserve_multibyte_boundaries() {
         CONTEXT_SNIPPET_BEFORE_CHARS + CONTEXT_SNIPPET_AFTER_CHARS
     );
 }
+
+#[test]
+fn conditional_cjk_bigram_triggers_index_korean_japanese_chinese_and_skip_ascii_rows() {
+    let mut w = World::new();
+    let ko = w.thread("ko", "배포 프리즈", None);
+    w.say(&ko, "배포 프리즈 검색 점검", None);
+    let ja = w.thread("ja", "環境設定", None);
+    w.say(&ja, "環境設定とテスト", None);
+    let zh = w.thread("zh", "中文搜索", None);
+    w.say(&zh, "中文搜索优化", None);
+    let en = w.thread("en", "Deploy Freeze Search", None);
+    w.say(&en, "ASCII English deploy freeze search only", None);
+
+    assert_eq!(w.find("배포"), vec!["ko"]);
+    assert_eq!(w.find("프리즈"), vec!["ko"]);
+    assert_eq!(w.find("검색"), vec!["ko"]);
+    assert_eq!(w.find("設定"), vec!["ja"]);
+    assert_eq!(w.find("搜索"), vec!["zh"]);
+    assert_eq!(w.find("deploy"), vec!["en"]);
+
+    // Verify English/ASCII message has NULL cjk_bigrams and ZERO entries in pair_search.
+    let conn = super::lock(&w.index().write);
+    let en_bigrams: Option<String> = conn
+        .query_row(
+            "SELECT cjk_bigrams FROM messages WHERE thread_id = 'en'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        en_bigrams.is_none(),
+        "English row must have NULL cjk_bigrams"
+    );
+    let pair_rows: i64 = conn
+        .query_row("SELECT count(*) FROM pair_search", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        pair_rows, 3,
+        "only the 3 CJK messages (ko, ja, zh) should populate pair_search; English pays 0"
+    );
+    drop(conn);
+
+    // Deleting a CJK thread cleans up pair_search via the conditional AFTER DELETE trigger.
+    w.store().delete(&ja).unwrap();
+    assert!(w.find("設定").is_empty());
+    let pair_rows_after: i64 = super::lock(&w.index().write)
+        .query_row("SELECT count(*) FROM pair_search", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(pair_rows_after, 2);
+}
+
+#[test]
+fn search_index_open_fails_closed_before_destructive_recreate_above_preflight_threshold() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(super::FILE_NAME);
+    std::fs::write(&db_path, vec![b'x'; 2048]).unwrap();
+    let err = match SearchIndex::open_with_migration_preflight_limit(dir.path(), 2048) {
+        Ok(_) => panic!("corrupt search.sqlite at threshold must fail closed"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(
+            err,
+            super::SearchError::MigrationPreflight(
+                goat2_thread_store::sqlite_space::MigrationPreflightError::ExceedsThreshold { .. }
+            )
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(
+        std::fs::metadata(&db_path).unwrap().len(),
+        2048,
+        "failed preflight must leave search.sqlite untouched on disk"
+    );
+}
+
+#[test]
+fn missing_pair_search_recovery_on_schema_v8_repopulates_cjk_bigrams() {
+    let mut w = World::new();
+    let ko = w.thread("ko-v8", "배포 검색", None);
+    w.say(&ko, "배포 프리즈 검색 점검", None);
+    let ja = w.thread("ja-v8", "環境設定", None);
+    w.say(&ja, "環境設定とテスト", None);
+    let zh = w.thread("zh-v8", "中文搜索", None);
+    w.say(&zh, "中文搜索优化", None);
+    let en = w.thread("en-v8", "ASCII only", None);
+    w.say(&en, "English deploy freeze search only", None);
+
+    // Simulate a schema v8 DB reopened after pair_search (and its triggers) were dropped while
+    // messages.cjk_bigrams still holds the previously computed values.
+    w.close();
+    {
+        let conn = rusqlite::Connection::open(w.dir().join(super::FILE_NAME)).unwrap();
+        let schema: String = conn
+            .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(schema, super::SCHEMA_VERSION);
+        conn.execute_batch(super::DROP_PAIR_TRIGGER_SQL).unwrap();
+        conn.execute_batch("DROP TABLE pair_search;").unwrap();
+    }
+
+    let index = w.open();
+    assert!(
+        !index.status().0,
+        "missing pair_search must mark pairs_complete incomplete"
+    );
+    while !index.migrate_pairs_batch(2).unwrap() {}
+    assert!(index.status().0);
+
+    let pair_rows: i64 = super::lock(&index.write)
+        .query_row("SELECT count(*) FROM pair_search", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        pair_rows, 3,
+        "rebuilt pair_search must repopulate all 3 CJK messages and 0 ASCII messages"
+    );
+    drop(index);
+
+    assert_eq!(w.find("배포"), vec!["ko-v8"]);
+    assert_eq!(w.find("검색"), vec!["ko-v8"]);
+    assert_eq!(w.find("設定"), vec!["ja-v8"]);
+    assert_eq!(w.find("搜索"), vec!["zh-v8"]);
+    assert_eq!(w.find("deploy"), vec!["en-v8"]);
+}

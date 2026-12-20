@@ -39,22 +39,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GitHostCalls
-import si.goat.mobile.core.GitStackedAction
-import si.goat.mobile.core.GitStackedActionRequest
-import si.goat.mobile.core.GitThreadStatusSnapshot
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.pullrequests.thread.LinkedPullRequestRow
-import si.goat.mobile.features.pullrequests.thread.ThreadPullRequestsStateHolder
-import si.goat.mobile.features.pullrequests.ui.rememberRetained
-import si.goat.mobile.features.pullrequests.ui.retainedKey
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.thread.LinkedPullRequestRow
+import si.goat.mobile.features.prs.thread.ThreadPullRequestsStateHolder
+import si.goat.mobile.features.prs.ui.rememberRetained
+import si.goat.mobile.features.prs.ui.retainedKey
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.components.GoatHeaderCircleButton
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 data class GitOverviewUiState(
     val status: GitThreadStatusSnapshot? = null,
