@@ -621,13 +621,14 @@ public enum VoiceMicrophonePriority {
         preferredOrder: [SettingsMicrophoneEntry]
     ) -> VoiceAudioInputDescriptor? {
         guard !available.isEmpty else { return nil }
+        let listedUIDs = Set(preferredOrder.compactMap { $0.isDevice ? $0.uid : nil })
         for entry in preferredOrder {
             if entry.isDevice, let uid = entry.uid {
                 if let exact = available.first(where: { $0.uid == uid }) {
                     return exact
                 }
             } else {
-                if let byKind = available.first(where: { $0.kind == entry.kind }) {
+                if let byKind = available.first(where: { $0.kind == entry.kind && !listedUIDs.contains($0.uid) }) {
                     return byKind
                 }
             }

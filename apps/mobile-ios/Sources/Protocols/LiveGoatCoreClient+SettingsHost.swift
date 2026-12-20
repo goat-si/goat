@@ -299,23 +299,50 @@ extension LiveGoatCoreClient {
         }
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let perms = (root["computerUsePermissions"] as? [String: Any]) ?? root
-        let enabled = (perms["computerUseEnabled"] as? Bool) ?? true
+        let enabled = (perms["enabled"] as? Bool) ?? (perms["computerUseEnabled"] as? Bool) ?? true
+        let state = (perms["state"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
         let screenRecording = (perms["screenRecording"] as? String) ?? (perms["screenRecordingGranted"] as? Bool).map { $0 ? "granted" : "denied" }
         let accessibility = (perms["accessibility"] as? String) ?? (perms["accessibilityGranted"] as? Bool).map { $0 ? "granted" : "denied" }
-        let driverState = perms["driverState"] as? String
+        let driverState = (perms["driverState"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let nextStep = (perms["nextStep"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         var steps: [String] = []
+        if let nextStep, !nextStep.isEmpty {
+            steps.append(nextStep)
+        }
         if let screenRecording, screenRecording.lowercased() != "granted" {
             steps.append("Screen Recording: \(screenRecording)")
         }
         if let accessibility, accessibility.lowercased() != "granted" {
             steps.append("Accessibility: \(accessibility)")
         }
-        if let driverState, driverState.lowercased() == "not_installed" {
+        if driverState == "not_installed" {
             steps.append("Install the Computer Use driver on GOAT desktop.")
+        } else if driverState == "missing" {
+            steps.append("Computer Use driver is unavailable on this computer.")
         }
+        let isStateReady = (state == nil || state == "ready")
         let summary: String
         if !enabled {
             summary = "Computer Use is turned off on this computer."
+        } else if !isStateReady {
+            switch state {
+            case "driver_unavailable":
+                summary = "Computer Use driver is unavailable on this computer."
+            case "helper_unreachable":
+                summary = "Computer Use helper is unreachable on this computer."
+            case "identity_unverified":
+                summary = "Computer Use helper signing identity could not be verified."
+            case "permission_missing":
+                summary = "Computer Use needs permissions on this computer."
+            default:
+                summary = "Computer Use is not ready on this computer."
+            }
+        } else if driverState == "missing" || driverState == "not_installed" {
+            summary = "Computer Use driver is not ready on this computer."
         } else if steps.isEmpty {
             summary = "Computer Use is ready on this computer."
         } else {

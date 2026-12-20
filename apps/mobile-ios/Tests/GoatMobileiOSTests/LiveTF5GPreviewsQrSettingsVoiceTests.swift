@@ -533,6 +533,36 @@ final class LiveTF5GPreviewsQrSettingsVoiceTests: XCTestCase {
         XCTAssertFalse(model.approvalSheetOpen)
         XCTAssertNil(model.activeApprovalViewModel)
 
+        // When `workspace.snapshot` is loaded with empty `machines`, QR approval factory must fall back to `model.machines`.
+        let emptyTempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tf5g-empty-workspace-\(UUID().uuidString)", isDirectory: true)
+        defer { cleanup(emptyTempDir) }
+        let emptyBootstrap = GoatAppBootstrap(
+            identity: .preview,
+            protectedDataGate: ProtectedDataGate(provider: FakeProtectedDataProvider(available: true)),
+            taskRunner: NoOpBgTaskRunner(),
+            keychainBackend: InMemoryKeychainForRealHub(),
+            cacheDirectoryOverride: emptyTempDir,
+            bridgeFactory: { _, _, _ in FakeNativeClientBridge() }
+        )
+        _ = await emptyBootstrap.cutoverGate.awaitMigration(waitForUnlock: false)
+        let fallbackWorkspace = WorkspaceViewModel(client: emptyBootstrap.coreClient, identity: .dev)
+        await fallbackWorkspace.refresh()
+        XCTAssertNotNil(fallbackWorkspace.snapshot)
+        XCTAssertTrue(fallbackWorkspace.snapshot?.machines.isEmpty == true)
+
+        let fallbackModel = PairingViewModel(client: stack.gated, identity: .dev, route: AddEnvironmentRoute())
+        await fallbackModel.load()
+        XCTAssertEqual(fallbackModel.machines.map(\.id), [Self.hubEnvID])
+
+        let fallbackFactory = GoatAppDestinations.makeApprovalViewModelFactory(
+            workspace: fallbackWorkspace,
+            model: fallbackModel
+        )
+        let fallbackApprovalVM = try XCTUnwrap(fallbackFactory(validMeshQR))
+        XCTAssertEqual(fallbackApprovalVM.hosts.map(\.id), [Self.hubEnvID])
+        XCTAssertEqual(fallbackApprovalVM.hosts.first?.label, "Mac Studio")
+
         // When no approval handler or factory is wired, scanner must fail closed instead of freezing `approvalSheetOpen`.
         let unwired = PairingViewModel(
             client: GoatCorePairingClient(stack.gated),
@@ -771,9 +801,11 @@ final class LiveTF5GPreviewsQrSettingsVoiceTests: XCTestCase {
             case "computer_use_permissions":
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
                     "computerUsePermissions": [
-                        "computerUseEnabled": true,
+                        "enabled": true,
+                        "state": "ready",
                         "screenRecording": "granted",
                         "accessibility": "granted",
+                        "driverState": "installed",
                     ],
                 ]), nil)
             default:
@@ -808,6 +840,67 @@ final class LiveTF5GPreviewsQrSettingsVoiceTests: XCTestCase {
         XCTAssertEqual(studio.directConnection?.directAddresses.first?.address, "192.168.1.50:4040")
         XCTAssertEqual(studio.computerUse?.summary, "Computer Use is ready on this computer.")
         XCTAssertTrue(studio.permissionScopes.contains { $0.id == "orchestration:operate" && $0.granted })
+
+        // Canonical `"enabled": false` must report turned off even when permissions are granted and state is ready.
+        stack.bridge.rpcResponder = { method, _ in
+            if method == "computer_use_permissions" {
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "computerUsePermissions": [
+                        "enabled": false,
+                        "state": "ready",
+                        "screenRecording": "granted",
+                        "accessibility": "granted",
+                        "driverState": "installed",
+                    ],
+                ]), nil)
+            }
+            return (true, "{}", nil)
+        }
+        let disabledEnriched = try await machinesClient.loadMachines()
+        let disabledStudio = try XCTUnwrap(disabledEnriched.first { $0.id == Self.hubEnvID })
+        XCTAssertEqual(disabledStudio.computerUse?.summary, "Computer Use is turned off on this computer.")
+
+        // Non-ready `state` (`driver_unavailable`) + `driverState == "missing"` + `nextStep` must never report ready.
+        stack.bridge.rpcResponder = { method, _ in
+            if method == "computer_use_permissions" {
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "computerUsePermissions": [
+                        "enabled": true,
+                        "state": "driver_unavailable",
+                        "screenRecording": "granted",
+                        "accessibility": "granted",
+                        "driverState": "missing",
+                        "nextStep": "Open GOAT Desktop to restore the Computer Use driver.",
+                    ],
+                ]), nil)
+            }
+            return (true, "{}", nil)
+        }
+        let unavailableEnriched = try await machinesClient.loadMachines()
+        let unavailableStudio = try XCTUnwrap(unavailableEnriched.first { $0.id == Self.hubEnvID })
+        XCTAssertEqual(unavailableStudio.computerUse?.summary, "Computer Use driver is unavailable on this computer.")
+        XCTAssertTrue(
+            unavailableStudio.computerUse?.steps.contains("Open GOAT Desktop to restore the Computer Use driver.") == true
+        )
+
+        // Restore appearance/settings responder for the rest of the test.
+        stack.bridge.rpcResponder = { method, _ in
+            switch method {
+            case "update_settings", "update_appearance":
+                return (true, "{}", nil)
+            case "read_appearance":
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "appearance": [
+                        "themeMode": "dark",
+                        "themeId": "ocean",
+                        "environmentTheme": ["id": "ocean"],
+                        "layout": ["sidebar": "compact"],
+                    ],
+                ]), nil)
+            default:
+                return (true, "{}", nil)
+            }
+        }
 
         // Verify enable/disable, direct LAN address, and Set-as-Hub persist across Detail ViewModel re-creation!
         let detailVM1 = SettingsMachineDetailViewModel(
@@ -881,6 +974,16 @@ final class LiveTF5GPreviewsQrSettingsVoiceTests: XCTestCase {
         XCTAssertTrue(gatedVoice.availableVoiceTranscriptionTargets().isEmpty)
         XCTAssertNil(freshBootstrap.existingLiveClientIfInitialized())
 
+        // Even when CutoverGatedGoatCoreClient wraps a LIVE voice-capable client directly, a blocked
+        // cutover gate (`allowsClientStartupSync == false`) must never leak voice targets pre-cutover.
+        XCTAssertFalse(freshBootstrap.cutoverGate.allowsClientStartupSync)
+        let blockedOverLive = CutoverGatedGoatCoreClient(
+            underlying: stack.live,
+            cutoverGate: freshBootstrap.cutoverGate
+        )
+        XCTAssertFalse(stack.live.availableVoiceTranscriptionTargets().isEmpty)
+        XCTAssertTrue(blockedOverLive.availableVoiceTranscriptionTargets().isEmpty)
+
         // 2. When on-device iOS 26 SpeechTranscriber is unavailable, ComposerDictationEngine falls back to Pen HTTP `/api/voice/transcribe`!
         let prefs = SettingsPreferences(storage: MemoryPreferenceStorage())
         let voiceRequests = LockedBox<[(path: String, body: String?)]>([])
@@ -949,6 +1052,7 @@ final class LiveTF5GPreviewsQrSettingsVoiceTests: XCTestCase {
         // 4. Preferred microphone priority order (`VoiceMicrophonePriority`).
         let builtIn = VoiceAudioInputDescriptor(uid: "builtin-1", name: "iPhone Mic", kind: .builtIn)
         let airPods = VoiceAudioInputDescriptor(uid: "bt-airpods", name: "AirPods Pro", kind: .bluetooth)
+        let sonyXM5 = VoiceAudioInputDescriptor(uid: "bt-sony", name: "WH-1000XM5", kind: .bluetooth)
         let usbMic = VoiceAudioInputDescriptor(uid: "usb-shure", name: "Shure MV7", kind: .wired)
         let order: [SettingsMicrophoneEntry] = [
             SettingsMicrophoneEntry(kind: .bluetooth, uid: "bt-airpods", name: "AirPods Pro"),
@@ -962,6 +1066,21 @@ final class LiveTF5GPreviewsQrSettingsVoiceTests: XCTestCase {
         XCTAssertEqual(
             VoiceMicrophonePriority.selectPreferredInput(available: [builtIn, usbMic], preferredOrder: order),
             usbMic
+        )
+        // Demoted explicit device below `.builtIn` must NOT be hijacked by an earlier `.bluetooth` wildcard,
+        // while an unlisted Bluetooth headset still matches the `.bluetooth` wildcard.
+        let demotedOrder: [SettingsMicrophoneEntry] = [
+            SettingsMicrophoneEntry(kind: .bluetooth),
+            SettingsMicrophoneEntry(kind: .builtIn),
+            SettingsMicrophoneEntry(kind: .bluetooth, uid: "bt-airpods", name: "AirPods Pro"),
+        ]
+        XCTAssertEqual(
+            VoiceMicrophonePriority.selectPreferredInput(available: [builtIn, airPods], preferredOrder: demotedOrder),
+            builtIn
+        )
+        XCTAssertEqual(
+            VoiceMicrophonePriority.selectPreferredInput(available: [builtIn, airPods, sonyXM5], preferredOrder: demotedOrder),
+            sonyXM5
         )
     }
 }

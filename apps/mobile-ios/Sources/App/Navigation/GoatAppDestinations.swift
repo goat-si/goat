@@ -310,7 +310,8 @@ public enum GoatAppDestinations {
             guard case .approval(let request) = classifyQrApprovalScan(raw, nowMs: nowMs()) else {
                 return nil
             }
-            let machines = workspace.snapshot?.machines ?? model?.machines ?? []
+            let snapshotMachines = workspace.snapshot?.machines ?? []
+            let machines = snapshotMachines.isEmpty ? (model?.machines ?? []) : snapshotMachines
             let hosts = machines.map { machine in
                 QrApprovalHostOption(
                     id: machine.id,

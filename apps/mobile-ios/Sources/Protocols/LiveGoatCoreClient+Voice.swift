@@ -255,7 +255,10 @@ extension LiveGoatCoreClient: GoatCoreVoiceTranscribing {
 
 extension CutoverGatedGoatCoreClient: GoatCoreVoiceTranscribing {
     public func availableVoiceTranscriptionTargets() -> [VoiceRemoteEnvironmentTarget] {
-        guard let provider = underlying as? any GoatCoreVoiceTranscribing else { return [] }
+        guard cutoverGate.allowsClientStartupSync,
+              let provider = underlying as? any GoatCoreVoiceTranscribing else {
+            return []
+        }
         return provider.availableVoiceTranscriptionTargets()
     }
 

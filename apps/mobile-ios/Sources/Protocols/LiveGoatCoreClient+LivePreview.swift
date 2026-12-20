@@ -1208,7 +1208,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
     }
 
     public func devicePreviewShutdown(environmentID: String?, deviceKey: String) async throws {
-        let envID = try resolveEnvironmentID(explicit: environmentID)
+        let envID = try resolveLivePreviewTransportEnvironmentID(explicit: environmentID)
         _ = try requireDeviceSocket(for: envID)
         guard let (hostID, deviceID) = Self.parseDeviceKey(deviceKey) else {
             throw DevicePreviewError.deviceNotFound(key: deviceKey)
@@ -1235,7 +1235,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
     }
 
     public func devicePreviewRetryHost(environmentID: String?, hostID: String) async throws {
-        let envID = try resolveEnvironmentID(explicit: environmentID)
+        let envID = try resolveLivePreviewTransportEnvironmentID(explicit: environmentID)
         _ = try requireDeviceSocket(for: envID)
         if let _ = try await performDeviceHttpJSON(
             environmentID: envID,
@@ -1260,7 +1260,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
     }
 
     public func devicePreviewInspectTools(environmentID: String?) async throws {
-        let envID = try resolveEnvironmentID(explicit: environmentID)
+        let envID = try resolveLivePreviewTransportEnvironmentID(explicit: environmentID)
         _ = try requireDeviceSocket(for: envID)
         if let _ = try await performDeviceHttpJSON(
             environmentID: envID,
