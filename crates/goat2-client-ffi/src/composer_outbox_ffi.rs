@@ -8,6 +8,7 @@
 mod edit_session;
 mod handle;
 mod outbox_types;
+mod persistence;
 mod state;
 mod types;
 
@@ -24,7 +25,7 @@ pub use outbox_types::{
     FfiComposerOutboxHandleStats, FfiComposerOutboxWakeSignal, FfiOutboxChange,
     FfiOutboxChangeBatch, FfiOutboxEnqueueOutcome, FfiOutboxEnqueueRequest, FfiOutboxEntry,
     FfiOutboxEntryKind, FfiOutboxEntryStatus, FfiOutboxError, FfiOutboxRetryPolicy,
-    FfiSubmitDraftOutcome,
+    FfiOutboxUploadedAttachment, FfiOutboxWaitReason, FfiSubmitDraftOutcome,
 };
 pub use state::{
     composer_extract_trigger, composer_rebase_ios_attachment_path, composer_replace_trigger_token,
