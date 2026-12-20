@@ -30,8 +30,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import java.time.Duration
-import java.util.Collections
-import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -47,7 +45,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -82,6 +79,7 @@ import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceLayout
 import si.goat.mobile.ui.adaptive.rememberAdaptiveWorkspaceController
 import si.goat.mobile.ui.components.goatDropShadow
 import si.goat.mobile.ui.components.goatGlassHighlight
+import si.goat.mobile.ui.features.inbox.InboxViewMode
 import si.goat.mobile.ui.features.inbox.InboxViewModel
 import si.goat.mobile.ui.features.library.LibraryViewModel
 import si.goat.mobile.ui.theme.GoatNativeTheme
@@ -381,7 +379,71 @@ class PerfCReactivityQuiesceTest {
             core.mutableWorkspace.subscriptionCount.value,
         )
 
-        // 3. WorkspaceTabViewModelsHolder must not eagerly instantiate/subscribe unvisited tab VMs.
+        // 3. Mutate local/workspace state BEFORE first collect and AFTER 5s timeout: first emission must be fresh.
+        val freshInbox = InboxViewModel(
+            coreClient = core,
+            scope = backgroundScope,
+            computeDispatcher = testDispatcher,
+        )
+        val freshLibrary = LibraryViewModel(
+            coreClient = core,
+            cutoverStateFlow = cutover,
+            onRetryCutover = {},
+            isPreviewDemoActive = false,
+            scope = backgroundScope,
+            computeDispatcher = testDispatcher,
+        )
+        freshInbox.setViewMode(InboxViewMode.FOCUS)
+        freshLibrary.setPreviewDemoActive(true)
+        assertEquals(InboxViewMode.FOCUS, freshInbox.uiState.value.viewMode)
+        assertTrue(freshLibrary.uiState.value.isPreviewDemoActive)
+
+        val inboxFirstEmissions = mutableListOf<InboxViewMode>()
+        val libraryFirstEmissions = mutableListOf<Boolean>()
+        val freshInboxJob = launch { freshInbox.uiState.collect { inboxFirstEmissions += it.viewMode } }
+        val freshLibraryJob = launch { freshLibrary.uiState.collect { libraryFirstEmissions += it.isPreviewDemoActive } }
+        runCurrent()
+        assertEquals(
+            "First collected Inbox emission must be fresh without replaying stale construction-time state",
+            InboxViewMode.FOCUS,
+            inboxFirstEmissions.first(),
+        )
+        assertEquals(
+            "First collected Library emission must be fresh without replaying stale construction-time state",
+            true,
+            libraryFirstEmissions.first(),
+        )
+        assertEquals(InboxViewMode.FOCUS, freshInbox.uiState.value.viewMode)
+        assertTrue(freshLibrary.uiState.value.isPreviewDemoActive)
+
+        freshInboxJob.cancel()
+        freshLibraryJob.cancel()
+        runCurrent()
+        advanceTimeBy(5_100)
+        runCurrent()
+
+        // Mutate while unsubscribed past the 5s timeout -> re-subscribe must emit updated state immediately.
+        freshInbox.setViewMode(InboxViewMode.GROUPED)
+        freshLibrary.setPreviewDemoActive(false)
+        val inboxResubEmissions = mutableListOf<InboxViewMode>()
+        val libraryResubEmissions = mutableListOf<Boolean>()
+        val resubInboxJob = launch { freshInbox.uiState.collect { inboxResubEmissions += it.viewMode } }
+        val resubLibraryJob = launch { freshLibrary.uiState.collect { libraryResubEmissions += it.isPreviewDemoActive } }
+        runCurrent()
+        assertEquals(
+            "Post-5s re-subscribe Inbox emission must not replay pre-stop stale state",
+            InboxViewMode.GROUPED,
+            inboxResubEmissions.first(),
+        )
+        assertEquals(
+            "Post-5s re-subscribe Library emission must not replay pre-stop stale state",
+            false,
+            libraryResubEmissions.first(),
+        )
+        resubInboxJob.cancel()
+        resubLibraryJob.cancel()
+
+        // 4. WorkspaceTabViewModelsHolder must not eagerly instantiate/subscribe unvisited tab VMs.
         val holderCore = SpyWorkspaceCoreClient()
         val holder = WorkspaceTabViewModelsHolder()
         val navState = GoatNavigationState()
@@ -406,7 +468,6 @@ class PerfCReactivityQuiesceTest {
         try {
             val activity = controller.get()
             val mcpController = McpAppWebViewController()
-            var liveVisible by mutableStateOf(true)
 
             activity.setContent {
                 GoatNativeTheme(darkTheme = false) {
@@ -441,7 +502,7 @@ class PerfCReactivityQuiesceTest {
                                 ),
                                 fullscreen = false,
                                 compact = false,
-                                visible = liveVisible,
+                                visible = true,
                             )
                             SettingsLegalScreen(
                                 actions = SettingsActions(
@@ -482,6 +543,79 @@ class PerfCReactivityQuiesceTest {
                     shadowOf(view).wasOnResumeCalled(),
                 )
             }
+        } finally {
+            owner.registry.currentState = Lifecycle.State.DESTROYED
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun liveVisualWebViewResumesCleanlyAfterMountingWhilePausedOrHidden() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val owner = TestLifecycleOwner(Lifecycle.State.CREATED)
+        try {
+            val activity = controller.get()
+            val theme = MobileHtmlRenderTheme(
+                appearance = "light",
+                mode = "light",
+                highContrast = false,
+                reducedMotion = false,
+                fontScale = 1f,
+                safeAreaInsets = LiveVisualSafeAreaInsets(),
+                variables = emptyMap(),
+            )
+            activity.setContent {
+                GoatNativeTheme(darkTheme = false) {
+                    CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                        Box(Modifier.size(200.dp)) {
+                            LiveVisualWebViewSurface(
+                                html = "<div>chart-a</div>",
+                                isFinal = true,
+                                title = "Initially Paused",
+                                theme = theme,
+                                fullscreen = false,
+                                compact = false,
+                                visible = true,
+                            )
+                            LiveVisualWebViewSurface(
+                                html = "<div>chart-b</div>",
+                                isFinal = true,
+                                title = "Initially Hidden",
+                                theme = theme,
+                                fullscreen = false,
+                                compact = false,
+                                visible = false,
+                            )
+                        }
+                    }
+                }
+            }
+            val webViews = findAllWebViews(activity.window.decorView)
+            assertEquals("Expected 2 LiveVisual WebViews", 2, webViews.size)
+            val initiallyPausedView = webViews[0]
+            val initiallyHiddenView = webViews[1]
+
+            // Both mounted under CREATED -> both must have called onPause() on mount.
+            assertTrue(
+                "LiveVisualWebViewSurface mounted while CREATED must call onPause()",
+                shadowOf(initiallyPausedView).wasOnPauseCalled(),
+            )
+            assertTrue(
+                "LiveVisualWebViewSurface mounted while visible=false must call onPause()",
+                shadowOf(initiallyHiddenView).wasOnPauseCalled(),
+            )
+
+            // Transition CREATED -> RESUMED: visible=true WebView must resume, visible=false must stay paused.
+            owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            assertTrue(
+                "LiveVisualWebViewSurface mounted while CREATED must call onResume() on ON_RESUME",
+                shadowOf(initiallyPausedView).wasOnResumeCalled(),
+            )
+            assertFalse(
+                "LiveVisualWebViewSurface with visible=false must NOT resume on ON_RESUME",
+                shadowOf(initiallyHiddenView).wasOnResumeCalled(),
+            )
         } finally {
             owner.registry.currentState = Lifecycle.State.DESTROYED
             controller.pause().stop().destroy()

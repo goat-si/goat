@@ -70,7 +70,6 @@ fun WorkspaceTabPanes(
                 val owner = owners.getOrPut(tab) {
                     PaneLifecycleOwner().also { it.update(parent.lifecycle.currentState, shown) }
                 }
-                owner.update(parent.lifecycle.currentState, shown)
                 Box(
                     Modifier
                         .fillMaxSize()

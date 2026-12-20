@@ -118,7 +118,12 @@ internal fun AdaptiveSplitHost(
     val band = panes.foldBand
     // RN disables New thread until a hub is paired (AndroidWorkspaceNavigation.android.tsx:151).
     val newThread: (() -> Unit)? = onStartNewTask
-    val hasOpaqueOverlay = projection.overlays.any { it.route.presentation !is GoatRoutePresentation.FormSheet }
+    val opaqueOverlayIndex = projection.overlays.indexOfLast { it.route.presentation !is GoatRoutePresentation.FormSheet }
+    val overlaySheets = projection.overlays.drop(opaqueOverlayIndex + 1)
+    val belowOpaqueOverlay = projection.overlays.take(opaqueOverlayIndex.coerceAtLeast(0))
+        .lastOrNull { it.route.presentation !is GoatRoutePresentation.FormSheet }
+    val overlayBackGesture = overlaySheets.isEmpty() && router.popProgress > 0f
+    val hasOpaqueOverlay = opaqueOverlayIndex >= 0 && !(overlayBackGesture && belowOpaqueOverlay == null)
     val sidebarLifecycleOwner = rememberClampedSplitLifecycleOwner(lifecycleOwner, occluded = hasOpaqueOverlay)
 
     CompositionLocalProvider(LocalGoatNavigator provides navigator) {
@@ -411,7 +416,7 @@ private fun rememberClampedSplitLifecycleOwner(
             owner.destroy()
         }
     }
-    owner.update(parent.lifecycle.currentState, occluded)
+    SideEffect { owner.update(parent.lifecycle.currentState, occluded) }
     return owner
 }
 

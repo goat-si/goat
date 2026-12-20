@@ -150,7 +150,7 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
                 },
             ),
             threadsFactory = {
-                ThreadsViewModel(coreClient = coreClient, scope = backgroundScope)
+                ThreadsViewModel(coreClient = coreClient, scope = mainScope)
             },
             inboxFactory = {
                 InboxViewModel(

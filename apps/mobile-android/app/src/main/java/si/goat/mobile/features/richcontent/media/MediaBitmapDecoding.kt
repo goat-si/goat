@@ -14,10 +14,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -191,15 +188,11 @@ private fun LockedDownStaticWebView(
     modifier: Modifier = Modifier,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val webViewHolder = remember { arrayOfNulls<WebView>(1) }
 
-    DisposableEffect(lifecycleOwner, webViewRef) {
-        val view = webViewRef
-        if (view != null && !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            runCatching { view.onPause() }
-        }
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            val current = webViewRef ?: return@LifecycleEventObserver
+            val current = webViewHolder[0] ?: return@LifecycleEventObserver
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> runCatching { current.onPause() }
                 Lifecycle.Event.ON_RESUME -> runCatching { current.onResume() }
@@ -250,7 +243,10 @@ private fun LockedDownStaticWebView(
                         ByteArrayInputStream(ByteArray(0)),
                     )
                 }
-                webViewRef = this
+                webViewHolder[0] = this
+                if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    runCatching { onPause() }
+                }
             }
         },
         update = { webView ->
@@ -260,7 +256,7 @@ private fun LockedDownStaticWebView(
             }
         },
         onRelease = { webView ->
-            if (webViewRef === webView) webViewRef = null
+            if (webViewHolder[0] === webView) webViewHolder[0] = null
             runCatching { webView.onPause() }
             webView.stopLoading()
             webView.destroy()

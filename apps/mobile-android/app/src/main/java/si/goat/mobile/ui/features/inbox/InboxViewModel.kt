@@ -10,11 +10,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.CoreActionResult
@@ -31,7 +33,10 @@ class InboxViewModel(
     private val scope: CoroutineScope,
     private val biometricAuthorizer: InboxBiometricAuthorizer = FailClosedInboxBiometricAuthorizer(),
     internal val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
-    private val sharingStarted: SharingStarted = SharingStarted.WhileSubscribed(5_000),
+    private val sharingStarted: SharingStarted = SharingStarted.WhileSubscribed(
+        stopTimeoutMillis = 5_000,
+        replayExpirationMillis = 0,
+    ),
 ) {
     /** RN InboxTabScreen.tsx:329-342, 399-405 keeps the decision session across tab switches. */
     val queueViewModel: InboxQueueViewModel? by lazy {
@@ -142,29 +147,48 @@ class InboxViewModel(
         }
     }
 
-    private val sharedUiState: StateFlow<InboxUiState> = combine(
+    private val sharedUiState: SharedFlow<InboxUiState> = combine(
         coreClient.workspace,
         local,
     ) { workspace, localState ->
         projectUiState(workspace, localState)
     }
+        .distinctUntilChanged()
         .flowOn(computeDispatcher)
-        .stateIn(
+        .shareIn(
             scope = scope,
             started = sharingStarted,
-            initialValue = projectUiState(coreClient.workspace.value, local.value),
+            replay = 1,
         )
 
     @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
     val uiState: StateFlow<InboxUiState> = object : StateFlow<InboxUiState> {
         override val replayCache: List<InboxUiState> get() = listOf(value)
         override val value: InboxUiState
-            get() = if (activeCollectors.get() > 0) sharedUiState.value else snapshotNow()
+            get() = if (activeCollectors.get() > 0) {
+                sharedUiState.replayCache.firstOrNull() ?: snapshotNow()
+            } else {
+                snapshotNow()
+            }
 
         override suspend fun collect(collector: FlowCollector<InboxUiState>): Nothing {
             activeCollectors.incrementAndGet()
             try {
-                sharedUiState.collect(collector)
+                var hasLast = false
+                var lastEmitted: InboxUiState? = null
+                if (sharedUiState.replayCache.isEmpty()) {
+                    val initial = snapshotNow()
+                    lastEmitted = initial
+                    hasLast = true
+                    collector.emit(initial)
+                }
+                sharedUiState.collect { next ->
+                    if (!hasLast || next != lastEmitted) {
+                        lastEmitted = next
+                        hasLast = true
+                        collector.emit(next)
+                    }
+                }
             } finally {
                 activeCollectors.decrementAndGet()
             }

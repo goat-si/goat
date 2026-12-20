@@ -53,7 +53,12 @@ internal class McpAppWebViewController {
             paused
         }
         if (shouldPause) {
-            onMainThread { runCatching { view.onPause() } }
+            onMainThread {
+                val stillActive = synchronized(lock) {
+                    webView === view && paused && view !in goneRendererViews
+                }
+                if (stillActive) runCatching { view.onPause() }
+            }
         }
     }
 
@@ -62,7 +67,12 @@ internal class McpAppWebViewController {
             paused = true
             webView?.takeUnless { it in goneRendererViews }
         } ?: return
-        onMainThread { runCatching { target.onPause() } }
+        onMainThread {
+            val stillAttached = synchronized(lock) {
+                webView === target && paused && target !in goneRendererViews
+            }
+            if (stillAttached) runCatching { target.onPause() }
+        }
     }
 
     fun resume() {
@@ -70,7 +80,12 @@ internal class McpAppWebViewController {
             paused = false
             webView?.takeUnless { it in goneRendererViews }
         } ?: return
-        onMainThread { runCatching { target.onResume() } }
+        onMainThread {
+            val stillAttached = synchronized(lock) {
+                webView === target && !paused && target !in goneRendererViews
+            }
+            if (stillAttached) runCatching { target.onResume() }
+        }
     }
 
     fun markPageReady() {

@@ -104,7 +104,7 @@ fun GoatNavigationHost(
             homeLifecycleOwner.destroy()
         }
     }
-    homeLifecycleOwner.update(lifecycleOwner.lifecycle.currentState, homeOccluded)
+    SideEffect { homeLifecycleOwner.update(lifecycleOwner.lifecycle.currentState, homeOccluded) }
 
     CompositionLocalProvider(LocalGoatNavigator provides navigator) {
         Box(modifier.fillMaxSize()) {

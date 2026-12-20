@@ -7,11 +7,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.CutoverMigrationState
@@ -30,7 +32,10 @@ class LibraryViewModel(
     private val isPreviewDemoActive: Boolean = false,
     private val scope: CoroutineScope,
     internal val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
-    private val sharingStarted: SharingStarted = SharingStarted.WhileSubscribed(5_000),
+    private val sharingStarted: SharingStarted = SharingStarted.WhileSubscribed(
+        stopTimeoutMillis = 5_000,
+        replayExpirationMillis = 0,
+    ),
 ) {
     private data class LocalLibraryState(
         val selectedSection: LibrarySectionId? = null,
@@ -94,7 +99,7 @@ class LibraryViewModel(
         }
     }
 
-    private val sharedUiState: StateFlow<LibraryUiState> = combine(
+    private val sharedUiState: SharedFlow<LibraryUiState> = combine(
         coreClient.workspace,
         coreClient.preferences,
         cutoverStateFlow,
@@ -102,28 +107,42 @@ class LibraryViewModel(
     ) { workspace, prefs, cutover, localState ->
         projectUiState(workspace, prefs, cutover, localState)
     }
+        .distinctUntilChanged()
         .flowOn(computeDispatcher)
-        .stateIn(
+        .shareIn(
             scope = scope,
             started = sharingStarted,
-            initialValue = projectUiState(
-                workspace = coreClient.workspace.value,
-                prefs = coreClient.preferences.value,
-                cutover = cutoverStateFlow.value,
-                localState = local.value,
-            ),
+            replay = 1,
         )
 
     @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
     val uiState: StateFlow<LibraryUiState> = object : StateFlow<LibraryUiState> {
         override val replayCache: List<LibraryUiState> get() = listOf(value)
         override val value: LibraryUiState
-            get() = if (activeCollectors.get() > 0) sharedUiState.value else snapshotNow()
+            get() = if (activeCollectors.get() > 0) {
+                sharedUiState.replayCache.firstOrNull() ?: snapshotNow()
+            } else {
+                snapshotNow()
+            }
 
         override suspend fun collect(collector: FlowCollector<LibraryUiState>): Nothing {
             activeCollectors.incrementAndGet()
             try {
-                sharedUiState.collect(collector)
+                var hasLast = false
+                var lastEmitted: LibraryUiState? = null
+                if (sharedUiState.replayCache.isEmpty()) {
+                    val initial = snapshotNow()
+                    lastEmitted = initial
+                    hasLast = true
+                    collector.emit(initial)
+                }
+                sharedUiState.collect { next ->
+                    if (!hasLast || next != lastEmitted) {
+                        lastEmitted = next
+                        hasLast = true
+                        collector.emit(next)
+                    }
+                }
             } finally {
                 activeCollectors.decrementAndGet()
             }
