@@ -17,6 +17,7 @@ pub mod deadlock;
 pub mod delivery;
 pub mod limits;
 pub mod loop_guard;
+pub mod monitor;
 pub mod plan;
 pub mod trust;
 pub mod validate;
@@ -29,6 +30,11 @@ pub use broadcast::BroadcastGuard;
 pub use deadlock::{WaitEdge, WaitGraph};
 pub use delivery::{DeliveryIntent, DeliveryStep};
 pub use loop_guard::{HopCheck, LoopGuard, ReplyParent};
+pub use monitor::{
+    BoardStallTracker, DEFAULT_STALL_ALERT_INTERVAL_MS, DEFAULT_STALL_DORMANT_AFTER_MS,
+    DEFAULT_STALL_GRACE_MS, DEFAULT_STALL_MAX_ALERTS, StallDecision, StallDiagnosis,
+    StallMemberInfo, StallMonitorConfig, StallSnapshot, diagnose_stall,
+};
 pub use trust::EventAuthority;
 pub use validate::{AdmittedAttachment, AttachmentAdmission, NoAttachments};
 pub use wake::{BoardEffectiveWakePolicy, BoardWake, ChildResult, WakeConfirm, merge_wakes};

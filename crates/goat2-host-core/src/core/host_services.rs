@@ -721,7 +721,8 @@ mod dream_tier_wiring_tests {
         )
         .unwrap();
 
-        // 1. Revoking all providers (`*`) forces Tier0Deterministic and NEVER calls `generate_text`.
+        // 1. Under fail-closed Auto policy with NoopDreamAgenticRunner (and `*` revoked),
+        //    Dreaming fails closed without local consolidation or calling `generate_text`.
         let mut all_revoked = crate::memory::dream::DreamModelConsentConfig::default();
         all_revoked.revoked_providers.insert("*".to_owned());
         memory
@@ -739,68 +740,68 @@ mod dream_tier_wiring_tests {
             .run_transactional_dream(&memory, chrono::Utc::now(), &dream_opts)
             .await
             .unwrap();
-        assert_eq!(r0.report.status, MemoryDreamStatus::Completed);
+        assert_eq!(r0.report.status, MemoryDreamStatus::Failed);
         assert_eq!(
             r0.executed_tier,
             crate::memory::dream::DreamExecutionTier::Tier0Deterministic
         );
+        assert_eq!(
+            r0.fallback_reason.as_deref(),
+            Some("agentic_runner_unconfigured")
+        );
         assert!(factory.requests.lock().unwrap().is_empty());
 
-        // 1b. Authorizing ONLY `codex` (while `*` is revoked) stays fail-closed (Tier 0) because
-        //     codex text_generation is NOT in the tool-disabled allowlist.
-        let mut codex_only = all_revoked;
-        codex_only.authorized_providers.insert("codex".to_owned());
-        memory
+        // 1a. Explicit DeterministicOnly opt-in completes locally without calling `generate_text`.
+        let det_opts = crate::memory::dream::TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: false,
+            model_policy: Some(crate::memory::dream::DreamModelPolicy::DeterministicOnly),
+            ..Default::default()
+        };
+        let r_det = memory
             .dream_engine()
-            .model_consent_store()
-            .save(&codex_only)
-            .unwrap();
-        std::fs::write(
-            ep_dir.join("dev1b.md"),
-            "# Episodic Log — 2026-12-09 (device: dev)\n\n\
-             ## 10:02 UTC · thread:t1b\n\
-             <!-- e:01JHOSTDREAM0000000000001b src:user observed:2026-12-09 scope:shared -->\n\
-             - Always keep lockfiles committed on release branches.\n",
-        )
-        .unwrap();
-        let r0b = memory
-            .dream_engine()
-            .run_transactional_dream(&memory, chrono::Utc::now(), &dream_opts)
+            .run_transactional_dream(&memory, chrono::Utc::now(), &det_opts)
             .await
             .unwrap();
+        assert_eq!(r_det.report.status, MemoryDreamStatus::Completed);
         assert_eq!(
-            r0b.executed_tier,
+            r_det.executed_tier,
+            crate::memory::dream::DreamExecutionTier::Tier0Deterministic
+        );
+        assert!(factory.requests.lock().unwrap().is_empty());
+        assert!(codex_factory.requests.lock().unwrap().is_empty());
+
+        // 1b. Authorizing ONLY `codex` (while `*` is revoked) stays fail-closed (Tier 0) in
+        //     `HostDreamProviderPool` because codex text_generation is NOT in the tool-disabled allowlist.
+        let candidates = memory.dream_engine().provider_pool().list_candidates();
+        let mut codex_only = all_revoked;
+        codex_only.authorized_providers.insert("codex".to_owned());
+        let res_codex = crate::memory::dream::resolve_dream_model(
+            &crate::memory::dream::DreamModelPolicy::Auto,
+            &codex_only,
+            &candidates,
+            None,
+        );
+        assert_eq!(
+            res_codex.tier,
             crate::memory::dream::DreamExecutionTier::Tier0Deterministic,
             "codex driver must stay fail-closed until true tool-disabled isolation exists"
         );
         assert!(codex_factory.requests.lock().unwrap().is_empty());
 
-        // 2. Default-ON connected consent (with `claudeAgent` verified tool-disabled) runs Tier 1
-        //    via `generate_text` inside an empty private temp cwd (never `memory_root`).
+        // 2. Default-ON connected consent (with `claudeAgent` verified tool-disabled) resolves
+        //    Tier 1 and invokes `HostDreamSemanticConsolidator` via `generate_text` inside an
+        //    empty private temp cwd (never `memory_root`).
         let consent = crate::memory::dream::DreamModelConsentConfig::default();
-        memory
-            .dream_engine()
-            .model_consent_store()
-            .save(&consent)
-            .unwrap();
-
-        std::fs::write(
-            ep_dir.join("dev2.md"),
-            "# Episodic Log — 2026-12-09 (device: dev)\n\n\
-             ## 10:05 UTC · thread:t2\n\
-             <!-- e:01JHOSTDREAM00000000000002 src:user observed:2026-12-09 scope:shared -->\n\
-             - Prefer pnpm over npm for workspace packages.\n",
-        )
-        .unwrap();
-        let r1 = memory
-            .dream_engine()
-            .run_transactional_dream(&memory, chrono::Utc::now(), &dream_opts)
-            .await
-            .unwrap();
-        assert_eq!(r1.report.status, MemoryDreamStatus::Completed);
+        let res_claude = crate::memory::dream::resolve_dream_model(
+            &crate::memory::dream::DreamModelPolicy::Auto,
+            &consent,
+            &candidates,
+            None,
+        );
         assert!(
             matches!(
-                r1.executed_tier,
+                res_claude.tier,
                 crate::memory::dream::DreamExecutionTier::Tier1AutoProvider {
                     ref provider_instance_id,
                     ref model_id,
@@ -808,9 +809,27 @@ mod dream_tier_wiring_tests {
                 } if provider_instance_id == "claudeAgent" && model_id == "claude-haiku-4-5"
             ),
             "expected Tier1AutoProvider with claudeAgent/claude-haiku-4-5, got {:?} (fallback={:?})",
-            r1.executed_tier,
-            r1.fallback_reason
+            res_claude.tier,
+            res_claude.fallback_reason
         );
+        let semantic_req = crate::memory::dream::DreamSemanticRequest {
+            tier: res_claude.tier.clone(),
+            bounds: crate::memory::dream::DreamConsolidationBounds::default(),
+            documents: vec![crate::memory::dream::DreamSanitizedDocument {
+                path: "entities/tooling.md".to_owned(),
+                is_l1: false,
+                sanitized_data_block: crate::memory::dream::build_sanitized_semantic_data_block(
+                    "- Prefer pnpm over npm for workspace packages.",
+                    4096,
+                ),
+            }],
+        };
+        memory
+            .dream_engine()
+            .semantic_consolidator()
+            .propose(semantic_req.clone())
+            .await
+            .unwrap();
         {
             let reqs = factory.requests.lock().unwrap();
             assert_eq!(reqs.len(), 1);
@@ -827,32 +846,20 @@ mod dream_tier_wiring_tests {
             );
         }
 
-        // 3. When `generate_text` fails, Dreaming seamlessly falls back to Tier0Deterministic.
+        // 3. When `generate_text` fails, `HostDreamSemanticConsolidator` surfaces ModelFailure.
         factory.fail.store(true, Ordering::Relaxed);
-        std::fs::write(
-            ep_dir.join("dev3.md"),
-            "# Episodic Log — 2026-12-09 (device: dev)\n\n\
-             ## 10:10 UTC · thread:t3\n\
-             <!-- e:01JHOSTDREAM00000000000003 src:user observed:2026-12-09 scope:shared -->\n\
-             - Always keep release builds reproducible with locked deps.\n",
-        )
-        .unwrap();
-        let r2 = memory
+        let err = memory
             .dream_engine()
-            .run_transactional_dream(&memory, chrono::Utc::now(), &dream_opts)
+            .semantic_consolidator()
+            .propose(semantic_req)
             .await
-            .unwrap();
-        assert_eq!(r2.report.status, MemoryDreamStatus::Completed);
-        assert_eq!(
-            r2.executed_tier,
-            crate::memory::dream::DreamExecutionTier::Tier0Deterministic
-        );
+            .unwrap_err();
         assert!(
-            r2.fallback_reason
-                .as_deref()
-                .is_some_and(|r| r.contains("model_failure:")),
-            "expected model_failure fallback reason, got {:?}",
-            r2.fallback_reason
+            matches!(
+                err,
+                crate::memory::dream::DreamSemanticError::ModelFailure { .. }
+            ),
+            "expected ModelFailure, got {err:?}"
         );
 
         host.shutdown().await;

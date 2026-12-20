@@ -3,18 +3,6 @@
   "description": "Open super-linear regexes in rich-content text code (scripts/check-regex-linear.ts). Entries only go down: fix one with a linear scanner and run node scripts/check-regex-linear.ts --update-baseline.",
   "findings": [
     {
-      "file": "apps/mobile/src/features/conversation-find/conversationFindMatches.ts",
-      "pattern": "/!\\[([^\\]]*)\\]\\([^)]*\\)/g",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
-      "file": "apps/mobile/src/features/conversation-find/conversationFindMatches.ts",
-      "pattern": "/\\[([^\\]]+)\\]\\([^)]*\\)/g",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
       "file": "apps/mobile/src/features/threads/new-task-project-picker.ts",
       "pattern": "/(.)[\\\\/]+$/",
       "count": 1,
@@ -25,72 +13,6 @@
       "pattern": "/[/\\\\]+$/",
       "count": 1,
       "family": "trailing-run-trim"
-    },
-    {
-      "file": "apps/mobile/src/features/threads/PendingApprovalCard.tsx",
-      "pattern": "/accessibility|screen\\s*(?:&|and)?\\s*(?:system\\s+audio\\s+)?recording|computer[\\s-]use\\s+permission|helper\\s+(?:did\\s+not|didn't)\\s+(?:answer|respond)|wayland[_\\s-]*portal|desktop\\s+portal|at[\\s_-]*spi|toolkit-accessibility|uac[_\\s-]*secure[_\\s-]*desktop|secure\\s+desktop|session[\\s_-]*0|uia[_\\s-]*helper|ui\\s+automation/i",
-      "count": 1,
-      "family": "overlapping-quantifiers"
-    },
-    {
-      "file": "apps/mobile/src/features/threads/screenCellPresentation.ts",
-      "pattern": "/(?:bearer\\s+[A-Za-z0-9._~+/-]{8,}|(?:password|passwd|secret|token|api[_-]?key|authorization|typed[_-]?text|auth[_-]?token|pty[_-]?auth[_-]?token|trace[_-]?auth[_-]?token)\\s*[:=]\\s*\\S+|\\b(?:sk-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{12,}\\.[A-Za-z0-9_-]{8,})\\b)/iu",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
-      "file": "apps/mobile/src/features/threads/screenCellPresentation.ts",
-      "pattern": "/\\s+(ms|s)$/u",
-      "count": 1,
-      "family": "unanchored-run"
-    },
-    {
-      "file": "apps/mobile/src/features/threads/screenCellPresentation.ts",
-      "pattern": "/\\s+at\\s+(?:[A-Za-z0-9_$.<>]+\\s+\\(|\\/|[A-Za-z]:\\\\)/u",
-      "count": 1,
-      "family": "unanchored-run"
-    },
-    {
-      "file": "apps/mobile/src/lib/markdownDocument.ts",
-      "pattern": "/([\\w:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))/g",
-      "count": 1,
-      "family": "unanchored-run"
-    },
-    {
-      "file": "apps/mobile/src/lib/markdownDocument.ts",
-      "pattern": "/(`+)[\\s\\S]*?\\1|\\\\*[[\\]]/g",
-      "count": 1,
-      "family": "overlapping-quantifiers"
-    },
-    {
-      "file": "apps/mobile/src/lib/markdownDocument.ts",
-      "pattern": "/[ \\t]*(?:\\\\?(?:\\r\\n?|\\n)[ \\t]*)?$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "apps/mobile/src/lib/markdownDocument.ts",
-      "pattern": "/\\\\+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "apps/mobile/src/lib/markdownDocument.ts",
-      "pattern": "/^([ \\t>]*)([^\\r\\n]*)(\\r\\n|\\r|\\n)([ \\t>]*)/",
-      "count": 1,
-      "family": "overlapping-quantifiers"
-    },
-    {
-      "file": "apps/mobile/src/lib/markdownDocument.ts",
-      "pattern": "/<!--[\\s\\S]*?-->|<\\/?[a-z](?:[^>\"']|\"[^\"]*\"|'[^']*')*>/gi",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
-      "file": "apps/mobile/src/native/nativeMathMarkdown.ts",
-      "pattern": "/^[ \\t]*(?:>[ \\t]*|(?:[-+*]|\\d{1,9}[.)])[ \\t]+)*(`{3,}|~{3,})([^\\n]*)|^(?: {4}|\\t)[^\\n]*|\\n[ \\t]*\\n|<[^\\s<>`]+[:@][^\\s<>`]*>|(?:https?:\\/\\/|www\\.)[^\\s<>`]+|\\]\\((?:\\\\.|[^()\\\\\\n]|\\([^()\\\\\\n]*\\))*\\)|`+|\\\\.|\\$+/gim",
-      "count": 1,
-      "family": "overlapping-quantifiers"
     },
     {
       "file": "apps/web/src/components/chat/ChatMarkdownMedia.tsx",

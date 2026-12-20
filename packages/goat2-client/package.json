@@ -20,6 +20,10 @@
       "types": "./src/shared/fenceOpener.ts",
       "import": "./src/shared/fenceOpener.ts"
     },
+    "./linear-text": {
+      "types": "./src/shared/linearText.ts",
+      "import": "./src/shared/linearText.ts"
+    },
     "./fleet-text": {
       "types": "./src/shared/fleetText.ts",
       "import": "./src/shared/fleetText.ts"

@@ -431,6 +431,30 @@
       ],
       "type": "object"
     },
+    "BoardWakeInput": {
+      "additionalProperties": false,
+      "description": "Input to `BoardWsAction::Wake` (`goat2 board wake <board-id>`).",
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "member": {
+          "description": "Optional member id, `@alias`, `@owner`, or thread id; defaults to the board owner.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "urgent": {
+          "description": "When true, delivers the wake with urgent/steer priority.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "boardId"
+      ],
+      "type": "object"
+    },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
@@ -654,6 +678,42 @@
         "action",
         "boardId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Board roster status, unread counts, and deterministic 0-token stall diagnosis.",
+      "properties": {
+        "action": {
+          "const": "status",
+          "type": "string"
+        },
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        }
+      },
+      "required": [
+        "action",
+        "boardId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Explicit operator/CLI wake doorbell for the board owner or a named member.",
+      "properties": {
+        "action": {
+          "const": "wake",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/BoardWakeInput"
+        }
+      },
+      "required": [
+        "action",
+        "input"
       ],
       "type": "object"
     }

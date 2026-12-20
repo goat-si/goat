@@ -24,6 +24,6 @@ pub use queue::{
 pub use runtime::NativeClientRuntime;
 pub use types::{
     ParsedPipelineFrame, PipelineChange, PipelineChangeBatch, PipelineDecision, PipelineTelemetry,
-    PipelineThreadMeta,
+    PipelineThreadMeta, StreamLifecycleAction, ThreadLifecycleEvent,
 };
 pub use wire_map::canonical_host_ws_method;
