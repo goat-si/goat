@@ -195,11 +195,6 @@ impl PhoneEngine for Goat2PhoneEngine {
         self.sync_device_control_disabled(device_id).await;
     }
 
-    fn record_operator_pause(&self, device_id: &str) {
-        self.screenshot_cache.evict_device(device_id);
-        self.adapter.record_operator_pause(device_id);
-    }
-
     async fn clear_ephemeral_pause(&self, device_id: &str) {
         self.sync_clear_ephemeral_pause(device_id).await;
     }

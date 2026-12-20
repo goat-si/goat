@@ -203,7 +203,7 @@ async fn issue_6793_observe_and_describe_report_pause_truthfully_and_clear_ephem
     assert_eq!(tap_ok.value["tapped"], true);
 
     // 6) Explicit operator pause upgrades provenance and blocks clear_ephemeral_pause.
-    engine.record_operator_pause("emulator-5554");
+    engine.pause_device("emulator-5554").await;
     engine.clear_ephemeral_pause("emulator-5554").await;
     assert!(
         engine.is_device_stopped("emulator-5554"),

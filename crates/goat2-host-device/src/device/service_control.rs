@@ -10,7 +10,7 @@ impl DeviceService {
         device_id: &str,
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
-        let physical_ios_target = {
+        let target = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let resolved_id = resolve_device_alias_locked(&guard, &host, device_id);
             let device_id = resolved_id.as_str();
@@ -31,7 +31,7 @@ impl DeviceService {
                 None
             };
             if let Some(udid) = matched_ios {
-                Some((udid, guard.physical_ios.clone()))
+                Ok((udid, guard.physical_ios.clone()))
             } else {
                 let known = guard
                     .state
@@ -55,24 +55,27 @@ impl DeviceService {
                 }
                 guard.state.revision += 1;
                 let emitted = self.emit_state(&guard.state);
-                let paused_id = resolved_id.clone();
-                drop(guard);
-                // Notify the phone bridge AFTER releasing `self.inner` so the adapter's
+                Err((resolved_id, emitted))
+            }
+        };
+        let (canonical_ios_udid, phys) = match target {
+            Ok(phys_target) => phys_target,
+            Err((paused_id, emitted)) => {
+                // Propagate operator pause AFTER releasing `self.inner` so the adapter's
                 // `notify_pause_state_changed()` -> `devices.notify_state_changed()` callback
                 // can never self-deadlock on `self.inner.lock()` (#6793).
                 if host == LOCAL_DEVICE_HOST_ID
                     && let Some(bridge) = self.phone_bridge()
                 {
-                    bridge.record_operator_pause(&paused_id);
+                    bridge.pause_device(&paused_id).await;
                 }
                 return Ok(emitted);
             }
         };
-        let (canonical_ios_udid, phys) = physical_ios_target.expect("physical iOS branch");
         if host == LOCAL_DEVICE_HOST_ID
             && let Some(bridge) = self.phone_bridge()
         {
-            bridge.record_operator_pause(&canonical_ios_udid);
+            bridge.pause_device(&canonical_ios_udid).await;
         }
         if let Some(phys) = phys {
             let res = phys.pause(&canonical_ios_udid).await;

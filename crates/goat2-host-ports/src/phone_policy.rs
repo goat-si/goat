@@ -157,9 +157,9 @@ impl PhoneEngineBridge for DevicePhoneBridge {
         }
     }
 
-    fn record_operator_pause(&self, device_id: &str) {
+    async fn pause_device(&self, device_id: &str) {
         if let Some(engine) = self.engine.upgrade() {
-            engine.record_operator_pause(device_id);
+            engine.pause_device(device_id).await;
         }
     }
 

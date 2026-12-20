@@ -157,7 +157,8 @@ async fn issue_6793_real_wiring_pause_does_not_deadlock_and_preserves_sidecar_tr
         cursor_batch_hook: None,
     };
 
-    // 1) Operator pauses an unpaused emulator: MUST NOT self-deadlock on `DeviceService::inner`!
+    // 1) Operator pauses an unpaused emulator: MUST NOT self-deadlock on `DeviceService::inner`
+    // AND must fence the active sidecar via `pause`!
     tokio::time::timeout(
         Duration::from_secs(2),
         devices.pause_device(Some(LOCAL_DEVICE_HOST_ID), EMU),
@@ -165,6 +166,10 @@ async fn issue_6793_real_wiring_pause_does_not_deadlock_and_preserves_sidecar_tr
     .await
     .expect("pause_device must not self-deadlock via pause_state_listener re-entrancy")
     .unwrap();
+    assert!(
+        sidecar_paused.load(Ordering::SeqCst),
+        "operator pause_device must propagate pause/epoch fence to the active sidecar"
+    );
     let desc_op = engine
         .call(mk_ctx(), PhoneMethod::PhoneDescribe, json!({}))
         .await
