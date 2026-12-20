@@ -2,7 +2,6 @@
 //! line caps.
 
 use goat2_contracts::{ThreadCard, ThreadId, ThreadKind};
-use serde_json::json;
 
 use crate::api::{Caller, ErrorCode, ListDetail, SurfaceResult, ThreadListArgs};
 use crate::core::Host;
@@ -225,95 +224,45 @@ impl Host {
 
         let remaining = sort_and_filter_thread_cards(matching, after.as_ref());
         let remaining_after_cursor = remaining.len();
-        let candidates: Vec<ThreadCard> = remaining.into_iter().take(limit).collect();
-        let candidate_count = candidates.len();
-
-        let build_payload = |packed: &[(ThreadCard, serde_json::Value, bool)]| {
-            let returned = packed.len();
-            let has_more = returned < remaining_after_cursor;
-            let truncated_by_budget = returned < candidate_count;
-            let next_cursor = has_more
-                .then(|| {
-                    packed.last().map(|(card, _, _)| {
-                        serde_json::to_string(&ThreadListCursor {
-                            updated_at: card.updated_at.clone(),
-                            id: card.id.as_str().to_owned(),
-                        })
-                        .expect("thread list cursor serialization")
-                    })
-                })
-                .flatten();
-            let threads: Vec<serde_json::Value> =
-                packed.iter().map(|(_, item, _)| item.clone()).collect();
-            let children: Vec<serde_json::Value> = packed
-                .iter()
-                .filter(|(_, _, owned)| *owned)
-                .map(|(_, item, _)| item.clone())
-                .collect();
-            let mut value = json!({
-                "scope": scope,
-                "detail": detail.as_str(),
-                "children": children,
-                "threads": threads,
-                "running": running,
-                "returned": returned,
-                "total": total,
-                "totalAllProjects": total_all_projects,
-                "hasMore": has_more,
-                "truncated": has_more,
-                "truncatedByBudget": truncated_by_budget,
-                "nextCursor": next_cursor,
-            });
-            if let Some(ref h) = hint {
-                value["hint"] = json!(h);
-            }
-            value
-        };
-
-        let mut packed: Vec<(ThreadCard, serde_json::Value, bool)> =
-            Vec::with_capacity(candidate_count);
-        // Reserve empty-envelope bytes plus cursor/counter headroom for O(N) packing.
-        let mut used_bytes = build_payload(&[]).to_string().len() + 192;
-        let mut children_count = 0usize;
-        for card in candidates {
-            let busy = self.runtime_of(&card.id).is_some_and(|rt| rt.busy);
-            let owned = self.is_owned_child_or_launch(&caller.thread_id, &card);
-            let fenced_card = self.with_fence(card);
-            let item = match detail {
-                ListDetail::Summary => thread_summary_json(&fenced_card, busy),
-                ListDetail::Full => thread_full_json(&fenced_card, busy),
-            };
-            let item_bytes = item.to_string().len();
-            let mut added = item_bytes + usize::from(!packed.is_empty());
-            if owned {
-                added += item_bytes + usize::from(children_count > 0);
-            }
-            if !packed.is_empty() && used_bytes + added > MCP_LIST_PAGE_MAX_BYTES {
-                break;
-            }
-            used_bytes += added;
-            if owned {
-                children_count += 1;
-            }
-            packed.push((fenced_card, item, owned));
-        }
-
-        let mut payload = build_payload(&packed);
-        while packed.len() > 1 && payload.to_string().len() > MCP_LIST_PAGE_MAX_BYTES {
-            packed.pop();
-            payload = build_payload(&packed);
-        }
+        let entries: Vec<(ThreadCard, serde_json::Value, bool)> = remaining
+            .into_iter()
+            .take(limit)
+            .map(|card| {
+                let busy = self.runtime_of(&card.id).is_some_and(|rt| rt.busy);
+                let owned = self.is_owned_child_or_launch(&caller.thread_id, &card);
+                let fenced_card = self.with_fence(card);
+                let item = match detail {
+                    ListDetail::Summary => thread_summary_json(&fenced_card, busy),
+                    ListDetail::Full => thread_full_json(&fenced_card, busy),
+                };
+                (fenced_card, item, owned)
+            })
+            .collect();
+        let payload = pack_thread_list_page(
+            &ThreadListPageMeta {
+                scope,
+                detail: detail.as_str(),
+                running,
+                total,
+                total_all_projects,
+                remaining_after_cursor,
+                hint: hint.as_deref(),
+                max_bytes: MCP_LIST_PAGE_MAX_BYTES,
+            },
+            entries,
+        );
         SurfaceResult::ok(payload)
     }
 }
 
 pub use goat2_host_ports::core::thread_list::{
     THREAD_LIST_DEFAULT_LIMIT, THREAD_LIST_MAX_LIMIT, THREAD_READ_PAGE_MAX_BYTES, ThreadListCursor,
-    cap_thread_read_lines, card_matches_list_filters, card_matches_statuses,
+    ThreadListPageMeta, cap_thread_read_lines, card_matches_list_filters, card_matches_statuses,
     card_visible_in_all_projects, client_request_candidate_ids, is_activity_view_event,
-    is_message_view_event, log_event_run_id, normalize_thread_list_statuses,
+    is_message_view_event, log_event_run_id, normalize_thread_list_statuses, pack_thread_list_page,
     parse_thread_list_cursor, resolve_thread_list_scope, sort_and_filter_thread_cards,
-    thread_card_order, thread_list_scope_hint, truncate_log_line_text,
+    stamp_and_cap_remote_thread_list_page, thread_card_order, thread_list_scope_hint,
+    truncate_log_line_text,
 };
 
 #[cfg(any(test, feature = "test-support"))]

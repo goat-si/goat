@@ -1,6 +1,6 @@
 # ADE P1: CJK FTS5 Bigram Index, Giant SQLite Migration Preflight, Board Wake Followup Barrier, and `thread.list(clientRequestId)`
 
-Base: `origin/goat2` (`a83b2e181117288789f6011d8406360c98ea633a`)
+Base: `origin/goat2` (`a80e8006ed2d3966d4bc2fbb53b51e29626ad519`, rebased from `a83b2e181117288789f6011d8406360c98ea633a`)
 Branch: `feat/ade-cjk-bigram-db-preflight-board-barrier`
 Work Class: C4 (shared wire contracts + SQLite schema migrations & storage preflight + actor queue ordering + MCP catalog/dispatch)
 
@@ -58,7 +58,7 @@ Work Class: C4 (shared wire contracts + SQLite schema migrations & storage prefl
 - **Static & Ratchet Gates**:
   - `cargo fmt --check` — exit 0
   - `cargo clippy --locked -p goat2-thread-store -p goat2-client-cache -p goat2-client-ffi -p goat2-host-search -p goat2-contracts -p goat2-host-api -p goat2-host-peer -p goat2-host-mcp-catalog -p goat2-host-ports -p goat2-host-core -p goat2-host-mcp -p goat2-host-mcp-dispatch --all-targets -- -D warnings` + `cargo clippy --locked -p goat2-host --no-default-features --test board_actor_wake -- -D warnings` — exit 0
-  - `pnpm check:ratchets` — exit 0 (ZERO ceiling raises; `host-core-src-lines: 91491/91495`, `goat2-host-src-lines: 14326/14339`, `rust-file-lines-over-1000: 133/134`, `prompt-budget: 15119/15129`)
+  - `pnpm check:ratchets` — exit 0 (ZERO ceiling raises; `host-core-src-lines: 91443/91495` with +52 headroom / net `-32` lines in `crates/goat2-host-core/src` vs `origin/goat2` `a80e8006e`, `goat2-host-src-lines: 14326/14339`, `rust-file-lines-over-1000: 133/134`, `prompt-budget: 15119/15129`)
   - `node scripts/check-discipline.ts origin/goat2 HEAD` — `discipline: 0 finding(s)`
 - **NOT RUN (owned by remote PR CI per focused-local-tests directive)**:
   - Full-workspace Rust test sweep (`cargo test --workspace`), full `goat2-host` binary link with default `semantic-onnx` feature (this Linux host omits `-lstdc++` from default linker path), and unrelated web/mobile Vitest suites.

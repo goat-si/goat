@@ -4,6 +4,7 @@
 use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{LogEvent, ProjectId, ThreadCard, ThreadId, ThreadKind};
 use goat2_host_api::ThreadListArgs;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub fn card_matches_statuses(card: &ThreadCard, busy: bool, wanted: &[String]) -> bool {
@@ -342,6 +343,129 @@ pub fn thread_list_scope_hint(
         ),
     };
     Some(message)
+}
+
+pub struct ThreadListPageMeta<'a> {
+    pub scope: &'a str,
+    pub detail: &'a str,
+    pub running: usize,
+    pub total: usize,
+    pub total_all_projects: usize,
+    pub remaining_after_cursor: usize,
+    pub hint: Option<&'a str>,
+    pub max_bytes: usize,
+}
+
+/// Pack serialized thread-list entries into a single page bounded by `meta.max_bytes`.
+pub fn pack_thread_list_page(
+    meta: &ThreadListPageMeta<'_>,
+    entries: Vec<(ThreadCard, Value, bool)>,
+) -> Value {
+    let candidate_count = entries.len();
+    let build_payload = |packed: &[(ThreadCard, Value, bool)]| {
+        let returned = packed.len();
+        let has_more = returned < meta.remaining_after_cursor;
+        let truncated_by_budget = returned < candidate_count;
+        let next_cursor = has_more
+            .then(|| {
+                packed.last().and_then(|(card, _, _)| {
+                    serde_json::to_string(&ThreadListCursor {
+                        updated_at: card.updated_at.clone(),
+                        id: card.id.as_str().to_owned(),
+                    })
+                    .ok()
+                })
+            })
+            .flatten();
+        let threads: Vec<Value> = packed.iter().map(|(_, item, _)| item.clone()).collect();
+        let children: Vec<Value> = packed
+            .iter()
+            .filter(|(_, _, owned)| *owned)
+            .map(|(_, item, _)| item.clone())
+            .collect();
+        let mut value = json!({
+            "scope": meta.scope,
+            "detail": meta.detail,
+            "children": children,
+            "threads": threads,
+            "running": meta.running,
+            "returned": returned,
+            "total": meta.total,
+            "totalAllProjects": meta.total_all_projects,
+            "hasMore": has_more,
+            "truncated": has_more,
+            "truncatedByBudget": truncated_by_budget,
+            "nextCursor": next_cursor,
+        });
+        if let Some(h) = meta.hint {
+            value["hint"] = json!(h);
+        }
+        value
+    };
+
+    let mut packed: Vec<(ThreadCard, Value, bool)> = Vec::with_capacity(candidate_count);
+    let mut used_bytes = build_payload(&[]).to_string().len() + 192;
+    let mut children_count = 0usize;
+    for (card, item, owned) in entries {
+        let item_bytes = item.to_string().len();
+        let mut added = item_bytes + usize::from(!packed.is_empty());
+        if owned {
+            added += item_bytes + usize::from(children_count > 0);
+        }
+        if !packed.is_empty() && used_bytes + added > meta.max_bytes {
+            break;
+        }
+        used_bytes += added;
+        if owned {
+            children_count += 1;
+        }
+        packed.push((card, item, owned));
+    }
+
+    let mut payload = build_payload(&packed);
+    while packed.len() > 1 && payload.to_string().len() > meta.max_bytes {
+        packed.pop();
+        payload = build_payload(&packed);
+    }
+    payload
+}
+
+/// Stamp `host` on a peer's `thread.list` response and trim items if needed to stay within `max_bytes`.
+pub fn stamp_and_cap_remote_thread_list_page(
+    mut value: Value,
+    peer_node_id: &str,
+    max_bytes: usize,
+) -> Result<Value, &'static str> {
+    let Some(obj) = value.as_object_mut() else {
+        return Err("invalid_peer_response");
+    };
+    obj.insert("host".into(), json!(peer_node_id));
+    if let Some(threads) = obj.get_mut("threads").and_then(Value::as_array_mut) {
+        for item in threads {
+            if let Some(item) = item.as_object_mut() {
+                item.insert("host".into(), json!(peer_node_id));
+            }
+        }
+    }
+    while value.to_string().len() > max_bytes {
+        let Some(threads) = value.get_mut("threads").and_then(Value::as_array_mut) else {
+            break;
+        };
+        if threads.len() <= 1 {
+            return Err("payload_too_large");
+        }
+        threads.pop();
+        let last = threads.last().cloned().unwrap_or(Value::Null);
+        let returned = threads.len();
+        let next = json!({"updatedAt": last["updatedAt"], "id": last["threadId"]}).to_string();
+        value["children"] = json!([]);
+        value["returned"] = json!(returned);
+        value["hasMore"] = json!(true);
+        value["truncated"] = json!(true);
+        value["truncatedByBudget"] = json!(true);
+        value["nextCursor"] = json!(next);
+    }
+    Ok(value)
 }
 
 #[cfg(test)]
