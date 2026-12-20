@@ -52,6 +52,14 @@ enum class GoatBotBotTone { REPLY, STATUS, RESULT, QUESTION, FAILURE }
 
 enum class GoatBotSide { USER, BOT, EVENT }
 
+data class GoatBotUserAttachment(
+    val id: String,
+    val name: String,
+    val mimeType: String = "application/octet-stream",
+    val sizeLabel: String = "",
+    val isImage: Boolean = mimeType.startsWith("image/", ignoreCase = true),
+)
+
 sealed interface GoatBotEntry {
     val id: String
     val createdAtMillis: Long
@@ -64,6 +72,7 @@ sealed interface GoatBotEntry {
         val delivery: GoatBotDelivery,
         val failureReason: GoatBotFailureReason? = null,
         val readTimeLabel: String? = null,
+        val attachments: List<GoatBotUserAttachment> = emptyList(),
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.USER
     }
@@ -76,10 +85,28 @@ sealed interface GoatBotEntry {
         val proactive: Boolean = false,
         val options: List<String> = emptyList(),
         val answerIndex: Int? = null,
+        val askId: String? = null,
+        val questionId: String? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.BOT
         val isQuestionOpen: Boolean
             get() = options.isNotEmpty() && answerIndex == null
+    }
+
+    data class WorkLog(
+        override val id: String,
+        override val createdAtMillis: Long,
+        val title: String,
+        val detail: String = "",
+        val statusLabel: String = "",
+        val isRunning: Boolean = false,
+        val isFailed: Boolean = false,
+        val isDiff: Boolean = false,
+        val additions: Int? = null,
+        val deletions: Int? = null,
+        val diffLines: List<String> = emptyList(),
+    ) : GoatBotEntry {
+        override val side: GoatBotSide = GoatBotSide.BOT
     }
 
     data class Approval(
@@ -373,6 +400,12 @@ data class GoatBotFullSnapshot(
     val avatarImageUrl: String? = null,
     /** Custom avatar framing crop (`circle` | `rounded` | `square`). */
     val avatarCrop: String? = null,
+    /** Canonical bot identifier (`goat` or member bot id), hashed for avatar/face identity instead of `botName`. */
+    val botId: String? = null,
+    /** Active conversation thread id for rich content scope and attachment resolution. */
+    val activeThreadId: String? = null,
+    /** Proactive bot briefings, contextual nudges, and reply drafts (`S3-08`). */
+    val proactive: GoatBotProactiveState = GoatBotProactiveState(),
 )
 
 /** Bot connection and chat readiness state matching RN `GoatBotEmptyChat.tsx:26,51-85`. */
@@ -468,6 +501,7 @@ object GoatBotFindMatches {
                 is GoatBotEntry.Event -> entry.text
                 is GoatBotEntry.Proposal -> "${entry.proposal.name} ${entry.proposal.purpose}"
                 is GoatBotEntry.Approval -> "${entry.request.presentation.title} ${entry.request.detail}"
+                is GoatBotEntry.WorkLog -> "${entry.title} ${entry.detail}"
             }
             if (searchable.contains(needle, ignoreCase = true)) entry.id else null
         }
