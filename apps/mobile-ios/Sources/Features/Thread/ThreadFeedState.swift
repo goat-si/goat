@@ -192,18 +192,46 @@ public final class ThreadFeedState {
     /// Inner scroll offset of each opened group, so an opened group comes back where the reader left it.
     public var groupScrollOffsets: [String: CGFloat] = [:]
 
+    @ObservationIgnored private var cachedResolveKey: (feed: ThreadFeedSource?, messages: [ThreadMessageItem], isStreamingActive: Bool)?
+    @ObservationIgnored private var cachedResolved: ThreadFeedSourceResolver.Resolved?
     @ObservationIgnored private var cachedInput: (ThreadFeedSourceResolver.Resolved, ThreadFeedDisclosure)?
     @ObservationIgnored private var cachedRows: [ThreadFeedRow] = []
     @ObservationIgnored private var copyResetTask: Task<Void, Never>?
     @ObservationIgnored private var lastLatestRun: ThreadFeedRun?
+    @ObservationIgnored internal var perfResolveCount: Int = 0
+    @ObservationIgnored internal var perfRowsComputeCount: Int = 0
 
     public init() {}
+
+    /// Cached resolution of `ThreadDetailSnapshot` -> `ThreadFeedSourceResolver.Resolved` so unrelated
+    /// `ThreadDetailView` re-evaluations (composer typing, scroll state, streaming tail deltas) never
+    /// allocate message dictionaries or re-merge the feed.
+    public func resolved(for detail: ThreadDetailSnapshot) -> ThreadFeedSourceResolver.Resolved {
+        if let cachedResolveKey,
+           let cachedResolved,
+           cachedResolveKey.isStreamingActive == detail.isStreamingActive,
+           cachedResolveKey.feed == detail.feed,
+           cachedResolveKey.messages == detail.messages
+        {
+            return cachedResolved
+        }
+        perfResolveCount &+= 1
+        let next = ThreadFeedSourceResolver.resolve(
+            feed: detail.feed,
+            messages: detail.messages,
+            isStreamingActive: detail.isStreamingActive
+        )
+        cachedResolveKey = (feed: detail.feed, messages: detail.messages, isStreamingActive: detail.isStreamingActive)
+        cachedResolved = next
+        return next
+    }
 
     /// Rows for the feed, recomputed only when the source or the disclosure changes (never per streamed token:
     /// streaming text lives in `ThreadStreamingTailStore`). Guarantees unique `row.id`s so `LazyVStack`/`ForEach`
     /// never crashes on duplicate IDs across merged history pages.
     public func rows(for resolved: ThreadFeedSourceResolver.Resolved) -> [ThreadFeedRow] {
         if let cachedInput, cachedInput.0 == resolved, cachedInput.1 == disclosure { return cachedRows }
+        perfRowsComputeCount &+= 1
         let rawRows = ThreadFeedPresenter.rows(for: resolved.source, disclosure: disclosure, timingKnown: resolved.timingKnown)
         let rows = Self.deduplicatedRows(rawRows)
         cachedInput = (resolved, disclosure)

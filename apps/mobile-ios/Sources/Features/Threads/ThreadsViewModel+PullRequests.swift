@@ -27,19 +27,32 @@ extension ThreadsViewModel {
     /// Reads the listed rows' lifecycle and linked pull requests again (first load, workspace update, refresh).
     public func refreshRowData(threads: [ThreadSummary], client: any GoatCoreClientProtocol) async {
         await loadLifecycle(threads: threads, client: client)
-        await loadLinkedPullRequests(threads: threads, client: client)
+        await loadLinkedPullRequests(threads: threads, client: client, forceRefresh: true)
     }
 
-    public func loadLinkedPullRequests(threads: [ThreadSummary], client: any GoatCoreClientProtocol) async {
+    public func loadLinkedPullRequests(
+        threads: [ThreadSummary],
+        client: any GoatCoreClientProtocol,
+        forceRefresh: Bool = false
+    ) async {
         linkedPullRequestGeneration &+= 1
         let generation = linkedPullRequestGeneration
+        let forceRefreshAll = forceRefresh || lastPRLoadedRowDataToken != rowDataToken
         // Cap concurrent & total `thread_pull_request` RPCs so 19+ machines / 300+ threads never
-        // exhaust Rust `rpc_pending_requests (limit 256)` (`P0-09`).
-        let refs = threads
+        // exhaust Rust `rpc_pending_requests (limit 256)` (`P0-09`), and reuse cached entries when
+        // only list membership changed without an explicit refresh/navigation return.
+        let topRefs = threads
             .filter { !$0.isArchived }
             .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
             .prefix(24)
             .map { GoatThreadRef(environmentId: $0.machineID, threadId: $0.id) }
+        let refs = forceRefreshAll
+            ? topRefs
+            : topRefs.filter { linkedPullRequests[$0.threadId] == nil }
+        guard !refs.isEmpty else {
+            lastPRLoadedRowDataToken = rowDataToken
+            return
+        }
         var loaded = linkedPullRequests
         let maxConcurrent = 3
         await withTaskGroup(of: (String, [ThreadLinkedPullRequestRecord]?).self) { group in
@@ -57,6 +70,7 @@ extension ThreadsViewModel {
             }
         }
         guard generation == linkedPullRequestGeneration, !Task.isCancelled else { return }
+        lastPRLoadedRowDataToken = rowDataToken
         linkedPullRequests = loaded
     }
 }

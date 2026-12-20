@@ -385,6 +385,13 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
         }
     }
 
+    func clearAll() {
+        lock.withLock {
+            entries.removeAll()
+            order.removeAll()
+        }
+    }
+
     private static func canContinuouslyMerge(existing: Entry, incoming: ThreadHistoryPageMerger.PageMeta) -> Bool {
         guard let existingMax = existing.newestSeq,
               let incomingOldest = incoming.oldestSeq,

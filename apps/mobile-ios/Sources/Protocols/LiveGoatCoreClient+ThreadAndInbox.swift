@@ -409,12 +409,20 @@ extension LiveGoatCoreClient {
             attachmentPaths: attachments.map(\.localURI)
         )
         lock.withLock {
+            outboxEmptyConfirmedEnvs.remove(envID)
+            outboxGenerationByEnv[envID] = (outboxGenerationByEnv[envID] ?? 0) &+ 1
             outboxScopeByEntryID[entryID] = (
                 environmentID: envID,
                 threadID: rawThreadID,
                 clientRequestID: clientRequestID,
                 payloadJSON: payloadJSON
             )
+            if outboxScopeByEntryID.count > Self.maxCachedScopedThreads {
+                let excess = outboxScopeByEntryID.count - Self.maxCachedScopedThreads
+                for key in outboxScopeByEntryID.keys.prefix(excess) {
+                    outboxScopeByEntryID.removeValue(forKey: key)
+                }
+            }
         }
 
         var resolvedMessageID = clientRequestID
@@ -549,12 +557,20 @@ extension LiveGoatCoreClient {
             attachmentPaths: attachments.map(\.localURI)
         )
         lock.withLock {
+            outboxEmptyConfirmedEnvs.remove(envID)
+            outboxGenerationByEnv[envID] = (outboxGenerationByEnv[envID] ?? 0) &+ 1
             outboxScopeByEntryID[entryID] = (
                 environmentID: envID,
                 threadID: rawThreadID,
                 clientRequestID: clientRequestID,
                 payloadJSON: payloadJSON
             )
+            if outboxScopeByEntryID.count > Self.maxCachedScopedThreads {
+                let excess = outboxScopeByEntryID.count - Self.maxCachedScopedThreads
+                for key in outboxScopeByEntryID.keys.prefix(excess) {
+                    outboxScopeByEntryID.removeValue(forKey: key)
+                }
+            }
         }
         return OutboxMessageEntry(
             id: entryID,
@@ -570,19 +586,24 @@ extension LiveGoatCoreClient {
         // Capture the original text and time before retry. The next dispatch can remove the
         // entry immediately, and a thread start must never be replayed as send_input.
         let creation: OutboxMessageEntry?
+        let creationEnvID: String?
         if Self.newThreadMessageID(entryID: entryID) != nil {
             guard let record = try newThreadOutboxRecord(entryID: entryID),
                   let entry = LiveGoatCoreClientProjections.projectOutboxEntries([record]).first else {
                 throw GoatCoreError.rpcFailure(message: "The pending thread is no longer available.")
             }
             creation = entry
+            creationEnvID = record.environmentID
         } else {
             creation = nil
+            creationEnvID = nil
         }
         let retried = try bridge.retryOutbox(entryID: entryID)
         guard retried else {
             throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.")
         }
+        let trackedForInvalidation = lock.withLock { outboxScopeByEntryID[entryID]?.environmentID }
+        invalidateOutboxEmptyCache(for: creationEnvID ?? trackedForInvalidation)
         if let creation {
             notifyPendingOutboxChanged()
             let queued = OutboxMessageEntry(

@@ -1,24 +1,39 @@
 import SwiftUI
 
-/// Non-scrolling feed body (renders under ImageRenderer); GoatBotChatView wraps it in a ScrollView.
+/// Feed body: uses `LazyVStack` in live scrolling mode for 120Hz scrolling on long histories,
+/// and eager `VStack` only for `staticLayout` headless `ImageRenderer` snapshots.
 struct GoatBotChatFeedContent: View {
     @Environment(\.goatPalette) private var palette
     let viewModel: GoatBotFullViewModel
     let width: CGFloat
+    var isLazy: Bool = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(viewModel.feedItems) { item in
-                switch item {
-                case .dayStamp(_, let at):
-                    GoatBotDayStampView(date: at, now: viewModel.currentDate, clock: viewModel.clock)
-                case .row(let row, let position):
-                    rowView(row, position)
-                        .padding(.top, position.rowGap)
+        Group {
+            if isLazy {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    feedRows
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    feedRows
                 }
             }
         }
         .padding(.horizontal, GoatBotFullMetrics.feedGutter)
+    }
+
+    @ViewBuilder
+    private var feedRows: some View {
+        ForEach(viewModel.feedItems) { item in
+            switch item {
+            case .dayStamp(_, let at):
+                GoatBotDayStampView(date: at, now: viewModel.currentDate, clock: viewModel.clock)
+            case .row(let row, let position):
+                rowView(row, position)
+                    .padding(.top, position.rowGap)
+            }
+        }
     }
 
     @ViewBuilder
@@ -176,11 +191,12 @@ struct GoatBotMarkdownBlocksView: View {
             ForEach(blocks) { block in
                 switch block {
                 case .heading(_, let level, let text):
-                    Text(goatBotInlineMarkdown(text, palette: palette))
-                        .font(level == 1 ? .title3.weight(.semibold) : .headline)
+                    let headingFont: Font = level == 1 ? .title3.weight(.semibold) : .headline
+                    Text(goatBotInlineMarkdown(text, palette: palette, baseFont: headingFont, baseColor: ink))
+                        .font(headingFont)
                         .foregroundStyle(ink)
                 case .paragraph(_, let text):
-                    Text(goatBotInlineMarkdown(text, palette: palette))
+                    Text(goatBotInlineMarkdown(text, palette: palette, baseFont: .callout, baseColor: ink))
                         .font(.callout)
                         .lineSpacing(7)
                         .foregroundStyle(ink)
@@ -192,13 +208,19 @@ struct GoatBotMarkdownBlocksView: View {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text("•").foregroundStyle(palette.foregroundMuted.color)
-                                Text(goatBotInlineMarkdown(item, palette: palette)).foregroundStyle(ink)
+                                Text(goatBotInlineMarkdown(item, palette: palette, baseFont: .callout, baseColor: ink))
+                                    .foregroundStyle(ink)
                             }
                             .font(.callout)
                         }
                     }
                 case .blockquote(_, let text):
-                    Text(goatBotInlineMarkdown(text, palette: palette))
+                    Text(goatBotInlineMarkdown(
+                        text,
+                        palette: palette,
+                        baseFont: .callout.italic(),
+                        baseColor: palette.foregroundMuted.color
+                    ))
                         .font(.callout)
                         .italic()
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -232,7 +254,8 @@ struct GoatBotMarkdownBlocksView: View {
     private func listRow(marker: String, text: String, indentLevel: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(marker).foregroundStyle(palette.foregroundMuted.color)
-            Text(goatBotInlineMarkdown(text, palette: palette)).foregroundStyle(ink)
+            Text(goatBotInlineMarkdown(text, palette: palette, baseFont: .callout, baseColor: ink))
+                .foregroundStyle(ink)
         }
         .font(.callout)
         .padding(.leading, CGFloat(min(indentLevel, 4)) * 14)
@@ -264,20 +287,20 @@ struct GoatBotCodeBlockView: View {
     }
 }
 
-/// Inline markdown runs with crisp inline-code badge styling; text that does not parse stays plain.
-func goatBotInlineMarkdown(_ text: String, palette: GoatColorPalette = .light) -> AttributedString {
-    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    guard var attributed = try? AttributedString(markdown: text, options: options) else {
-        return AttributedString(text)
-    }
-    let codeBg = ThreadRNFeedStyle.mdCodeBg(for: palette).color
-    for run in attributed.runs {
-        if let intent = run.inlinePresentationIntent, intent.contains(.code) {
-            attributed[run.range].font = ThreadRNFeedStyle.inlineCodeFont
-            attributed[run.range].backgroundColor = codeBg
-        }
-    }
-    return attributed
+/// Inline markdown runs routed through the O(1) bounded `ThreadInlineMarkdownRenderer` LRU cache
+/// so 120Hz bot-chat scrolling never re-parses `AttributedString(markdown:)` on `@MainActor`.
+func goatBotInlineMarkdown(
+    _ text: String,
+    palette: GoatColorPalette = .light,
+    baseFont: Font = .callout,
+    baseColor: Color? = nil
+) -> AttributedString {
+    ThreadInlineMarkdownRenderer.attributedString(
+        for: text,
+        palette: palette,
+        baseFont: baseFont,
+        baseColor: baseColor
+    )
 }
 
 /// The person's words: the native feed's 18pt bubble on the right (FeedCells.swift:244-284), then RN's caption.

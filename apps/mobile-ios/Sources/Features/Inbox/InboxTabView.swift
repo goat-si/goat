@@ -67,13 +67,13 @@ public struct InboxTabView: View {
                 InboxEmptyState()
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
                         countAndMode(countLabel: countLabel, queueCount: items.count)
                             .padding(.horizontal, 16)
                         if inboxFilterStripVisible(queueCount: items.count, machineCount: machines.count) {
                             filterStrip(items: items, machines: machines, machineFilter: machineFilter)
                         }
-                        VStack(alignment: .leading, spacing: 14) {
+                        LazyVStack(alignment: .leading, spacing: 14) {
                             if loading && items.isEmpty {
                                 InboxLoadingSkeleton()
                             } else if loading {

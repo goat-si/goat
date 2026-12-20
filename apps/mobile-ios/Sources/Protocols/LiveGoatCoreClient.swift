@@ -81,8 +81,22 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var botsRefreshInFlightByEnv: Set<String> = []
     var botsRefreshLastAttemptByEnv: [String: Date] = [:]
     var remotePoolBotsRefreshInFlight: Bool = false
+    static let maxCachedTerminals = 256
+    static let maxCachedPullRequests = 256
+    static let maxCachedDiffEntries = 256
+    static let maxCachedScopedThreads = 512
+
     var cachedPullRequests: [String: PrSummaryItem] = [:]
     var cachedReviewCommentsList: [PrReviewCommentItem] = []
+    var outboxEmptyConfirmedEnvs: Set<String> = []
+    var outboxGenerationByEnv: [String: UInt64] = [:]
+    var botHydrationGraceNanoseconds: UInt64 = 250_000_000
+    var drainBatchActive: Bool = false
+    var drainPendingWorkspaceNotification: Bool = false
+    var drainPendingTerminalsNotification: Bool = false
+    var perfShellCardsQueryCount: Int = 0
+    var perfShellSummaryQueryCount: Int = 0
+    var perfWorkspaceNotificationCount: Int = 0
 
     public init(
         bridge: any NativeClientBridgeProtocol,
@@ -199,42 +213,88 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             _ = try? connectMachineSocket(machine)
         }
 
-        let shellCards = (try? bridge.queryShellCards(environmentID: nil, limit: 200)) ?? []
-
         // Hydrate bots asynchronously in bounded background tasks so `loadWorkspaceSnapshot()`
-        // returns immediately (<5ms) instead of stalling 3-6s per refresh across 19+ machines.
-        scheduleBackgroundBotHydrationIfNeeded()
+        // returns promptly (<=250ms grace window for LAN/tests, <1ms once cached) instead of stalling across 19+ machines.
+        await scheduleBackgroundBotHydrationIfNeeded()
 
-        return buildWorkspaceSnapshot(shellCards: shellCards)
+        return buildWorkspaceSnapshot(shellCards: nil)
     }
 
-    private func scheduleBackgroundBotHydrationIfNeeded() {
+    private final class SingleShotSignal: @unchecked Sendable {
+        private let lock = NSLock()
+        private var signaled = false
+        private var continuation: CheckedContinuation<Void, Never>?
+
+        func signal() {
+            let cont: CheckedContinuation<Void, Never>? = lock.withLock {
+                guard !signaled else { return nil }
+                signaled = true
+                let pending = continuation
+                continuation = nil
+                return pending
+            }
+            cont?.resume()
+        }
+
+        func wait() async {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                let shouldResumeNow = lock.withLock { () -> Bool in
+                    if signaled { return true }
+                    continuation = cont
+                    return false
+                }
+                if shouldResumeNow {
+                    cont.resume()
+                }
+            }
+        }
+    }
+
+    private func scheduleBackgroundBotHydrationIfNeeded() async {
         let now = Date()
-        let missingEnvs: [(envID: String, gen: UInt64)] = lock.withLock {
+        let candidates: [(envID: String, cachedRaw: String?)] = lock.withLock {
             let connected = machineOrder.filter { socketIDByEnv[$0] != nil }
-            var out: [(String, UInt64)] = []
+            var out: [(String, String?)] = []
             for envID in connected {
                 guard !botsRefreshInFlightByEnv.contains(envID) else { continue }
                 if let lastAttempt = botsRefreshLastAttemptByEnv[envID], now.timeIntervalSince(lastAttempt) < 10.0 {
                     continue
                 }
-                let botSnap = frames.botSettings.snapshot(for: envID)
-                let hasLiveCardBots = botSnap.botsSnapshotReady || !botSnap.botsByID.isEmpty
-                let hasCachedBots = cachedBotsRawJSONByEnv[envID].map {
-                    !LiveGoatCoreClientProjections.projectBots(json: $0, environmentID: envID).isEmpty
-                } ?? false
-                if !hasLiveCardBots && !hasCachedBots {
-                    botsRefreshInFlightByEnv.insert(envID)
-                    botsRefreshLastAttemptByEnv[envID] = now
-                    let next = (botsCacheGenerationByEnv[envID] ?? 0) &+ 1
-                    botsCacheGenerationByEnv[envID] = next
-                    out.append((envID, next))
-                }
+                out.append((envID, cachedBotsRawJSONByEnv[envID]))
             }
             return out
         }
+        // Check live/cached bot presence OUTSIDE `self.lock` (never parse JSON while holding `lock`).
+        var envIDsNeedingFetch: [String] = []
+        for candidate in candidates {
+            let botSnap = frames.botSettings.snapshot(for: candidate.envID)
+            let hasLiveCardBots = botSnap.botsSnapshotReady || !botSnap.botsByID.isEmpty
+            if hasLiveCardBots { continue }
+            let hasCachedBots = candidate.cachedRaw.map {
+                !frames.parsedBotBundle(bundleKey: "env:\(candidate.envID)", rawJSON: $0).isEmpty
+            } ?? false
+            if !hasCachedBots {
+                envIDsNeedingFetch.append(candidate.envID)
+            }
+        }
+        let missingEnvs: [(envID: String, gen: UInt64)] = lock.withLock {
+            var out: [(String, UInt64)] = []
+            for envID in envIDsNeedingFetch {
+                guard socketIDByEnv[envID] != nil, !botsRefreshInFlightByEnv.contains(envID) else { continue }
+                if let lastAttempt = botsRefreshLastAttemptByEnv[envID], now.timeIntervalSince(lastAttempt) < 10.0 {
+                    continue
+                }
+                botsRefreshInFlightByEnv.insert(envID)
+                botsRefreshLastAttemptByEnv[envID] = now
+                let next = (botsCacheGenerationByEnv[envID] ?? 0) &+ 1
+                botsCacheGenerationByEnv[envID] = next
+                out.append((envID, next))
+            }
+            return out
+        }
+        var hydrationTasks: [Task<Void, Never>] = []
         if !missingEnvs.isEmpty {
-            Task.detached(priority: .utility) { [weak self] in
+            let missingTask = Task.detached(priority: .utility) { [weak self] in
                 guard let self else { return }
                 var anyUpdated = false
                 await withTaskGroup(of: Bool.self) { group in
@@ -272,22 +332,55 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                     self.notifyWorkspaceChanged()
                 }
             }
+            hydrationTasks.append(missingTask)
         }
-        let shouldFetchPoolHub: Bool = lock.withLock {
-            guard !remotePoolBotsRefreshInFlight else { return false }
-            remotePoolBotsRefreshInFlight = true
-            return true
-        }
-        if shouldFetchPoolHub {
-            Task.detached(priority: .utility) { [weak self] in
-                guard let self else { return }
-                defer { self.lock.withLock { self.remotePoolBotsRefreshInFlight = false } }
-                let beforeCount = self.lock.withLock { self.cachedRemotePoolBotsByHub.count }
-                await self.fetchRemotePoolHubBotsIfNeeded()
-                let afterCount = self.lock.withLock { self.cachedRemotePoolBotsByHub.count }
-                if afterCount != beforeCount {
-                    self.notifyWorkspaceChanged()
+        // Always prune stale remote Pool Hub bots synchronously before snapshotting so clearing
+        // `poolOwner` immediately drops phantom bots, then hydrate any new remote Pool Hub revision
+        // with a short non-blocking grace window (instant on fast/local hubs, backgrounded if slow).
+        pruneStaleRemotePoolBots()
+        let hasPendingRemotePoolHub = hasRemotePoolHubBotsToFetch()
+        if hasPendingRemotePoolHub {
+            let shouldFetchPoolHub: Bool = lock.withLock {
+                guard !remotePoolBotsRefreshInFlight else { return false }
+                remotePoolBotsRefreshInFlight = true
+                return true
+            }
+            if shouldFetchPoolHub {
+                let poolTask = Task.detached(priority: .utility) { [weak self] in
+                    guard let self else { return }
+                    defer { self.lock.withLock { self.remotePoolBotsRefreshInFlight = false } }
+                    let changed = await self.fetchRemotePoolHubBotsIfNeeded()
+                    if changed {
+                        self.notifyWorkspaceChanged()
+                    }
                 }
+                hydrationTasks.append(poolTask)
+            }
+        }
+        if !hydrationTasks.isEmpty {
+            let pendingTasks = hydrationTasks
+            let graceNs = lock.withLock { botHydrationGraceNanoseconds }
+            let signal = SingleShotSignal()
+            // True non-blocking race: returns as soon as either all fast/LAN hydration tasks finish
+            // or the grace timer expires, while slow WAN RPCs continue in background and notify on completion.
+            let timerTask = Task.detached(priority: .utility) {
+                if graceNs > 0 {
+                    try? await Task.sleep(nanoseconds: graceNs)
+                }
+                signal.signal()
+            }
+            Task.detached(priority: .utility) {
+                for task in pendingTasks {
+                    await task.value
+                }
+                timerTask.cancel()
+                signal.signal()
+            }
+            await withTaskCancellationHandler {
+                await signal.wait()
+            } onCancel: {
+                timerTask.cancel()
+                signal.signal()
             }
         }
     }
@@ -353,6 +446,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             reconnectTokenByEnv.removeValue(forKey: id)
             reconnectAttemptByEnv.removeValue(forKey: id)
             revokedEnvIDs.remove(id)
+            outboxEmptyConfirmedEnvs.remove(id)
+            outboxGenerationByEnv[id] = (outboxGenerationByEnv[id] ?? 0) &+ 1
             if activeMachineID == id { activeMachineID = machineOrder.first }
             if lastConnectorsEnvironmentID == id { lastConnectorsEnvironmentID = nil }
             var socks: [String] = []

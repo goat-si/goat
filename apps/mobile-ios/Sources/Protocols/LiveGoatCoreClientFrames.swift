@@ -88,7 +88,17 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
     let lock = NSLock()
     let threadList = LiveThreadListCatalogStore()
-    var cardsByEnv: [String: [String: CardEntry]] = [:]
+    var cardsByEnv: [String: [String: CardEntry]] = [:] {
+        didSet { invalidateLiveThreadsCacheLocked() }
+    }
+    private var cardsRevision: UInt64 = 0
+    private var cachedAllLiveThreads: (revision: UInt64, threads: [ThreadSummary])?
+    private var cachedLiveThreadsByEnv: [String: (revision: UInt64, threads: [ThreadSummary])] = [:]
+    private var cachedLiveThreadsIndex: (
+        revision: UInt64,
+        byMachineAndRaw: [String: [String: ThreadSummary]],
+        metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]]
+    )?
     private var projectsByEnv: [String: [String: LiveProjectRecord]] = [:]
     private var inboxByEnv: [String: [InboxDecisionItem]] = [:]
     private var inboxMetaByID: [String: InboxResolutionMeta] = [:]
@@ -101,6 +111,13 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     let memory = LiveMemoryStore()
     let providerAccountsStore = LiveProviderAccountsStore()
     let livePreview = LivePreviewRelayBroker()
+
+    private func invalidateLiveThreadsCacheLocked() {
+        cardsRevision &+= 1
+        cachedAllLiveThreads = nil
+        cachedLiveThreadsByEnv.removeAll(keepingCapacity: true)
+        cachedLiveThreadsIndex = nil
+    }
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
@@ -155,20 +172,153 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         }
     }
 
+    private var parsedBotProfilesByEnv: [String: [String: (rawJSON: String, parsed: ParsedBotProfile?)]] = [:]
+    private var parsedBotBundlesByKey: [String: (rawJSON: String, parsed: [ParsedBotProfile])] = [:]
+
+    func hasLiveThreads() -> Bool {
+        lock.withLock {
+            cardsByEnv.values.contains { !$0.isEmpty }
+        }
+    }
+
     func liveThreads(environmentID: String? = nil) -> [ThreadSummary] {
         lock.withLock {
-            let entries: [CardEntry]
             if let environmentID {
-                entries = Array((cardsByEnv[environmentID] ?? [:]).values)
-            } else {
-                entries = cardsByEnv.values.flatMap(\.values)
+                if let cached = cachedLiveThreadsByEnv[environmentID], cached.revision == cardsRevision {
+                    return cached.threads
+                }
+                let entries = Array((cardsByEnv[environmentID] ?? [:]).values)
+                let sorted = entries.sorted { lhs, rhs in
+                    if lhs.summary.isPinned != rhs.summary.isPinned {
+                        return lhs.summary.isPinned
+                    }
+                    return lhs.updatedMs > rhs.updatedMs
+                }.map(\.summary)
+                cachedLiveThreadsByEnv[environmentID] = (revision: cardsRevision, threads: sorted)
+                return sorted
             }
-            return entries.sorted { lhs, rhs in
+            if let cached = cachedAllLiveThreads, cached.revision == cardsRevision {
+                return cached.threads
+            }
+            let entries = cardsByEnv.values.flatMap(\.values)
+            let sorted = entries.sorted { lhs, rhs in
                 if lhs.summary.isPinned != rhs.summary.isPinned {
                     return lhs.summary.isPinned
                 }
                 return lhs.updatedMs > rhs.updatedMs
             }.map(\.summary)
+            cachedAllLiveThreads = (revision: cardsRevision, threads: sorted)
+            return sorted
+        }
+    }
+
+    /// Single-pass O(N) cached index of live threads and card metadata grouped by environment + raw thread ID,
+    /// eliminating per-machine O(M×N) rescans inside `projectWorkspaceBots`.
+    func liveThreadsIndexForBots() -> (
+        byMachineAndRaw: [String: [String: ThreadSummary]],
+        metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]]
+    ) {
+        lock.withLock {
+            if let cached = cachedLiveThreadsIndex, cached.revision == cardsRevision {
+                return (cached.byMachineAndRaw, cached.metadataByEnvAndRaw)
+            }
+            var byMachine: [String: [String: ThreadSummary]] = [:]
+            var bestUpdatedMsByMachine: [String: [String: Int64]] = [:]
+            var metaByEnv: [String: [String: LiveThreadCardMetadata]] = [:]
+            for (envID, envCards) in cardsByEnv {
+                var envMeta: [String: LiveThreadCardMetadata] = [:]
+                envMeta.reserveCapacity(envCards.count)
+                for (scopedID, entry) in envCards {
+                    let raw = HostScopedThreadID.rawThreadID(from: scopedID)
+                    envMeta[raw] = entry.metadata
+                    let machineKey = entry.summary.machineID.isEmpty ? envID : entry.summary.machineID
+                    var machineMap = byMachine[machineKey] ?? [:]
+                    var machineMs = bestUpdatedMsByMachine[machineKey] ?? [:]
+                    if let prevMs = machineMs[raw] {
+                        if entry.updatedMs > prevMs {
+                            machineMap[raw] = entry.summary
+                            machineMs[raw] = entry.updatedMs
+                            byMachine[machineKey] = machineMap
+                            bestUpdatedMsByMachine[machineKey] = machineMs
+                        }
+                    } else {
+                        machineMap[raw] = entry.summary
+                        machineMs[raw] = entry.updatedMs
+                        byMachine[machineKey] = machineMap
+                        bestUpdatedMsByMachine[machineKey] = machineMs
+                    }
+                    if machineKey != envID {
+                        var transportMap = byMachine[envID] ?? [:]
+                        var transportMs = bestUpdatedMsByMachine[envID] ?? [:]
+                        if let prevMs = transportMs[raw] {
+                            if entry.updatedMs > prevMs {
+                                transportMap[raw] = entry.summary
+                                transportMs[raw] = entry.updatedMs
+                                byMachine[envID] = transportMap
+                                bestUpdatedMsByMachine[envID] = transportMs
+                            }
+                        } else {
+                            transportMap[raw] = entry.summary
+                            transportMs[raw] = entry.updatedMs
+                            byMachine[envID] = transportMap
+                            bestUpdatedMsByMachine[envID] = transportMs
+                        }
+                    }
+                }
+                metaByEnv[envID] = envMeta
+            }
+            cachedLiveThreadsIndex = (revision: cardsRevision, byMachineAndRaw: byMachine, metadataByEnvAndRaw: metaByEnv)
+            return (byMachine, metaByEnv)
+        }
+    }
+
+    /// Incrementally caches `ParsedBotProfile` per `(envID, botID, rawJSON)` so unchanged bot profiles are
+    /// never re-parsed via `JSONSerialization` on subsequent workspace snapshots (0 parses on card updates).
+    func parsedBotProfiles(environmentID: String, botsByID: [String: String]) -> [ParsedBotProfile] {
+        guard !botsByID.isEmpty else { return [] }
+        let existing = lock.withLock { parsedBotProfilesByEnv[environmentID] ?? [:] }
+        var nextCache: [String: (rawJSON: String, parsed: ParsedBotProfile?)] = [:]
+        nextCache.reserveCapacity(botsByID.count)
+        var profiles: [ParsedBotProfile] = []
+        profiles.reserveCapacity(botsByID.count)
+        for (botID, rawJSON) in botsByID {
+            if let hit = existing[botID], hit.rawJSON == rawJSON {
+                nextCache[botID] = hit
+                if let parsed = hit.parsed { profiles.append(parsed) }
+            } else {
+                let parsed = LiveGoatCoreClientProjections.parseBotProfile(json: rawJSON)
+                nextCache[botID] = (rawJSON: rawJSON, parsed: parsed)
+                if let parsed { profiles.append(parsed) }
+            }
+        }
+        lock.withLock {
+            parsedBotProfilesByEnv[environmentID] = nextCache
+        }
+        return LiveGoatCoreClientProjections.sortParsedBotProfiles(profiles)
+    }
+
+    /// Incrementally caches parsed `list_bots` JSON bundles keyed by `(bundleKey, rawJSON)`.
+    func parsedBotBundle(bundleKey: String, rawJSON: String) -> [ParsedBotProfile] {
+        if let hit = lock.withLock({ parsedBotBundlesByKey[bundleKey] }), hit.rawJSON == rawJSON {
+            return hit.parsed
+        }
+        let parsed = LiveGoatCoreClientProjections.parseBotProfiles(json: rawJSON)
+        lock.withLock {
+            parsedBotBundlesByKey[bundleKey] = (rawJSON: rawJSON, parsed: parsed)
+        }
+        return parsed
+    }
+
+    func clearParsedBotCaches(forEnvironment environmentID: String? = nil) {
+        lock.withLock {
+            if let environmentID {
+                parsedBotProfilesByEnv.removeValue(forKey: environmentID)
+                parsedBotBundlesByKey.removeValue(forKey: "env:\(environmentID)")
+                parsedBotBundlesByKey.removeValue(forKey: "hub:\(environmentID)")
+            } else {
+                parsedBotProfilesByEnv.removeAll()
+                parsedBotBundlesByKey.removeAll()
+            }
         }
     }
 
@@ -196,6 +346,9 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             inboxByEnv.removeValue(forKey: environmentID)
             pendingInboxParts.removeValue(forKey: environmentID)
             phoneIDByEnv.removeValue(forKey: environmentID)
+            parsedBotProfilesByEnv.removeValue(forKey: environmentID)
+            parsedBotBundlesByKey.removeValue(forKey: "env:\(environmentID)")
+            parsedBotBundlesByKey.removeValue(forKey: "hub:\(environmentID)")
             inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
         }
@@ -219,9 +372,9 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         }
         memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
         livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
-        if botSettings.handleFrame(frameType, root: root, environmentID: environmentID) {
-            onWorkspaceChanged?()
-        }
+        var workspaceChanged = botSettings.handleFrame(frameType, root: root, environmentID: environmentID)
+        var changedThreadsToNotify: [(environmentID: String, rawThreadID: String)] = []
+        var cardsCaughtUpEnv: String?
         switch frameType {
         case "phone_hello":
             let reportedEnv = (root["environmentId"] as? String) ?? ""
@@ -244,12 +397,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             }
             onPhoneHello?(environmentID, socketID)
             memory.notifyAccessChanged(environmentID)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "projects":
             handleProjectsFrame(root, environmentID: environmentID)
             catalog.updateProjects(from: root, environmentID: environmentID)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "providers":
             catalog.updateProviders(from: root, environmentID: environmentID)
@@ -257,40 +410,40 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 backPatchProviderDrivers(for: environmentID)
             }
             receiveProviderAccounts(root, environmentID: environmentID, socketID: socketID, label: machineNameLookup(environmentID))
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "fleet":
             catalog.updateFleet(from: root, transportEnvironmentID: environmentID)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "fleet_summary":
             catalog.updateFleetSummary(from: root, transportEnvironmentID: environmentID)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "fleet_delta":
             catalog.updateFleetDelta(from: root, transportEnvironmentID: environmentID)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "bot_upsert":
             if botSettings.handleFrame("bot_changed", root: root, environmentID: environmentID) {
-                onWorkspaceChanged?()
+                workspaceChanged = true
             }
 
         case "bot_delete":
             if botSettings.handleFrame("bot_removed", root: root, environmentID: environmentID) {
-                onWorkspaceChanged?()
+                workspaceChanged = true
             }
 
         case "bot_profiles":
             let list = (root["bots"] as? [[String: Any]]) ?? (root["profiles"] as? [[String: Any]]) ?? []
             for botObj in list { botSettings.upsertBotProfileObject(environmentID: environmentID, botObject: botObj) }
-            if !list.isEmpty { onWorkspaceChanged?() }
+            if !list.isEmpty { workspaceChanged = true }
 
         case "host_status":
             threadList.updateHostStatus(from: root, environmentID: environmentID)
             catalog.updatePoolOwner(from: root, environmentID: environmentID)
             catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "cards_reset":
             let remoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
@@ -305,24 +458,18 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 }
             }
             threadList.clearCards(transportEnvironmentID: environmentID, remoteNodeID: remoteNode.nilIfEmpty)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
-                let changedThreads = upsertCards([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
-                onWorkspaceChanged?()
-                for changed in changedThreads {
-                    onThreadChanged?(changed.environmentID, changed.rawThreadID)
-                }
+                changedThreadsToNotify = upsertCards([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
+                workspaceChanged = true
             }
 
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
-                let changedThreads = upsertCards(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
-                onWorkspaceChanged?()
-                for changed in changedThreads {
-                    onThreadChanged?(changed.environmentID, changed.rawThreadID)
-                }
+                changedThreadsToNotify = upsertCards(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
+                workspaceChanged = true
             }
 
         case "card_removed":
@@ -334,18 +481,18 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 _ = lock.withLock { cardsByEnv[environmentID]?.removeValue(forKey: scoped) }
                 threadList.removeLifecycle(forScopedID: scoped)
                 catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
-                onWorkspaceChanged?()
+                workspaceChanged = true
             }
 
         case "cards_caught_up":
             let count = lock.withLock { cardsByEnv[environmentID]?.count ?? 0 }
             GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
-            onWorkspaceChanged?()
-            onCardsCaughtUp?(environmentID)
+            workspaceChanged = true
+            cardsCaughtUpEnv = environmentID
 
         case "inbox":
             handleInboxFrame(root, environmentID: environmentID, machineNameLookup: machineNameLookup)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "thread_event":
             if let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -408,6 +555,15 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         default:
             break
         }
+        if workspaceChanged {
+            onWorkspaceChanged?()
+        }
+        if let cardsCaughtUpEnv {
+            onCardsCaughtUp?(cardsCaughtUpEnv)
+        }
+        for changed in changedThreadsToNotify {
+            onThreadChanged?(changed.environmentID, changed.rawThreadID)
+        }
     }
 
     private func registerInlineRequestTargets(in lines: [[String: Any]], environmentID: String, rawThreadID: String) {
@@ -437,6 +593,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         lock.withLock {
             projectsByEnv[environmentID] = map
             guard var envCards = cardsByEnv[environmentID] else { return }
+            var changed = false
             for (key, entry) in envCards {
                 guard let pid = entry.metadata.projectID, let proj = map[pid] else { continue }
                 let s = entry.summary
@@ -464,8 +621,11 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     activeRunID: entry.activeRunID,
                     metadata: nextMeta
                 )
+                changed = true
             }
-            cardsByEnv[environmentID] = envCards
+            if changed {
+                cardsByEnv[environmentID] = envCards
+            }
         }
     }
 

@@ -286,7 +286,11 @@ public struct GoatBotChatView: View {
                     viewModel.applyStarterDraft(draft)
                 }
             } else {
-                GoatBotChatFeedContent(viewModel: viewModel, width: width - 2 * GoatBotFullMetrics.feedGutter)
+                GoatBotChatFeedContent(
+                    viewModel: viewModel,
+                    width: width - 2 * GoatBotFullMetrics.feedGutter,
+                    isLazy: !staticLayout
+                )
             }
             if let phase = viewModel.liveStatus {
                 GoatBotLiveStatusFooter(phase: phase)

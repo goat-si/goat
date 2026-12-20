@@ -81,11 +81,7 @@ public struct ThreadFeedScrollView: View {
         let openArtifact = openArtifact
         // Rows take a plain closure; nil keeps child rows from drawing a tap that opens nothing.
         let rowOpenThread: ((String) -> Void)? = openThread == nil ? nil : { threadID in openThread?(threadID) }
-        let resolved = ThreadFeedSourceResolver.resolve(
-            feed: detail.feed,
-            messages: detail.messages,
-            isStreamingActive: detail.isStreamingActive
-        )
+        let resolved = feedState.resolved(for: detail)
         let rows = feedState.rows(for: resolved)
         let lastRowID = rows.last?.id
         ScrollViewReader { proxy in
@@ -804,6 +800,7 @@ public struct ThreadFeedRowView: View {
                     Task { await viewModel.retryOutboxEntry(id: outboxID) }
                 }
             )
+            .equatable()
             // Role-qualified identity prevents LazyVStack from reusing trailing user-bubble layout state
             // for a leading assistant/system message (or vice versa) during scroll recycling.
             .id("\(message.id)::\(message.role.rawValue)")

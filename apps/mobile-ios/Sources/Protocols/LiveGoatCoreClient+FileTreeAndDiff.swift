@@ -10,7 +10,13 @@ final class LiveFileTreeCache: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let maxScopes: Int
     private var scopes: [String: ScopeTree] = [:]
+    private var scopeOrder: [String] = []
+
+    init(maxScopes: Int = 32) {
+        self.maxScopes = max(1, maxScopes)
+    }
 
     static func normalizeDirPath(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -49,8 +55,31 @@ final class LiveFileTreeCache: @unchecked Sendable {
             }
             tree.revision = max(tree.revision &+ 1, serverRevision ?? 1)
             scopes[scopeKey] = tree
+            touchScopeLocked(scopeKey)
             return buildSnapshot(from: tree, fallbackDir: dir)
         }
+    }
+
+    private func touchScopeLocked(_ scopeKey: String) {
+        if let idx = scopeOrder.firstIndex(of: scopeKey) {
+            scopeOrder.remove(at: idx)
+        }
+        scopeOrder.append(scopeKey)
+        while scopeOrder.count > maxScopes {
+            let evicted = scopeOrder.removeFirst()
+            scopes.removeValue(forKey: evicted)
+        }
+    }
+
+    func trimMemory() {
+        lock.withLock {
+            scopes.removeAll()
+            scopeOrder.removeAll()
+        }
+    }
+
+    var cachedScopeCount: Int {
+        lock.withLock { scopes.count }
     }
 
     func setCollapsed(scopeKey: String, dirPath: String) -> FilesSnapshot? {
@@ -68,6 +97,7 @@ final class LiveFileTreeCache: @unchecked Sendable {
         let prefix = "\(environmentID)\u{0000}"
         lock.withLock {
             scopes = scopes.filter { !$0.key.hasPrefix(prefix) }
+            scopeOrder.removeAll { $0.hasPrefix(prefix) }
         }
     }
 

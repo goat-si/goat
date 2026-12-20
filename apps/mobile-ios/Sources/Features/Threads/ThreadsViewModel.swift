@@ -123,6 +123,41 @@ public final class ThreadsViewModel {
     @ObservationIgnored var actionGenerations: [String: UInt64] = [:]
     /// Global claim: only the most recently started thread action may show the undo notice (RN `claim.isCurrent`).
     @ObservationIgnored var lastActionSequence: UInt64 = 0
+    /// Whether the Threads tab is currently visible; hidden retained tabs coalesce background refresh signals.
+    @ObservationIgnored internal var isTabActive: Bool = true
+    @ObservationIgnored internal var pendingWorkspaceRefreshOnActivate: Bool = false
+    @ObservationIgnored internal var pendingLifecycleRefreshOnActivate: Bool = false
+    @ObservationIgnored internal var pendingTerminalsRefreshOnActivate: Bool = false
+    @ObservationIgnored internal var lastPRLoadedRowDataToken: UInt64?
+    @ObservationIgnored internal var perfLayoutComputeCount: Int = 0
+    @ObservationIgnored internal var perfProjectOptionsComputeCount: Int = 0
+    @ObservationIgnored private var cachedProjectOptions: (threads: [ThreadSummary], options: [ThreadProjectOption])?
+    @ObservationIgnored private var cachedLayouts: [CachedLayoutEntry] = []
+
+    private struct LayoutCacheKey: Equatable {
+        let threads: [ThreadSummary]
+        let lifecycle: ThreadListLifecycleSnapshot
+        let searchQuery: String
+        let machineID: String?
+        let projectName: String?
+        let shelves: ThreadListShelfPreferences
+        let selectedThreadID: String?
+        let priorityHolds: [String: Bool]
+        let hidesGoatBotThreads: Bool
+        let pageLimit: Int
+        let expandedLaunchGroups: [String: Bool]
+        let launchGroupLimits: [String: Int]
+        let routeCollapsed: Set<String>
+        let clockTick: UInt64
+        let searchMinuteBucket: Int64?
+    }
+
+    private struct CachedLayoutEntry {
+        let key: LayoutCacheKey
+        let lowerSnoozeBound: Date?
+        let upperSnoozeBound: Date?
+        let layout: ThreadListLayout
+    }
 
     public init(
         preferences: ThreadListPreferencesStore? = nil,
@@ -198,6 +233,10 @@ public final class ThreadsViewModel {
     /// id and shown by folder label; a project with no label (an id only) is not offered. Scratch / no-project
     /// threads surface RN's `"No project"` option at the end (`ThreadListFilters.tsx:321-322`).
     public func projectOptions(from threads: [ThreadSummary]) -> [ThreadProjectOption] {
+        if let cached = cachedProjectOptions, cached.threads == threads {
+            return cached.options
+        }
+        perfProjectOptionsComputeCount &+= 1
         var seen = Set<String>()
         var options = threads.filter { !$0.isArchived && !$0.isScratchProject && !$0.projectKey.isEmpty }
             .compactMap { thread in thread.projectLabel.map { ThreadProjectOption(key: thread.projectKey, label: $0) } }
@@ -205,6 +244,7 @@ public final class ThreadsViewModel {
         if threads.contains(where: { !$0.isArchived && $0.isScratchProject }) {
             options.append(ThreadProjectOption(key: ThreadProjectOption.noProjectKey, label: "No project"))
         }
+        cachedProjectOptions = (threads: threads, options: options)
         return options
     }
 
@@ -251,23 +291,77 @@ public final class ThreadsViewModel {
 
     public func layout(threads: [ThreadSummary], selectedThreadID: String?) -> ThreadListLayout {
         _ = clockTick
+        let query = isSearchPresented ? searchQuery : ""
+        let resolvedProject = showsTerminals ? nil : scopedProjectKey(in: projectOptions(from: threads))
+        let hidesBots = !appPreferences.document.resolvedShowGoatBotThreads
+        let routeCollapsed = selectedThreadID.flatMap { routeCollapsedLaunchGroupsBySelection[$0] } ?? []
+        let currentNow = now()
+        let searchBucket: Int64? = query.isEmpty ? nil : Int64(currentNow.timeIntervalSince1970 / 60)
+        let cacheKey = LayoutCacheKey(
+            threads: threads,
+            lifecycle: lifecycle,
+            searchQuery: query,
+            machineID: selectedMachineID,
+            projectName: resolvedProject,
+            shelves: preferences.shelves,
+            selectedThreadID: selectedThreadID,
+            priorityHolds: priorityHolds,
+            hidesGoatBotThreads: hidesBots,
+            pageLimit: pageLimit,
+            expandedLaunchGroups: preferences.expandedLaunchGroups,
+            launchGroupLimits: launchGroupLimits,
+            routeCollapsed: routeCollapsed,
+            clockTick: clockTick,
+            searchMinuteBucket: searchBucket
+        )
+        if let hit = cachedLayouts.first(where: { entry in
+            guard entry.key == cacheKey else { return false }
+            if let lower = entry.lowerSnoozeBound, currentNow < lower { return false }
+            if let upper = entry.upperSnoozeBound, currentNow >= upper { return false }
+            return true
+        }) {
+            return hit.layout
+        }
+        perfLayoutComputeCount &+= 1
         var input = ThreadListPartitionInput(threads: threads)
         input.lifecycle = lifecycle
-        input.searchQuery = isSearchPresented ? searchQuery : ""
+        input.searchQuery = query
         input.machineID = selectedMachineID
-        input.projectName = showsTerminals ? nil : scopedProjectKey(in: projectOptions(from: threads))
+        input.projectName = resolvedProject
         input.preferences = preferences.shelves
         input.selectedThreadID = selectedThreadID
         input.priorityHolds = priorityHolds
-        input.hidesGoatBotThreads = !appPreferences.document.resolvedShowGoatBotThreads
+        input.hidesGoatBotThreads = hidesBots
         input.pageLimit = pageLimit
         input.expandedLaunchGroups = preferences.expandedLaunchGroups
         input.launchGroupLimits = launchGroupLimits
-        if let selectedThreadID {
-            input.routeCollapsedLaunchGroups = routeCollapsedLaunchGroupsBySelection[selectedThreadID] ?? []
+        input.routeCollapsedLaunchGroups = routeCollapsed
+        input.now = currentNow
+        let built = ThreadListPartition.build(input)
+
+        // Bound cache validity by adjacent snooze thresholds so snooze expiry always invalidates cleanly.
+        var lowerBound: Date?
+        var upperBound: Date?
+        for thread in threads {
+            guard let snooze = lifecycle.lifecycle(for: thread.id).snoozedUntil else { continue }
+            if snooze <= currentNow {
+                if lowerBound == nil || snooze > lowerBound! { lowerBound = snooze }
+            } else {
+                if upperBound == nil || snooze < upperBound! { upperBound = snooze }
+            }
         }
-        input.now = now()
-        return ThreadListPartition.build(input)
+        let entry = CachedLayoutEntry(
+            key: cacheKey,
+            lowerSnoozeBound: lowerBound,
+            upperSnoozeBound: upperBound,
+            layout: built
+        )
+        cachedLayouts.removeAll { $0.key.selectedThreadID == selectedThreadID }
+        cachedLayouts.append(entry)
+        if cachedLayouts.count > 2 {
+            cachedLayouts.removeFirst(cachedLayouts.count - 2)
+        }
+        return built
     }
 
     // MARK: Launch-Group Folding (RN use-thread-list-v2-launch-groups.ts)
@@ -317,11 +411,38 @@ public final class ThreadsViewModel {
         }
     }
 
+    /// Updates whether the Threads tab is currently visible; flushes coalesced background updates on return.
+    public func setTabActive(_ active: Bool) {
+        let wasActive = isTabActive
+        isTabActive = active
+        guard active, !wasActive else { return }
+        if pendingWorkspaceRefreshOnActivate {
+            pendingWorkspaceRefreshOnActivate = false
+            hostRevision &+= 1
+        }
+        if pendingLifecycleRefreshOnActivate {
+            pendingLifecycleRefreshOnActivate = false
+            liveLifecycleToken &+= 1
+        }
+        if pendingTerminalsRefreshOnActivate {
+            pendingTerminalsRefreshOnActivate = false
+            terminalsRevision &+= 1
+        }
+    }
+
     public func noteLiveWorkspaceSignal() {
+        guard isTabActive else {
+            pendingLifecycleRefreshOnActivate = true
+            return
+        }
         liveLifecycleToken &+= 1
     }
 
     public func noteTerminalsChanged() {
+        guard isTabActive else {
+            pendingTerminalsRefreshOnActivate = true
+            return
+        }
         terminalsRevision &+= 1
     }
 
