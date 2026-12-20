@@ -131,9 +131,8 @@ extension UniFFINativeClientBridge: PenMediaProxyBridgeProtocol {
             let channel: PenChannel = penChannel == .dev ? .dev : .release
             let config = defaultPenHttpMediaConfig(channel: channel)
             let created: PenHttpMedia
-            if let path = Self.directHintCachePath(channel: channel),
-               let hintCache = try? penDirectHintCacheOpen(path: path, channel: channel) {
-                created = PenHttpMedia.newWithDirectHintCache(config: config, cache: hintCache)
+            if let sharedHintCache = handle.penTransport().directHintCache() {
+                created = PenHttpMedia.newWithDirectHintCache(config: config, cache: sharedHintCache)
             } else {
                 created = PenHttpMedia(config: config)
             }
