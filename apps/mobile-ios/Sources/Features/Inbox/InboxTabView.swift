@@ -143,7 +143,7 @@ public struct InboxTabView: View {
                                 }
                             } else if viewModel.viewMode == .focus {
                                 let shown = Set(filtered.map(\.id))
-                                if let focus = viewModel.focusedItem(in: items, matching: { shown.contains($0.id) }) {
+                                if let focus = viewModel.focusedItem(in: machineScopedItems, matching: { shown.contains($0.id) }) {
                                     InboxFocusView(
                                         viewModel: viewModel,
                                         item: focus.item,
@@ -151,7 +151,7 @@ public struct InboxTabView: View {
                                         total: focus.total,
                                         threadLabel: resolvedInboxThreadLabel(for: focus.item),
                                         machineLabel: inboxMachineKey(for: focus.item, machines: machines).label,
-                                        queue: items,
+                                        queue: machineScopedItems,
                                         shownIDs: shown,
                                         routes: routes,
                                         client: workspace.client,

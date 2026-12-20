@@ -541,7 +541,24 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             if let environmentID {
                 return inboxByEnv[environmentID] ?? []
             }
-            return inboxByEnv.values.flatMap { $0 }
+            // Deduplicate by item ID with direct-paired-host beats hub-relayed precedence
+            // (matching `liveThreads()` when both a direct host and a hub relay emit the same open item).
+            var chosenByID: [String: (item: InboxDecisionItem, isDirect: Bool, transportEnv: String)] = [:]
+            var order: [String] = []
+            for transportEnv in inboxByEnv.keys.sorted() {
+                for item in inboxByEnv[transportEnv] ?? [] {
+                    let isDirect = (item.machineID == transportEnv)
+                    if let existing = chosenByID[item.id] {
+                        if isDirect && !existing.isDirect {
+                            chosenByID[item.id] = (item, isDirect, transportEnv)
+                        }
+                    } else {
+                        order.append(item.id)
+                        chosenByID[item.id] = (item, isDirect, transportEnv)
+                    }
+                }
+            }
+            return order.compactMap { chosenByID[$0]?.item }
         }
     }
 

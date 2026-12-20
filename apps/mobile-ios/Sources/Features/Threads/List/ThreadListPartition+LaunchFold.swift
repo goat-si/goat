@@ -229,7 +229,6 @@ extension ThreadListPartition {
                     // unread finished local subagent (`.unseen`) must NEVER lift a settled/idle parent into Priority.
                     let isLocalSubagent = child.organizedParent == .unspecified
                         && child.parentThreadID != nil
-                        && child.launchOrigin == nil
                     let effectiveLift: LaunchLift? = if isRemoteTask {
                         (childLift == .approval || childLift == .input) ? childLift : nil
                     } else if isLocalSubagent {

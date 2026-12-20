@@ -104,7 +104,9 @@ extension LiveGoatCoreClient {
             guard targets.count < maxTotalTargets else { break }
             let capForEnv = (envID == activeEnv) ? 12 : 3
             var countForEnv = 0
-            let envThreads = frames.liveThreads(environmentID: envID)
+            let liveEnvThreads = frames.liveThreads(environmentID: envID)
+            let candidateSource = liveEnvThreads.isEmpty ? hydratedHotShellThreads(machineIDFilter: envID) : liveEnvThreads
+            let envThreads = candidateSource
                 .filter { !$0.isArchived && $0.machineID == envID }
                 .sorted { lhs, rhs in
                     let lLive = lhs.runState == .running || lhs.status == .working || lhs.status == .approval || lhs.status == .input
@@ -127,13 +129,22 @@ extension LiveGoatCoreClient {
             }
         }
 
-        // Do NOT arm the 15s cooldown when `targets.isEmpty` (cold start before cards arrive),
-        // so the first scan once live cards arrive discovers running terminals immediately.
-        if !targets.isEmpty {
-            lock.withLock { terminalRosterLastScanAt = now }
+        // Cold/warm-start before live cards arrive: request a single follow-up scan once `cards_caught_up`
+        // delivers live threads, and do NOT arm the 15s cooldown on an empty target set.
+        if targets.isEmpty {
+            lock.withLock { terminalRosterNeedsScanOnFirstCards = true }
+            let connectedSet = Set(connectedEnvs)
+            let cached = frames.botSettings.terminalSessions.allItems()
+                .filter { connectedSet.contains($0.environmentID) }
+                .sorted { lhs, rhs in
+                    if lhs.environmentID != rhs.environmentID { return lhs.environmentID < rhs.environmentID }
+                    return lhs.sessionID < rhs.sessionID
+                }
+            return TerminalSnapshot(revision: 1, activeSessionID: cached.first?.sessionID, sessions: cached)
         }
 
         let maxConcurrentRPCs = 3
+        var completedResponses = 0
         await withTaskGroup(of: (LiveTerminalRouteTarget, [LiveStoredTerminalSession]?).self) { group in
             var nextIndex = 0
             func enqueueNext() {
@@ -168,6 +179,7 @@ extension LiveGoatCoreClient {
             }
             for await (target, projected) in group {
                 if let projected {
+                    completedResponses += 1
                     frames.botSettings.terminalSessions.reconcile(
                         transportEnvironmentID: target.transportEnvironmentID,
                         remoteNodeID: target.remoteMachine?.nodeID,
@@ -181,6 +193,15 @@ extension LiveGoatCoreClient {
                     )
                 }
                 enqueueNext()
+            }
+        }
+
+        // Arm the 15s cooldown ONLY after the scan completes without cancellation (or with at least one
+        // completed response), so SwiftUI `.task(id:)` cancellation during a 20-host burst never locks out scans.
+        if !Task.isCancelled && completedResponses > 0 {
+            lock.withLock {
+                terminalRosterLastScanAt = Date()
+                terminalRosterNeedsScanOnFirstCards = false
             }
         }
 

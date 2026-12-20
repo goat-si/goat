@@ -127,6 +127,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var cachedTerminals: [String: TerminalSessionItem] = [:]
     var terminalRosterScanInFlight: Bool = false
     var terminalRosterLastScanAt: Date?
+    var terminalRosterNeedsScanOnFirstCards: Bool = false
     var botsRefreshInFlightByEnv: Set<String> = []
     var connectBotsRefreshInFlightByEnv: Set<String> = []
     var connectBotsRefreshLastAttemptByEnv: [String: Date] = [:]
@@ -219,6 +220,20 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.onThreadChanged = { [weak self] envID, rawThreadID in
             self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawThreadID)
+        }
+        frames.onCardsCaughtUp = { [weak self] envID in
+            guard let self else { return }
+            let shouldNotify = self.lock.withLock { () -> Bool in
+                guard self.terminalRosterNeedsScanOnFirstCards,
+                      !self.frames.liveThreads(environmentID: envID).isEmpty else {
+                    return false
+                }
+                self.terminalRosterNeedsScanOnFirstCards = false
+                return true
+            }
+            if shouldNotify {
+                self.notifyTerminalsChanged()
+            }
         }
         frames.botSettings.onTerminalStateChanged = { [weak self] envID, termID, status, exitCode in
             guard let self else { return }
@@ -411,30 +426,50 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     /// Orders browse-mode candidates so Priority (needs-you / working / waiting / unread) + Pinned
     /// unsettled rows + newest-`lastPromptAt` unsettled roots ALWAYS precede snoozed and old settled
-    /// rows before `prefix(limit)` truncation.
+    /// rows before `prefix(limit)` truncation, while demoting side chats and non-urgent subagents
+    /// behind top-level roots so orphaned subagents can never flood Priority or evict Pinned/Active rows.
     private func sortBrowsePageThreads(_ threads: [ThreadSummary]) -> [ThreadSummary] {
         guard threads.count > 1 else { return threads }
         let now = Date()
         let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
-        let lifecycles = frames.threadList.allLifecycleRecords()
+        let (lifecycles, visitedMsByID) = frames.threadList.allLifecycleRecordsAndLocalVisitedMs()
         let pinOrderKeys = frames.allPinOrderKeysByScopedID()
 
         func browseTier(_ thread: ThreadSummary) -> Int {
+            // Invisible side chats never take browse-page slots ahead of visible roots.
+            if thread.sideChatOfThreadID != nil { return 7 }
             let rec = lifecycles[thread.id]
             let raisedHand = rec.map { LiveThreadListCatalogStore.raisedHandWhileSnoozed($0) } ?? false
             let snoozed = !raisedHand && (rec?.snoozedUntil.map { $0 > now } ?? false)
             if snoozed { return 5 }
+            let hasAttention = thread.status == .approval || thread.status == .input
+                || rec?.needsInput == true || rec?.hasChildAttention == true
+            let isWorking = thread.status == .working || thread.status == .waiting
+                || rec?.isWorking == true || rec?.isWaiting == true
+            let isLocalSubagent = thread.organizedParent == .unspecified && thread.parentThreadID != nil
+            let isRemoteTask = thread.organizedParent == .unspecified && isRemoteDelegatedChild(
+                launchedByKind: thread.launchOrigin?.kind,
+                via: thread.launchOrigin?.via,
+                launcherEnvironmentID: thread.launchOrigin?.environmentID,
+                isSubagentLineage: thread.parentThreadID != nil
+            )
+            // Unread finished subagents / delegated tasks belong folded under their parents (pulled in by
+            // `collectFoldableDescendants`), never competing in Tier 2 ahead of Pinned/Active/Settled roots.
+            if isLocalSubagent || isRemoteTask {
+                if hasAttention { return 0 }
+                if isLocalSubagent && isWorking { return 1 }
+                return 7
+            }
+            if hasAttention { return 0 }
+            if isWorking { return 1 }
             let settled = rec?.settled ?? false
-            if thread.status == .approval || thread.status == .input
-                || rec?.needsInput == true || rec?.hasChildAttention == true {
-                return 0
-            }
-            if thread.status == .working || thread.status == .waiting
-                || rec?.isWorking == true || rec?.isWaiting == true {
-                return 1
-            }
             let woke = rec.map {
-                LiveThreadListCatalogStore.isWoke($0, localVisitedMs: nil, raisedHand: raisedHand, nowMs: nowMs)
+                LiveThreadListCatalogStore.isWoke(
+                    $0,
+                    localVisitedMs: visitedMsByID[thread.id],
+                    raisedHand: raisedHand,
+                    nowMs: nowMs
+                )
             } ?? false
             if thread.unreadCount > 0 || woke {
                 return 2

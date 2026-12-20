@@ -102,6 +102,13 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         lock.withLock { lifecyclesByScopedID }
     }
 
+    func allLifecycleRecordsAndLocalVisitedMs() -> (
+        records: [String: LiveThreadCardLifecycleRecord],
+        visitedMs: [String: Int64]
+    ) {
+        lock.withLock { (lifecyclesByScopedID, localVisitedAtMsByScopedID) }
+    }
+
     func updateHostStatus(from root: [String: Any], environmentID: String) {
         var caps = LiveHostStatusCapabilities()
         caps.remoteMarkRead = (root["remoteMarkRead"] as? Bool) ?? false

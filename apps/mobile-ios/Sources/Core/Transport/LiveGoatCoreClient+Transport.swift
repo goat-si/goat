@@ -81,19 +81,26 @@ extension LiveGoatCoreClient {
     ]
 
     /// Enforces `crates/goat2-host-ws/src/ws/connection/dispatch.rs:39`:
-    /// `subscribe_cards` MUST NEVER combine `projectPage` with a non-empty `cursor` (`after`).
+    /// `subscribe_cards` MUST NEVER combine `projectPage` with a non-empty `cursor` (`after`)
+    /// or inline `after` / `options.known`.
     static func sanitizedSubscriptionParamsJSON(
         topic: String,
         paramsJSON: String?,
         cursor: String?
     ) -> String? {
-        let hasCursor = !(cursor?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        guard topic == "subscribe_cards", hasCursor,
+        guard topic == "subscribe_cards",
               let paramsJSON,
               var obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON),
-              obj.removeValue(forKey: "projectPage") != nil else {
+              obj["projectPage"] != nil else {
             return paramsJSON
         }
+        let hasCursor = !(cursor?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasInlineAfter = obj["after"].map { !($0 is NSNull) } ?? false
+        let hasInlineKnown = (obj["options"] as? [String: Any])?["known"].map { !($0 is NSNull) } ?? false
+        guard hasCursor || hasInlineAfter || hasInlineKnown else {
+            return paramsJSON
+        }
+        obj.removeValue(forKey: "projectPage")
         return obj.isEmpty ? nil : LiveGoatCoreClientProjections.encodeJSON(obj)
     }
 

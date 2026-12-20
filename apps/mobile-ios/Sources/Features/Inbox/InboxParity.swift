@@ -115,12 +115,15 @@ public func inboxNoMatchRecoveryAction(
 ) -> InboxNoMatchRecovery {
     let isKorean = GoatSupportedLocale.resolve(from: locale) == .ko
     let clearsMachine = (machineFilter != nil && !machineFilter!.isEmpty && machineScopedCount == 0)
+    let hasKindFilter = (kindFilter != .all)
     if isKorean {
         return InboxNoMatchRecovery(
             title: "일치하는 요청 없음",
             detail: clearsMachine
                 ? "선택한 기기에 대기 중인 요청이 없습니다."
-                : "기기 또는 유형 필터를 초기화해 모든 대기 요청을 확인하세요.",
+                : (hasKindFilter
+                    ? "선택한 유형의 대기 중인 요청이 없습니다."
+                    : "기기 또는 유형 필터를 초기화해 모든 대기 요청을 확인하세요."),
             buttonTitle: clearsMachine ? "모든 기기 보기" : "필터 초기화",
             clearsMachineFilter: clearsMachine
         )
@@ -129,7 +132,9 @@ public func inboxNoMatchRecoveryAction(
         title: "No matching requests",
         detail: clearsMachine
             ? "There are no pending requests on the selected machine."
-            : "Clear the machine or type filter to see all pending requests.",
+            : (hasKindFilter
+                ? "There are no pending requests matching this type filter."
+                : "Clear the machine or type filter to see all pending requests."),
         buttonTitle: clearsMachine ? "Show all machines" : "Reset filter",
         clearsMachineFilter: clearsMachine
     )

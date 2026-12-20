@@ -203,14 +203,21 @@ final class Build12RealPhoneFixesTests: XCTestCase {
 
         // Protocol invariant (`crates/goat2-host-ws/src/ws/connection/dispatch.rs:39`):
         // When `cursor` (`after`) is non-nil, `projectPage` MUST be stripped before calling `bridge.subscribeTopic`.
+        // Use a valid `CardCursor` JSON object string (required by Rust `parse_structured_cursor_object`).
+        let validCursorJSON = #"{"epoch":"e1","cardSeq":4200}"#
         let scopeID = "\(LiveHostRpcSessionCoordinator.initialHostScopePrefix)\(envID)"
-        _ = try client.frames.rpcSession.registerSubscription(
+        let registered = try client.frames.rpcSession.registerSubscription(
             scopeID: scopeID,
             environmentID: envID,
             socketID: "sock-1",
             topic: "subscribe_cards",
             paramsJSON: initialCardsSub.paramsJSON,
-            cursor: "epoch1:4200"
+            cursor: validCursorJSON
+        )
+        XCTAssertEqual(registered.cursor, validCursorJSON)
+        XCTAssertNil(
+            LiveGoatCoreClientProjections.parseJSONObject(registered.paramsJSON)?["projectPage"],
+            "registerSubscription must store and return sanitized paramsJSON without projectPage when cursor is present"
         )
         bridge.resetSubscriptions()
         client.emitInitialHostSubscriptions(environmentID: envID, socketID: "sock-2")
@@ -218,13 +225,26 @@ final class Build12RealPhoneFixesTests: XCTestCase {
         let replayedCardsSub = try XCTUnwrap(
             bridge.subscriptions.first(where: { $0.envID == envID && $0.topic == "subscribe_cards" })
         )
-        XCTAssertEqual(replayedCardsSub.cursor, "epoch1:4200")
+        XCTAssertEqual(replayedCardsSub.cursor, validCursorJSON)
         let replayedParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(replayedCardsSub.paramsJSON))
         XCTAssertEqual(replayedParams["includeRemote"] as? Bool, true)
         XCTAssertNil(
             replayedParams["projectPage"],
             "Replayed subscribe_cards with non-nil cursor MUST strip projectPage so host never rejects with bad_frame"
         )
+
+        // Inline `options.known` or `after` inside paramsJSON must also strip `projectPage`.
+        let withKnown = LiveGoatCoreClientProjections.encodeJSON([
+            "includeRemote": true,
+            "projectPage": ["kind": "initial", "sort": "settled"],
+            "options": ["known": ["epoch": "e1", "cards": []]],
+        ])
+        let sanitizedKnown = LiveGoatCoreClient.sanitizedSubscriptionParamsJSON(
+            topic: "subscribe_cards",
+            paramsJSON: withKnown,
+            cursor: nil
+        )
+        XCTAssertNil(LiveGoatCoreClientProjections.parseJSONObject(sanitizedKnown)?["projectPage"])
     }
 
     // MARK: - Bug A.2: 1 lagging peer out of 20 must not block isBotsSyncing + real bot profile shape
@@ -583,6 +603,59 @@ final class Build12RealPhoneFixesTests: XCTestCase {
         XCTAssertEqual(rawIDs[0], "thr-running-design", "Running thread must sit at the front of browse page 1")
         XCTAssertEqual(rawIDs[1], "thr-pinned-goat2goat", "Pinned unsettled thread must precede active and settled rows on page 1")
         XCTAssertEqual(rawIDs[2], "thr-active-newest", "Unsettled active thread must precede old settled rows on page 1")
+
+        // C-Gate P0-1 & P1-3 regression: 70 unread finished local subagents + a side chat + a locally-read
+        // expired-snooze thread MUST NEVER evict Pinned/Active rows or jump ahead of them on browse page 1!
+        var noisyCards: [[String: Any]] = []
+        for i in 0..<70 {
+            noisyCards.append([
+                "id": "thr-sub-unread-\(i)",
+                "kind": "user",
+                "title": "Unread finished subagent \(i)",
+                "status": "idle",
+                "unread": true,
+                "parent": ["threadId": "thr-settled-0"],
+                "createdAt": "2026-12-20T11:00:00Z",
+                "updatedAt": "2026-12-20T12:59:00Z",
+                "appliedSeq": 200 + i,
+                "cardSeq": 200 + i,
+            ])
+        }
+        noisyCards.append([
+            "id": "thr-sidechat-unread",
+            "kind": "user",
+            "title": "Hidden side chat",
+            "status": "idle",
+            "unread": true,
+            "sideChatOf": "thr-settled-0",
+            "createdAt": "2026-12-20T11:30:00Z",
+            "updatedAt": "2026-12-20T12:59:30Z",
+            "appliedSeq": 300,
+            "cardSeq": 300,
+        ])
+        noisyCards.append([
+            "id": "thr-read-expired-snooze",
+            "kind": "user",
+            "title": "Already read snooze",
+            "status": "idle",
+            "snoozedUntil": "2026-12-20T01:00:00Z",
+            "createdAt": "2026-12-10T00:00:00Z",
+            "updatedAt": "2026-12-20T01:00:00Z",
+            "appliedSeq": 301,
+            "cardSeq": 301,
+        ])
+        let noisyJSON = LiveGoatCoreClientProjections.encodeJSON(["type": "cards_changed", "cards": noisyCards])
+        client.frames.handleInboundFrame(environmentID: envID, socketID: "sock-1", rawJSON: noisyJSON, machineNameLookup: { _ in "MBP" })
+        // Mark the expired-snooze thread locally read so localVisitedMs >= snoozedUntil.
+        let readMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        client.frames.markCardLocallyRead(scopedID: "\(envID)::thr-read-expired-snooze", visitedAtMs: readMs)
+
+        let pageAfterNoise = try await client.searchThreads(query: ThreadSearchQuery(query: "", limit: 60))
+        let noisyRawIDs = pageAfterNoise.items.map { HostScopedThreadID.rawThreadID(from: $0.id) }
+        XCTAssertEqual(noisyRawIDs[0], "thr-running-design")
+        XCTAssertEqual(noisyRawIDs[1], "thr-pinned-goat2goat", "Unread subagents and read expired snoozes must NEVER evict Pinned rows")
+        XCTAssertEqual(noisyRawIDs[2], "thr-active-newest", "Unread subagents must NEVER evict Active rows")
+        XCTAssertFalse(noisyRawIDs.prefix(3).contains("thr-read-expired-snooze"), "Locally read expired-snooze thread must not jump ahead of Pinned/Active")
     }
 
     // MARK: - Bug C.3: Settled/woke parents & unread local subagents must NOT flood Priority
@@ -763,7 +836,20 @@ final class Build12RealPhoneFixesTests: XCTestCase {
             return (true, #"{"terminals":[]}"#, nil)
         }
 
-        // 1. Cold start before any cards arrive: returns 0 sessions AND must NOT arm the 15s cooldown.
+        // 1. Cold start before any cards arrive: returns 0 sessions, does NOT arm the 15s cooldown,
+        // and schedules a single terminal refresh on the first `cards_caught_up` with live threads.
+        final class NotifyCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            func inc() { lock.withLock { n += 1 } }
+            var value: Int { lock.withLock { n } }
+        }
+        let notifyCounter = NotifyCounter()
+        let observer = NotificationCenter.default.addObserver(forName: .goatLiveTerminalsDidChange, object: nil, queue: nil) { _ in
+            notifyCounter.inc()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
         let coldSnap = try await client.loadTerminalSnapshot(threadID: nil)
         XCTAssertTrue(coldSnap.sessions.isEmpty)
 
@@ -784,6 +870,20 @@ final class Build12RealPhoneFixesTests: XCTestCase {
             rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "cards_changed", "cards": cards]),
             machineNameLookup: { _ in "MBP" }
         )
+        client.frames.handleInboundFrame(
+            environmentID: envID,
+            socketID: "sock-1",
+            rawJSON: #"{"type":"cards_caught_up","subId":"s1"}"#,
+            machineNameLookup: { _ in "MBP" }
+        )
+        // Second cards_caught_up must not re-fire after the one-shot catch-up trigger was consumed.
+        client.frames.handleInboundFrame(
+            environmentID: envID,
+            socketID: "sock-1",
+            rawJSON: #"{"type":"cards_caught_up","subId":"s1"}"#,
+            machineNameLookup: { _ in "MBP" }
+        )
+        XCTAssertEqual(notifyCounter.value, 1, "First cards_caught_up after an empty cold/warm scan must trigger exactly one terminal refresh")
 
         // 3. Immediate second loadTerminalSnapshot must scan (not blocked by empty cold-start cooldown) and find all 4 terminals!
         let warmSnap = try await client.loadTerminalSnapshot(threadID: nil)
