@@ -19,6 +19,34 @@ fn test_tempdir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+#[cfg(unix)]
+fn platform_blocked_cases(outer: &Path, fake_ssh: &Path) -> Vec<(Value, &'static str)> {
+    let link_ssh = outer.join("safe-link-to-ssh");
+    std::os::unix::fs::symlink(fake_ssh, &link_ssh).unwrap();
+    vec![
+        (json!({"path": "/etc"}), "sensitive_path_blocked"),
+        (json!({"path": "/proc"}), "sensitive_path_blocked"),
+        (json!({"path": "/sys"}), "sensitive_path_blocked"),
+        (json!({"path": "/"}), "workspace_path_outside_root"),
+        (json!({"path": "/tmp"}), "workspace_path_outside_root"),
+        (
+            json!({"path": link_ssh.display().to_string()}),
+            "sensitive_path_blocked",
+        ),
+    ]
+}
+
+#[cfg(not(unix))]
+fn platform_blocked_cases(_outer: &Path, _fake_ssh: &Path) -> Vec<(Value, &'static str)> {
+    vec![
+        (json!({"path": r"C:\Windows"}), "sensitive_path_blocked"),
+        (
+            json!({"path": r"\\attacker\share\repo"}),
+            "workspace_path_outside_root",
+        ),
+    ]
+}
+
 fn write(root: &Path, rel: &str, content: &str) {
     let path = root.join(rel);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -222,7 +250,7 @@ async fn repo_map_is_described_on_demand_and_maps_the_callers_workspace() {
     // host data dir, and symlink escapes into denied dirs.
     let fake_ssh = outer.path().join(".ssh");
     write(&fake_ssh, "id_rsa", "-----BEGIN PRIVATE KEY-----\n");
-    let mut blocked_cases: Vec<(Value, &str)> = vec![
+    let blocked_cases: Vec<(Value, &str)> = [
         (
             json!({"path": fake_ssh.display().to_string()}),
             "sensitive_path_blocked",
@@ -235,11 +263,6 @@ async fn repo_map_is_described_on_demand_and_maps_the_callers_workspace() {
             json!({"path": external.join(".env").display().to_string()}),
             "sensitive_path_blocked",
         ),
-        (json!({"path": "/etc"}), "sensitive_path_blocked"),
-        (json!({"path": "/proc"}), "sensitive_path_blocked"),
-        (json!({"path": "/sys"}), "sensitive_path_blocked"),
-        (json!({"path": "/"}), "workspace_path_outside_root"),
-        (json!({"path": "/tmp"}), "workspace_path_outside_root"),
         (
             json!({"path": _data.path().display().to_string()}),
             if goat2_host_ports::mcp::repo_map_policy::is_goat_home_data_path(_data.path()) {
@@ -248,16 +271,10 @@ async fn repo_map_is_described_on_demand_and_maps_the_callers_workspace() {
                 "workspace_contains_host_data"
             },
         ),
-    ];
-    #[cfg(unix)]
-    {
-        let link_ssh = outer.path().join("safe-link-to-ssh");
-        std::os::unix::fs::symlink(&fake_ssh, &link_ssh).unwrap();
-        blocked_cases.push((
-            json!({"path": link_ssh.display().to_string()}),
-            "sensitive_path_blocked",
-        ));
-    }
+    ]
+    .into_iter()
+    .chain(platform_blocked_cases(outer.path(), &fake_ssh))
+    .collect();
     for (args, reason) in blocked_cases {
         assert_eq!(
             refusal(&call("repo.map", args.clone()).await),
