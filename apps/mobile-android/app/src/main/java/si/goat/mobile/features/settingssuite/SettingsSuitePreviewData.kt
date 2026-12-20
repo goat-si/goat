@@ -42,7 +42,8 @@ internal fun previewApplyToggle(snapshot: SettingsSuiteSnapshot, id: String, val
         SettingsControlIds.APPEARANCE_CODE_CUSTOM -> snapshot.copy(appearance = appearance.copy(codeCustomFont = value))
         SettingsControlIds.APPEARANCE_WORD_BREAK -> snapshot.copy(appearance = appearance.copy(codeWordBreak = value))
         SettingsControlIds.NOTIFICATIONS_BOT_ALERTS -> snapshot.copy(notifications = notifications.copy(botAlertsOnDevice = value))
-        SettingsControlIds.NOTIFICATIONS_LOCK_SCREEN_HIDE -> snapshot.copy(notifications = notifications.copy(lockScreenHideContent = value))
+        SettingsControlIds.NOTIFICATIONS_LOCK_SCREEN_HIDE,
+        "notifications.hideLockScreenContent" -> snapshot.copy(notifications = notifications.copy(lockScreenHideContent = value))
         SettingsControlIds.NOTIFICATIONS_QUIET -> snapshot.copy(notifications = notifications.copy(quietHoursEnabled = value))
         SettingsControlIds.NOTIFICATIONS_NEEDS_YOU -> snapshot.copy(notifications = notifications.copy(needsYouBypassesQuietHours = value))
         SettingsControlIds.NOTIFICATIONS_ONLY_AWAY -> snapshot.copy(notifications = notifications.copy(onlyWhenAway = value))
