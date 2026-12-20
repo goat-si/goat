@@ -50,6 +50,36 @@ public enum CutoverMachineHydrator {
         let phoneKeyRef: String
     }
 
+    /// Per-pass memoization for migrated Keychain reads (both hits and misses) so hydration never
+    /// hits `SecItemCopyMatching` twice for the same key across catalog/index/pairing/key-ref lookups.
+    private final class MigratedReadCache {
+        private let store: NativePairedMachineStore
+        private var migratedStrings: [String: String?] = [:]
+        private var phoneKeys: [String: String?] = [:]
+
+        init(store: NativePairedMachineStore) {
+            self.store = store
+        }
+
+        func readMigratedString(forKey key: String) -> String? {
+            if let cached = migratedStrings[key] {
+                return cached
+            }
+            let value = store.readMigratedString(forKey: key)
+            migratedStrings.updateValue(value, forKey: key)
+            return value
+        }
+
+        func loadPhoneNoiseKeyB64(forKeyRef keyRef: String) -> String? {
+            if let cached = phoneKeys[keyRef] {
+                return cached
+            }
+            let value = store.loadPhoneNoiseKeyB64(forKeyRef: keyRef)
+            phoneKeys.updateValue(value, forKey: keyRef)
+            return value
+        }
+    }
+
     public static func hydrateIfNeeded(
         cutoverState: CutoverMigrationState,
         store: NativePairedMachineStore,
@@ -66,8 +96,9 @@ public enum CutoverMachineHydrator {
             )
         }
         switch store.persistedMachinesKeyLookup() {
-        case .found:
-            let existing = store.loadPairedMachines()
+        case .found(let data):
+            // Decode directly from the single Keychain lookup result without re-querying Keychain.
+            let existing = (try? JSONDecoder().decode([PersistedPairedMachineRecord].self, from: data)) ?? []
             let savedActive = store.loadActiveMachineID()
             let active = savedActive.flatMap { id in existing.contains(where: { $0.environmentID == id }) ? id : nil }
                 ?? existing.first?.environmentID
@@ -101,7 +132,8 @@ public enum CutoverMachineHydrator {
             break
         }
 
-        let extracted = extractCandidates(store: store, localCatalogMetadataProvider: localCatalogMetadataProvider)
+        let readCache = MigratedReadCache(store: store)
+        let extracted = extractCandidates(readCache: readCache, localCatalogMetadataProvider: localCatalogMetadataProvider)
         if extracted.candidates.isEmpty && extracted.preSkipped == 0 {
             GoatCoreLog.info("Cutover machine hydration: no migrated RN machines found (source=\(extracted.source))")
             return CutoverHydrationResult(
@@ -119,7 +151,7 @@ public enum CutoverMachineHydrator {
         var seenNodeIDs: Set<String> = []
 
         for candidate in extracted.candidates {
-            guard let record = validateAndBuildRecord(candidate, store: store) else {
+            guard let record = validateAndBuildRecord(candidate, readCache: readCache) else {
                 skippedIncomplete += 1
                 continue
             }
@@ -155,19 +187,40 @@ public enum CutoverMachineHydrator {
         if didPersist, let activeID = resolvedActiveID {
             _ = store.saveActiveMachineIDIfAbsent(activeID)
         } else if !didPersist {
-            // Concurrent writer populated native store first; return authoritative native state.
-            let existing = store.loadPairedMachines()
-            let savedActive = store.loadActiveMachineID()
-            let active = savedActive.flatMap { id in existing.contains(where: { $0.environmentID == id }) ? id : nil }
-                ?? existing.first?.environmentID
-            GoatCoreLog.info("Cutover machine hydration skipped: native store populated concurrently (existingMachines=\(existing.count))")
-            return CutoverHydrationResult(
-                machines: existing,
-                activeMachineID: active,
-                skippedIncompleteCount: skippedIncomplete,
-                source: "already_initialized",
-                didPersist: false
-            )
+            // Distinguish concurrent writer (already_initialized) from Keychain write failure (fail-closed).
+            switch store.persistedMachinesKeyLookup() {
+            case .found(let data):
+                let existing = (try? JSONDecoder().decode([PersistedPairedMachineRecord].self, from: data)) ?? []
+                let savedActive = store.loadActiveMachineID()
+                let active = savedActive.flatMap { id in existing.contains(where: { $0.environmentID == id }) ? id : nil }
+                    ?? existing.first?.environmentID
+                GoatCoreLog.info("Cutover machine hydration skipped: native store populated concurrently (existingMachines=\(existing.count))")
+                return CutoverHydrationResult(
+                    machines: existing,
+                    activeMachineID: active,
+                    skippedIncompleteCount: skippedIncomplete,
+                    source: "already_initialized",
+                    didPersist: false
+                )
+            case .interactionNotAllowed:
+                GoatCoreLog.warning("Cutover machine hydration failed closed: Keychain locked during persist")
+                return CutoverHydrationResult(
+                    machines: [],
+                    activeMachineID: nil,
+                    skippedIncompleteCount: skippedIncomplete,
+                    source: "keychain_locked",
+                    didPersist: false
+                )
+            case .osError, .notFound:
+                GoatCoreLog.warning("Cutover machine hydration failed closed: Keychain write failed")
+                return CutoverHydrationResult(
+                    machines: [],
+                    activeMachineID: nil,
+                    skippedIncompleteCount: skippedIncomplete,
+                    source: "keychain_error",
+                    didPersist: false
+                )
+            }
         }
 
         GoatCoreLog.info(
@@ -192,7 +245,7 @@ public enum CutoverMachineHydrator {
     }
 
     private static func extractCandidates(
-        store: NativePairedMachineStore,
+        readCache: MigratedReadCache,
         localCatalogMetadataProvider: (any LocalCatalogMetadataProvider)?
     ) -> ExtractedCandidates {
         // 1. Authoritative local catalog metadata envelope (`goat.catalog.metadata.v2`).
@@ -213,7 +266,7 @@ public enum CutoverMachineHydrator {
                     GoatCoreLog.warning("Cutover machine hydration aborted: local catalog metadata envelope invalid")
                     return ExtractedCandidates(source: "catalog_v2_invalid", hubEnvironmentID: nil, candidates: [], preSkipped: 0)
                 }
-                let parsed = parseCatalogV1Document(docObj, store: store)
+                let parsed = parseCatalogV1Document(docObj, readCache: readCache)
                 return ExtractedCandidates(
                     source: "catalog_v2",
                     hubEnvironmentID: parsed.hubEnvironmentID,
@@ -224,10 +277,10 @@ public enum CutoverMachineHydrator {
         }
 
         // 2. Fallback to migrated monolithic `goat.connection-catalog.v1` when v2 envelope is absent.
-        if let catalogRaw = store.readMigratedString(forKey: LegacyExpoSecureStoreKeys.legacyConnectionCatalogV1),
+        if let catalogRaw = readCache.readMigratedString(forKey: LegacyExpoSecureStoreKeys.legacyConnectionCatalogV1),
            case .success = CatalogSchemaValidator.validateV1CatalogDocument(json: catalogRaw),
            let docObj = parseJSONObject(catalogRaw) {
-            let parsed = parseCatalogV1Document(docObj, store: store)
+            let parsed = parseCatalogV1Document(docObj, readCache: readCache)
             if !parsed.candidates.isEmpty || parsed.preSkipped > 0 {
                 return ExtractedCandidates(
                     source: "catalog_v1",
@@ -238,7 +291,7 @@ public enum CutoverMachineHydrator {
             }
             // Match RN `catalog-store.ts:531-533`: when local v2 catalog is absent and v1 has no Pen
             // targets, restore from migrated `goat.pen.machines` while preserving any hub hint.
-            let fromIndex = parsePenMachinesIndex(store: store)
+            let fromIndex = parsePenMachinesIndex(readCache: readCache)
             return ExtractedCandidates(
                 source: fromIndex.candidates.isEmpty && fromIndex.preSkipped == 0 ? "catalog_v1" : "pen_machines_index",
                 hubEnvironmentID: parsed.hubEnvironmentID,
@@ -248,7 +301,7 @@ public enum CutoverMachineHydrator {
         }
 
         // 3. Fallback to migrated `goat.pen.machines` index (e.g. Keychain survived reinstall without SQLite).
-        let fromIndex = parsePenMachinesIndex(store: store)
+        let fromIndex = parsePenMachinesIndex(readCache: readCache)
         return ExtractedCandidates(
             source: fromIndex.candidates.isEmpty && fromIndex.preSkipped == 0 ? "none" : "pen_machines_index",
             hubEnvironmentID: nil,
@@ -259,7 +312,7 @@ public enum CutoverMachineHydrator {
 
     private static func parseCatalogV1Document(
         _ docObj: [String: Any],
-        store: NativePairedMachineStore
+        readCache: MigratedReadCache
     ) -> (hubEnvironmentID: String?, candidates: [PenCandidate], preSkipped: Int) {
         let hubEnv = ((docObj["hub"] as? [String: Any])?["environmentId"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -267,7 +320,7 @@ public enum CutoverMachineHydrator {
 
         let rawTargets = docObj["targets"] as? [[String: Any]] ?? []
         let indexedNodeIDs: Set<String>? = {
-            guard let rawIndex = store.readMigratedString(forKey: LegacyExpoSecureStoreKeys.penMachinesIndex) else {
+            guard let rawIndex = readCache.readMigratedString(forKey: LegacyExpoSecureStoreKeys.penMachinesIndex) else {
                 return nil
             }
             guard let data = rawIndex.data(using: .utf8),
@@ -298,7 +351,7 @@ public enum CutoverMachineHydrator {
 
             // Require & cross-check migrated `goat.pen.machine.<nodeId>` so a removed or half-migrated
             // target in local SQLite never produces a half-paired native machine.
-            guard let rawMachine = store.readMigratedString(forKey: LegacyExpoSecureStoreKeys.penMachineKey(nodeID: nodeID)),
+            guard let rawMachine = readCache.readMigratedString(forKey: LegacyExpoSecureStoreKeys.penMachineKey(nodeID: nodeID)),
                   let machineObj = parseJSONObject(rawMachine),
                   nonBlank(machineObj["nodeId"]) == nodeID,
                   nonBlank(machineObj["noisePub"]) == noisePub else {
@@ -340,8 +393,8 @@ public enum CutoverMachineHydrator {
         return (hubID, candidates, preSkipped)
     }
 
-    private static func parsePenMachinesIndex(store: NativePairedMachineStore) -> (candidates: [PenCandidate], preSkipped: Int) {
-        guard let rawIndex = store.readMigratedString(forKey: LegacyExpoSecureStoreKeys.penMachinesIndex),
+    private static func parsePenMachinesIndex(readCache: MigratedReadCache) -> (candidates: [PenCandidate], preSkipped: Int) {
+        guard let rawIndex = readCache.readMigratedString(forKey: LegacyExpoSecureStoreKeys.penMachinesIndex),
               let data = rawIndex.data(using: .utf8),
               let nodeIDs = try? JSONDecoder().decode([String].self, from: data) else {
             return ([], 0)
@@ -350,7 +403,7 @@ public enum CutoverMachineHydrator {
         var preSkipped = 0
         for nodeID in nodeIDs {
             guard LegacyExpoSecureStoreKeys.isValidPenNodeID(nodeID),
-                  let rawMachine = store.readMigratedString(forKey: LegacyExpoSecureStoreKeys.penMachineKey(nodeID: nodeID)),
+                  let rawMachine = readCache.readMigratedString(forKey: LegacyExpoSecureStoreKeys.penMachineKey(nodeID: nodeID)),
                   let obj = parseJSONObject(rawMachine),
                   nonBlank(obj["nodeId"]) == nodeID else {
                 preSkipped += 1
@@ -387,7 +440,7 @@ public enum CutoverMachineHydrator {
 
     private static func validateAndBuildRecord(
         _ candidate: PenCandidate,
-        store: NativePairedMachineStore
+        readCache: MigratedReadCache
     ) -> PersistedPairedMachineRecord? {
         guard LegacyExpoSecureStoreKeys.isValidPenNodeID(candidate.nodeID),
               !candidate.environmentID.isEmpty,
@@ -400,7 +453,7 @@ public enum CutoverMachineHydrator {
         }
 
         // Verify the private Noise key named by `phoneKeyRef` exists in migrated native Keychain.
-        guard let privateKey = store.loadPhoneNoiseKeyB64(forKeyRef: candidate.phoneKeyRef),
+        guard let privateKey = readCache.loadPhoneNoiseKeyB64(forKeyRef: candidate.phoneKeyRef),
               !privateKey.isEmpty else {
             return nil
         }
@@ -410,11 +463,11 @@ public enum CutoverMachineHydrator {
             guard isPairingRecordValidForCompletedMachine(
                 nodeID: candidate.nodeID,
                 expectedPhoneKeyRef: candidate.phoneKeyRef,
-                store: store
+                readCache: readCache
             ) else {
                 return nil
             }
-        } else if let rawPairing = store.readMigratedString(forKey: LegacyExpoSecureStoreKeys.penPairingKey(nodeID: candidate.nodeID)) {
+        } else if let rawPairing = readCache.readMigratedString(forKey: LegacyExpoSecureStoreKeys.penPairingKey(nodeID: candidate.nodeID)) {
             // Cloud-approved machine with a retained earlier pairing record: ensure it is well-formed.
             guard isPairingRecordWellFormed(rawJSON: rawPairing) else { return nil }
         }
@@ -438,9 +491,9 @@ public enum CutoverMachineHydrator {
     private static func isPairingRecordValidForCompletedMachine(
         nodeID: String,
         expectedPhoneKeyRef: String,
-        store: NativePairedMachineStore
+        readCache: MigratedReadCache
     ) -> Bool {
-        guard let raw = store.readMigratedString(forKey: LegacyExpoSecureStoreKeys.penPairingKey(nodeID: nodeID)),
+        guard let raw = readCache.readMigratedString(forKey: LegacyExpoSecureStoreKeys.penPairingKey(nodeID: nodeID)),
               let obj = parseJSONObject(raw),
               isPairingRecordWellFormed(obj: obj) else {
             return false

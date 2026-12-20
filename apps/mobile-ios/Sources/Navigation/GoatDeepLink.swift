@@ -76,6 +76,11 @@ public enum GoatDeepLink: Equatable, Sendable {
            segments.count == 2 || segments[1].isEmpty || segments[2].isEmpty {
             return .tab(.threads)
         }
+        // Incomplete bot links (`bot/env-1`, `bot//b1`, `bots/env-1`) fall back cleanly to the Bots tab.
+        if let head = segments.first?.lowercased(), (head == "bot" || head == "bots"), segments.count >= 2,
+           segments.count == 2 || segments[1].isEmpty || segments[2].isEmpty {
+            return .tab(.bots)
+        }
         if segments.count >= 2, segments[0] == "new", segments[1] == "draft" {
             return draftLink(segments: segments, query: query)
         }
@@ -129,8 +134,8 @@ public enum GoatDeepLink: Equatable, Sendable {
             return .detail(.thread(.existing(GoatThreadRef(environmentId: resolvedEnv, threadId: scoped))))
         }
         if let botID = firstNonEmptyString(in: payload, keys: ["botId", "bot_id"]) {
-            let path = envID.isEmpty ? "bots" : "bot/\(envID)/\(botID)"
-            return parse(path: path) ?? .tab(.bots)
+            let resolvedEnv = envID.isEmpty ? nil : envID
+            return .detail(.goatBot(botId: botID, rosterEnvironmentId: resolvedEnv))
         }
         if kind == "needs_you" || firstNonEmptyString(in: payload, keys: ["requestId", "request_id"]) != nil {
             return .tab(.inbox)

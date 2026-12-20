@@ -18,12 +18,24 @@ extension LiveGoatCoreClientFrames {
               !itemID.isEmpty else {
             return nil
         }
+        // Only open items belong in the active Priority Inbox (`crates/goat2-contracts/src/decision.rs` DecisionStatus::Open).
+        if let rawStatus = (obj["status"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !rawStatus.isEmpty,
+           rawStatus != "open" {
+            return nil
+        }
         let source = ((obj["source"] as? String) ?? "pending_request").lowercased()
         let rawKind = ((obj["kind"] as? String) ?? "").lowercased()
         // RN `decisionInbox.ts:856-960` & #6664: `usage_limit` is never an Inbox item.
         if rawKind == "usage_limit" {
             return nil
         }
+        // Wire-truncated items (`DecisionItem.truncated == true`, `crates/goat2-contracts/src/decision.rs:195`)
+        // stay visible in Inbox but must be answered from their full thread dock because options or questions
+        // may have been omitted on the wire. Accept `"clamped"` as a legacy alias as well.
+        let isClamped = ((obj["truncated"] as? Bool) == true) || ((obj["clamped"] as? Bool) == true)
+        let externalSendWarning = (obj["externalSendWarning"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
 
         let remoteMachine = obj["machine"] as? [String: Any]
         let remoteMachineNodeID = (remoteMachine?["nodeId"] as? String)?
@@ -143,7 +155,8 @@ extension LiveGoatCoreClientFrames {
                 approvalObj: approvalObj,
                 topOptions: options,
                 isSignin: rawKind == "signin",
-                fallbackSummary: summary
+                fallbackSummary: summary,
+                externalSendWarning: externalSendWarning
             )
             : nil
         let effectiveQuestions: [InboxQuestion] = {
@@ -196,6 +209,7 @@ extension LiveGoatCoreClientFrames {
             decision: durableDecision,
             handoff: handoffRequest,
             secret: secretRequest,
+            canOperate: !isClamped,
             createdAt: createdAt
         )
         let meta = InboxResolutionMeta(
@@ -218,12 +232,14 @@ extension LiveGoatCoreClientFrames {
         approvalObj: [String: Any]?,
         topOptions: [(id: String, label: String)],
         isSignin: Bool,
-        fallbackSummary: String
+        fallbackSummary: String,
+        externalSendWarning: String? = nil
     ) -> InboxApprovalRequest {
         func mapDecision(_ raw: String) -> InboxApprovalDecision? {
             switch raw.lowercased() {
             case "accept": return .accept
             case "acceptforsession", "accept_for_session": return .acceptForSession
+            case "acceptalways", "accept_always": return .acceptAlways
             case "decline": return .decline
             case "cancel": return .cancel
             default: return nil
@@ -233,6 +249,7 @@ extension LiveGoatCoreClientFrames {
             switch decision {
             case .accept: return isSignin ? "Continue" : "Allow once"
             case .acceptForSession: return "Allow session"
+            case .acceptAlways: return "Always allow"
             case .decline: return "Decline"
             case .cancel: return "Cancel"
             }
@@ -264,7 +281,8 @@ extension LiveGoatCoreClientFrames {
             reason: (approvalObj?["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             options: parsedOptions.isEmpty ? fallbackOptions : parsedOptions,
             isLive: true,
-            appName: resolvedAppName
+            appName: resolvedAppName,
+            externalSendWarning: externalSendWarning
         )
     }
 

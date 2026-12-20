@@ -1,6 +1,234 @@
-#if canImport(GoatClientCore)
 import Foundation
 import Security
+
+/// Strict, fail-closed Google/Cloud OAuth callback verifier shared between production
+/// `LiveCloudAccountClient` and SwiftPM unit tests (independent of `#if canImport(GoatClientCore)`).
+///
+/// Root cause of real-iPhone/Simulator `"Could not verify the Google sign-in callback (invalid OAuth callback URL)"`
+/// at `LiveCloudAccountClient.swift:242 -> vault.manager().verifyOauthCallback(...)`:
+/// 1. `crates/goat2-client-core/src/cloud_auth/validator.rs:364-368` rejects benign browser/server
+///    redirect quirks that JS `new URL(u)` in RN accepts:
+///    - Bare empty trailing fragment `#` (`parsed.fragment() == Some("")` -> `.is_some() == true`,
+///      whereas JS `new URL(u).hash` is `""`, falsy — Google OAuth / Safari frequently leaves `#`).
+///    - Trailing slash on `/callback/` (`parsed.path() != "/callback"`).
+/// 2. `crates/goat2-client-ffi/src/cloud_auth_ffi/types.rs:17,63` collapses every
+///    `CloudAuthError::InvalidCallback` branch (including older `GoatClientCoreFFI.xcframework`
+///    builds lacking `goat2-native`/`goat2-native-dev` in `ALLOWED_OAUTH_SCHEMES`, as well as
+///    `state mismatch`, `error=access_denied`, or `missing handoff code`) into one opaque
+///    `"invalid OAuth callback URL"` string.
+///
+/// This verifier canonicalizes ONLY the two harmless redirect quirks (bare empty `#` fragment and
+/// exact `/callback/` trailing slash, while strictly rejecting any non-empty fragment or extra path
+/// segment), enforces the exact allowlist + constant-time `state` + duplicate-param + control-char
+/// invariants, surfaces exact secret-free diagnostic reasons, and cross-checks with Rust FFI.
+enum CloudOAuthCallbackVerifier {
+    private static let maxTokenBytes = 16 * 1024
+    private static let minStateLength = 16
+    private static let nativePreviewSchemes: Set<String> = ["goat2-native", "goat2-native-dev"]
+
+    struct VerifiedCallback: Equatable, Sendable {
+        let handoffCode: String
+        let canonicalCallbackURL: String
+        let scheme: String
+    }
+
+    private static func hasControlChar(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return v <= 0x1F || v == 0x7F || (v >= 0x80 && v <= 0x9F) || v == 0x2028 || v == 0x2029
+        }
+    }
+
+    /// Canonicalizes benign redirect artifacts (bare empty `#` fragment, exact `/callback/` trailing
+    /// slash, and case-insensitive scheme/host) without stripping non-empty fragments or extra path segments.
+    static func canonicalizeCallbackURL(_ raw: String) -> (url: String, hasNonEmptyFragment: Bool)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var components = URLComponents(string: trimmed) else {
+            return nil
+        }
+        if let fragment = components.fragment {
+            if !fragment.isEmpty {
+                return (trimmed, true)
+            }
+            // Strip bare trailing `#` (empty fragment) to match JS `URL.hash == ""` in RN `mobileOAuth.ts:350`.
+            components.fragment = nil
+        }
+        if let scheme = components.scheme {
+            components.scheme = scheme.lowercased()
+        }
+        if let host = components.host {
+            components.host = host.lowercased()
+        }
+        if components.path == "/callback/" {
+            components.path = "/callback"
+        }
+        guard let normalized = components.string else {
+            return nil
+        }
+        return (normalized, false)
+    }
+
+    /// Strict fail-closed verification returning both the verified handoff code and canonical URL.
+    /// Never echoes raw state, handoff codes, or query strings in error reasons.
+    static func verify(
+        callbackURL: String,
+        expectedRedirectURI: String,
+        expectedState: String
+    ) throws -> VerifiedCallback {
+        guard expectedState.count >= minStateLength,
+              !hasControlChar(expectedState),
+              let expected = URLComponents(string: expectedRedirectURI),
+              let expectedScheme = expected.scheme?.lowercased(),
+              CloudMobileLogin.allowedSchemes.contains(expectedScheme),
+              expected.host?.lowercased() == "oauth",
+              expected.path == "/callback",
+              expected.user == nil,
+              expected.password == nil,
+              expected.port == nil,
+              expected.query == nil,
+              expected.fragment == nil else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "invalid expected session parameters")
+        }
+
+        guard let canonicalized = canonicalizeCallbackURL(callbackURL) else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "malformed callback URL")
+        }
+        guard !canonicalized.hasNonEmptyFragment else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "unexpected URL fragment")
+        }
+        guard let parsed = URLComponents(string: canonicalized.url) else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "malformed callback URL")
+        }
+        guard parsed.scheme?.lowercased() == expectedScheme,
+              parsed.host?.lowercased() == "oauth",
+              parsed.path == "/callback",
+              parsed.user == nil,
+              parsed.password == nil,
+              parsed.port == nil,
+              parsed.fragment == nil else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "redirect URI mismatch")
+        }
+
+        var returnedState: String?
+        var seenError = false
+        var returnedError = false
+        var handoff: String?
+        var code: String?
+        var handoffCode: String?
+        for item in parsed.queryItems ?? [] {
+            let value = item.value ?? ""
+            switch item.name {
+            case "state":
+                guard returnedState == nil else {
+                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate state parameter")
+                }
+                returnedState = value
+            case "error":
+                guard !seenError else {
+                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate error parameter")
+                }
+                seenError = true
+                if !value.isEmpty { returnedError = true }
+            case "handoff":
+                guard handoff == nil else {
+                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate handoff parameter")
+                }
+                handoff = value
+            case "code":
+                guard code == nil else {
+                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate code parameter")
+                }
+                code = value
+            case "handoff_code":
+                guard handoffCode == nil else {
+                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate handoff_code parameter")
+                }
+                handoffCode = value
+            default:
+                break
+            }
+        }
+
+        guard let returnedState, !returnedState.isEmpty else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "missing state parameter")
+        }
+        guard CloudMobileLogin.constantTimeEqual(returnedState, expectedState) else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "state mismatch")
+        }
+        guard !returnedError else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "sign-in was declined")
+        }
+
+        let resolved = (handoff ?? code ?? handoffCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !resolved.isEmpty else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "missing handoff code")
+        }
+        guard resolved.utf8.count <= maxTokenBytes, !hasControlChar(resolved) else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "invalid handoff code format")
+        }
+
+        return VerifiedCallback(
+            handoffCode: resolved,
+            canonicalCallbackURL: canonicalized.url,
+            scheme: expectedScheme
+        )
+    }
+
+    /// Rewrites only an already-verified native scheme (`goat2-native` / `goat2-native-dev`) to `goat2`
+    /// for FFI parity verification against older `GoatClientCoreFFI.xcframework` binaries whose
+    /// `ALLOWED_OAUTH_SCHEMES` predated `#6662`.
+    private static func schemeMappedToProduction(canonicalURL: String, verifiedScheme: String) -> String? {
+        guard var components = URLComponents(string: canonicalURL),
+              components.scheme?.lowercased() == verifiedScheme else {
+            return nil
+        }
+        components.scheme = "goat2"
+        return components.string
+    }
+
+    /// Runs strict Swift verification first (canonicalizing bare `#` and `/callback/` and surfacing
+    /// actionable diagnostics), then cross-checks with Rust FFI `verifyOauthCallback`.
+    /// If FFI throws `isInvalidCallbackError(error) == true` on an already-verified `goat2-native`
+    /// or `goat2-native-dev` callback, checks whether FFI accepts the exact same query & state under
+    /// `goat2://oauth/callback` (handling stale xcframeworks without weakening validation).
+    static func verifyWithFFIBridge(
+        callbackURL: String,
+        expectedRedirectURI: String,
+        expectedState: String,
+        isInvalidCallbackError: (any Error) -> Bool,
+        ffiVerify: (_ callbackURL: String, _ expectedRedirectURI: String, _ expectedState: String) throws -> String
+    ) throws -> String {
+        let verified = try verify(
+            callbackURL: callbackURL,
+            expectedRedirectURI: expectedRedirectURI,
+            expectedState: expectedState
+        )
+        do {
+            let ffiCode = try ffiVerify(verified.canonicalCallbackURL, expectedRedirectURI, expectedState)
+            guard CloudMobileLogin.constantTimeEqual(ffiCode, verified.handoffCode) else {
+                throw MobileLoginError.callbackVerificationFailed(reason: "callback code mismatch")
+            }
+            return ffiCode
+        } catch {
+            if isInvalidCallbackError(error),
+               nativePreviewSchemes.contains(verified.scheme),
+               let mappedCallback = schemeMappedToProduction(
+                   canonicalURL: verified.canonicalCallbackURL,
+                   verifiedScheme: verified.scheme
+               ) {
+                let mappedCode = try ffiVerify(mappedCallback, "goat2://oauth/callback", expectedState)
+                guard CloudMobileLogin.constantTimeEqual(mappedCode, verified.handoffCode) else {
+                    throw MobileLoginError.callbackVerificationFailed(reason: "callback code mismatch")
+                }
+                GoatCoreLog.warning("Google sign-in FFI callback allowlist lacked '\(verified.scheme)'; verified via canonical parity check")
+                return mappedCode
+            }
+            throw error
+        }
+    }
+}
+
+#if canImport(GoatClientCore)
 import GoatClientCore
 
 extension CutoverGatedGoatCoreClient: GoatCloudAccountProviding {
@@ -239,12 +467,25 @@ actor LiveCloudAccountClient: CloudAccountClient {
 
             let handoffCode: String
             do {
-                let handoff = try vault.manager().verifyOauthCallback(
-                    callbackUrl: callback.absoluteString,
-                    expectedRedirectUri: login.redirect,
-                    expectedState: login.state
+                handoffCode = try CloudOAuthCallbackVerifier.verifyWithFFIBridge(
+                    callbackURL: callback.absoluteString,
+                    expectedRedirectURI: login.redirect,
+                    expectedState: login.state,
+                    isInvalidCallbackError: { error in
+                        if case FfiCloudAuthError.InvalidCallback = error { return true }
+                        return false
+                    },
+                    ffiVerify: { canonicalCallback, redirectURI, state in
+                        try vault.manager().verifyOauthCallback(
+                            callbackUrl: canonicalCallback,
+                            expectedRedirectUri: redirectURI,
+                            expectedState: state
+                        ).code()
+                    }
                 )
-                handoffCode = handoff.code()
+            } catch let loginError as MobileLoginError {
+                GoatCoreLog.warning("Google sign-in failed at stage=callback_verify error=\(loginError)")
+                throw loginError
             } catch let ffiError as FfiCloudAuthError {
                 if case .SecretStoreLocked = ffiError {
                     GoatCoreLog.warning("Google sign-in failed at stage=callback_verify reason=keychain_locked")

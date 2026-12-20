@@ -38,6 +38,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        GoatAppBootstrap.configureSharedURLCache()
         bootstrap.suspensionDriver.handleDidFinishLaunching(
             inBackground: application.applicationState == .background
         )
@@ -80,7 +81,11 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         let apnsEnv = "production"
         #endif
         tokenLock.withLock { cachedApnsTokenHex = tokenHex }
-        (bootstrap.coreClient as? any LivePresenceAndPushClient)?.registerApnsDeviceTokenHex(tokenHex, environment: apnsEnv)
+        bootstrap.recordPendingApnsToken(hex: tokenHex, environment: apnsEnv)
+    }
+
+    public func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        _ = bootstrap.handleMemoryWarning()
     }
 
     public func application(
@@ -113,9 +118,8 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     public func applicationWillResignActive(_ application: UIApplication) {
         ComposerDraftStore.live.flushIfPending()
         bootstrap.suspensionDriver.handleWillResignActive()
-        (bootstrap.coreClient as? any LivePresenceAndPushClient)?.updateClientPresence(
-            ClientPresenceState(focused: false, visible: false)
-        )
+        let inactive = ClientPresenceState(focused: false, visible: false)
+        bootstrap.recordPendingPresence(inactive)
     }
 
     public func applicationDidBecomeActive(_ application: UIApplication) {
@@ -126,11 +130,25 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
             #else
             let apnsEnv = "production"
             #endif
-            (bootstrap.coreClient as? any LivePresenceAndPushClient)?.registerApnsDeviceTokenHex(tokenHex, environment: apnsEnv)
+            bootstrap.recordPendingApnsToken(hex: tokenHex, environment: apnsEnv)
+        } else {
+            #if canImport(UserNotifications)
+            UNUserNotificationCenter.current().getNotificationSettings { settings in
+                let authorized: Bool
+                switch settings.authorizationStatus {
+                case .authorized, .provisional, .ephemeral: authorized = true
+                default: authorized = false
+                }
+                if authorized {
+                    Task { @MainActor in
+                        UIApplication.shared.registerForRemoteNotifications()
+                    }
+                }
+            }
+            #endif
         }
-        (bootstrap.coreClient as? any LivePresenceAndPushClient)?.updateClientPresence(
-            ClientPresenceState(focused: true, visible: true)
-        )
+        let active = ClientPresenceState(focused: true, visible: true)
+        bootstrap.recordPendingPresence(active)
     }
 
     #if canImport(UserNotifications)

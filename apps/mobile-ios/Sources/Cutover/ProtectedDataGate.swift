@@ -15,18 +15,19 @@ public protocol ProtectedDataAvailabilityProvider: AnyObject, Sendable {
     func observeAvailability(_ handler: @escaping @Sendable () -> Void) -> AnyObject
 }
 
-#if canImport(UIKit)
-/// Production UIKit provider wired to `UIApplication.shared.isProtectedDataAvailable`,
-/// `protectedDataDidBecomeAvailableNotification`, and `didBecomeActiveNotification`.
-public final class UIKitProtectedDataAvailabilityProvider: ProtectedDataAvailabilityProvider, @unchecked Sendable {
+/// Notification-driven cache of iOS protected-data readiness that tracks both unlock and relock
+/// without ever blocking background threads on `DispatchQueue.main.sync`.
+///
+/// Cross-platform so SwiftPM tests on macOS can deterministically verify notification transitions
+/// (unlock, relock, active) and off-main reads alongside UIKit's `UIApplication` notifications.
+public final class NotificationCachedProtectedDataProvider: ProtectedDataAvailabilityProvider, @unchecked Sendable {
     private final class ObservationToken: @unchecked Sendable {
-        private let center: NotificationCenter
+        private let onInvalidate: @Sendable () -> Void
         private let lock = NSLock()
-        private var observers: [any NSObjectProtocol]
+        private var invalidated = false
 
-        init(center: NotificationCenter, observers: [any NSObjectProtocol]) {
-            self.center = center
-            self.observers = observers
+        init(onInvalidate: @escaping @Sendable () -> Void) {
+            self.onInvalidate = onInvalidate
         }
 
         deinit {
@@ -34,54 +35,204 @@ public final class UIKitProtectedDataAvailabilityProvider: ProtectedDataAvailabi
         }
 
         func invalidate() {
-            let current = lock.withLock { () -> [any NSObjectProtocol] in
-                let copy = observers
-                observers.removeAll()
-                return copy
+            let shouldRun = lock.withLock { () -> Bool in
+                guard !invalidated else { return false }
+                invalidated = true
+                return true
             }
-            for observer in current {
-                center.removeObserver(observer)
+            if shouldRun {
+                onInvalidate()
             }
         }
     }
 
-    public static let shared = UIKitProtectedDataAvailabilityProvider()
+    private let center: NotificationCenter
+    private let lock = NSLock()
+    private var cachedAvailable: Bool
+    private var hasPrimed: Bool
+    private var primeScheduled: Bool = false
+    private let mainThreadLiveReader: (@Sendable () -> Bool)?
+    private var lifecycleObservers: [any NSObjectProtocol] = []
+    private var handlers: [UUID: @Sendable () -> Void] = [:]
 
-    public init() {}
+    public init(
+        initialAvailable: Bool? = nil,
+        notificationCenter: NotificationCenter = .default,
+        didBecomeAvailableNotification: Notification.Name,
+        willBecomeUnavailableNotification: Notification.Name,
+        didBecomeActiveNotification: Notification.Name,
+        willEnterForegroundNotification: Notification.Name? = nil,
+        mainThreadLiveReader: (@Sendable () -> Bool)? = nil
+    ) {
+        self.center = notificationCenter
+        self.mainThreadLiveReader = mainThreadLiveReader
+        if let initialAvailable {
+            self.cachedAvailable = initialAvailable
+            self.hasPrimed = true
+        } else if Thread.isMainThread, let reader = mainThreadLiveReader {
+            self.cachedAvailable = reader()
+            self.hasPrimed = true
+        } else {
+            // Fail closed until the main thread primes the live value or an unlock notification fires.
+            self.cachedAvailable = false
+            self.hasPrimed = false
+        }
+
+        var installed: [any NSObjectProtocol] = [
+            notificationCenter.addObserver(
+                forName: didBecomeAvailableNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.updateCachedAvailability(true)
+            },
+            notificationCenter.addObserver(
+                forName: willBecomeUnavailableNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.updateCachedAvailability(false)
+            },
+            notificationCenter.addObserver(
+                forName: didBecomeActiveNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.updateCachedAvailability(true)
+            },
+        ]
+        if let willEnterForegroundNotification {
+            installed.append(
+                notificationCenter.addObserver(
+                    forName: willEnterForegroundNotification,
+                    object: nil,
+                    queue: nil
+                ) { [weak self] _ in
+                    self?.refreshFromLiveReaderIfPossible()
+                }
+            )
+        }
+        self.lifecycleObservers = installed
+
+        if mainThreadLiveReader != nil {
+            scheduleAsyncMainPrimeIfNeeded()
+        }
+    }
+
+    deinit {
+        let current = lock.withLock { () -> [any NSObjectProtocol] in
+            let copy = lifecycleObservers
+            lifecycleObservers.removeAll()
+            handlers.removeAll()
+            return copy
+        }
+        for observer in current {
+            center.removeObserver(observer)
+        }
+    }
 
     public var isProtectedDataAvailable: Bool {
-        if Thread.isMainThread {
-            return MainActor.assumeIsolated {
-                UIApplication.shared.applicationState == .active
-                    || UIApplication.shared.isProtectedDataAvailable
-            }
+        if Thread.isMainThread, let reader = mainThreadLiveReader {
+            let live = reader()
+            updateCachedAvailability(live, onlyNotifyOnTransition: true)
+            return live
         }
-        return DispatchQueue.main.sync {
-            MainActor.assumeIsolated {
-                UIApplication.shared.applicationState == .active
-                    || UIApplication.shared.isProtectedDataAvailable
-            }
+        let (value, needsPrime) = lock.withLock { (cachedAvailable, !hasPrimed && mainThreadLiveReader != nil) }
+        if needsPrime {
+            scheduleAsyncMainPrimeIfNeeded()
         }
+        return value
     }
 
     @discardableResult
     public func observeAvailability(_ handler: @escaping @Sendable () -> Void) -> AnyObject {
-        let center = NotificationCenter.default
-        let protectedObs = center.addObserver(
-            forName: UIApplication.protectedDataDidBecomeAvailableNotification,
-            object: nil,
-            queue: nil
-        ) { _ in
+        let id = UUID()
+        lock.withLock {
+            handlers[id] = handler
+        }
+        return ObservationToken { [weak self] in
+            self?.lock.withLock {
+                _ = self?.handlers.removeValue(forKey: id)
+            }
+        }
+    }
+
+    private func updateCachedAvailability(_ available: Bool, onlyNotifyOnTransition: Bool = false) {
+        let toNotify: [@Sendable () -> Void] = lock.withLock {
+            let wasAvailable = cachedAvailable
+            let wasPrimed = hasPrimed
+            cachedAvailable = available
+            hasPrimed = true
+            primeScheduled = false
+            let shouldNotify = available && (!onlyNotifyOnTransition || !wasAvailable || !wasPrimed)
+            return shouldNotify ? Array(handlers.values) : []
+        }
+        for handler in toNotify {
             handler()
         }
-        let activeObs = center.addObserver(
-            forName: UIApplication.didBecomeActiveNotification,
-            object: nil,
-            queue: nil
-        ) { _ in
-            handler()
+    }
+
+    private func refreshFromLiveReaderIfPossible() {
+        guard let reader = mainThreadLiveReader else { return }
+        if Thread.isMainThread {
+            updateCachedAvailability(reader(), onlyNotifyOnTransition: true)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let reader = self.mainThreadLiveReader else { return }
+                self.updateCachedAvailability(reader(), onlyNotifyOnTransition: true)
+            }
         }
-        return ObservationToken(center: center, observers: [protectedObs, activeObs])
+    }
+
+    private func scheduleAsyncMainPrimeIfNeeded() {
+        let shouldDispatch = lock.withLock { () -> Bool in
+            guard !hasPrimed && !primeScheduled else { return false }
+            primeScheduled = true
+            return true
+        }
+        guard shouldDispatch else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let reader = self.mainThreadLiveReader else { return }
+            self.updateCachedAvailability(reader())
+        }
+    }
+}
+
+#if canImport(UIKit)
+/// Production UIKit provider wired to `UIApplication.shared.isProtectedDataAvailable`,
+/// `protectedDataDidBecomeAvailableNotification`, `protectedDataWillBecomeUnavailableNotification`,
+/// `didBecomeActiveNotification`, and `willEnterForegroundNotification`.
+///
+/// Zero `DispatchQueue.main.sync`: background callers read the notification-backed lock-guarded cache,
+/// eliminating cold-start main-thread priority inversion during Keychain cutover.
+public final class UIKitProtectedDataAvailabilityProvider: ProtectedDataAvailabilityProvider, @unchecked Sendable {
+    public static let shared = UIKitProtectedDataAvailabilityProvider()
+
+    private let cachedProvider: NotificationCachedProtectedDataProvider
+
+    public init(notificationCenter: NotificationCenter = .default) {
+        self.cachedProvider = NotificationCachedProtectedDataProvider(
+            notificationCenter: notificationCenter,
+            didBecomeAvailableNotification: UIApplication.protectedDataDidBecomeAvailableNotification,
+            willBecomeUnavailableNotification: UIApplication.protectedDataWillBecomeUnavailableNotification,
+            didBecomeActiveNotification: UIApplication.didBecomeActiveNotification,
+            willEnterForegroundNotification: UIApplication.willEnterForegroundNotification,
+            mainThreadLiveReader: {
+                MainActor.assumeIsolated {
+                    UIApplication.shared.applicationState == .active
+                        || UIApplication.shared.isProtectedDataAvailable
+                }
+            }
+        )
+    }
+
+    public var isProtectedDataAvailable: Bool {
+        cachedProvider.isProtectedDataAvailable
+    }
+
+    @discardableResult
+    public func observeAvailability(_ handler: @escaping @Sendable () -> Void) -> AnyObject {
+        cachedProvider.observeAvailability(handler)
     }
 }
 #endif
