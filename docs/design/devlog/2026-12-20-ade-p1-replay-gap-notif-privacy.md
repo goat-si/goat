@@ -37,7 +37,8 @@ Outbound phone alerts (`HostFrame::PhoneAlert.preview`) and desktop/web notifica
 
 ## Verification
 
-- Independent Neon A-Gate audit completed (`REVISE` findings P0-1, P1-1..P1-4, and P2 guardrails incorporated prior to build).
+- Independent Neon A-Gate audit (`REVISE` findings P0-1, P1-1..P1-4, and P2 guardrails incorporated prior to build).
+- Independent Neon C-Gate diff & security audit: Round 1 `REVISE` (3 P1 + 3 P2 findings fixed in commit `57524344479563a83a3a9da765cbcc8228ad9d27`: base snapshot attachment on trimmed `TooFarBehind` resets, `hostStore.ts` `page` clearing `replayGap` + pausing live trim during `backfillReqId`, `mergeReplayGap` across consecutive same-epoch over-budget reconnects, non-advancing guard, and `(limit+1)` backfill page sizing) -> Round 2 **APPROVE** (P0: 0, P1: 0, P2: 0).
 - Targeted Rust tests:
   - `cargo test --locked -p goat2-host-ws --lib replay_gap` (3 passed)
   - `cargo test --locked -p goat2-host-ws --lib too_far_behind_resets` (1 passed)
@@ -47,10 +48,11 @@ Outbound phone alerts (`HostFrame::PhoneAlert.preview`) and desktop/web notifica
   - `cargo test --locked -p goat2-contracts --test generated` (7 passed)
   - `cargo test --locked -p goat2-host-ports --lib hide_previews` (1 passed)
   - `cargo test --locked -p goat2-host-ports --lib redact_alert_preview` (1 passed)
+  - `cargo test --locked -p goat2-host-mcp-dispatch --lib settings_schema` (1 passed)
 - Targeted JS/TS tests:
-  - `packages/client-runtime`: `vp test run src/goat2/replayGapBackfill.test.ts` (2 passed)
+  - `packages/client-runtime`: `vp test run src/goat2/replayGapBackfill.test.ts` (3 passed)
+  - `packages/goat2-client`: `vp test run src/threadSync.test.ts src/settings.test.ts src/quietHours.test.ts` (22 passed)
   - `packages/contracts`: `vp test run src/agentSurface/settingsAccess.test.ts` (11 passed)
-  - `packages/goat2-client`: `vp test run src/settings.test.ts src/quietHours.test.ts` (11 passed)
   - `apps/web`: `pnpm --filter @goat2/web exec vitest run src/notificationSettings.test.tsx src/notifications/quietHoursCoordinator.test.ts` (19 passed)
 - Static & hygiene gates:
   - `cargo fmt --check` (pass)
@@ -58,6 +60,7 @@ Outbound phone alerts (`HostFrame::PhoneAlert.preview`) and desktop/web notifica
   - `pnpm --filter @goat2/{contracts,contracts-rs,client,client-runtime,web} typecheck` (pass)
   - `pnpm check:i18n` (9 locales, 0 missing keys, 0 problems)
   - `pnpm check:ratchets` (all ratchets pass, 0 ceiling raises; `recessed-precision-web-invariants` 0/0, `device-action-and-frame-parity` 0/0, `rust-file-lines-over-1000` 133/134)
+  - `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings)
   - `crates/goat2-host/`: untouched (+0L)
 
 NOT RUN: Whole-package 10k-test sweeps, desktop/mobile native builds, live multi-machine mesh E2E, full cross-platform CI.
