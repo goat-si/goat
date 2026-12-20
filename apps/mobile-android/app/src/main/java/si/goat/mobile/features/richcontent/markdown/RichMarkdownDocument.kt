@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -47,8 +50,10 @@ import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -56,7 +61,6 @@ import androidx.compose.foundation.layout.size
 import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
-import si.goat.mobile.features.richcontent.genui.card.spendAssistantMarkdownGenUi
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
@@ -68,381 +72,11 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.open
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
- * Parsed document payload cached across 120Hz LazyColumn scroll recycles and produced incrementally
- * during append-only streaming.
- */
-internal data class ParsedRichDocument(
-    val blocks: List<RichBlock>,
-    val images: List<MarkdownImageRef>,
-)
-
-/**
- * Bounded cross-scroll LRU cache for settled [RichMarkdownDocument] parses so 120Hz LazyColumn
- * recycling hits memory in O(1) instead of re-parsing full Markdown + inline image lists on scroll.
- */
-internal object RichMarkdownBlockCache {
-    internal const val MAX_ENTRIES: Int = 256
-    internal const val MAX_CACHED_CHARS: Int = 65_536
-
-    private data class CacheKey(
-        val markdown: String,
-        val genUiBudget: GenUiBudget,
-    )
-
-    private val lock = Any()
-    private val lru = object : LinkedHashMap<CacheKey, ParsedRichDocument>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, ParsedRichDocument>?): Boolean =
-            size > MAX_ENTRIES
-    }
-
-    internal var parseCount: Long = 0L
-        private set
-
-    fun getOrParse(
-        markdown: String,
-        genUiBudget: GenUiBudget = GENUI_MESSAGE_BUDGET,
-    ): ParsedRichDocument {
-        if (markdown.isEmpty()) return EMPTY_DOCUMENT
-        if (markdown.length > MAX_CACHED_CHARS) {
-            synchronized(lock) { parseCount += 1L }
-            val blocks = parseRichBlocks(markdown, streaming = false, genUiBudget = genUiBudget)
-            return ParsedRichDocument(blocks = blocks, images = collectMarkdownImages(blocks))
-        }
-        val key = CacheKey(markdown = markdown, genUiBudget = genUiBudget)
-        synchronized(lock) {
-            lru[key]?.let { return it }
-        }
-        val blocks = parseRichBlocks(markdown, streaming = false, genUiBudget = genUiBudget)
-        val parsed = ParsedRichDocument(blocks = blocks, images = collectMarkdownImages(blocks))
-        synchronized(lock) {
-            parseCount += 1L
-            lru[key] = parsed
-        }
-        return parsed
-    }
-
-    internal fun cachedEntryCountForTests(): Int = synchronized(lock) { lru.size }
-
-    internal fun clearForTests() {
-        synchronized(lock) {
-            lru.clear()
-            parseCount = 0L
-        }
-    }
-
-    private val EMPTY_DOCUMENT = ParsedRichDocument(emptyList(), emptyList())
-}
-
-private val STREAM_DISPLAY_MATH_OPEN = Regex("""^ {0,3}\$\$(.*)$""")
-private val STREAM_DETAILS_TAG_AT = Regex("""^<(/?)details(?:\s|>|/|$)""", RegexOption.IGNORE_CASE)
-
-/**
- * Append-only incremental Markdown block parser for streaming assistant replies.
- *
- * Completed top-level blocks terminated by a clean blank-line boundary (outside open code fences,
- * `$$` display math, HTML comments, and `<details>` folds) are frozen permanently with their
- * exact [RichBlock.sourceOffset] and [GenUiBudget] accounting, so each subsequent streaming frame
- * only parses the active tail (O(L) total work instead of O(L^2)). Non-append edits safely reset.
- */
-internal class StreamingRichMarkdownParser(
-    private val initialBudget: GenUiBudget = GENUI_MESSAGE_BUDGET,
-) {
-    private var lastMarkdown: String = ""
-    private var frozenLength: Int = 0
-    private val frozenBlocks = mutableListOf<RichBlock>()
-    private val frozenImages = mutableListOf<MarkdownImageRef>()
-    private var remainingBudget: GenUiBudget = initialBudget
-    private var lastDocument: ParsedRichDocument = ParsedRichDocument(emptyList(), emptyList())
-
-    internal var totalParsedCharsForTests: Long = 0L
-        private set
-    internal val frozenLengthForTests: Int
-        get() = frozenLength
-
-    fun update(markdown: String): ParsedRichDocument {
-        if (markdown == lastMarkdown) return lastDocument
-        if (markdown.isEmpty()) {
-            reset()
-            return lastDocument
-        }
-        if (!markdown.startsWith(lastMarkdown) || markdown.length < frozenLength) {
-            reset()
-        }
-
-        val safeFreezeEnd = findSafeFreezeOffset(markdown, frozenLength)
-        if (safeFreezeEnd > frozenLength) {
-            val newlyFrozen = markdown.substring(frozenLength, safeFreezeEnd)
-            totalParsedCharsForTests += newlyFrozen.length
-            val parsedPrefix = parseRichBlocks(
-                markdown = newlyFrozen,
-                streaming = true,
-                genUiBudget = remainingBudget,
-            ).map { shiftRichBlockOffset(it, frozenLength) }
-            if (newlyFrozen.contains("genui", ignoreCase = true) ||
-                newlyFrozen.contains("interactive-card", ignoreCase = true) ||
-                newlyFrozen.contains("<details", ignoreCase = true)
-            ) {
-                remainingBudget = spendAssistantMarkdownGenUi(
-                    markdown = newlyFrozen,
-                    streaming = true,
-                    budget = remainingBudget,
-                )
-            }
-            frozenBlocks.addAll(parsedPrefix)
-            frozenImages.addAll(collectMarkdownImages(parsedPrefix))
-            frozenLength = safeFreezeEnd
-        }
-
-        val tail = if (frozenLength < markdown.length) markdown.substring(frozenLength) else ""
-        val tailBlocks = if (tail.isEmpty()) {
-            emptyList()
-        } else {
-            totalParsedCharsForTests += tail.length
-            parseRichBlocks(
-                markdown = tail,
-                streaming = true,
-                genUiBudget = remainingBudget,
-            ).map { shiftRichBlockOffset(it, frozenLength) }
-        }
-        val allBlocks = when {
-            frozenBlocks.isEmpty() -> tailBlocks
-            tailBlocks.isEmpty() -> frozenBlocks.toList()
-            else -> ArrayList<RichBlock>(frozenBlocks.size + tailBlocks.size).apply {
-                addAll(frozenBlocks)
-                addAll(tailBlocks)
-            }
-        }
-        val tailImages = collectMarkdownImages(tailBlocks)
-        val allImages = when {
-            frozenImages.isEmpty() -> tailImages
-            tailImages.isEmpty() -> frozenImages.toList()
-            else -> ArrayList<MarkdownImageRef>(frozenImages.size + tailImages.size).apply {
-                addAll(frozenImages)
-                addAll(tailImages)
-            }
-        }
-        lastMarkdown = markdown
-        lastDocument = ParsedRichDocument(blocks = allBlocks, images = allImages)
-        return lastDocument
-    }
-
-    private fun reset() {
-        lastMarkdown = ""
-        frozenLength = 0
-        frozenBlocks.clear()
-        frozenImages.clear()
-        remainingBudget = initialBudget
-        lastDocument = ParsedRichDocument(emptyList(), emptyList())
-    }
-}
-
-private fun findSafeFreezeOffset(markdown: String, startOffset: Int): Int {
-    var cursor = startOffset
-    var safeEnd = startOffset
-    var fenceChar: Char? = null
-    var fenceLen = 0
-    var inDisplayMath = false
-    var inHtmlComment = false
-    var detailsDepth = 0
-
-    while (cursor < markdown.length) {
-        val nl = markdown.indexOf('\n', cursor)
-        if (nl < 0) break
-        val lineEnd = if (nl > cursor && markdown[nl - 1] == '\r') nl - 1 else nl
-        val line = markdown.substring(cursor, lineEnd)
-        val nextCursor = nl + 1
-
-        when {
-            fenceChar != null -> {
-                if (isClosingFence(line, fenceChar, fenceLen)) {
-                    fenceChar = null
-                    fenceLen = 0
-                }
-            }
-            inDisplayMath -> {
-                val trimmed = line.trimEnd()
-                if (trimmed.endsWith("$$") && !isStreamEscapedClosingDollars(trimmed)) {
-                    inDisplayMath = false
-                }
-            }
-            inHtmlComment -> {
-                val closeIdx = line.indexOf("-->")
-                if (closeIdx >= 0) {
-                    inHtmlComment = false
-                    val remainder = line.substring(closeIdx + 3)
-                    val scan = scanDetailsAndComments(
-                        line = remainder,
-                        startDepth = detailsDepth,
-                        allowBlockOpenAtZero = false,
-                    )
-                    if (scan.ambiguous) return safeEnd
-                    detailsDepth = scan.detailsDepth
-                    inHtmlComment = scan.inHtmlComment
-                }
-            }
-            else -> {
-                val fence = MARKDOWN_FENCE_OPEN.matchEntire(line)
-                val fenceMarker = fence?.groupValues?.get(1)
-                if (fence != null && fenceMarker != null &&
-                    !(fenceMarker[0] == '`' && fence.groupValues[2].contains('`'))
-                ) {
-                    fenceChar = fenceMarker[0]
-                    fenceLen = fenceMarker.length
-                } else {
-                    val mathMatch = if (detailsDepth == 0) STREAM_DISPLAY_MATH_OPEN.matchEntire(line) else null
-                    if (mathMatch != null) {
-                        val trimmedAfterOpen = mathMatch.groupValues[1].trimEnd()
-                        val singleLineClosed = trimmedAfterOpen.endsWith("$$") &&
-                            !isStreamEscapedClosingDollars(trimmedAfterOpen) &&
-                            trimmedAfterOpen.dropLast(2).trim().isNotEmpty()
-                        if (!singleLineClosed) {
-                            inDisplayMath = true
-                        }
-                    } else {
-                        val scan = scanDetailsAndComments(
-                            line = line,
-                            startDepth = detailsDepth,
-                            allowBlockOpenAtZero = true,
-                        )
-                        if (scan.ambiguous) return safeEnd
-                        detailsDepth = scan.detailsDepth
-                        inHtmlComment = scan.inHtmlComment
-                        if (!inHtmlComment && detailsDepth == 0 && line.isBlank() &&
-                            nextCursor > startOffset && nextCursor < markdown.length
-                        ) {
-                            safeEnd = nextCursor
-                        }
-                    }
-                }
-            }
-        }
-        cursor = nextCursor
-    }
-    return safeEnd
-}
-
-private data class DetailsLineScan(
-    val detailsDepth: Int,
-    val inHtmlComment: Boolean,
-    val ambiguous: Boolean = false,
-)
-
-/**
- * Walks [line] left-to-right honoring inline code backtick spans and `<!-- ... -->` HTML comments
- * before matching `<details>` / `</details>` tags so comments or inline code never corrupt fold
- * depth during streaming prefix freeze.
- */
-private fun scanDetailsAndComments(
-    line: String,
-    startDepth: Int,
-    allowBlockOpenAtZero: Boolean,
-): DetailsLineScan {
-    if (!line.contains('<') && !line.contains('`')) {
-        return DetailsLineScan(detailsDepth = startDepth, inHtmlComment = false)
-    }
-    var depth = startDepth
-    var i = 0
-    val n = line.length
-    var leadingSpaces = 0
-    while (leadingSpaces < n && leadingSpaces < 3 && line[leadingSpaces] == ' ') {
-        leadingSpaces++
-    }
-    while (i < n) {
-        when (line[i]) {
-            '`' -> {
-                var ticks = 0
-                while (i + ticks < n && line[i + ticks] == '`') ticks++
-                val closeIdx = findClosingBackticks(line, i + ticks, ticks)
-                if (closeIdx < 0) {
-                    // Unclosed inline code span while inside or opening a fold: bail out safely.
-                    return DetailsLineScan(
-                        detailsDepth = depth,
-                        inHtmlComment = false,
-                        ambiguous = depth > 0,
-                    )
-                }
-                i = closeIdx + ticks
-            }
-            '<' -> {
-                if (line.startsWith("<!--", i)) {
-                    val closeComment = line.indexOf("-->", i + 4)
-                    if (closeComment < 0) {
-                        return DetailsLineScan(detailsDepth = depth, inHtmlComment = true)
-                    }
-                    i = closeComment + 3
-                } else {
-                    val match = STREAM_DETAILS_TAG_AT.find(line.substring(i))
-                    if (match != null) {
-                        val isClosing = match.groupValues[1].isNotEmpty()
-                        if (isClosing) {
-                            if (depth > 0) depth -= 1
-                        } else if (depth > 0 || (allowBlockOpenAtZero && i == leadingSpaces)) {
-                            depth += 1
-                        }
-                        i += match.value.length
-                    } else {
-                        i++
-                    }
-                }
-            }
-            else -> i++
-        }
-    }
-    return DetailsLineScan(detailsDepth = depth, inHtmlComment = false)
-}
-
-private fun findClosingBackticks(line: String, fromIndex: Int, tickCount: Int): Int {
-    var i = fromIndex
-    val n = line.length
-    while (i < n) {
-        if (line[i] == '`') {
-            var count = 0
-            while (i + count < n && line[i + count] == '`') count++
-            if (count == tickCount) return i
-            i += count
-        } else {
-            i++
-        }
-    }
-    return -1
-}
-
-private fun isStreamEscapedClosingDollars(trimmedEnd: String): Boolean {
-    val dollarStart = trimmedEnd.length - 2
-    var backslashes = 0
-    var idx = dollarStart - 1
-    while (idx >= 0 && trimmedEnd[idx] == '\\') {
-        backslashes++
-        idx--
-    }
-    return backslashes % 2 == 1
-}
-
-private fun shiftRichBlockOffset(block: RichBlock, delta: Int): RichBlock {
-    if (delta == 0) return block
-    return when (block) {
-        is RichBlock.Heading -> block.copy(sourceOffset = block.sourceOffset + delta)
-        is RichBlock.Paragraph -> block.copy(sourceOffset = block.sourceOffset + delta)
-        is RichBlock.ListBlock -> block.copy(sourceOffset = block.sourceOffset + delta)
-        is RichBlock.Quote -> block.copy(sourceOffset = block.sourceOffset + delta)
-        is RichBlock.Rule -> block.copy(sourceOffset = block.sourceOffset + delta)
-        is RichBlock.Table -> block.copy(sourceOffset = block.sourceOffset + delta)
-        is RichBlock.MathDisplay -> block.copy(sourceOffset = block.sourceOffset + delta)
-        is RichBlock.Details -> block.copy(
-            sourceOffset = block.sourceOffset + delta,
-            children = block.children.map { shiftRichBlockOffset(it, delta) },
-        )
-        is RichBlock.ArtifactTemplate -> block.copy(sourceOffset = block.sourceOffset + delta)
-        is RichBlock.Fence -> block.copy(sourceOffset = block.sourceOffset + delta)
-    }
-}
-
-/**
- * True when an ancestor (such as [RichMarkdownDocument] or [si.goat.mobile.ui.features.thread.ThreadAssistantReader])
+ * True when an ancestor (such as [RichMarkdownDocument] or [si.goat.mobile.features.threads.detail.ThreadAssistantReader])
  * already owns a [SelectionContainer], preventing per-paragraph / per-cell nested SelectionContainer explosion.
  */
 internal val LocalInsideSelectionContainer = staticCompositionLocalOf { false }
@@ -467,6 +101,9 @@ fun RichMarkdownDocument(
 ) {
     val streamingParser = remember(visualScopeId, genUiBudget) {
         StreamingRichMarkdownParser(initialBudget = genUiBudget)
+    }
+    DisposableEffect(streamingParser) {
+        onDispose { streamingParser.close() }
     }
     val document = if (streaming) {
         remember(markdown, streamingParser) { streamingParser.update(markdown) }
@@ -511,7 +148,7 @@ fun RichMarkdownDocument(
 /** The enclosing [RichMarkdownDocument]'s math setting; null outside one, where [MarkdownText] reads the scope. */
 private val LocalDocumentMathRendering = staticCompositionLocalOf<Boolean?> { null }
 
-private fun collectMarkdownImages(blocks: List<RichBlock>): List<MarkdownImageRef> = buildList {
+internal fun collectMarkdownImages(blocks: List<RichBlock>): List<MarkdownImageRef> = buildList {
     for (block in blocks) {
         when (block) {
             is RichBlock.Paragraph -> findInlineImages(block.text).forEach {
@@ -627,23 +264,115 @@ private fun ParagraphView(text: String, style: TextStyle, gallery: List<Markdown
 private fun TableView(table: RichBlock.Table, style: TextStyle) {
     val colors = GoatTheme.colors
     val columns = maxOf(table.header.size, table.rows.maxOfOrNull { it.size } ?: 0)
+    if (columns == 0) return
+    val allRows = remember(table.header, table.rows) { listOf(table.header) + table.rows }
+    val rowCount = allRows.size
+    val shape = RoundedCornerShape(10.dp)
     Box(
         Modifier
-            .border(GoatTokens.BorderWidth, colors.border, RoundedCornerShape(10.dp))
+            .clip(shape)
+            .border(GoatTokens.BorderWidth, colors.border, shape)
             .horizontalScroll(rememberScrollState()),
     ) {
-        Column {
-            listOf(table.header).plus(table.rows).forEachIndexed { rowIndex, row ->
-                Row(Modifier.background(if (rowIndex == 0) colors.groupedCard else colors.card)) {
-                    (0 until columns).forEach { column ->
-                        MarkdownText(
-                            row.getOrElse(column) { "" },
-                            style.copy(fontWeight = if (rowIndex == 0) FontWeight.SemiBold else style.fontWeight),
-                            Modifier.widthIn(min = 96.dp, max = 240.dp).padding(horizontal = 10.dp, vertical = 8.dp),
-                        )
+        Layout(
+            content = {
+                // 1. Row background surfaces (indices 0 until rowCount)
+                for (rowIndex in 0 until rowCount) {
+                    Box(Modifier.background(if (rowIndex == 0) colors.groupedCard else colors.card))
+                }
+                // 2. Row horizontal dividers (indices rowCount until 2 * rowCount - 1)
+                for (rowIndex in 0 until (rowCount - 1)) {
+                    Box(Modifier.background(colors.divider))
+                }
+                // 3. Synchronized table cells in row-major order
+                allRows.forEachIndexed { rowIndex, row ->
+                    for (column in 0 until columns) {
+                        val alignment = table.alignments.getOrElse(column) { TableColumnAlignment.START }
+                        val textAlign = when (alignment) {
+                            TableColumnAlignment.START -> TextAlign.Start
+                            TableColumnAlignment.CENTER -> TextAlign.Center
+                            TableColumnAlignment.END -> TextAlign.End
+                        }
+                        val cellAlignment = when (alignment) {
+                            TableColumnAlignment.START -> Alignment.CenterStart
+                            TableColumnAlignment.CENTER -> Alignment.Center
+                            TableColumnAlignment.END -> Alignment.CenterEnd
+                        }
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            contentAlignment = cellAlignment,
+                        ) {
+                            MarkdownText(
+                                text = row.getOrElse(column) { "" },
+                                style = style.copy(
+                                    fontWeight = if (rowIndex == 0) FontWeight.SemiBold else style.fontWeight,
+                                    textAlign = textAlign,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
-                if (rowIndex < table.rows.size) HorizontalDivider(color = colors.divider, thickness = GoatTokens.BorderWidth)
+            },
+        ) { measurables, _ ->
+            val minColPx = 96.dp.roundToPx()
+            val maxColPx = 240.dp.roundToPx()
+            val dividerPx = GoatTokens.BorderWidth.roundToPx().coerceAtLeast(1)
+            val dividerOffset = rowCount
+            val cellOffset = rowCount + (rowCount - 1).coerceAtLeast(0)
+
+            val colWidths = IntArray(columns) { col ->
+                var maxWidth = minColPx
+                for (rowIndex in 0 until rowCount) {
+                    val intrinsic = measurables[cellOffset + rowIndex * columns + col]
+                        .maxIntrinsicWidth(Int.MAX_VALUE)
+                    if (intrinsic > maxWidth) maxWidth = intrinsic
+                }
+                maxWidth.coerceIn(minColPx, maxColPx)
+            }
+
+            val totalWidth = colWidths.sum()
+            val cellPlaceables = Array(rowCount) { rowIndex ->
+                Array(columns) { col ->
+                    measurables[cellOffset + rowIndex * columns + col].measure(
+                        Constraints(
+                            minWidth = colWidths[col],
+                            maxWidth = colWidths[col],
+                            minHeight = 0,
+                            maxHeight = Constraints.Infinity,
+                        ),
+                    )
+                }
+            }
+            val rowHeights = IntArray(rowCount) { rowIndex ->
+                cellPlaceables[rowIndex].maxOfOrNull { it.height } ?: 0
+            }
+            val bgPlaceables = Array(rowCount) { rowIndex ->
+                measurables[rowIndex].measure(Constraints.fixed(totalWidth, rowHeights[rowIndex]))
+            }
+            val dividerPlaceables = Array((rowCount - 1).coerceAtLeast(0)) { idx ->
+                measurables[dividerOffset + idx].measure(Constraints.fixed(totalWidth, dividerPx))
+            }
+            val totalHeight = rowHeights.sum() + dividerPlaceables.size * dividerPx
+
+            layout(totalWidth, totalHeight) {
+                var y = 0
+                for (rowIndex in 0 until rowCount) {
+                    val rowHeight = rowHeights[rowIndex]
+                    bgPlaceables[rowIndex].placeRelative(0, y)
+                    var x = 0
+                    for (col in 0 until columns) {
+                        val cell = cellPlaceables[rowIndex][col]
+                        val cellY = y + ((rowHeight - cell.height) / 2).coerceAtLeast(0)
+                        cell.placeRelative(x, cellY)
+                        x += colWidths[col]
+                    }
+                    y += rowHeight
+                    if (rowIndex < dividerPlaceables.size) {
+                        dividerPlaceables[rowIndex].placeRelative(0, y)
+                        y += dividerPx
+                    }
+                }
             }
         }
     }
@@ -689,7 +418,8 @@ internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = M
         } else {
             inlineMath + threadChipLabels.associate { label ->
                 val clipped = if (label.length > 28) label.take(27) + "…" else label
-                val widthEm = (clipped.length * 0.62f + 2.4f).coerceIn(4.2f, 19.5f).em
+                val weightedEm = clipped.sumOf { ch -> if (isCjkOrHangulChar(ch)) 1.05 else 0.62 }.toFloat()
+                val widthEm = (weightedEm + 2.6f).coerceIn(4.2f, 22.0f).em
                 (THREAD_CHIP_ID_PREFIX + label) to InlineTextContent(
                     placeholder = Placeholder(
                         width = widthEm,

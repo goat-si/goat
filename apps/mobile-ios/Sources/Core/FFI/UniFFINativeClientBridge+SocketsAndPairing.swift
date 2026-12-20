@@ -1,0 +1,262 @@
+import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+
+extension UniFFINativeClientBridge {
+    private final class ManagedPenSocketListener: PenSocketListener, @unchecked Sendable {
+        private let environmentID: String
+        private weak var bridge: UniFFINativeClientBridge?
+        private let lock = NSLock()
+        private var attachmentEpoch: UInt64 = 0
+
+        init(environmentID: String, bridge: UniFFINativeClientBridge) {
+            self.environmentID = environmentID
+            self.bridge = bridge
+        }
+
+        func onOpen(socketId: String, generation: UInt64, path: PenPathKind) throws {
+            guard let bridge else { return }
+            let now = UniFFINativeClientBridge.nowMs()
+            do {
+                let outcome = try bridge.handle.attachSocket(
+                    environmentId: environmentID,
+                    socketId: socketId,
+                    nowMs: now
+                )
+                lock.withLock { attachmentEpoch = outcome.attachmentEpoch }
+                bridge.recordAttachmentEpoch(environmentID: environmentID, socketID: socketId, epoch: outcome.attachmentEpoch)
+                GoatCoreLog.info("Pen socket opened env=\(environmentID) socketId=\(socketId) epoch=\(outcome.attachmentEpoch) path=\(path)")
+            } catch {
+                GoatCoreLog.error("Pen socket onOpen attach failed env=\(environmentID) socketId=\(socketId): \(error)")
+            }
+        }
+
+        func onTextFrame(socketId: String, generation: UInt64, text: String) throws {
+            handleFrame(socketId: socketId, text: text)
+        }
+
+        func onBinaryFrame(socketId: String, generation: UInt64, data: Data) throws {
+            guard let text = String(data: data, encoding: .utf8), !text.isEmpty else { return }
+            handleFrame(socketId: socketId, text: text)
+        }
+
+        func onClose(event: PenCloseEvent) throws {
+            guard let bridge else { return }
+            let epoch = lock.withLock { attachmentEpoch }
+            GoatCoreLog.warning(
+                "Pen socket closed env=\(environmentID) socketId=\(event.socketId) code=\(event.code) " +
+                    "clean=\(event.clean) refusalReason=\(event.refusalReason ?? "none") reason=\(event.reason)"
+            )
+            bridge.notifySocketCloseDetail(
+                environmentID: environmentID,
+                socketID: event.socketId,
+                code: event.code,
+                reason: event.reason,
+                refusalReason: event.refusalReason
+            )
+            bridge.clearAttachmentEpoch(environmentID: environmentID, socketID: event.socketId)
+            bridge.ffiLifecycleLock.withLock {
+                _ = try? bridge.handle.onSocketClosed(
+                    environmentId: environmentID,
+                    socketId: event.socketId,
+                    attachmentEpoch: epoch,
+                    closeCode: event.code,
+                    reason: event.reason,
+                    nowMs: UniFFINativeClientBridge.nowMs()
+                )
+            }
+        }
+
+        private func handleFrame(socketId: String, text: String) {
+            guard let bridge, !text.isEmpty else { return }
+            let epoch = lock.withLock { attachmentEpoch }
+            guard !bridge.isStaleSocket(environmentID: environmentID, socketID: socketId, epoch: epoch) else { return }
+            let lane = UniFFINativeClientBridge.InboundFrameLaneClassifier.classify(rawJSON: text)
+            // Keepalives reply inline so host ping deadlines never stall; only short-circuit when
+            // `buildPongReplyIfPing` confirms a genuine top-level ping so no frame is ever dropped.
+            if lane == .ping {
+                if let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(text),
+                   let pong = LiveGoatCoreClientFrames.buildPongReplyIfPing(root: parsedRoot) {
+                    try? bridge.sendRawText(socketID: socketId, text: pong)
+                    return
+                }
+            }
+            let envID = environmentID
+            let effectiveLane: UniFFINativeClientBridge.InboundFrameLane = (lane == .ping) ? .urgent : lane
+            bridge.inboundFrameDispatcher.enqueue(lane: effectiveLane) { [weak bridge] in
+                guard let bridge else { return }
+                guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return }
+                // Parse JSON ONCE off Tokio and outside all locks; reuse across RPC error extraction & frames.
+                let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(text)
+                if let parsedRoot {
+                    bridge.recordInboundRpcErrorIfPresent(parsedRoot)
+                }
+                let ingested = bridge.ffiLifecycleLock.withLock { () -> Bool in
+                    guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return false }
+                    _ = try? bridge.handle.ingestRawFrame(
+                        environmentId: envID,
+                        socketId: socketId,
+                        attachmentEpoch: epoch,
+                        rawJson: text,
+                        nowMs: UniFFINativeClientBridge.nowMs()
+                    )
+                    return true
+                }
+                guard ingested, !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return }
+                bridge.notifyInboundFrame(
+                    environmentID: envID,
+                    socketID: socketId,
+                    rawJSON: text,
+                    preParsed: parsedRoot.map(PreParsedJSONObject.init)
+                )
+            }
+        }
+    }
+
+    public func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws {
+        let options = PenOpenOptions(
+            socketId: request.socketID,
+            generation: request.generation,
+            nodeId: request.nodeID,
+            remoteNoisePubB64: request.remoteNoisePubB64,
+            localNoiseKeyB64: request.localNoiseKeyB64,
+            localSignKeyB64: request.localSignKeyB64,
+            relays: request.relays,
+            fallbackRelays: request.fallbackRelays,
+            direct: request.direct,
+            service: request.service,
+            wsPath: request.wsPath,
+            timeoutMs: UInt64(request.timeoutMs)
+        )
+        let listener = ManagedPenSocketListener(environmentID: environmentID, bridge: self)
+        GoatCoreLog.info("Opening Pen socket via PenTransportManager env=\(environmentID) socketId=\(request.socketID) nodeId=\(request.nodeID)")
+        try handle.penTransport().openSocket(options: options, listener: listener)
+    }
+
+    public func closeManagedSocket(socketID: String, reason: String) {
+        lock.withLock {
+            socketFence.markClosed(environmentID: nil, socketID: socketID)
+        }
+        _ = try? handle.penTransport().closeSocket(socketId: socketID, code: 1000, reason: reason)
+    }
+
+    private static func mapNativeClientError(_ error: any Error) -> any Error {
+        if error is GoatCoreError || error is CancellationError {
+            return error
+        }
+        if GoatCoreError.isTransportBackpressure(error) {
+            return GoatCoreError.transportBackpressure
+        }
+        return GoatCoreError.rpcFailure(message: GoatCoreError.userFacingMessage(for: error))
+    }
+
+    public func sendRawText(socketID: String, text: String) throws {
+        do {
+            try handle.penTransport().sendText(socketId: socketID, text: text)
+        } catch {
+            throw Self.mapNativeClientError(error)
+        }
+    }
+
+    public func sendRpcRequest(
+        socketID: String,
+        environmentID: String,
+        method: String,
+        paramsJSON: String,
+        clientRequestID: String?,
+        timeoutMs: UInt64?
+    ) throws -> String {
+        let epoch = lock.withLock { socketFence.attachmentEpochsBySocket[socketID] ?? 1 }
+        let spec = FfiRpcRequestSpec(
+            environmentId: environmentID,
+            method: canonicalHostWsMethod(method: method),
+            paramsJson: paramsJSON,
+            timeoutMs: timeoutMs
+        )
+        let outbound: FfiRpcOutboundFrame
+        do {
+            outbound = try handle.sendRpcRequest(
+                spec: spec,
+                socketId: socketID,
+                attachmentEpoch: epoch,
+                clientRequestId: clientRequestID,
+                sendViaPen: true,
+                nowMs: Self.nowMs()
+            )
+        } catch {
+            throw Self.mapNativeClientError(error)
+        }
+        lock.withLock { rpcRequestsSent &+= 1 }
+        return outbound.requestId ?? UUID().uuidString
+    }
+
+    public func cancelRpcRequest(requestID: String) {
+        _ = try? handle.cancelRpcRequest(requestId: requestID)
+    }
+
+    public func subscribeTopic(
+        socketID: String,
+        environmentID: String,
+        topic: String,
+        paramsJSON: String?,
+        cursor: String?
+    ) throws {
+        let epoch = lock.withLock { socketFence.attachmentEpochsBySocket[socketID] ?? 1 }
+        let scopeSuffix = paramsJSON ?? topic
+        do {
+            let outbound = try handle.rpc().subscribe(
+                scopeId: "\(environmentID):\(topic):\(scopeSuffix)",
+                socketId: socketID,
+                attachmentEpoch: epoch,
+                topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: cursor),
+                paramsJson: paramsJSON
+            )
+            try handle.penTransport().sendText(socketId: socketID, text: outbound.payloadJson)
+        } catch {
+            throw Self.mapNativeClientError(error)
+        }
+    }
+
+    public func newPhoneIdentity() throws -> PenPhoneIdentityRecord {
+        let identity = try penPairingNewIdentity()
+        guard let noiseKeyB64 = identity.noiseKeyB64, !noiseKeyB64.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Generated phone identity missing private Noise key.")
+        }
+        return PenPhoneIdentityRecord(noiseKeyB64: noiseKeyB64, noisePubB64: identity.noisePubB64, signPubB64: identity.signPubB64)
+    }
+
+    public func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord {
+        let identity = try penPairingIdentityFromNoiseKey(noiseKeyB64: noiseKeyB64)
+        return PenPhoneIdentityRecord(
+            noiseKeyB64: identity.noiseKeyB64 ?? noiseKeyB64,
+            noisePubB64: identity.noisePubB64,
+            signPubB64: identity.signPubB64
+        )
+    }
+
+    public func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord {
+        let dial = PenServiceDial(
+            nodeId: request.nodeID,
+            remoteNoisePubB64: request.remoteNoisePubB64,
+            localNoiseKeyB64: request.localNoiseKeyB64,
+            relays: request.relays,
+            direct: request.direct,
+            service: request.service,
+            timeoutMs: UInt64(request.timeoutMs)
+        )
+        let opened = try pairingService.pairOpen(dial: dial, inviteSecretB64: request.secretB64)
+        return PenPairingOpenedRecord(handleID: opened.pairingId, sasCode: opened.code, peerAddress: nil)
+    }
+
+    public func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
+        let resp = try pairingService.pairRequest(
+            pairingId: handleID, method: method, path: path, body: bodyText ?? "", timeoutMs: UInt64(timeoutMs)
+        )
+        return PenPairingHttpResponse(status: resp.status, bodyText: resp.body)
+    }
+
+    public func pairClose(handleID: String) {
+        pairingService.pairClose(pairingId: handleID)
+    }
+}
+#endif

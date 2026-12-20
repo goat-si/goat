@@ -1697,6 +1697,8 @@ dependencies = [
  "goat2-client-cache",
  "goat2-client-core",
  "goat2-client-markdown",
+ "goat2-client-rich",
+ "goat2-client-wire",
  "goat2-contracts",
  "goat2-mobile-transport",
  "hmac 0.12.1",
@@ -1719,6 +1721,27 @@ dependencies = [
 [[package]]
 name = "goat2-client-markdown"
 version = "0.0.0"
+
+[[package]]
+name = "goat2-client-rich"
+version = "0.0.0"
+dependencies = [
+ "goat2-client-markdown",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "url",
+]
+
+[[package]]
+name = "goat2-client-wire"
+version = "0.0.0"
+dependencies = [
+ "goat2-secret-redaction",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "goat2-contracts"
@@ -2550,6 +2573,7 @@ dependencies = [
  "base64 0.22.1",
  "cc",
  "chrono",
+ "flate2",
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-fleet",
@@ -2935,12 +2959,14 @@ dependencies = [
  "goat2-host-core",
  "goat2-host-gateway",
  "goat2-host-kit",
+ "goat2-host-mcp",
  "goat2-host-ports",
  "goat2-host-projects",
  "goat2-host-store",
  "goat2-host-testkit",
  "goat2-secret-redaction",
  "goat2-thread-store",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",

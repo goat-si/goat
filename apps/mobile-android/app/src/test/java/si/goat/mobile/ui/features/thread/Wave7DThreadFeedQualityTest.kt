@@ -22,27 +22,36 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.DiffPayload
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadDetailSnapshot
-import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.ToolCallPayload
-import si.goat.mobile.core.ToolCallStatus
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.core.WorkspaceSnapshot
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.features.threads.DiffPayload
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.ToolCallPayload
+import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.designsystem.theme.GoatTokens
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import si.goat.mobile.features.threads.detail.DiffLineKind
+import si.goat.mobile.features.threads.detail.InlineMarkdownToken
+import si.goat.mobile.features.threads.detail.buildInlineMarkdownAnnotatedString
+import si.goat.mobile.features.threads.detail.buildInlineMarkdownPresentation
+import si.goat.mobile.features.threads.detail.classifyDiffLine
+import si.goat.mobile.features.threads.detail.classifyDiffLines
+import si.goat.mobile.features.threads.detail.diffLineVisualStyle
+import si.goat.mobile.features.threads.detail.parseInlineMarkdownTokens
+import si.goat.mobile.features.threads.detail.trimTrailingUnbalancedUrlPunctuation
 
 /**
  * Wave 7D-Android (Audit-N2): Thread Feed, Inline Markdown & Interactive Cards verification suite.
@@ -361,7 +370,7 @@ class Wave7DThreadFeedQualityTest {
     }
 
     private fun source(name: String): String {
-        val relative = "src/main/java/si/goat/mobile/ui/features/thread/$name"
+        val relative = "src/main/java/si/goat/mobile/features/threads/detail/$name"
         val file = listOf(File(relative), File("app/$relative"), File("apps/mobile-android/app/$relative"))
             .firstOrNull { it.isFile } ?: error("missing $relative")
         return file.readText()

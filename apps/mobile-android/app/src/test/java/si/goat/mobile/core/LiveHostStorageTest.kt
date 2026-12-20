@@ -3,7 +3,9 @@ package si.goat.mobile.core
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.*
 import org.junit.Test
-import si.goat.mobile.cutover.SecureSecretStore
+import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.core.storage.HostStorageFailure
+import si.goat.mobile.core.storage.saveHostValue
 
 class LiveHostStorageTest {
     private class Store(private val error: Exception?) : SecureSecretStore {

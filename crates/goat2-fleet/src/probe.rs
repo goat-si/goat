@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::memory::{KernelPressure, MacVm, Psi};
+use crate::memory::{CpuPsi, KernelPressure, MacVm, Psi};
 
 /// One reading of this machine. None: the platform did not report it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -34,6 +34,8 @@ pub struct Reading {
     pub mac_vm: Option<MacVm>,
     /// Linux: memory pressure stall information.
     pub memory_psi: Option<Psi>,
+    /// Linux: CPU pressure stall information (`/proc/pressure/cpu` and cgroup v2 `cpu.pressure`).
+    pub cpu_psi: Option<CpuPsi>,
     /// Windows: its low-memory event (LowMemoryResourceNotification) is signalled.
     pub low_memory: Option<bool>,
     /// Windows: the commit charge as a share of the commit limit, 0 to 1.
@@ -112,6 +114,7 @@ pub fn read_resources() -> Reading {
         kernel_memory_pressure: sys::kernel_memory_pressure(),
         mac_vm: memory.as_ref().and_then(|m| m.mac_vm),
         memory_psi: memory.as_ref().and_then(|m| m.psi),
+        cpu_psi: memory.as_ref().and_then(|m| m.cpu_psi),
         low_memory: memory.as_ref().and_then(|m| m.low_memory),
         commit_ratio: memory.as_ref().and_then(|m| m.commit_ratio),
         machine_memory: memory.as_ref().and_then(|m| m.machine),
@@ -125,6 +128,7 @@ pub struct MemoryReading {
     pub total: u64,
     pub mac_vm: Option<MacVm>,
     pub psi: Option<Psi>,
+    pub cpu_psi: Option<CpuPsi>,
     pub low_memory: Option<bool>,
     pub commit_ratio: Option<f64>,
     pub machine: Option<(u64, u64)>,
@@ -406,26 +410,15 @@ mod sys {
 
     #[cfg(target_os = "linux")]
     pub fn memory() -> Option<MemoryReading> {
-        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-        let machine = crate::memory::parse_meminfo(&info)?;
-        // /proc/pressure/memory is missing on kernels built without PSI or with it switched off.
-        let system_psi = std::fs::read_to_string("/proc/pressure/memory")
-            .ok()
-            .and_then(|t| crate::memory::Psi::parse(&t));
-        let (levels, pressure_dirs) = crate::memory::current_cgroup_memory_sources();
-        let (available, total) = crate::memory::cgroup_memory(
-            &levels.iter().map(|(l, _)| *l).collect::<Vec<_>>(),
-            machine.0,
-            machine.1,
-        );
-        // PSI and event registration use the same leaf and constrained ancestors, including
-        // memory.high-only levels that do not cap reported capacity.
-        let psi = crate::memory::cgroup_psi(&pressure_dirs, system_psi);
+        let reading = crate::linux_pressure::read_linux_pressure(
+            &crate::linux_pressure::FsLinuxPressureReader,
+        )?;
         Some(MemoryReading {
-            available,
-            total,
-            psi,
-            machine: ((available, total) != machine).then_some(machine),
+            available: reading.memory_available_bytes,
+            total: reading.memory_total_bytes,
+            psi: reading.memory_psi,
+            cpu_psi: reading.cpu_psi,
+            machine: reading.machine_memory,
             ..MemoryReading::default()
         })
     }

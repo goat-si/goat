@@ -10,12 +10,15 @@ use goat2_host_ports::scheduled_tasks::edit::is_local_ui_only_prompt;
 /// and change what this machine runs unattended (`settings:write`), as GOAT 1 gates routine edits.
 pub const ROUTINE_WRITE_SCOPES: &[&str] = &["orchestration:operate", "settings:write"];
 
-/// A webhook trigger (with its URL token, signature scheme and signing secret or `secretRef`):
-/// created or switched to only at the desktop.
-fn is_webhook_schedule(schedule: &goat2_contracts::ScheduledTaskSchedule) -> bool {
+/// Triggers set up only at the desktop: webhooks (URL token, signature scheme and signing secret
+/// or `secretRef`), and host-local `mcp_event` / `thread_event` routines (which listen to this
+/// host's MCP servers / project threads and are hidden from phone app lists).
+fn is_local_ui_only_schedule(schedule: &goat2_contracts::ScheduledTaskSchedule) -> bool {
     matches!(
         schedule,
         goat2_contracts::ScheduledTaskSchedule::Webhook { .. }
+            | goat2_contracts::ScheduledTaskSchedule::McpEvent { .. }
+            | goat2_contracts::ScheduledTaskSchedule::ThreadEvent { .. }
     )
 }
 
@@ -50,7 +53,7 @@ pub(super) fn routine_write_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 || gate_timeout_ms.is_some()
                 || bound_thread_id.is_some()
                 || prompt.as_deref().is_some_and(is_local_ui_only_prompt)
-                || schedule.as_ref().is_some_and(is_webhook_schedule)
+                || schedule.as_ref().is_some_and(is_local_ui_only_schedule)
             {
                 PhoneFramePolicy::LocalUiOnly
             } else if enabled.is_some()
@@ -85,7 +88,7 @@ pub(super) fn routine_write_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             if gate_script.is_some()
                 || gate_timeout_ms.is_some()
                 || is_local_ui_only_prompt(prompt)
-                || is_webhook_schedule(schedule)
+                || is_local_ui_only_schedule(schedule)
             {
                 PhoneFramePolicy::LocalUiOnly
             } else {

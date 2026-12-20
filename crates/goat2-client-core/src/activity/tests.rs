@@ -350,3 +350,475 @@ fn imported_snooze_without_start_timestamp_keeps_questions_and_runtime_errors_vi
     assert_eq!(unsnoozed2.last_read_at_ms, Some(320));
     assert_eq!(unsnoozed2.bucket, ActivityBucket::Settled);
 }
+
+#[test]
+fn enqueue_tagged_delta_enforces_utf16_contiguity_for_duplicates_overlaps_and_gaps() {
+    use crate::activity::TaggedDeltaInput;
+
+    let mut coalescer = ThreadSessionCoalescer::new();
+    coalescer.set_active_surface(ClientSurface::Thread {
+        environment_id: "env-1".into(),
+        thread_id: "t-1".into(),
+    });
+
+    // 1. First chunk with surrogate-pair emoji: "Hi 😀" = 5 UTF-16 code units.
+    let o1 = coalescer
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-1".into(),
+                item_id: "item-1".into(),
+                offset_utf16: 0,
+                text: "Hi 😀".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: false,
+                replace: false,
+            },
+            100,
+        )
+        .unwrap();
+    assert!(o1.switched_out.is_none());
+    assert!(o1.flushed.is_none());
+
+    // 2. Exact duplicate chunk MUST NOT be concatenated into "Hi 😀Hi 😀".
+    let dup = coalescer
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-1".into(),
+                item_id: "item-1".into(),
+                offset_utf16: 0,
+                text: "Hi 😀".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: false,
+                replace: false,
+            },
+            105,
+        )
+        .unwrap();
+    assert!(dup.switched_out.is_none());
+    assert!(dup.flushed.is_none());
+
+    // 3. Contiguous chunk at offset 5 merges cleanly.
+    let contig = coalescer
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-1".into(),
+                item_id: "item-1".into(),
+                offset_utf16: 5,
+                text: "!".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: false,
+                replace: false,
+            },
+            110,
+        )
+        .unwrap();
+    assert!(contig.switched_out.is_none());
+    assert!(contig.flushed.is_none());
+
+    // 4. Gapped chunk at offset 12 (> 6) MUST flush [0..6) in switched_out instead of merging.
+    let gapped = coalescer
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-1".into(),
+                item_id: "item-1".into(),
+                offset_utf16: 12,
+                text: "tail".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: true,
+                replace: false,
+            },
+            115,
+        )
+        .unwrap();
+    let prev = gapped
+        .switched_out
+        .expect("gapped chunk must flush earlier contiguous range");
+    assert_eq!(prev.meta.first_offset_utf16, 0);
+    assert_eq!(prev.packet.deltas.concat(), "Hi 😀!");
+    let tail = gapped.flushed.expect("final gapped chunk flushes");
+    assert_eq!(tail.meta.first_offset_utf16, 12);
+    assert_eq!(tail.meta.next_expected_offset_utf16, 16);
+    assert_eq!(tail.packet.deltas.concat(), "tail");
+
+    // 5. Post-flush duplicate chunk is also dropped (and preserves is_final without duplicating text).
+    let post_dup = coalescer
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-1".into(),
+                item_id: "item-1".into(),
+                offset_utf16: 12,
+                text: "tail".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: false,
+                replace: false,
+            },
+            120,
+        )
+        .unwrap();
+    assert!(post_dup.switched_out.is_none());
+    assert!(post_dup.flushed.is_none());
+
+    // 6. Clean partial overlap trims overlapping prefix and appends only the suffix.
+    let mut c2 = ThreadSessionCoalescer::new();
+    c2.enqueue_tagged_delta(
+        TaggedDeltaInput {
+            environment_id: "env-1".into(),
+            thread_id: "t-2".into(),
+            item_id: "item-2".into(),
+            offset_utf16: 0,
+            text: "Hello ".into(),
+            stream_kind: Some("assistant_message".into()),
+            stream_epoch: 1,
+            is_final: false,
+            replace: false,
+        },
+        100,
+    )
+    .unwrap();
+    let overlap = c2
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-2".into(),
+                item_id: "item-2".into(),
+                offset_utf16: 3,
+                text: "lo world".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: true,
+                replace: false,
+            },
+            110,
+        )
+        .unwrap();
+    assert!(overlap.switched_out.is_none());
+    let merged = overlap.flushed.expect("final trimmed overlap flushes");
+    assert_eq!(merged.meta.first_offset_utf16, 0);
+    assert_eq!(merged.meta.next_expected_offset_utf16, 11);
+    assert_eq!(merged.packet.deltas.concat(), "Hello world");
+
+    // 7. Mid-surrogate overlap never panics and separates packets instead of corrupting UTF-8.
+    let mut c3 = ThreadSessionCoalescer::new();
+    c3.enqueue_tagged_delta(
+        TaggedDeltaInput {
+            environment_id: "env-1".into(),
+            thread_id: "t-3".into(),
+            item_id: "item-3".into(),
+            offset_utf16: 0,
+            text: "😀".into(),
+            stream_kind: Some("assistant_message".into()),
+            stream_epoch: 1,
+            is_final: false,
+            replace: false,
+        },
+        100,
+    )
+    .unwrap();
+    let mid_surrogate = c3
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-3".into(),
+                item_id: "item-3".into(),
+                offset_utf16: 1,
+                text: "😀!".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: true,
+                replace: false,
+            },
+            110,
+        )
+        .unwrap();
+    assert!(mid_surrogate.switched_out.is_some());
+    assert!(mid_surrogate.flushed.is_some());
+
+    // 8. Conflicting rewrite starting BEFORE meta.first_offset_utf16 (after prior flush) MUST NOT
+    // bypass buffered-tail verification and corrupt buffered text.
+    let mut c4 = ThreadSessionCoalescer::new();
+    c4.set_active_surface(ClientSurface::Thread {
+        environment_id: "env-1".into(),
+        thread_id: "t-4".into(),
+    });
+    c4.enqueue_tagged_delta(
+        TaggedDeltaInput {
+            environment_id: "env-1".into(),
+            thread_id: "t-4".into(),
+            item_id: "item-4".into(),
+            offset_utf16: 0,
+            text: "Hello".into(),
+            stream_kind: Some("assistant_message".into()),
+            stream_epoch: 1,
+            is_final: false,
+            replace: false,
+        },
+        100,
+    )
+    .unwrap();
+    let flushed_part1 = c4.flush_due_tagged(150);
+    assert_eq!(flushed_part1.len(), 1);
+    c4.enqueue_tagged_delta(
+        TaggedDeltaInput {
+            environment_id: "env-1".into(),
+            thread_id: "t-4".into(),
+            item_id: "item-4".into(),
+            offset_utf16: 5,
+            text: " world".into(),
+            stream_kind: Some("assistant_message".into()),
+            stream_epoch: 1,
+            is_final: false,
+            replace: false,
+        },
+        160,
+    )
+    .unwrap();
+    let conflict = c4
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-4".into(),
+                item_id: "item-4".into(),
+                offset_utf16: 0,
+                text: "COMPLETELY_DIFFERENT".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: true,
+                replace: false,
+            },
+            170,
+        )
+        .unwrap();
+    let switched = conflict
+        .switched_out
+        .expect("conflicting pre-buffer rewrite must flush buffered text separately");
+    assert_eq!(switched.meta.first_offset_utf16, 5);
+    assert_eq!(switched.packet.deltas.concat(), " world");
+    let rewritten = conflict.flushed.expect("final rewrite flushes");
+    assert_eq!(rewritten.meta.first_offset_utf16, 0);
+    assert_eq!(rewritten.packet.deltas.concat(), "COMPLETELY_DIFFERENT");
+
+    // 9. replace: true advances last_watermark so an immediate duplicate delta is dropped.
+    let mut c5 = ThreadSessionCoalescer::new();
+    c5.enqueue_tagged_delta(
+        TaggedDeltaInput {
+            environment_id: "env-1".into(),
+            thread_id: "t-5".into(),
+            item_id: "item-5".into(),
+            offset_utf16: 0,
+            text: "Fresh".into(),
+            stream_kind: Some("assistant_message".into()),
+            stream_epoch: 1,
+            is_final: false,
+            replace: true,
+        },
+        100,
+    )
+    .unwrap();
+    let dup_after_replace = c5
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-5".into(),
+                item_id: "item-5".into(),
+                offset_utf16: 0,
+                text: "Fresh".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: false,
+                replace: false,
+            },
+            105,
+        )
+        .unwrap();
+    assert!(dup_after_replace.switched_out.is_none());
+    assert!(dup_after_replace.flushed.is_none());
+    assert!(c5.flush_due_tagged(500).is_empty());
+}
+
+fn reference_summary(
+    store: &ActivityInboxStore,
+    owned_agents_only: bool,
+    now_ms: u64,
+) -> crate::activity::ActivitySummary {
+    use crate::activity::{ActivitySummary, ActivityTabBadges};
+    let items = store.list_items(
+        &ActivityFilter {
+            tab: ActivityTab::All,
+            owned_agents_only,
+            include_snoozed: true,
+            include_settled: true,
+            include_archived: false,
+            environment_id: None,
+        },
+        now_ms,
+    );
+    let mut by_tab: Vec<ActivityTabBadges> = ActivityTab::CONCRETE_TABS
+        .iter()
+        .map(|&tab| ActivityTabBadges::empty(tab))
+        .collect();
+    let mut total = ActivityTabBadges::empty(ActivityTab::All);
+    for item in items {
+        for badge in
+            std::iter::once(&mut total).chain(by_tab.iter_mut().filter(|b| b.tab == item.tab))
+        {
+            match item.bucket {
+                ActivityBucket::NeedsYou => {
+                    badge.needs_you_count += 1;
+                    badge.total_unread_count += 1;
+                }
+                ActivityBucket::Running => badge.running_count += 1,
+                ActivityBucket::UnreadDone => {
+                    badge.unread_done_count += 1;
+                    badge.total_unread_count += 1;
+                }
+                ActivityBucket::Snoozed => badge.snoozed_count += 1,
+                ActivityBucket::Settled => {}
+            }
+        }
+    }
+    ActivitySummary {
+        needs_you_count: total.needs_you_count,
+        running_count: total.running_count,
+        unread_done_count: total.unread_done_count,
+        snoozed_count: total.snoozed_count,
+        total_unread_count: total.total_unread_count,
+        by_tab,
+    }
+}
+
+#[test]
+fn get_item_and_incremental_summary_match_full_scan_across_all_transitions_without_scanning() {
+    let mut store = ActivityInboxStore::new();
+    let check_summary = |s: &ActivityInboxStore, now_ms: u64| {
+        for owned in [false, true] {
+            assert_eq!(
+                s.summary(owned, now_ms),
+                reference_summary(s, owned, now_ms),
+                "incremental summary drifted (owned={owned}, now_ms={now_ms})"
+            );
+        }
+    };
+
+    // 1. Seed 500 unsnoozed items across all tabs, buckets, archived & owned combinations.
+    for i in 0..500u64 {
+        let tab = match i % 3 {
+            0 => ActivityTab::Threads,
+            1 => ActivityTab::Bots,
+            _ => ActivityTab::Approvals,
+        };
+        let mut input = base_item("env-1", &format!("item-{i}"), tab);
+        input.last_activity_at_ms = 1_000 + i;
+        input.owned_by_current_user = i % 2 == 0;
+        input.is_archived = i % 11 == 0;
+        input.is_running = i % 5 == 0;
+        input.has_pending_user_input = i % 7 == 0;
+        input.is_settled = i % 13 == 0;
+        store.upsert_item(input, 2_000).unwrap();
+    }
+
+    // Pure O(1) summary: ZERO items scanned across 500 upserts when no snoozed items exist!
+    assert_eq!(
+        store.summary_items_scanned(),
+        0,
+        "unsnoozed burst must scan 0 items in summary()"
+    );
+    assert_eq!(
+        store.list_items_calls(),
+        0,
+        "upserts must never call list_items()"
+    );
+
+    // Direct O(log N) get_item matches list_items projection byte-for-byte.
+    let key_42 = ActivityItemKey::new("env-1", "item-42");
+    let direct = store.get_item(&key_42, 2_000).expect("item-42 exists");
+    let listed = store
+        .list_items(
+            &ActivityFilter {
+                tab: ActivityTab::All,
+                owned_agents_only: false,
+                include_snoozed: true,
+                include_settled: true,
+                include_archived: true,
+                environment_id: Some("env-1".into()),
+            },
+            2_000,
+        )
+        .into_iter()
+        .find(|it| it.key == key_42)
+        .expect("listed item-42");
+    assert_eq!(direct, listed);
+    assert!(
+        store
+            .get_item(&ActivityItemKey::new("env-1", "missing"), 2_000)
+            .is_none()
+    );
+
+    check_summary(&store, 2_000);
+
+    // 2. Mutate items through snooze, early hand-raise, unsnooze, expiry, mark_read/unread,
+    //    mark_all_read, set_settled, archive toggle, and remove — checking summary equivalence at each step.
+    let k1 = ActivityItemKey::new("env-1", "item-1");
+    let k2 = ActivityItemKey::new("env-1", "item-2");
+    let k3 = ActivityItemKey::new("env-1", "item-3");
+
+    store.snooze_item(&k1, 2_000, 5_000).unwrap();
+    check_summary(&store, 2_500);
+    check_summary(&store, 6_000); // non-monotonic future check where snooze expired!
+    check_summary(&store, 2_500); // non-monotonic back-in-time check!
+
+    // Early hand-raise while snoozed (pending_user_input_at_ms > snoozed_at_ms) must wake into NeedsYou.
+    let mut hand_raise = base_item("env-1", "item-1", ActivityTab::Bots);
+    hand_raise.snoozed_at_ms = Some(2_000);
+    hand_raise.snoozed_until_ms = Some(5_000);
+    hand_raise.has_pending_user_input = true;
+    hand_raise.pending_user_input_at_ms = Some(2_400);
+    hand_raise.last_activity_at_ms = 2_400;
+    store.upsert_item(hand_raise, 2_500).unwrap();
+    check_summary(&store, 2_500);
+
+    // Archive toggle (false -> true -> false) on an unsnoozed item.
+    let mut toggle = base_item("env-1", "item-4", ActivityTab::Bots);
+    toggle.is_archived = true;
+    toggle.last_activity_at_ms = 2_500;
+    store.upsert_item(toggle.clone(), 2_500).unwrap();
+    check_summary(&store, 2_500);
+    toggle.is_archived = false;
+    store.upsert_item(toggle, 2_500).unwrap();
+    check_summary(&store, 2_500);
+
+    store.snooze_item(&k2, 2_000, 3_000).unwrap();
+    check_summary(&store, 2_500);
+
+    // Expire k2 only.
+    let expired = store.process_expired_snoozes(3_500);
+    assert_eq!(expired, vec![k2.clone()]);
+    check_summary(&store, 3_500);
+
+    store.unsnooze_item(&k1, 3_600).unwrap();
+    check_summary(&store, 3_600);
+
+    store.mark_read(&k1, 4_000, 4_000).unwrap();
+    check_summary(&store, 4_000);
+
+    store.mark_unread(&k1, 4_100).unwrap();
+    check_summary(&store, 4_100);
+
+    store.set_settled(&k3, true, 4_200).unwrap();
+    check_summary(&store, 4_200);
+
+    store.mark_all_read(&ActivityFilter::default(), 4_500, 4_500);
+    check_summary(&store, 4_500);
+
+    assert!(store.remove_item(&k1, 4_600));
+    check_summary(&store, 4_600);
+}

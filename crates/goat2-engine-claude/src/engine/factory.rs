@@ -34,6 +34,12 @@ pub struct ClaudeEngineOptions {
     /// The thread's attachments folder, readable by Claude through `--add-dir` (v1 passes
     /// `attachmentsDir` after the cwd, ClaudeAdapterV2.ts:737-743).
     pub attachments_dir: Option<AttachmentsDir>,
+    /// Shared host-backed live eligibility policy for interactive CLI `ui_request` prompts.
+    /// Defaults to empty (fail-closed) until attached via `EngineFactory::set_interactive_ui_policy`.
+    pub interactive_ui_policy:
+        Arc<std::sync::RwLock<Option<Arc<dyn goat2_engine_api::InteractiveUiPolicy>>>>,
+    /// Bounded default timeout for bridged `ui_request` prompts (clamped to `<= 120s`).
+    pub ui_request_timeout: Duration,
     /// Test seam: called with the process generation and the raw line after a stdout line is
     /// received and before it is applied, so tests can hold a frame across a generation change.
     #[doc(hidden)]
@@ -67,6 +73,8 @@ impl Default for ClaudeEngineOptions {
             attachments: None,
             windows_cwd_link_root: None,
             attachments_dir: None,
+            interactive_ui_policy: Arc::new(std::sync::RwLock::new(None)),
+            ui_request_timeout: ui_request::DEFAULT_UI_REQUEST_TIMEOUT,
             frame_hook: None,
             write_hook: None,
             auth_verify_base_url: None,
@@ -128,6 +136,8 @@ pub struct ClaudeEngineFactory {
     usage_cache: ClaudeUsageCache,
     /// Probed canonical-slug -> wire-model routes (Bedrock / Vertex) per provider instance.
     pub(super) model_routes: ClaudeModelRoutes,
+    /// Per-instance failure latch for `precomputeCompactionEnabled` (src/pre_compaction.rs).
+    pre_compaction_latch: Arc<crate::pre_compaction::PreCompactionLatch>,
 }
 
 impl ClaudeEngineFactory {
@@ -137,6 +147,7 @@ impl ClaudeEngineFactory {
             auth: Arc::default(),
             usage_cache: Arc::default(),
             model_routes: Arc::default(),
+            pre_compaction_latch: Arc::default(),
         }
     }
 
@@ -160,6 +171,7 @@ impl ClaudeEngineFactory {
             spec,
             Arc::clone(&self.usage_cache),
             Arc::clone(&self.model_routes),
+            Arc::clone(&self.pre_compaction_latch),
             None,
         )
         .await
@@ -177,6 +189,7 @@ impl EngineFactory for ClaudeEngineFactory {
             spec,
             Arc::clone(&self.usage_cache),
             Arc::clone(&self.model_routes),
+            Arc::clone(&self.pre_compaction_latch),
             None,
         )
         .await
@@ -198,6 +211,7 @@ impl EngineFactory for ClaudeEngineFactory {
             spec,
             Arc::clone(&self.usage_cache),
             Arc::clone(&self.model_routes),
+            Arc::clone(&self.pre_compaction_latch),
             gate,
         )
         .await
@@ -231,6 +245,7 @@ impl EngineFactory for ClaudeEngineFactory {
             spec,
             Arc::clone(&self.usage_cache),
             Arc::clone(&self.model_routes),
+            Arc::clone(&self.pre_compaction_latch),
             None,
             allowed_goat_mcp_tools,
         )
@@ -263,6 +278,7 @@ impl EngineFactory for ClaudeEngineFactory {
             spec,
             Arc::clone(&self.usage_cache),
             Arc::clone(&self.model_routes),
+            Arc::clone(&self.pre_compaction_latch),
             None,
         )
         .await
@@ -469,6 +485,12 @@ impl EngineFactory for ClaudeEngineFactory {
         store: Arc<dyn goat2_engine_api::SignInEnvironmentStore>,
     ) {
         self.auth.set_environment_store(store);
+    }
+
+    fn set_interactive_ui_policy(&self, policy: Arc<dyn goat2_engine_api::InteractiveUiPolicy>) {
+        if let Ok(mut slot) = self.options.interactive_ui_policy.write() {
+            *slot = Some(policy);
+        }
     }
 
     async fn auth_methods(

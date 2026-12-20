@@ -2,7 +2,12 @@ package si.goat.mobile.ui.features.library
 
 import org.junit.Assert.*
 import org.junit.Test
-import si.goat.mobile.core.LibraryProject
+import si.goat.mobile.features.library.LibraryProject
+import si.goat.mobile.features.library.memory.FilesEmptyState
+import si.goat.mobile.features.library.memory.LibrarySearchState
+import si.goat.mobile.features.library.memory.LibrarySegment
+import si.goat.mobile.features.library.memory.filterLibraryProjects
+import si.goat.mobile.features.library.memory.libraryFilesEmptyState
 
 class LibraryRulesTest {
     @Test fun defaultAndSearchFollowSelectedSegment() {

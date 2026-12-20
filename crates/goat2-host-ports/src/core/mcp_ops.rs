@@ -228,6 +228,36 @@ pub fn convert_notification_policy(
     }
 }
 
+/// [convert_schedule_trigger] for `schedule.update` against the task's stored schedule: an omitted
+/// `mcp_event` or `thread_event` filter keeps the stored one (`null` clears it, a value replaces it).
+pub fn update_trigger(
+    trigger: &crate::mcp::schedule::ScheduleTriggerInput,
+    existing: &crate::scheduled_tasks::StoredSchedule,
+) -> (
+    crate::scheduled_tasks::StoredSchedule,
+    Option<String>,
+    Option<String>,
+) {
+    use crate::scheduled_tasks::StoredSchedule;
+    let (mut schedule, secret, secret_ref) = convert_schedule_trigger(trigger);
+    if trigger.filter.is_none() {
+        match (existing, &mut schedule) {
+            (
+                StoredSchedule::McpEvent { filter: old, .. },
+                StoredSchedule::McpEvent { filter: new, .. },
+            ) => {
+                *new = old.clone();
+            }
+            (
+                StoredSchedule::ThreadEvent { filter: old, .. },
+                StoredSchedule::ThreadEvent { filter: new, .. },
+            ) => *new = old.clone(),
+            _ => {}
+        }
+    }
+    (schedule, secret, secret_ref)
+}
+
 /// One MCP webhook filter as stored.
 pub fn convert_webhook_filter(
     filter: &crate::mcp::schedule::WebhookFilterInput,
@@ -281,12 +311,14 @@ pub struct ScheduleUpdateTrigger {
     pub webhook_routing_patch: Option<crate::scheduled_tasks::WebhookRoutingPatch>,
 }
 
-/// Converts a `schedule.update` trigger (moved out of goat2-host-core `schedule_writes.rs`). A webhook
-/// trigger keeps omitted filters and dedupe and clears the signature when it is omitted or null;
-/// a routing-only trigger (B-06) leaves the stored trigger, signature included, as it is, and its
-/// routing fields become a patch the service applies under its lock.
+/// Converts a `schedule.update` trigger (moved out of goat2-host-core `schedule_writes.rs`) against
+/// the task's `existing` schedule. A webhook trigger keeps omitted filters and dedupe and clears the
+/// signature when it is omitted or null; a routing-only trigger (B-06) leaves the stored trigger,
+/// signature included, as it is, and its routing fields become a patch the service applies under
+/// its lock; an omitted `mcp_event` / `thread_event` filter keeps the stored one ([update_trigger]).
 pub fn schedule_update_trigger(
     trigger: Option<&crate::mcp::schedule::ScheduleTriggerInput>,
+    existing: &crate::scheduled_tasks::StoredSchedule,
 ) -> ScheduleUpdateTrigger {
     let Some(trigger) = trigger else {
         return ScheduleUpdateTrigger::default();
@@ -298,7 +330,7 @@ pub fn schedule_update_trigger(
             ..Default::default()
         };
     }
-    let (schedule, secret, secret_ref) = convert_schedule_trigger(trigger);
+    let (schedule, secret, secret_ref) = update_trigger(trigger, existing);
     let is_webhook = trigger.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook;
     let signature_cleared = is_webhook && !matches!(trigger.signature, Some(Some(_)));
     let (webhook_secret, webhook_signature_secret_ref) = if signature_cleared {
@@ -507,6 +539,49 @@ pub fn convert_schedule_trigger(
                 secret_ref,
             )
         }
+        ScheduleTriggerKind::McpEvent => {
+            let filter = trigger
+                .filter
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map(|filter| crate::scheduled_tasks::StoredMcpEventFilter {
+                    method: filter.method.clone(),
+                    uri_prefix: filter.uri_prefix.clone(),
+                    payload: filter
+                        .payload
+                        .as_ref()
+                        .map(|list| list.iter().map(convert_webhook_filter).collect()),
+                });
+            (
+                StoredSchedule::McpEvent {
+                    server: trigger.server.clone().unwrap_or_default(),
+                    // validate_trigger requires an MCP kind before any write converts the trigger.
+                    event_kind: match trigger.event_kind {
+                        Some(crate::mcp::schedule::EventKindInput::Mcp(kind)) => kind,
+                        _ => crate::scheduled_tasks::StoredMcpEventKind::Notification,
+                    },
+                    filter,
+                },
+                None,
+                None,
+            )
+        }
+        ScheduleTriggerKind::ThreadEvent => (
+            StoredSchedule::ThreadEvent {
+                // validate_trigger requires a thread kind before any write converts the trigger.
+                event_kind: match trigger.event_kind {
+                    Some(crate::mcp::schedule::EventKindInput::Thread(kind)) => kind,
+                    _ => crate::scheduled_tasks::StoredThreadEventKind::ThreadCompleted,
+                },
+                filter: trigger
+                    .filter
+                    .as_ref()
+                    .and_then(|o| o.as_ref())
+                    .map(crate::mcp::schedule::thread_event_filter),
+            },
+            None,
+            None,
+        ),
     }
 }
 

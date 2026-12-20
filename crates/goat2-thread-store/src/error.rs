@@ -7,6 +7,8 @@ pub enum StoreError {
     Io(#[from] io::Error),
     #[error("card index: {0}")]
     Index(#[from] rusqlite::Error),
+    #[error("sqlite migration preflight: {0}")]
+    MigrationPreflight(#[from] crate::sqlite_space::MigrationPreflightError),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
     #[error("the data directory is locked by another store")]

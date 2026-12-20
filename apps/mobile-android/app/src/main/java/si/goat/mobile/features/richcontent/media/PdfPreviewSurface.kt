@@ -58,11 +58,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.HostMediaPayload
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.HostMediaPayload
 import si.goat.mobile.features.richcontent.RichContentSharing
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
  * Full-screen PDF preview dialog (`components/FilePreview.tsx:20-53`, `components/PdfPreview.android.tsx`).

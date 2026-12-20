@@ -649,3 +649,61 @@ fn gitlab_hosts_are_gitlab_com_and_gitlab_host_but_never_a_github_host() {
         .is_gitlab_host("git.acme.example")
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owner_repo_routes_override_ambient_token_and_fail_closed() {
+    let fake = Fake::new();
+    fake.login("github.com", "tok-alice-default");
+    fake.login("github.com-alice", "tok-alice-1");
+    fake.login("github.com-bob", "tok-bob-1");
+    // Ambient GH_TOKEN belongs to alice; owner/repo routes pointing to bob must NOT be hijacked.
+    let creds = fake.credentials(&[("GH_TOKEN", "tok-alice-env")]);
+    creds.set_repo_account_routes(HashMap::from([
+        ("github.com/acme".to_owned(), "bob".to_owned()),
+        ("github.com/acme/special".to_owned(), "alice".to_owned()),
+        ("github.com/broken".to_owned(), "missing".to_owned()),
+    ]));
+
+    // Owner route selects bob even with ambient GH_TOKEN=tok-alice-env.
+    let acme_snap = creds
+        .resolve_for_repository("github.com", Some("acme/widgets"))
+        .await
+        .unwrap();
+    assert_eq!(account(&acme_snap), "bob");
+    assert_eq!(acme_snap.value().unwrap().expose(), "tok-bob-1");
+
+    // Exact repo route overrides owner route.
+    let special_snap = creds
+        .resolve_for_repository("github.com", Some("ACME/Special.git"))
+        .await
+        .unwrap();
+    assert_eq!(account(&special_snap), "alice");
+    assert_eq!(special_snap.value().unwrap().expose(), "tok-alice-1");
+
+    // Unmatched repo keeps ambient GH_TOKEN behavior.
+    let other_snap = creds
+        .resolve_for_repository("github.com", Some("other/project"))
+        .await
+        .unwrap();
+    assert_eq!(account(&other_snap), "alice");
+    assert_eq!(other_snap.value().unwrap().expose(), "tok-alice-env");
+
+    // Missing routed login fails closed and never leaks any token.
+    let err = creds
+        .resolve_for_repository("github.com", Some("broken/repo"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        CliCredentialProblem::ChosenAccountUnavailable {
+            host: "github.com".to_owned(),
+            login: "missing".to_owned(),
+        }
+    );
+    assert!(!err.message().contains("tok-"));
+
+    // CliCredentialSource scoped to a repository re-resolves via owner/repo routes.
+    let source = creds.source_for_repository("github.com", Some("acme/widgets"));
+    assert_eq!(account(&source.snapshot().await.unwrap()), "bob");
+}

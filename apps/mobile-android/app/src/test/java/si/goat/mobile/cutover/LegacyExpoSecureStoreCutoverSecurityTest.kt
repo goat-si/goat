@@ -20,6 +20,10 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import si.goat.mobile.core.storage.KeyStoreLookup
+import si.goat.mobile.core.storage.LegacyExpoSecureStoreMigrator
+import si.goat.mobile.core.storage.MigrationFailureReason
+import si.goat.mobile.core.storage.SecureSecretStore
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

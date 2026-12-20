@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommandRegistry
 
 /**
  * Pure JVM tests for [HardwareKeyboardCommandRegistry] priority ordering, fallthrough,

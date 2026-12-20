@@ -35,10 +35,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
-import si.goat.mobile.core.*
-import si.goat.mobile.ui.theme.GoatColorTokens
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private val HEATMAP_GRADE_ALPHAS = floatArrayOf(0.07f, 0.25f, 0.45f, 0.70f, 1.0f)
 private val PLOT_HEIGHT = 180.dp

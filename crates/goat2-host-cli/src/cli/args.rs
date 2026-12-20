@@ -116,6 +116,7 @@ Commands:
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
   doctor --storage [--dry-run] [--days <n>]
   storage audit [--days <n>] [--cache-dir <path>]
+  storage breakdown [--cache-dir <path>]
   storage reclaim [--days <n>] [--cache-dir <path>] [--dry-run | --yes]
   import goat1 [--from <dir>] [--dry-run]
   repl \"<code>\" [--thread <id> | --session <id>] [--timeout <ms>] [--reset]

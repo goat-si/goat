@@ -14,9 +14,11 @@ export {
   validateAbsoluteLocalPath,
   validateTargetPath,
 } from "./shell/externalLauncher.ts";
+export { classifyMacTccQuitEvent } from "./macTccQuitFilter.ts";
 export {
   closeLocalPermissionGuide,
   closePermissionGuide,
+  isPermissionGuideOpen,
   ownGuideBundle,
   resolveLocalGuideTarget,
   resolveTrustedGuideTarget,

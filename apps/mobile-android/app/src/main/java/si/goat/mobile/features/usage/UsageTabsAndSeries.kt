@@ -3,26 +3,6 @@ package si.goat.mobile.features.usage
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.abs
-import si.goat.mobile.core.UsageCategoryCost
-import si.goat.mobile.core.UsageDayBucket
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsageExternalLink
-import si.goat.mobile.core.UsageHourlyBucket
-import si.goat.mobile.core.UsageLimitAccount
-import si.goat.mobile.core.UsageLimitGroup
-import si.goat.mobile.core.UsageLimitOriginKind
-import si.goat.mobile.core.UsageLimitWindow
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsageMetric
-import si.goat.mobile.core.UsageModelSummary
-import si.goat.mobile.core.UsagePeerMachine
-import si.goat.mobile.core.UsageProviderKind
-import si.goat.mobile.core.UsageProviderSlice
-import si.goat.mobile.core.UsageRange
-import si.goat.mobile.core.UsageResolution
-import si.goat.mobile.core.UsageSpeedCost
-import si.goat.mobile.core.UsageTab
-import si.goat.mobile.core.UsageWindowRequest
 
 /** True when paired environments alone warrant the Fleet tab (mirrors RN `usageTabs.ts:26-33`). */
 fun pairedFleetVisible(environments: List<UsageEnvironmentSummary>): Boolean {

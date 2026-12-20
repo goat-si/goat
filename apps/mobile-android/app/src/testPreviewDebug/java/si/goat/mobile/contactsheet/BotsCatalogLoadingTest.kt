@@ -8,9 +8,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.BotRosterPhase
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.features.bots.BotRosterPhase
+import si.goat.mobile.preview.PreviewGoatCoreClient
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")

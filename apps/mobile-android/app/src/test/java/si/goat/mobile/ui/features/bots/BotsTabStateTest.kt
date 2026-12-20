@@ -11,13 +11,24 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.*
-import si.goat.mobile.features.goatbotfull.registerGoatBot
+import si.goat.mobile.features.bots.BotCreationProfile
+import si.goat.mobile.features.bots.BotCreationResult
+import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.features.bots.BotRosterSnapshot
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.features.bots.GoatBotRosterClient
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.bots.chat.registerGoatBot
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.features.bots.tab.BotsAlert
+import si.goat.mobile.features.bots.tab.BotsTabState
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

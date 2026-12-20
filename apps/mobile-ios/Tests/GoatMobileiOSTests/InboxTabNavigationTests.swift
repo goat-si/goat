@@ -59,7 +59,7 @@ final class InboxTabNavigationTests: XCTestCase {
         XCTAssertTrue(tab.contains("if !(machines.isEmpty && !routes.addEnvironmentAvailable()) {"))
         XCTAssertFalse(tab.contains(".disabled(machines.isEmpty"))
         let history = try String(
-            contentsOf: root.appendingPathComponent("Sources/Features/ReviewAndDecisions/DecisionHistoryScreenView.swift"),
+            contentsOf: root.appendingPathComponent("Sources/Features/Inbox/DecisionHistoryScreenView.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(history.contains("if let onPairMachine {"))

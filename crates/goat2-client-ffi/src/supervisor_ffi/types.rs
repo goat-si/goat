@@ -130,6 +130,7 @@ pub enum FfiSupervisorEvictionReason {
     RaceLost,
     HostRemoved,
     Revoked,
+    KeepaliveTimeout,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

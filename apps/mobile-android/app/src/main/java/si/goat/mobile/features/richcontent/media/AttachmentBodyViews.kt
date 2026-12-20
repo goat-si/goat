@@ -65,17 +65,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.HostMediaPayload
-import si.goat.mobile.features.mediaviewer.LightboxMath
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.HostMediaPayload
+import si.goat.mobile.features.media.viewer.LightboxMath
 import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
 import si.goat.mobile.features.richcontent.code.resolveHighlightLanguage
-import si.goat.mobile.ui.components.GoatPrimaryButton
-import si.goat.mobile.ui.theme.GoatLayout
-import si.goat.mobile.ui.theme.GoatRadius
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
-import si.goat.mobile.ui.theme.GoatType
+import si.goat.mobile.designsystem.components.GoatPrimaryButton
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.theme.GoatRadius
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatType
 import kotlin.math.max
 import kotlin.math.roundToInt
 

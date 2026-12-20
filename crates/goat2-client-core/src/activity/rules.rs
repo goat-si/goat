@@ -51,6 +51,16 @@ pub(crate) fn can_snooze_input(input: &ActivityItemInput) -> bool {
     true
 }
 
+fn has_any_needs_you_reason(input: &ActivityItemInput) -> bool {
+    input.has_pending_approvals
+        || input.has_pending_user_input
+        || input.has_pending_subagent_request
+        || input.pending_guest_message_count > 0
+        || input.has_actionable_proposed_plan
+        || input.is_failed
+        || input.has_runtime_error
+}
+
 fn collect_needs_you_reasons(input: &ActivityItemInput) -> Vec<NeedsYouReason> {
     let mut reasons = Vec::new();
     if input.has_pending_approvals {
@@ -126,6 +136,37 @@ fn is_unread_input(input: &ActivityItemInput) -> bool {
     match input.last_read_at_ms {
         None => true,
         Some(read_at) => input.last_activity_at_ms > read_at,
+    }
+}
+
+pub(crate) fn project_bucket_without_snooze(input: &ActivityItemInput) -> ActivityBucket {
+    if has_any_needs_you_reason(input) {
+        return ActivityBucket::NeedsYou;
+    }
+    if input.is_running {
+        return ActivityBucket::Running;
+    }
+    if !input.is_settled && is_unread_input(input) {
+        return ActivityBucket::UnreadDone;
+    }
+    ActivityBucket::Settled
+}
+
+pub(crate) fn project_bucket_stored(stored: &StoredActivityItem, now_ms: u64) -> ActivityBucket {
+    let input = &stored.input;
+    let effectively_snoozed = match (input.snoozed_until_ms, stored.snooze.as_ref()) {
+        (Some(until_ms), Some(record)) if until_ms > now_ms => {
+            raised_hand_while_snoozed(input, record.snoozed_at_ms).is_none()
+        }
+        (Some(until_ms), None) if until_ms > now_ms => {
+            raised_hand_while_snoozed(input, input.snoozed_at_ms).is_none()
+        }
+        _ => false,
+    };
+    if effectively_snoozed {
+        ActivityBucket::Snoozed
+    } else {
+        project_bucket_without_snooze(input)
     }
 }
 
@@ -227,8 +268,8 @@ pub(crate) fn matches_filter(item: &ActivityItem, filter: &ActivityFilter) -> bo
     true
 }
 
-pub(crate) fn accumulate_badge(badge: &mut ActivityTabBadges, item: &ActivityItem) {
-    match item.bucket {
+pub(crate) fn add_bucket_to_badge(badge: &mut ActivityTabBadges, bucket: ActivityBucket) {
+    match bucket {
         ActivityBucket::NeedsYou => {
             badge.needs_you_count = badge.needs_you_count.saturating_add(1);
             badge.total_unread_count = badge.total_unread_count.saturating_add(1);
@@ -244,6 +285,35 @@ pub(crate) fn accumulate_badge(badge: &mut ActivityTabBadges, item: &ActivityIte
             badge.snoozed_count = badge.snoozed_count.saturating_add(1);
         }
         ActivityBucket::Settled => {}
+    }
+}
+
+pub(crate) fn sub_bucket_from_badge(badge: &mut ActivityTabBadges, bucket: ActivityBucket) {
+    match bucket {
+        ActivityBucket::NeedsYou => {
+            badge.needs_you_count = badge.needs_you_count.saturating_sub(1);
+            badge.total_unread_count = badge.total_unread_count.saturating_sub(1);
+        }
+        ActivityBucket::Running => {
+            badge.running_count = badge.running_count.saturating_sub(1);
+        }
+        ActivityBucket::UnreadDone => {
+            badge.unread_done_count = badge.unread_done_count.saturating_sub(1);
+            badge.total_unread_count = badge.total_unread_count.saturating_sub(1);
+        }
+        ActivityBucket::Snoozed => {
+            badge.snoozed_count = badge.snoozed_count.saturating_sub(1);
+        }
+        ActivityBucket::Settled => {}
+    }
+}
+
+pub(crate) fn concrete_tab_index(tab: ActivityTab) -> Option<usize> {
+    match tab {
+        ActivityTab::Threads => Some(0),
+        ActivityTab::Bots => Some(1),
+        ActivityTab::Approvals => Some(2),
+        ActivityTab::All => None,
     }
 }
 

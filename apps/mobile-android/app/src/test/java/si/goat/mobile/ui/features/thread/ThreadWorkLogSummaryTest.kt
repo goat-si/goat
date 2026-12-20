@@ -2,7 +2,14 @@ package si.goat.mobile.ui.features.thread
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import si.goat.mobile.core.*
+import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.ThreadFeedLifecycle
+import si.goat.mobile.features.threads.ThreadFeedToolAction
+import si.goat.mobile.features.threads.detail.ThreadWorkGlyph
+import si.goat.mobile.features.threads.detail.formatThreadWorkDuration
+import si.goat.mobile.features.threads.detail.summarizeThreadWork
+import si.goat.mobile.features.threads.detail.threadWorkGlyph
 
 class ThreadWorkLogSummaryTest {
     private fun item(id: String, action: ThreadFeedToolAction, files: List<String> = emptyList()) =

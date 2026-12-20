@@ -15,17 +15,17 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestRoutes
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.registerPullRequestDestinations
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestRoutes
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.registerPullRequestDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /**
  * N7-303: the pull request Overview lists its changed files inline, and the toolbar's Changed files button

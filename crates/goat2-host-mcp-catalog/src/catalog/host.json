@@ -11,7 +11,7 @@
     "name": "goat_host_status",
     "summary": "Read live capacity, pressure, thread counts, providers, and optional placement ranking for this machine and Pen 2 remote machines.",
     "description": "Read capacity, pressure, thread activity, configured providers, and compatibility for this machine and Pen 2 mesh hosts, with optional placement ranking. Unreachable hosts may show cached metrics.",
-    "guide": "Call with no arguments to inspect this machine and every bound remote machine in the Pen 2 mesh, with local:true for this machine alone, or with host naming one authorized remote machine (device id, Pen node id, or unique name) over Pen 2. Pass placement:{} or constraints (providerInstanceId, driver, platform) to rank eligible hosts best-first.",
+    "guide": "Call with no arguments to inspect this machine and every bound remote machine in the Pen 2 mesh, with local:true for this machine alone, or with host naming one authorized remote machine (device id, Pen node id, or unique name) over Pen 2. Each host entry includes a unique routable hostLabel (the peer's configured Pen alias when unique, otherwise its device id) and alias alongside machine.name. Pass placement:{} or constraints (providerInstanceId, driver, platform) to rank eligible hosts best-first.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -59,12 +59,19 @@
                   "null"
                 ]
               },
+              "hostLabel": {
+                "type": "string"
+              },
+              "alias": {
+                "type": "string"
+              },
               "reachability": {
                 "type": "string",
                 "enum": [
                   "reachable",
                   "unreachable",
-                  "unsupported"
+                  "unsupported",
+                  "not_queried"
                 ]
               }
             },
@@ -76,11 +83,33 @@
         },
         "placement": {
           "type": "object"
+        },
+        "notQueriedHosts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedMetrics": {
+          "type": "string"
+        },
+        "hostsCompact": {
+          "type": "string"
+        },
+        "notQueriedFrom": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedHosts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedHostsNote": {
+          "type": "string"
         }
       },
       "required": [
         "hosts"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -99,7 +128,7 @@
   },
   {
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "annotations": {
       "title": "Read host health and diagnostics",
       "idempotentHint": true,
@@ -107,7 +136,6 @@
     },
     "effect": "read",
     "path": "host.diagnostics",
-    "hostRoutable": true,
     "name": "goat_host_diagnostics",
     "summary": "Read local host diagnostics: pressure, stalls, strays, storage usage, MCP servers, and redacted host.jsonl tail.",
     "description": "Read a bounded diagnostics snapshot for this host: pressure, disk, admission, 5-minute stalls, stray processes, data-dir storage usage, recent redacted host.jsonl log entries, and per-MCP-server telemetry (mcpServers: live sessions, processes, RSS, calls per thread, last call; no command lines).",
@@ -127,7 +155,12 @@
         },
         "minLogLevel": {
           "type": "string",
-          "enum": ["debug", "info", "warn", "error"],
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ],
           "description": "Minimum severity level for returned host.jsonl entries."
         },
         "logCategory": {

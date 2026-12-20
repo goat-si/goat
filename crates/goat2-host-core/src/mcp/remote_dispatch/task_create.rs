@@ -148,7 +148,14 @@ pub async fn task_create(
             Ok(mode) => mode,
             Err(error) => return *error,
         };
-        if caller_is_plan && args.isolation == Some(ThreadStartMcpIsolation::Worktree) {
+        let wants_worktree = args.isolation == Some(ThreadStartMcpIsolation::Worktree)
+            || matches!(
+                args.workspace_strategy,
+                Some(
+                    WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::ExistingWorktree { .. }
+                )
+            );
+        if caller_is_plan && wants_worktree {
             return crate::core::plan_mode_read_only_error("task.create (worktree)");
         }
         if caller_is_plan {
@@ -198,7 +205,7 @@ pub async fn task_create(
         let bot_work_kind = match crate::core::commands::bot_work_kind_for(
             crate::core::commands::is_bot_work_caller(host, &caller_card),
             args.bot_work_kind,
-            args.isolation == Some(ThreadStartMcpIsolation::Worktree),
+            wants_worktree,
         ) {
             Ok(kind) => kind,
             Err(message) => {
@@ -210,16 +217,32 @@ pub async fn task_create(
                 );
             }
         };
-        let workspace_strategy = match args.isolation {
-            Some(ThreadStartMcpIsolation::Worktree) => Some(WorkspaceStrategy::Worktree {
-                base_ref: Some(GitRefName::parse("HEAD").expect("HEAD is a valid git ref")),
-                branch: None,
-                start_from_origin: Some(false),
-                submodules: None,
-                repo_url: None,
-                github_repo: None,
-            }),
-            Some(ThreadStartMcpIsolation::Shared) | None => None,
+        let pinned_strategy = sent
+            .as_ref()
+            .and_then(|s| s.pinned_workspace_strategy(host));
+        let workspace_strategy = if let Some(pinned) = pinned_strategy {
+            Some(pinned)
+        } else {
+            let inferred = if should_infer_remote_task_repo(
+                args.cwd.as_deref(),
+                args.isolation,
+                args.workspace_strategy.as_ref(),
+            ) && let Ok(caller_cwd) =
+                crate::worktree::wiring::resolve_thread_cwd(&caller_card).await
+            {
+                infer_caller_remote_repo(&host.inner.opts.data_dir, Path::new(&caller_cwd)).await
+            } else {
+                None
+            };
+            match resolve_remote_task_workspace_strategy(
+                args.cwd.as_deref(),
+                args.isolation,
+                args.workspace_strategy,
+                inferred,
+            ) {
+                Ok(strategy) => strategy,
+                Err(refusal) => return refusal,
+            }
         };
         let title = args
             .title
@@ -257,6 +280,11 @@ pub async fn task_create(
             Ok(selection) => selection,
             Err(refused) => return refused,
         };
+        let workspace_strategy =
+            match SentLaunch::pin_workspace_strategy(sent.as_ref(), host, workspace_strategy) {
+                Ok(strategy) => strategy,
+                Err(refused) => return refused,
+            };
         let result = launch_on_remote_peer(
             host,
             caller,
@@ -289,6 +317,14 @@ pub async fn task_create(
     }
 
     // Local task.create -> delegate to existing thread_start.
+    if args.workspace_strategy.is_some() {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "workspaceStrategy on task.create is for remote hosts; pass isolation: \"worktree\" for a local worktree or set target.host / host.",
+            false,
+        );
+    }
     let target = args.target.map(|t| ThreadStartMcpTarget {
         provider_instance_id: t.provider_instance_id,
         model: t.model,
@@ -342,68 +378,6 @@ pub async fn task_create(
         out.remove("next");
     }
     result
-}
-
-// v1 apps/server/src/mcp/OrchestratorMcpService.ts:1280-1294,1337-1340;
-// packages/contracts/src/orchestratorMcp.ts:246-248. A local task is keyed by child thread ID.
-pub(super) fn local_task_result(
-    mut result: SurfaceResult,
-    role: Option<goat2_contracts::ThreadStartMcpRole>,
-) -> SurfaceResult {
-    if let SurfaceResult::Ok {
-        value: Value::Object(ref mut out),
-        ..
-    } = result
-        && let Some(started) = out.get("started").and_then(Value::as_object).cloned()
-        && let Some(id) = started.get("childThreadId").cloned()
-    {
-        out.insert("taskId".into(), id.clone());
-        out.insert("childThreadId".into(), id);
-        for key in ["link", "providerInstanceId", "model", "options"] {
-            if let Some(value) = started.get(key) {
-                out.insert(key.into(), value.clone());
-            }
-        }
-        if let Some(role) = role {
-            out.insert("role".into(), json!(role));
-        }
-        let wait = out.get("wait").unwrap_or(&Value::Null);
-        let released = out
-            .get("released")
-            .or_else(|| wait.get("released"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let child_result = out.get("result").or_else(|| wait.get("result"));
-        let status = match released.as_deref() {
-            Some("completed") => child_result
-                .and_then(|r| r.get("status"))
-                .cloned()
-                .unwrap_or(json!("completed")),
-            Some("cancelled") => json!("cancelled"),
-            _ => json!("running"),
-        };
-        if let Some(run_id) = child_result.and_then(|r| r.get("childRunId")).cloned() {
-            out.insert("childRunId".into(), run_id);
-        }
-        out.insert("status".into(), status);
-        if !matches!(released.as_deref(), Some("completed" | "cancelled")) {
-            out.insert("next".into(), json!("Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left."));
-        }
-    }
-    result
-}
-
-pub(super) fn options_to_vec(opts: &ThreadStartMcpOptions) -> Vec<ProviderOptionSelection> {
-    match opts {
-        ThreadStartMcpOptions::List(list) => list.clone(),
-        ThreadStartMcpOptions::Map(map) => map
-            .iter()
-            .map(|(id, value)| ProviderOptionSelection {
-                id: id.clone(),
-                value: value.clone(),
-            })
-            .collect(),
-    }
 }
 
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type (moved unchanged)

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_board_unavailable">Le tableau est indisponible.</string>
+    <string name="w11f_board_conflicting_machine">Le fil et le tableau doivent se trouver sur la même machine.</string>
+</resources>

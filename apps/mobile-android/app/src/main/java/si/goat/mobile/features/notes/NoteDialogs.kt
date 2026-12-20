@@ -6,9 +6,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
-import si.goat.mobile.core.NoteDocumentItem
-import si.goat.mobile.core.NoteOutboxRow
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 @Composable
 internal fun NoteScreenDialogs(

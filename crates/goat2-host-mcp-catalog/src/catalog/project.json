@@ -83,7 +83,8 @@
         "nextCursor"
       ],
       "title": "ProjectListResult",
-      "type": "object"
+      "type": "object",
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -150,7 +151,8 @@
             "instanceId",
             "model"
           ],
-          "type": "object"
+          "type": "object",
+          "additionalProperties": false
         },
         "ProjectIcon": {
           "description": "One of {kind:\"lucide\", name, color}, {kind:\"emoji\", emoji} or {kind:\"monogram\", text, color}; color is a hue such as gray, red, blue or rose.",
@@ -216,7 +218,8 @@
             "icon",
             "runOnWorktreeCreate"
           ],
-          "type": "object"
+          "type": "object",
+          "additionalProperties": false
         },
         "ProjectScriptIcon": {
           "anyOf": [
@@ -252,7 +255,8 @@
             "key",
             "reference"
           ],
-          "type": "object"
+          "type": "object",
+          "additionalProperties": false
         },
         "ProjectSecrets": {
           "description": "The secrets a project's processes get on the machine that starts them, as environment variables,\nand the password-manager options their references read with.",
@@ -276,7 +280,8 @@
               "type": "string"
             }
           },
-          "type": "object"
+          "type": "object",
+          "additionalProperties": false
         },
         "RepositoryIdentity": {
           "properties": {
@@ -315,7 +320,8 @@
             "canonicalKey",
             "locator"
           ],
-          "type": "object"
+          "type": "object",
+          "additionalProperties": false
         },
         "TaskFolderMember": {
           "description": "One folder of a task folder project, as the host stores it.",
@@ -358,7 +364,8 @@
             "isGit",
             "primary"
           ],
-          "type": "object"
+          "type": "object",
+          "additionalProperties": false
         },
         "ThreadEnvMode": {
           "anyOf": [
@@ -496,7 +503,8 @@
         "deletedAt"
       ],
       "title": "ProjectReadResult",
-      "type": "object"
+      "type": "object",
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -722,7 +730,8 @@
                   "id",
                   "value"
                 ],
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               },
               "type": [
                 "array",
@@ -737,7 +746,8 @@
           "type": [
             "object",
             "null"
-          ]
+          ],
+          "additionalProperties": false
         },
         "scripts": {
           "items": {
@@ -896,7 +906,8 @@
         "deletedAt"
       ],
       "title": "ProjectCreateResult",
-      "type": "object"
+      "type": "object",
+      "additionalProperties": false
     },
     "annotations": {
       "idempotentHint": false,
@@ -1271,7 +1282,8 @@
                   "id",
                   "value"
                 ],
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               },
               "type": [
                 "array",
@@ -1286,7 +1298,8 @@
           "type": [
             "object",
             "null"
-          ]
+          ],
+          "additionalProperties": false
         },
         "scripts": {
           "items": {
@@ -1442,7 +1455,8 @@
         "deletedAt"
       ],
       "title": "Project",
-      "type": "object"
+      "type": "object",
+      "additionalProperties": false
     },
     "annotations": {
       "idempotentHint": false,

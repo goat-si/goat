@@ -10,11 +10,15 @@ import kotlinx.coroutines.test.TestScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.composerattach.ComposerAttachmentMenuActionId
-import si.goat.mobile.features.composerattach.menuIconFor
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuActionId
+import si.goat.mobile.features.threads.attach.menuIconFor
+import si.goat.mobile.features.threads.newtask.NEW_TASK_MAX_ATTACHMENTS
+import si.goat.mobile.features.threads.newtask.NewTaskDraftController
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.ellipsizeMiddleToWidth
 
 /** Focused unit tests for A9 RN 1:1 visual/control parity helpers and composer plus menu icons. */
 class NewTaskVisualParityTest {

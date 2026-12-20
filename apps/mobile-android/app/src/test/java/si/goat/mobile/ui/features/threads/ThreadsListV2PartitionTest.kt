@@ -6,18 +6,27 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.PendingThreadDraft
-import si.goat.mobile.core.PullRequestBadgeState
-import si.goat.mobile.core.ThreadListItemMetadata
-import si.goat.mobile.core.ThreadListStatus
-import si.goat.mobile.core.ThreadMessageSearchMatch
-import si.goat.mobile.core.ThreadPrLinkKind
-import si.goat.mobile.core.ThreadSummary
+import si.goat.mobile.features.threads.PendingThreadDraft
+import si.goat.mobile.core.models.PullRequestBadgeState
+import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.core.models.ThreadMessageSearchMatch
+import si.goat.mobile.features.threads.ThreadPrLinkKind
+import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.features.threads.list.PROJECT_THREAD_PAGE_COUNT
+import si.goat.mobile.features.threads.list.THREAD_LIST_V2_SETTLED_INITIAL_COUNT
+import si.goat.mobile.features.threads.list.ThreadListV2Entry
+import si.goat.mobile.features.threads.list.ThreadListV2Input
+import si.goat.mobile.features.threads.list.ThreadListV2RowVariant
+import si.goat.mobile.features.threads.list.ThreadStatusTone
+import si.goat.mobile.features.threads.list.buildThreadListV2Partition
+import si.goat.mobile.features.threads.list.resolveThreadPrControl
+import si.goat.mobile.features.threads.list.resolveThreadStatusWord
 
 class ThreadsListV2PartitionTest {
 

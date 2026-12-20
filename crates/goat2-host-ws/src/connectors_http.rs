@@ -56,6 +56,9 @@ struct ConnectorsHttpState {
     /// gated by `require_owner_phone_account_access`) or peer router (`ManageSettings`).
     ui_token: Option<String>,
     http_guard: Option<HttpGuard>,
+    /// Verified loopback HTTP port of this running host (used for OAuth redirect URI on the phone
+    /// router without attaching `HttpGuard` or CORS).
+    bound_port: Option<u16>,
     live_secrets: Arc<
         std::sync::Mutex<
             std::collections::BTreeMap<String, goat2_secret_redaction::LiveSecretGroup>,
@@ -75,6 +78,7 @@ pub fn router(
         data_dir,
         ui_token: Some(ui_token),
         http_guard: Some(http_guard),
+        bound_port: None,
         live_secrets: Arc::default(),
     };
     Router::new()
@@ -132,11 +136,23 @@ pub fn router(
 
 /// Owner-phone router mounted inside `ws/phone.rs` behind `require_owner_phone_account_access`.
 pub fn phone_router(host: Arc<dyn WsHost>, data_dir: PathBuf) -> Router {
+    phone_router_with_bound_port(host, data_dir, None)
+}
+
+/// Owner-phone router with an explicit loopback `bound_port` (resolved via
+/// [crate::ws::phone::live_host_bound_port] in `pen_service.rs` / `ws/phone.rs`), keeping
+/// `http_guard: None` (zero CORS) while allowing stock hosts to initiate OAuth logins over Pen.
+pub fn phone_router_with_bound_port(
+    host: Arc<dyn WsHost>,
+    data_dir: PathBuf,
+    bound_port: Option<u16>,
+) -> Router {
     let state = ConnectorsHttpState {
         host,
         data_dir,
         ui_token: None,
         http_guard: None,
+        bound_port: bound_port.filter(|&port| port != 0),
         live_secrets: Arc::default(),
     };
     Router::new()
@@ -178,6 +194,7 @@ pub fn peer_snapshot_router(host: Arc<dyn WsHost>, data_dir: PathBuf) -> Router 
         data_dir,
         ui_token: None,
         http_guard: None,
+        bound_port: None,
         live_secrets: Arc::default(),
     };
     Router::new()
@@ -1652,9 +1669,18 @@ async fn post_phone_oauth_login(
         .map(|v| v.trim().to_owned())
         .filter(|v| v.starts_with("https://"))
         .or_else(|| {
-            s.http_guard
-                .as_ref()
-                .and_then(|g| g.config().bound_port)
+            s.bound_port
+                .filter(|&port| port != 0)
+                .or_else(|| {
+                    s.http_guard
+                        .as_ref()
+                        .and_then(|g| g.config().bound_port)
+                        .filter(|&port| port != 0)
+                })
+                .or_else(|| {
+                    crate::ws::phone::live_host_bound_port(&s.data_dir, &s.host.ui_token())
+                        .filter(|&port| port != 0)
+                })
                 .map(|port| {
                     format!(
                         "http://127.0.0.1:{port}{}",

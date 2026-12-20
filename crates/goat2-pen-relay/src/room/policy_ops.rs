@@ -125,19 +125,27 @@ impl Room {
 
     /// `renewUplinkAuth` (`authrefresh.go:43-101`).
     pub(super) fn renew_uplink_auth(self: &Arc<Self>, st: &mut RoomState, k: SockId, text: &str) {
-        let Some((current, origin, mut renewal_state)) = st.members.get(&k).and_then(|m| {
-            m.ent
-                .as_ref()
-                .map(|e| (Arc::clone(e), m.origin.clone(), m.renewal))
-        }) else {
+        let Some((current, origin, mut renewal_state, route_token_hash)) =
+            st.members.get(&k).and_then(|m| {
+                m.ent.as_ref().map(|e| {
+                    (
+                        Arc::clone(e),
+                        m.origin.clone(),
+                        m.renewal,
+                        m.sock.route_token_hash,
+                    )
+                })
+            })
+        else {
             return;
         };
-        let outcome = self.env.policy.renew_uplink_auth(
+        let outcome = self.env.policy.renew_uplink_auth_with_route_token(
             &mut renewal_state,
             &self.node_id,
             &current,
             &origin,
             text,
+            route_token_hash,
         );
         if let Some(m) = st.members.get_mut(&k) {
             m.renewal = renewal_state;

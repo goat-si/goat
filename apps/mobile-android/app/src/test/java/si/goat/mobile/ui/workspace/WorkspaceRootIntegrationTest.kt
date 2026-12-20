@@ -15,16 +15,18 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatBeforeRemove
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.ui.features.pairing.LocalQrApprovalLauncher
-import si.goat.mobile.ui.features.pairing.QrApprovalLaunch
-import si.goat.mobile.ui.features.pairing.QrApprovalLauncher
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.pairing.flow.LocalQrApprovalLauncher
+import si.goat.mobile.features.pairing.flow.QrApprovalLaunch
+import si.goat.mobile.features.pairing.flow.QrApprovalLauncher
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.GoatWorkspaceApp
+import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

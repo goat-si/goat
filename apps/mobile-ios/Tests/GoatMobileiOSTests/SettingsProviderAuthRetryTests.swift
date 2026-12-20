@@ -27,7 +27,7 @@ struct SettingsProviderAuthRetryTests {
         #expect(model.state?.phase == "idle")
         #expect(source.attempts == 2)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let view = try String(contentsOf: root.appendingPathComponent("Sources/Features/SettingsSuite/ProviderAccounts/SettingsProviderAccountAuthView.swift"), encoding: .utf8)
+        let view = try String(contentsOf: root.appendingPathComponent("Sources/Features/Settings/ProviderAccounts/SettingsProviderAccountAuthView.swift"), encoding: .utf8)
         let hasRetry = view.contains(".task(id: authRetryGeneration)") && view.contains("authRetryGeneration += 1")
         #expect(hasRetry, "The account must offer a retry that restarts its auth subscription")
     }

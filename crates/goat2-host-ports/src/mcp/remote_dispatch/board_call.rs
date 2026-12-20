@@ -9,7 +9,9 @@ use goat2_contracts::{BoardErrorCode, BoardMembersInput, ThreadId};
 use goat2_host_api::{ErrorCode, SurfaceResult};
 use goat2_host_peer::rpc::{BoardPeerCall, admit_board_call, board_call_answer};
 
-use crate::board::{BoardCaller, BoardError, BoardService, BoardTool, dispatch_tool};
+use crate::board::{
+    BoardCaller, BoardError, BoardService, BoardServiceError, BoardTool, dispatch_tool,
+};
 
 /// Runs `call` for `caller` when the asker may dispatch here and this host launched `caller` on it.
 /// `enrol` (the caller's first use of the board of the thread that launched it) runs first, once
@@ -26,7 +28,7 @@ pub async fn serve_board_call<G>(
     call: BoardPeerCall,
     (may_dispatch, launched, full_peer): (bool, bool, bool),
     hub_write: Option<impl Future<Output = Result<G, String>>>,
-    enrol: Option<impl Future<Output = ()>>,
+    enrol: Option<impl Future<Output = Result<(), BoardServiceError>>>,
 ) -> SurfaceResult {
     let writes = call.writes();
     let post_board = matches!(call, BoardPeerCall::Post(_)).then(|| call.board_id().clone());
@@ -51,8 +53,9 @@ pub async fn serve_board_call<G>(
     };
     if let Some(enrol) = enrol
         && (!hub_board || _write.is_some())
+        && let Err(error) = enrol.await
     {
-        enrol.await;
+        return board_call_answer(Err(*error.body));
     }
     let caller = BoardCaller::thread(caller, partition);
     let mut result = if tool == BoardTool::Members {

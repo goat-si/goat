@@ -10,15 +10,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.PairingState
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.ui.theme.GoatTokens
-import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.auth.PairingState
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.navigation.WorkspaceTab
 
 class GoatTokensAndNavigationTest {
 

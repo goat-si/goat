@@ -28,6 +28,12 @@ public struct ArtifactViewerView: View {
         let connecting: Bool
     }
 
+    private struct LiveObservationKey: Equatable {
+        let connected: Bool
+        let machineID: String
+        let artifactID: String
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             if model.closedMessage != nil {
@@ -51,6 +57,9 @@ public struct ArtifactViewerView: View {
         }
         .task(id: ConnectionKey(connected: connected, connecting: connecting)) {
             await model.start(connected: connected, connecting: connecting)
+        }
+        .task(id: LiveObservationKey(connected: connected, machineID: model.route.machineID, artifactID: model.route.artifactID)) {
+            await model.observeLiveChanges(connected: connected)
         }
     }
 

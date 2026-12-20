@@ -13,6 +13,7 @@ pub mod action_outcome;
 pub mod approvals;
 pub mod audit_lock;
 pub mod audit_log;
+pub mod capabilities;
 pub mod cursor_sync;
 pub mod desk_log;
 pub mod desktop;
@@ -51,6 +52,9 @@ pub use permissions::{HostTcc, Permission, PermissionStatus};
 
 #[cfg(all(test, unix))]
 mod test_script;
+
+#[cfg(test)]
+mod capabilities_tests;
 
 #[cfg(test)]
 mod v1_reply_tests;

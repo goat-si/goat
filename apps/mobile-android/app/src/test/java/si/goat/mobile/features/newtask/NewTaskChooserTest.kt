@@ -3,13 +3,17 @@ package si.goat.mobile.features.newtask
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.NewTaskConnectionPhase
-import si.goat.mobile.core.NewTaskEnvironment
-import si.goat.mobile.core.NewTaskProject
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatThreadDraft
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.chosenProjectDraft
+import si.goat.mobile.features.threads.newtask.pickableProjectScopes
+import si.goat.mobile.features.threads.newtask.projectChooserScope
 
 /** Review finding 7: Choose project keeps the draft it was opened for and the machine it was asked to list. */
 class NewTaskChooserTest {

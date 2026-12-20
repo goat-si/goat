@@ -17,25 +17,27 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.CutoverGatedGoatCoreClient
-import si.goat.mobile.core.GoatCoreLog
-import si.goat.mobile.core.InboxItemKind
-import si.goat.mobile.core.InlineDecisionState
-import si.goat.mobile.core.LiveGoatCoreClient
-import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.PairingLinkParser
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PenPairingHttpResponse
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.UniFFINativeClientBridge
-import si.goat.mobile.core.UniFFIPenSocketProxy
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.models.GoatCoreLog
+import si.goat.mobile.core.models.InboxItemKind
+import si.goat.mobile.features.threads.InlineDecisionState
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.transport.PairingLinkParser
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.ffi.PenPairingHttpResponse
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.core.ffi.UniFFINativeClientBridge
+import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.app.GoatNativeApplication
 
 /**
  * Regression suite proving all root causes from the first real-hub E2E run (`34cfa46a1b74`) are

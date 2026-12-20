@@ -4,12 +4,12 @@ import org.junit.After
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.features.wave11f.Wave11FServices
-import si.goat.mobile.features.wave11f.Wave11FShowcase
-import si.goat.mobile.features.wave11f.preview.previewWave11FServices
-import si.goat.mobile.features.wave11f.wave11fDictationTranscriber
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.liveview.overlay.Wave11FServices
+import si.goat.mobile.features.liveview.overlay.Wave11FShowcase
+import si.goat.mobile.preview.liveview.previewWave11FServices
+import si.goat.mobile.features.liveview.overlay.wave11fDictationTranscriber
 
 /**
  * N13-201: RN Android has no transcriber (native/voiceTranscription.ts:3-12), counts voice as available only with a

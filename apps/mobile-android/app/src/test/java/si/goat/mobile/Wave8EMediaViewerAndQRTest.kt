@@ -16,30 +16,30 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ConnectionRouteKind
-import si.goat.mobile.features.mediaviewer.ImageLightboxState
-import si.goat.mobile.features.mediaviewer.LightboxImageItem
-import si.goat.mobile.features.mediaviewer.LightboxImageSource
-import si.goat.mobile.features.mediaviewer.LightboxMath
-import si.goat.mobile.features.mediaviewer.canShareLightboxItem
-import si.goat.mobile.features.mediaviewer.decodeBoundedBitmapOffMain
-import si.goat.mobile.ui.features.pairing.CameraSessionCoordinator
-import si.goat.mobile.ui.features.pairing.LiveQrScannerController
-import si.goat.mobile.ui.features.pairing.PairingQrParseResult
-import si.goat.mobile.ui.features.pairing.PairingQrParser
-import si.goat.mobile.ui.features.pairing.PairingQrRejectionReason
-import si.goat.mobile.ui.features.pairing.QrScanOutcome
-import si.goat.mobile.ui.features.thread.AttachmentRejectionReason
-import si.goat.mobile.ui.features.thread.DEFAULT_THUMBNAIL_MAX_DIMENSION_PX
-import si.goat.mobile.ui.features.thread.DraftPhotoAttachment
-import si.goat.mobile.ui.features.thread.ImageScalingHelper
-import si.goat.mobile.ui.features.thread.PhotoAttachmentDraftState
-import si.goat.mobile.ui.features.thread.PhotoPickerLaunchMode
-import si.goat.mobile.ui.features.thread.formatAttachmentByteSize
-import si.goat.mobile.ui.features.thread.formatAttachmentRejectionSummary
-import si.goat.mobile.ui.features.thread.resolvePhotoPickerLaunchMode
-import si.goat.mobile.ui.features.thread.resolvePickerDeliveryDecision
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.features.media.viewer.ImageLightboxState
+import si.goat.mobile.features.media.viewer.LightboxImageItem
+import si.goat.mobile.features.media.viewer.LightboxImageSource
+import si.goat.mobile.features.media.viewer.LightboxMath
+import si.goat.mobile.features.media.viewer.canShareLightboxItem
+import si.goat.mobile.features.media.viewer.decodeBoundedBitmapOffMain
+import si.goat.mobile.features.pairing.flow.CameraSessionCoordinator
+import si.goat.mobile.features.pairing.flow.LiveQrScannerController
+import si.goat.mobile.features.pairing.flow.PairingQrParseResult
+import si.goat.mobile.features.pairing.flow.PairingQrParser
+import si.goat.mobile.features.pairing.flow.PairingQrRejectionReason
+import si.goat.mobile.features.pairing.flow.QrScanOutcome
+import si.goat.mobile.features.threads.detail.AttachmentRejectionReason
+import si.goat.mobile.features.threads.detail.DEFAULT_THUMBNAIL_MAX_DIMENSION_PX
+import si.goat.mobile.features.threads.detail.DraftPhotoAttachment
+import si.goat.mobile.features.threads.detail.ImageScalingHelper
+import si.goat.mobile.features.threads.detail.PhotoAttachmentDraftState
+import si.goat.mobile.features.threads.detail.PhotoPickerLaunchMode
+import si.goat.mobile.features.threads.detail.formatAttachmentByteSize
+import si.goat.mobile.features.threads.detail.formatAttachmentRejectionSummary
+import si.goat.mobile.features.threads.detail.resolvePhotoPickerLaunchMode
+import si.goat.mobile.features.threads.detail.resolvePickerDeliveryDecision
 import java.io.File
 import java.io.FileOutputStream
 
@@ -611,14 +611,14 @@ class Wave8EMediaViewerAndQRTest {
 
     @Test
     fun wave8ESourceFilesObeyDesignInvariantsAndTouchTargets() {
-        val lightbox = readMainSource("features/mediaviewer/ImageLightboxView.kt")
-        val scanner = readMainSource("ui/features/pairing/LiveQRScannerView.kt")
-        val cameraSession = readMainSource("ui/features/pairing/QrCameraSession.kt")
-        val qrModels = readMainSource("ui/features/pairing/PairingQrModels.kt")
-        val scanCard = readMainSource("ui/features/pairing/PairingScanCard.kt")
-        val manualSection = readMainSource("ui/features/pairing/PairingManualSection.kt")
-        val pairingChrome = readMainSource("ui/features/pairing/PairingChrome.kt")
-        val picker = readMainSource("ui/features/thread/PhotoAttachmentPickerView.kt")
+        val lightbox = readMainSource("features/media/viewer/ImageLightboxView.kt")
+        val scanner = readMainSource("features/pairing/flow/LiveQRScannerView.kt")
+        val cameraSession = readMainSource("features/pairing/flow/QrCameraSession.kt")
+        val qrModels = readMainSource("features/pairing/flow/PairingQrModels.kt")
+        val scanCard = readMainSource("features/pairing/flow/PairingScanCard.kt")
+        val manualSection = readMainSource("features/pairing/flow/PairingManualSection.kt")
+        val pairingChrome = readMainSource("features/pairing/flow/PairingChrome.kt")
+        val picker = readMainSource("features/threads/detail/PhotoAttachmentPickerView.kt")
 
         // DESIGN.md §2.1 & §10.2: matte obsidian, never pure Color.Black canvas, no legacy #181818
         assertTrue("lightbox uses Recessed Precision matte obsidian", lightbox.contains("GoatTokens.DarkScreen"))

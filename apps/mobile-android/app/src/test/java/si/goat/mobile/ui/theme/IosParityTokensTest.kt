@@ -6,6 +6,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import si.goat.mobile.designsystem.theme.GoatComposerStyle
+import si.goat.mobile.designsystem.theme.GoatGlass
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.theme.GoatRadius
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatType
+import si.goat.mobile.designsystem.theme.cardAlt
+import si.goat.mobile.designsystem.theme.dockSelectedPill
+import si.goat.mobile.designsystem.theme.glassBorder
+import si.goat.mobile.designsystem.theme.glassTint
+import si.goat.mobile.designsystem.theme.hairline
+import si.goat.mobile.designsystem.theme.iconMuted
+import si.goat.mobile.designsystem.theme.sheet
 
 /**
  * Android chrome tokens mirror the native iOS trunk (owner decision 2026-12-19). Each expected

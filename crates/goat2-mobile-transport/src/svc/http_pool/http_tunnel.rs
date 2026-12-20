@@ -124,7 +124,7 @@ pub(crate) fn validate_file_path(path: &Path, label: &str) -> Result<(), PoolErr
     Ok(())
 }
 
-/// 0 means the default; otherwise 1..=120000 ms.
+/// 0 means the default; otherwise 1..=300000 ms.
 pub fn normalize_timeout_ms(timeout_ms: u64) -> Result<Duration, PoolError> {
     match timeout_ms {
         0 => Ok(Duration::from_millis(DEFAULT_HTTP_TIMEOUT_MS)),

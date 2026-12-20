@@ -47,6 +47,7 @@ pub mod pending_request;
 pub mod private_inference_guard;
 pub mod process_supervisor;
 pub mod safety_gate;
+pub mod stdio_pool;
 pub mod storage_ops;
 pub mod thread_search;
 pub mod tool_approval_policy;
@@ -64,6 +65,7 @@ mod listen_sessions;
 mod listing;
 mod outside_client;
 mod server_handler;
+mod tasks_protocol;
 pub(crate) use circuit_guard::circuit_key_for_call;
 #[cfg(test)]
 use circuit_guard::should_trip_circuit;
@@ -85,11 +87,13 @@ use listen_sessions::{MAX_LISTEN_SESSIONS_HOST, MAX_LISTEN_SESSIONS_PER_CALLER};
 #[cfg(test)]
 use listing::{CORE_SIGNATURE_PATHS, core_signatures};
 use listing::{always_load_meta, listed_tools};
+#[cfg(test)]
+use outside_client::thread_wait_guard;
 pub(crate) use outside_client::{
     OUTSIDE_CLIENT_THREAD_REQUIRED_REASON, check_outside_client_policy,
 };
 use outside_client::{
-    redact_surface_result_client_tokens, scope_spawned_caller_context, thread_wait_guard,
+    redact_surface_result_client_tokens, scope_spawned_caller_context, thread_wait_guard_for,
 };
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import si.goat.mobile.features.mediaviewer.LightboxMath
+import si.goat.mobile.features.media.viewer.LightboxMath
 import java.io.ByteArrayInputStream
 
 /** RN `MAX_SVG_XML_BYTES` (`MarkdownImage.tsx:46`). */

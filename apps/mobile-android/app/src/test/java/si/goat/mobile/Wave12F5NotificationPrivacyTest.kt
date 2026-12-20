@@ -17,23 +17,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.w3c.dom.Element
-import si.goat.mobile.core.NotificationPrivacyMode
+import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.settingssuite.InMemoryLockScreenPreviewStore
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsAgentAlertScope
-import si.goat.mobile.features.settingssuite.SettingsControl
-import si.goat.mobile.features.settingssuite.SettingsControlIds
-import si.goat.mobile.features.settingssuite.SettingsMutation
-import si.goat.mobile.features.settingssuite.SettingsNotificationsCopy
-import si.goat.mobile.features.settingssuite.SettingsPage
-import si.goat.mobile.features.settingssuite.SettingsRoute
-import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
-import si.goat.mobile.features.settingssuite.SettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsSuiteSnapshot
-import si.goat.mobile.features.settingssuite.SettingsSuiteViewModel
-import si.goat.mobile.features.settingssuite.settingsLockScreenStore
+import si.goat.mobile.features.settings.notifications.InMemoryLockScreenPreviewStore
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
+import si.goat.mobile.features.settings.pages.SettingsControl
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.notifications.SettingsNotificationsCopy
+import si.goat.mobile.features.settings.pages.SettingsPage
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.preview.SettingsSuiteFixtures
+import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.notifications.settingsLockScreenStore
 
 /**
  * R12-01 (RN goat2 #6446, 1d97969a768): Settings > Notifications gets "Hide message content on lock screen", a
@@ -89,7 +89,7 @@ class Wave12F5NotificationPrivacyTest {
         assertEquals(NotificationPrivacyMode.FULL, NotificationPrivacyMode.fromStored("full"))
         assertEquals(listOf("safe_generic", "full"), NotificationPrivacyMode.entries.map { it.wireName })
         assertEquals(NotificationPrivacyMode.SAFE_GENERIC, InMemoryLockScreenPreviewStore().current)
-        assertEquals(NotificationPrivacyMode.SAFE_GENERIC, si.goat.mobile.core.AppPreferences().notificationPrivacy)
+        assertEquals(NotificationPrivacyMode.SAFE_GENERIC, si.goat.mobile.core.auth.AppPreferences().notificationPrivacy)
     }
 
     @Test
@@ -125,7 +125,7 @@ class Wave12F5NotificationPrivacyTest {
     @Test
     fun theSwitchWritesTheAppsNotificationPrivacyPreference() = runTest(dispatcher) {
         // One preference for the switch and for whatever posts local alerts: AppPreferences.notificationPrivacy.
-        val client = si.goat.mobile.core.PreviewGoatCoreClient()
+        val client = si.goat.mobile.preview.PreviewGoatCoreClient()
         val vm = SettingsSuiteViewModel(Recording(), lockScreenStore = client.settingsLockScreenStore())
         vm.load()
         advanceUntilIdle()
@@ -175,14 +175,14 @@ class Wave12F5NotificationPrivacyTest {
         val vm = SettingsSuiteViewModel(service)
         vm.load()
         advanceUntilIdle()
-        val before = (vm.uiState.value.loadState as si.goat.mobile.features.settingssuite.SettingsSuiteLoadState.Loaded).snapshot.notifications
+        val before = (vm.uiState.value.loadState as si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded).snapshot.notifications
         vm.apply(SettingsMutation.Choose(SettingsControlIds.NOTIFICATIONS_AGENT_SCOPE, 1))
         advanceUntilIdle()
         assertEquals(listOf(SettingsAgentAlertScope.OWNED_AGENTS_ONLY), service.scopeWrites)
         val scope = vm.notificationsPage().control(SettingsControlIds.NOTIFICATIONS_AGENT_SCOPE) as SettingsControl.Choice
         assertEquals(1, scope.selectedIndex)
         assertNull(vm.notificationsPage().sections.first { it.title == "Alerts from agents" }.error)
-        val after = (vm.uiState.value.loadState as si.goat.mobile.features.settingssuite.SettingsSuiteLoadState.Loaded).snapshot.notifications
+        val after = (vm.uiState.value.loadState as si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded).snapshot.notifications
         assertEquals(before.copy(agentScope = SettingsAgentAlertScope.OWNED_AGENTS_ONLY), after)
         // Choosing the selected option again asks nothing.
         vm.apply(SettingsMutation.Choose(SettingsControlIds.NOTIFICATIONS_AGENT_SCOPE, 1))
@@ -251,14 +251,14 @@ class Wave12F5NotificationPrivacyTest {
         advanceUntilIdle()
         vm.apply(SettingsMutation.Toggle(SettingsControlIds.NOTIFICATIONS_QUIET, true))
         advanceUntilIdle()
-        val notifications = (vm.uiState.value.loadState as si.goat.mobile.features.settingssuite.SettingsSuiteLoadState.Loaded).snapshot.notifications
+        val notifications = (vm.uiState.value.loadState as si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded).snapshot.notifications
         assertTrue(notifications.quietHoursEnabled)
         assertEquals(SettingsAgentAlertScope.OWNED_AGENTS_ONLY, notifications.agentScope)
     }
 
     @Test
     fun theUnattachedServiceFailsTheScopeSaveClosed() = runTest(dispatcher) {
-        val result = si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService()
+        val result = si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService()
             .setAgentAlertScope(SettingsAgentAlertScope.OWNED_AGENTS_ONLY)
         assertTrue(result is M4CResult.Failure && result.error is M4CServiceError.CoreBindingNotAttached)
         assertEquals(SettingsNotificationsCopy(), SettingsNotificationsCopy.ENGLISH)
@@ -267,7 +267,7 @@ class Wave12F5NotificationPrivacyTest {
     /** Pass-14 N15-303: the switch follows the app preference when it changes elsewhere (RN useAtomValue). */
     @Test
     fun theSwitchFollowsAPreferenceChangedElsewhere() = runTest(dispatcher) {
-        val client = si.goat.mobile.core.PreviewGoatCoreClient()
+        val client = si.goat.mobile.preview.PreviewGoatCoreClient()
         val vm = SettingsSuiteViewModel(Recording(), lockScreenStore = client.settingsLockScreenStore())
         vm.load()
         advanceUntilIdle()
@@ -292,14 +292,14 @@ class Wave12F5NotificationPrivacyTest {
             else -> error("unexpected " + control)
         }
         val writable = SettingsSuiteFixtures.snapshot()
-        val loaded = si.goat.mobile.features.settingssuite.SettingsSuiteUiState(
-            loadState = si.goat.mobile.features.settingssuite.SettingsSuiteLoadState.Loaded(writable),
+        val loaded = si.goat.mobile.features.settings.SettingsSuiteUiState(
+            loadState = si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded(writable),
         )
         assertTrue(deliveryIds.all { enabled(loaded.page(SettingsRoute.NOTIFICATIONS)!!.control(it)) })
         val saving = loaded.copy(activeMutations = 1).page(SettingsRoute.NOTIFICATIONS)!!
         assertTrue(deliveryIds.none { enabled(saving.control(it)) })
         val readOnly = loaded.copy(
-            loadState = si.goat.mobile.features.settingssuite.SettingsSuiteLoadState.Loaded(
+            loadState = si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded(
                 writable.copy(notifications = writable.notifications.copy(canWriteNotifications = false, quietHoursEnabled = true)),
             ),
         ).page(SettingsRoute.NOTIFICATIONS)!!
@@ -310,8 +310,8 @@ class Wave12F5NotificationPrivacyTest {
     @Test
     fun deliveryChoicesCarryNoRepeatedLabel() {
         val snapshot = SettingsSuiteFixtures.snapshot().let { it.copy(notifications = it.notifications.copy(quietHoursEnabled = true)) }
-        val page = si.goat.mobile.features.settingssuite.SettingsSuiteUiState(
-            loadState = si.goat.mobile.features.settingssuite.SettingsSuiteLoadState.Loaded(snapshot),
+        val page = si.goat.mobile.features.settings.SettingsSuiteUiState(
+            loadState = si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded(snapshot),
         ).page(SettingsRoute.NOTIFICATIONS)!!
         for (id in listOf(SettingsControlIds.NOTIFICATIONS_QUIET_PRESET, SettingsControlIds.NOTIFICATIONS_FINISHED, SettingsControlIds.NOTIFICATIONS_GRACE)) {
             assertEquals(id, "", (page.control(id) as SettingsControl.Choice).label)
@@ -324,19 +324,19 @@ class Wave12F5NotificationPrivacyTest {
      */
     @Test
     fun goatBotHomeSupportIgnoresTheSettingsScope() {
-        val home = si.goat.mobile.features.settingssuite.SettingsEnvironment(
-            id = "env-home", label = "Home", kind = si.goat.mobile.features.settingssuite.SettingsEnvironmentKind.GOAT2,
+        val home = si.goat.mobile.features.settings.SettingsEnvironment(
+            id = "env-home", label = "Home", kind = si.goat.mobile.features.settings.SettingsEnvironmentKind.GOAT2,
             connected = true, supportsHome = true,
         )
         val other = home.copy(id = "env-other", label = "Other", supportsHome = false)
-        val scoped = si.goat.mobile.features.settingssuite.SettingsSurface.resolve(
+        val scoped = si.goat.mobile.features.settings.SettingsSurface.resolve(
             listOf(home, other),
-            si.goat.mobile.features.settingssuite.SettingsScope(selectedEnvironmentIds = setOf("env-other")),
+            si.goat.mobile.features.settings.SettingsScope(selectedEnvironmentIds = setOf("env-other")),
         )
         assertTrue(scoped.goatBotHomeSupported)
-        val legacy = si.goat.mobile.features.settingssuite.SettingsSurface.resolve(
+        val legacy = si.goat.mobile.features.settings.SettingsSurface.resolve(
             listOf(home, other),
-            si.goat.mobile.features.settingssuite.SettingsScope(),
+            si.goat.mobile.features.settings.SettingsScope(),
             legacyPrimarySelection = true,
         )
         assertFalse(legacy.goatBotHomeSupported)

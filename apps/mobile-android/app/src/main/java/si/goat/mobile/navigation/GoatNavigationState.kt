@@ -6,8 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.core.models.GoatCoreClient
 
 /** One route on the root stack above Home. The key stays while the route is on the stack. */
 data class GoatStackEntry(val key: Long, val route: GoatRoute)

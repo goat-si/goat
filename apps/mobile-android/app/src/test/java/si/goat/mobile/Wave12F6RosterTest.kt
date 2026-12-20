@@ -2,8 +2,10 @@ package si.goat.mobile
 
 import org.junit.Test
 import org.junit.Assert.*
-import si.goat.mobile.core.*
-import si.goat.mobile.features.goatbotfull.*
+import si.goat.mobile.preview.PreviewFixtures
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.bots.chat.*
 import si.goat.mobile.navigation.GoatRoute
 
 class Wave12F6RosterTest {

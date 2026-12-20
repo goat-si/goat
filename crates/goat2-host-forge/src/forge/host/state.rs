@@ -203,7 +203,8 @@ impl ForgeHost {
                     .is_some_and(|cli| cli.is_gitlab_host(&normalized));
             if !gitlab_host {
                 return Ok((
-                    self.cli_credential_source(&normalized).await?,
+                    self.cli_credential_source_for(&normalized, repository)
+                        .await?,
                     Some(normalized),
                 ));
             }
@@ -233,7 +234,10 @@ impl ForgeHost {
         };
         let Some((id, origin)) = stored else {
             // No stored credential: the GitHub login on this host, if there is one.
-            return match self.cli_credential_source("github.com").await {
+            return match self
+                .cli_credential_source_for("github.com", repository)
+                .await
+            {
                 Ok(source) => Ok((source, Some("github.com".to_owned()))),
                 Err(_) => Err(ForgeHostError::Unavailable(
                     "No forge credential is configured.".to_owned(),
@@ -260,11 +264,12 @@ impl ForgeHost {
         ))
     }
 
-    /// The user's CLI login for `host`. One snapshot is read first only to report a missing login
-    /// with what to run; the returned source reads the login again for every snapshot.
-    pub(super) async fn cli_credential_source(
+    /// The user's CLI login for `(host, repository)`. One snapshot is read first only to report a
+    /// missing login with what to run; the returned source reads the login again for every snapshot.
+    pub(super) async fn cli_credential_source_for(
         &self,
         host: &str,
+        repository: Option<&str>,
     ) -> Result<Arc<dyn CredentialSource>, SourceFailure> {
         let Some(cli) = &self.cli_credentials else {
             return Err(ForgeHostError::Unavailable(
@@ -272,8 +277,10 @@ impl ForgeHost {
             )
             .into());
         };
-        cli.resolve(host).await.map_err(SourceFailure::Cli)?;
-        Ok(Arc::new(cli.source(host)))
+        cli.resolve_for_repository(host, repository)
+            .await
+            .map_err(SourceFailure::Cli)?;
+        Ok(Arc::new(cli.source_for_repository(host, repository)))
     }
 
     /// Supply live host settings for every CLI credential snapshot.
@@ -283,6 +290,16 @@ impl ForgeHost {
     ) {
         if let Some(cli) = &self.cli_credentials {
             cli.set_choices_getter(getter);
+        }
+    }
+
+    /// Supply opt-in owner/repo multi-account routes for GitHub CLI credential resolution.
+    pub fn set_github_repo_account_routes_getter(
+        &self,
+        getter: Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>,
+    ) {
+        if let Some(cli) = &self.cli_credentials {
+            cli.set_repo_account_routes_getter(getter);
         }
     }
 

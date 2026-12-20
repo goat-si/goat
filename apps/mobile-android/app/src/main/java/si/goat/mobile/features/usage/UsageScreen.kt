@@ -49,19 +49,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.UsageChartKind
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsageLongRangeView
-import si.goat.mobile.core.UsageMetric
-import si.goat.mobile.core.UsageRange
-import si.goat.mobile.core.UsageTab
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetProvider
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetStore
 import si.goat.mobile.features.usage.widget.buildWidgetSnapshot
 import si.goat.mobile.features.usage.widget.buildWidgetTheme
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 @Composable
 fun UsageScreen(

@@ -6,9 +6,11 @@
 //!   derived caches ONLY. Refuses overlap with live `<data_dir>` / `~/.goat2*` and never deletes
 //!   simulators, AVDs, or worktrees.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::SystemTime;
 
+use goat2_host_diagnostics::storage_breakdown::{StorageBreakdownService, TraversalLimits};
 use goat2_host_diagnostics::storage_hygiene::{
     HygieneRoots, audit_storage_hygiene, reclaim_stale_scratch,
 };
@@ -34,9 +36,9 @@ pub(crate) fn execute_blocking(
     now: SystemTime,
 ) -> CliOutcome {
     let cache_dir = match cmd {
-        StorageCommand::Audit { cache_dir, .. } | StorageCommand::Reclaim { cache_dir, .. } => {
-            cache_dir.clone()
-        }
+        StorageCommand::Audit { cache_dir, .. }
+        | StorageCommand::Breakdown { cache_dir }
+        | StorageCommand::Reclaim { cache_dir, .. } => cache_dir.clone(),
     };
     let roots = HygieneRoots::discover(data_dir.to_path_buf(), cache_dir);
     execute_with_roots(&roots, cmd, now)
@@ -50,6 +52,18 @@ pub(crate) fn execute_with_roots(
     match cmd {
         StorageCommand::Audit { days, .. } => {
             let report = audit_storage_hygiene(roots, *days, now);
+            match serde_json::to_value(&report) {
+                Ok(val) => CliOutcome::Applied(val),
+                Err(err) => CliOutcome::error("serialize_error", err.to_string()),
+            }
+        }
+        StorageCommand::Breakdown { .. } => {
+            let service = StorageBreakdownService::with_home_dir(
+                roots.data_dir.clone(),
+                roots.cache_root.clone(),
+                roots.home_dir.clone(),
+            );
+            let report = service.disk_usage_breakdown(TraversalLimits::default(), &BTreeSet::new());
             match serde_json::to_value(&report) {
                 Ok(val) => CliOutcome::Applied(val),
                 Err(err) => CliOutcome::error("serialize_error", err.to_string()),
@@ -185,5 +199,54 @@ mod tests {
         #[cfg(unix)]
         assert!(!stale.exists());
         assert!(data_dir.exists());
+    }
+
+    #[test]
+    fn storage_breakdown_reports_categories_read_only_and_rejects_reclaim_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let data_dir = home.join(".goat2");
+        let cache_dir = home.join(".cache").join("goat2");
+        fs::create_dir_all(data_dir.join("threads/t1/blobs")).unwrap();
+        fs::create_dir_all(cache_dir.join("scratch/s1")).unwrap();
+        fs::write(data_dir.join("threads/t1/goat.jsonl"), vec![b'a'; 100]).unwrap();
+        fs::write(data_dir.join("threads/t1/blobs/b.bin"), vec![b'b'; 50]).unwrap();
+        fs::write(cache_dir.join("scratch/s1/c.tmp"), vec![b'c'; 25]).unwrap();
+
+        let roots = HygieneRoots {
+            data_dir: data_dir.clone(),
+            cache_root: Some(cache_dir.clone()),
+            simulators_root: None,
+            avds_root: None,
+            home_dir: Some(home),
+        };
+        let out = execute_with_roots(
+            &roots,
+            &StorageCommand::Breakdown {
+                cache_dir: Some(cache_dir),
+            },
+            SystemTime::now(),
+        );
+        assert_eq!(out.exit_code(), crate::cli::EXIT_OK);
+        let CliOutcome::Applied(val) = out else {
+            panic!("expected Applied outcome");
+        };
+        assert_eq!(val["totalBytes"], 175);
+        assert_eq!(val["categories"]["thread_dbs_wal"]["bytes"], 100);
+        assert_eq!(val["categories"]["attachments_blobs"]["bytes"], 50);
+        assert_eq!(val["categories"]["scratch_caches"]["bytes"], 25);
+
+        // Parser rejects --days / --dry-run / --yes on `storage breakdown`.
+        for bad in [
+            vec!["goat2", "storage", "breakdown", "--days", "7"],
+            vec!["goat2", "storage", "breakdown", "--dry-run"],
+            vec!["goat2", "storage", "breakdown", "--yes"],
+        ] {
+            let owned: Vec<String> = bad.into_iter().map(str::to_owned).collect();
+            assert!(
+                crate::cli::args::parse(&owned).is_err(),
+                "breakdown must reject {owned:?}"
+            );
+        }
     }
 }

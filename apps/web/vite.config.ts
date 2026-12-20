@@ -46,27 +46,43 @@ async function thirdPartyLicenses(): Promise<Plugin> {
  * dev-injected inline scripts keeps `script-src` free of `'unsafe-inline'` in
  * dev while leaving production `dist/index.html` strictly external-script-only.
  */
+export function injectDevCspScriptHashes(html: string): string {
+  const hashes: string[] = [];
+  for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    const attrs = match[1] ?? "";
+    const body = match[2] ?? "";
+    if (/\bsrc\s*=/i.test(attrs) || body.length === 0) continue;
+    const digest = createHash("sha256").update(body, "utf8").digest("base64");
+    hashes.push(`'sha256-${digest}'`);
+  }
+  if (hashes.length === 0) return html;
+  const hashSuffix = hashes.join(" ");
+  return html.replace(/<meta\b[^>]*>/gi, (tag) => {
+    if (!/\bhttp-equiv=["']Content-Security-Policy["']/i.test(tag)) return tag;
+    return tag.replace(/\bcontent=(?:"([^"]*)"|'([^']*)')/i, (_full, dq: string | undefined, sq: string | undefined) => {
+      const quote = dq !== undefined ? '"' : "'";
+      const policy = dq ?? sq ?? "";
+      const updatedPolicy = policy
+        .split(";")
+        .map((part) => {
+          const trimmed = part.trim();
+          if (!/^script-src(?:\s|$)/i.test(trimmed)) return part;
+          const leading = part.slice(0, part.indexOf(trimmed));
+          return `${leading}${trimmed} ${hashSuffix}`;
+        })
+        .join(";");
+      return `content=${quote}${updatedPolicy}${quote}`;
+    });
+  });
+}
+
 function devCspInlineScriptHashesPlugin(): Plugin {
   return {
     name: "goat2-dev-csp-inline-script-hashes",
     apply: "serve",
     transformIndexHtml: {
       order: "post",
-      handler(html) {
-        const hashes: string[] = [];
-        for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-          const attrs = match[1] ?? "";
-          const body = match[2] ?? "";
-          if (/\bsrc\s*=/i.test(attrs) || body.length === 0) continue;
-          const digest = createHash("sha256").update(body, "utf8").digest("base64");
-          hashes.push(`'sha256-${digest}'`);
-        }
-        if (hashes.length === 0) return html;
-        return html.replace(
-          /(<meta\b[^>]*http-equiv=["']Content-Security-Policy["'][^>]*content=["'][^"']*\bscript-src\b)([^;"']*)/i,
-          `$1$2 ${hashes.join(" ")}`,
-        );
-      },
+      handler: injectDevCspScriptHashes,
     },
   };
 }

@@ -888,6 +888,9 @@ mod tests {
                     path: format!("blobs/{}", s.external_id),
                     size_bytes: s.size_bytes,
                 }),
+                duration_ms: None,
+                width: None,
+                height: None,
             })
         }
     }

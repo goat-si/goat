@@ -9,7 +9,16 @@ impl McpSurface {
         caller: &Caller,
         args: ThreadWaitArgs,
     ) -> SurfaceResult {
-        let has_host = args.host.is_some();
+        let remote_host = match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        let has_host = remote_host.is_some();
         let used_override = match crate::core::cross_thread_access::authorize_history_access(
             self,
             caller,
@@ -22,11 +31,6 @@ impl McpSurface {
             Ok(used) => used,
             Err(denied) => return denied.into(),
         };
-        let remote_host =
-            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
-                Ok(h) => h,
-                Err(e) => return e,
-            };
         if let Some(peer_host) = remote_host {
             let res =
                 crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)

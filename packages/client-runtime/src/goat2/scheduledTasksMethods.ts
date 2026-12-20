@@ -184,8 +184,13 @@ function mapRunStatus(raw: string): ScheduledTaskRun["status"] {
 }
 
 function mapSchedule(schedule: Goat2ScheduledTaskSchedule): V1ScheduledTaskSchedule {
-  if (schedule.type === "app_event")
+  if (schedule.type === "app_event") {
     throw new Error("App event schedules are unavailable in the legacy view.");
+  }
+  if (schedule.type === "mcp_event" || schedule.type === "thread_event") {
+    // The host leaves these out of the app task list; never show one as another kind.
+    throw new Error("This app cannot show event-triggered routines yet.");
+  }
   if (schedule.type === "interval") {
     return {
       type: "interval",
@@ -261,6 +266,15 @@ function mapWebhookEndpoint(view: ScheduledTaskView): ScheduledTaskWebhookEndpoi
     ...(unavailableReason !== undefined ? { urlUnavailableReason: unavailableReason } : {}),
     hasSecret: view.webhookSignature !== null || view.webhookSignatureSecretRef !== null,
   };
+}
+
+/** Whether the legacy app routine adapter can show this task's schedule kind. */
+export function isAppScheduleView(view: ScheduledTaskView): boolean {
+  return (
+    view.schedule.type !== "app_event" &&
+    view.schedule.type !== "mcp_event" &&
+    view.schedule.type !== "thread_event"
+  );
 }
 
 function webhookCaptureMode(view: ScheduledTaskView): boolean | undefined {
@@ -383,12 +397,11 @@ export function listGoat2ScheduledTasks(
         );
       }
       return Effect.try({
-        // App event routines use raw frames in the web UI; legacy clients cannot display them.
         try: () =>
           decodeScheduledTaskList({
-            tasks: views
-              .filter((view) => view.schedule.type !== "app_event")
-              .map(adaptGoat2ScheduledTaskView),
+            // App event routines use raw frames in the web UI, and the host leaves mcp_event /
+            // thread_event routines out of the app task list; skip any that arrive anyway.
+            tasks: views.filter(isAppScheduleView).map(adaptGoat2ScheduledTaskView),
           }),
         catch: (cause) =>
           new ScheduledTaskError({

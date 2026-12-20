@@ -11,6 +11,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.features.adaptive.keyboard.installWindowKeyInterceptor
 
 /** Pass-4 P2 (review round 1): chord hosts of one window share one interceptor and leave the window as they found it. */
 @RunWith(RobolectricTestRunner::class)

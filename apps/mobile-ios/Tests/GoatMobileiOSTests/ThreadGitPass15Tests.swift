@@ -378,7 +378,7 @@ final class ThreadGitPass15Tests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Review/ThreadReviewScreen.swift")
+            .appendingPathComponent("Sources/Features/DevTools/Diff/ThreadReviewScreen.swift")
         let source = try String(contentsOf: screenURL, encoding: .utf8)
         XCTAssertFalse(
             source.contains("openURL($0)"),

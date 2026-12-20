@@ -1,0 +1,509 @@
+import Foundation
+
+extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
+    public var supportsThreadHistoryPagination: Bool { true }
+
+    struct ReadPageTarget {
+        let transportEnvironmentID: String
+        let wireThreadID: String
+        let cacheScopedID: String
+        let remoteMachineWire: [String: Any]?
+    }
+
+    /// Resolves `read_page` routing for both local threads and fleet-relayed `goat2-remote:<node>:<id>` threads
+    /// matching Rust `ClientFrame::ReadPage` (`crates/goat2-host-ws/src/ws/connection/dispatch.rs:145-152`).
+    func resolveReadPageTarget(threadID: String, machineID: String?) throws -> ReadPageTarget {
+        let envID = try resolveEnvironmentID(explicit: machineID ?? HostScopedThreadID.environmentID(from: threadID))
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
+
+        if let rec = frames.threadList.lifecycleRecord(forScopedID: scoped)
+            ?? frames.threadList.lifecycleRecord(forScopedID: threadID),
+           let remoteNode = rec.remoteMachineNodeID
+        {
+            let name = Self.sanitizedReadPageMachineName(rec.remoteMachineName ?? remoteNode, fallback: remoteNode)
+            return ReadPageTarget(
+                transportEnvironmentID: rec.transportEnvironmentID,
+                wireThreadID: rec.rawThreadID,
+                cacheScopedID: scoped,
+                remoteMachineWire: ["nodeId": remoteNode, "name": name]
+            )
+        }
+
+        if let remote = Self.parseRemoteThreadPrefix(rawThreadID) {
+            let knownName = lock.withLock {
+                pairedMachines.values.first(where: { $0.nodeID == remote.nodeID })?.displayName
+            } ?? frames.catalog.fleetPeer(nodeID: remote.nodeID)?.label
+            let name = Self.sanitizedReadPageMachineName(knownName ?? remote.nodeID, fallback: remote.nodeID)
+            return ReadPageTarget(
+                transportEnvironmentID: envID,
+                wireThreadID: remote.rawThreadID,
+                cacheScopedID: scoped,
+                remoteMachineWire: ["nodeId": remote.nodeID, "name": name]
+            )
+        }
+
+        let isDirectlyPaired = lock.withLock { pairedMachines[envID] != nil }
+        if !isDirectlyPaired, let peer = frames.catalog.fleetPeer(nodeID: envID) {
+            let name = Self.sanitizedReadPageMachineName(peer.label, fallback: peer.nodeID)
+            return ReadPageTarget(
+                transportEnvironmentID: peer.transportEnvironmentID,
+                wireThreadID: rawThreadID,
+                cacheScopedID: scoped,
+                remoteMachineWire: ["nodeId": peer.nodeID, "name": name]
+            )
+        }
+
+        return ReadPageTarget(
+            transportEnvironmentID: envID,
+            wireThreadID: rawThreadID,
+            cacheScopedID: scoped,
+            remoteMachineWire: nil
+        )
+    }
+
+    func buildReadPageParamsJSON(
+        target: ReadPageTarget,
+        before: UInt64,
+        limit: Int,
+        includeInherited: Bool = false,
+        inheritedCursor: [String: Any]? = nil
+    ) -> String {
+        var params: [String: Any] = [
+            "threadId": target.wireThreadID,
+            "before": before,
+            "limit": limit,
+        ]
+        if let machine = target.remoteMachineWire {
+            params["machine"] = machine
+        }
+        if includeInherited || inheritedCursor != nil {
+            params["includeInherited"] = true
+        }
+        if let inheritedCursor {
+            params["inheritedCursor"] = inheritedCursor
+        }
+        return LiveGoatCoreClientProjections.encodeJSON(params)
+    }
+
+    static func parseRemoteThreadPrefix(_ value: String) -> (nodeID: String, rawThreadID: String)? {
+        guard value.hasPrefix("goat2-remote:") else { return nil }
+        let rest = value.dropFirst("goat2-remote:".count)
+        guard let colon = rest.firstIndex(of: ":") else { return nil }
+        let rawNode = String(rest[..<colon])
+        let nodeID = (rawNode.removingPercentEncoding ?? rawNode).trimmingCharacters(in: .whitespacesAndNewlines)
+        let inner = String(rest[rest.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !nodeID.isEmpty, !inner.isEmpty else { return nil }
+        return (nodeID, inner)
+    }
+
+    private static func sanitizedReadPageMachineName(_ candidate: String, fallback: String) -> String {
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? fallback : trimmed
+    }
+
+    public func threadBaselineScopeKey(environmentID: String, threadID: String) -> String {
+        if let cache = bridge as? any NativeThreadBaselineCacheBridge {
+            return cache.threadBaselineScopeKey(environmentID: environmentID, threadID: threadID)
+        }
+        return "\(environmentID):\(threadID)"
+    }
+
+    public func loadPersistedThreadBaseline(
+        environmentID: String,
+        threadID: String
+    ) throws -> NativeThreadBaselineRecord? {
+        guard let cache = bridge as? any NativeThreadBaselineCacheBridge else {
+            return nil
+        }
+        return try cache.loadThreadBaseline(environmentID: environmentID, threadID: threadID)
+    }
+
+    public func savePersistedThreadBaseline(
+        environmentID: String,
+        threadID: String,
+        seq: UInt64,
+        payloadJSON: String,
+        essential: Bool = false
+    ) throws {
+        guard let cache = bridge as? any NativeThreadBaselineCacheBridge else {
+            return
+        }
+        try cache.saveThreadBaseline(
+            environmentID: environmentID,
+            threadID: threadID,
+            seq: seq,
+            payloadJSON: payloadJSON,
+            essential: essential
+        )
+    }
+
+    public func removePersistedThreadBaseline(environmentID: String, threadID: String) throws {
+        guard let cache = bridge as? any NativeThreadBaselineCacheBridge else {
+            return
+        }
+        try cache.removeThreadBaseline(environmentID: environmentID, threadID: threadID)
+    }
+
+    private static let baselinePersistQueue = DispatchQueue(
+        label: "si.goat.native.conversation-cache.baseline-persist",
+        qos: .utility
+    )
+
+    private static func isValidBaselineEnvironmentID(_ value: String) -> Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !value.contains("\0")
+            && !value.contains(":")
+    }
+
+    private static func isValidBaselineThreadID(_ value: String) -> Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !value.contains("\0")
+    }
+
+    func mergeLatestPageParsedWithHistoryCache(
+        scoped: String,
+        pageJSON: String?
+    ) -> ThreadParsedPage {
+        let envID = HostScopedThreadID.environmentID(from: scoped)
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: scoped)
+        let hasValidScope = envID.map(Self.isValidBaselineEnvironmentID) == true
+            && Self.isValidBaselineThreadID(rawThreadID)
+
+        if let pageJSON, !pageJSON.isEmpty {
+            let parsed = historyPages.mergeLatestPageParsed(
+                scopedThreadID: scoped,
+                pageJSON: pageJSON
+            )
+            if parsed.lines.isEmpty && parsed.inheritedSegments.isEmpty && parsed.inheritedNextCursor == nil {
+                // Online empty page (e.g., after clear_session) must evict stale in-memory & persisted baselines.
+                if pageJSON.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
+                    historyPages.clearThread(scoped)
+                    if hasValidScope, let envID {
+                        try? removePersistedThreadBaseline(environmentID: envID, threadID: rawThreadID)
+                    }
+                }
+                return parsed
+            }
+            if hasValidScope, let envID, !parsed.lines.isEmpty {
+                let seq = parsed.newestSeq ?? 0
+                let byteCount = pageJSON.utf8.count
+                if historyPages.shouldPersistBaseline(scopedThreadID: scoped, seq: seq, byteCount: byteCount) {
+                    let persistWork: @Sendable () -> Void = { [weak self] in
+                        guard let self else { return }
+                        do {
+                            try self.savePersistedThreadBaseline(
+                                environmentID: envID,
+                                threadID: rawThreadID,
+                                seq: seq,
+                                payloadJSON: pageJSON,
+                                essential: false
+                            )
+                            self.historyPages.recordPersistedBaseline(
+                                scopedThreadID: scoped,
+                                seq: seq,
+                                byteCount: byteCount
+                            )
+                        } catch {
+                            GoatCoreLog.warning("ConversationCache.saveThreadBaseline skipped for \(scoped): \(error)")
+                        }
+                    }
+                    if Thread.isMainThread {
+                        Self.baselinePersistQueue.async(execute: persistWork)
+                    } else {
+                        persistWork()
+                    }
+                }
+            }
+            return parsed
+        }
+
+        if let envID {
+            let isRevoked = lock.withLock { revokedEnvIDs.contains(envID) }
+                || ((try? isNotesEnvironmentRevoked(environmentID: envID)) == true)
+            if isRevoked {
+                historyPages.clearEnvironment(envID)
+                return .empty
+            }
+        }
+
+        if let cached = historyPages.cachedParsedPage(scopedThreadID: scoped),
+           !cached.lines.isEmpty || !cached.inheritedSegments.isEmpty
+        {
+            return cached
+        }
+
+        if hasValidScope, let envID {
+            do {
+                if let persisted = try loadPersistedThreadBaseline(environmentID: envID, threadID: rawThreadID),
+                   !persisted.payloadJSON.isEmpty
+                {
+                    return historyPages.mergeLatestPageParsed(
+                        scopedThreadID: scoped,
+                        pageJSON: persisted.payloadJSON
+                    )
+                }
+            } catch {
+                GoatCoreLog.warning("ConversationCache.loadThreadBaseline failed for \(scoped): \(error)")
+            }
+        }
+        return .empty
+    }
+
+    func mergeLatestPageWithHistoryCache(
+        scoped: String,
+        rawThreadID: String,
+        pageJSON: String?
+    ) -> (mergedPageJSON: String?, hasMoreHistory: Bool, oldestSeq: UInt64?) {
+        let parsed = mergeLatestPageParsedWithHistoryCache(scoped: scoped, pageJSON: pageJSON)
+        guard !parsed.lines.isEmpty || !parsed.inheritedSegments.isEmpty || parsed.inheritedNextCursor != nil else {
+            return (pageJSON, parsed.hasMore, parsed.oldestSeq)
+        }
+        let encoded = ThreadHistoryPageMerger.encodeMergedPageJSON(
+            lines: parsed.lines,
+            hasMore: parsed.hasMore,
+            threadID: rawThreadID,
+            foldedTurns: parsed.foldedTurns,
+            inheritedSegments: parsed.inheritedSegments,
+            inheritedNextCursor: parsed.inheritedNextCursor,
+            inheritedStatus: parsed.inheritedStatus
+        ) ?? pageJSON
+        return (encoded, parsed.hasMore, parsed.oldestSeq)
+    }
+
+    public func loadOlderThreadHistory(
+        threadID: String,
+        machineID: String?,
+        beforeSeq: UInt64,
+        limit: Int = ThreadHistoryPageMerger.defaultPageLimit
+    ) async throws -> ThreadHistoryPageResult {
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
+        let isOffline = lock.withLock { socketIDByEnv[target.transportEnvironmentID] == nil }
+        if isOffline {
+            throw GoatCoreError.environmentOffline(environmentID: target.transportEnvironmentID)
+        }
+        let cappedLimit = max(1, min(limit, 500))
+        let inheritedState = historyPages.inheritedPaginationState(
+            scopedThreadID: target.cacheScopedID,
+            beforeSeq: beforeSeq
+        )
+        let params = buildReadPageParamsJSON(
+            target: target,
+            before: beforeSeq,
+            limit: cappedLimit,
+            includeInherited: inheritedState.includeInherited,
+            inheritedCursor: inheritedState.cursor
+        )
+        let olderPageJSON = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "read_page",
+            paramsJSON: params
+        )
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        let merged = historyPages.prependOlderPageParsed(
+            scopedThreadID: target.cacheScopedID,
+            requestedBeforeSeq: beforeSeq,
+            olderPageJSON: olderPageJSON,
+            includedInherited: inheritedState.includeInherited
+        )
+        let detail = try await buildThreadDetailSnapshot(
+            environmentID: target.transportEnvironmentID,
+            rawThreadID: rawThreadID,
+            wireThreadID: target.wireThreadID,
+            scoped: target.cacheScopedID,
+            isOffline: false,
+            parsedPage: merged.page
+        )
+        return ThreadHistoryPageResult(
+            detail: detail,
+            loadedLineCount: merged.loadedLineCount,
+            hasMoreHistory: merged.page.hasMore,
+            oldestHistorySeq: merged.page.oldestSeq
+        )
+    }
+
+    public func loadDeferredTurnWork(
+        threadID: String,
+        machineID: String?,
+        runID: String
+    ) async throws -> ThreadHistoryPageResult? {
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
+        guard let range = historyPages.deferredTurnRange(scopedThreadID: target.cacheScopedID, runID: runID) else {
+            return nil
+        }
+        let isOffline = lock.withLock { socketIDByEnv[target.transportEnvironmentID] == nil }
+        if isOffline {
+            throw GoatCoreError.environmentOffline(environmentID: target.transportEnvironmentID)
+        }
+        let span = range.toSeq >= range.fromSeq ? Int(min(500, range.toSeq - range.fromSeq + 1)) : ThreadHistoryPageMerger.defaultPageLimit
+        let maxSafe = UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
+        let before: UInt64 = range.toSeq < maxSafe ? range.toSeq + 1 : maxSafe
+        let params = buildReadPageParamsJSON(target: target, before: before, limit: max(1, span))
+        let rangePageJSON = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "read_page",
+            paramsJSON: params
+        )
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        let merged = historyPages.mergeDeferredTurnPageParsed(
+            scopedThreadID: target.cacheScopedID,
+            runID: runID,
+            rangePageJSON: rangePageJSON
+        )
+        let detail = try await buildThreadDetailSnapshot(
+            environmentID: target.transportEnvironmentID,
+            rawThreadID: rawThreadID,
+            wireThreadID: target.wireThreadID,
+            scoped: target.cacheScopedID,
+            isOffline: false,
+            parsedPage: merged.page
+        )
+        return ThreadHistoryPageResult(
+            detail: detail,
+            loadedLineCount: merged.loadedLineCount,
+            hasMoreHistory: merged.page.hasMore,
+            oldestHistorySeq: merged.page.oldestSeq
+        )
+    }
+
+    func buildThreadDetailSnapshot(
+        environmentID envID: String,
+        rawThreadID: String,
+        wireThreadID: String? = nil,
+        scoped: String,
+        isOffline: Bool,
+        parsedPage: ThreadParsedPage
+    ) async throws -> ThreadDetailSnapshot {
+        let resolvedWireID = wireThreadID ?? rawThreadID
+        let activeMarkdown = bridge.activeMarkdownSnapshot(environmentID: envID, threadID: resolvedWireID)
+            ?? (resolvedWireID != rawThreadID ? bridge.activeMarkdownSnapshot(environmentID: envID, threadID: rawThreadID) : nil)
+        let inheritedLines = LiveGoatCoreClientProjections.extractInheritedHistoryLines(
+            fromSegments: parsedPage.inheritedSegments
+        )
+        let projected = LiveGoatCoreClientProjections.projectThreadPage(
+            lines: parsedPage.lines,
+            inheritedLines: inheritedLines,
+            activeMarkdownOverride: activeMarkdown
+        )
+        let hydratedMessages = hydrateCachedAttachmentPreviews(
+            environmentID: envID,
+            messages: projected.messages
+        )
+        for message in hydratedMessages {
+            if let apprID = message.inlineApproval?.decisionID {
+                frames.recordThreadRequestTarget(requestID: apprID, environmentID: envID, threadID: rawThreadID)
+            }
+            if let askID = message.askRequest?.decisionID {
+                frames.recordThreadRequestTarget(requestID: askID, environmentID: envID, threadID: rawThreadID)
+            }
+        }
+        if projected.maxSeq > 0 {
+            lock.withLock {
+                maxSeqByScopedThread[scoped] = max(maxSeqByScopedThread[scoped] ?? 0, projected.maxSeq)
+            }
+        }
+
+        var outboxRecords = (try? bridge.listOutbox(environmentID: envID, scopeID: resolvedWireID)) ?? []
+        if resolvedWireID != rawThreadID {
+            let extra = (try? bridge.listOutbox(environmentID: envID, scopeID: rawThreadID)) ?? []
+            if !extra.isEmpty {
+                var seenIDs = Set(outboxRecords.map(\.entryID))
+                for record in extra where seenIDs.insert(record.entryID).inserted {
+                    outboxRecords.append(record)
+                }
+            }
+        }
+        let outboxEntries = LiveGoatCoreClientProjections.projectOutboxEntries(outboxRecords)
+        let summary = try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: nil, fallbackArchived: nil)
+        let cardMeta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
+        let availableModels = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
+        let storedConfig = lock.withLock { composerConfigByScopedThread[scoped] }
+        let storedBaseline = frames.catalog.composerConfigBaseline(forScopedThread: scoped)
+        let config: ComposerConfiguration
+        if let engine = cardMeta?.engine {
+            if let storedConfig, storedBaseline == engine {
+                config = LiveThreadEngineConfig.enrichLabel(for: storedConfig, availableModels: availableModels)
+            } else {
+                if storedConfig != nil || storedBaseline != nil {
+                    lock.withLock { _ = composerConfigByScopedThread.removeValue(forKey: scoped) }
+                    frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
+                }
+                config = engine.toComposerConfiguration(availableModels: availableModels)
+            }
+        } else if let storedConfig {
+            config = LiveThreadEngineConfig.enrichLabel(for: storedConfig, availableModels: availableModels)
+        } else {
+            config = ComposerConfiguration()
+        }
+        let isStreaming: Bool
+        if projected.sawRunLifecycle && !projected.hasOpenRun {
+            isStreaming = false
+        } else {
+            let hasLiveStreamingMessage = hydratedMessages.contains(where: \.isStreaming)
+            isStreaming = projected.hasOpenRun || summary.runState == .running || hasLiveStreamingMessage
+        }
+        let workspaceRoot = cardMeta?.workspaceRoot ?? summary.projectWorkspaceRoot
+        let rawFeedSource = LiveGoatCoreClientFeedProjection.projectFeedSource(
+            lines: parsedPage.lines,
+            inheritedLines: inheritedLines,
+            foldedTurns: parsedPage.foldedTurns,
+            messages: hydratedMessages,
+            isStreamingActive: isStreaming,
+            threadID: resolvedWireID
+        )
+        let feedSource = hydrateCachedAttachmentPreviews(environmentID: envID, feed: rawFeedSource)
+        let isSideChat = (cardMeta?.sideChatOfThreadID ?? summary.sideChatOfThreadID) != nil
+        let sideChatAllowed = !isOffline && !isSideChat
+        return ThreadDetailSnapshot(
+            summary: summary,
+            messages: hydratedMessages,
+            activeModelLabel: config.modelLabel,
+            composerConfig: config,
+            availableModels: availableModels,
+            autocompleteItems: [],
+            outboxEntries: outboxEntries,
+            isStreamingActive: isStreaming,
+            isMachineOffline: isOffline,
+            providerSlashCommands: parsedPage.providerSlashCommands,
+            sideChatAllowed: sideChatAllowed,
+            feed: feedSource,
+            workspaceRoot: workspaceRoot,
+            hasMoreHistory: parsedPage.hasMore,
+            oldestHistorySeq: parsedPage.oldestSeq
+        )
+    }
+}
+
+extension CutoverGatedGoatCoreClient: ThreadHistoryPaginationClient {
+    public var supportsThreadHistoryPagination: Bool { true }
+    public func loadOlderThreadHistory(threadID: String, machineID: String?, beforeSeq: UInt64, limit: Int) async throws -> ThreadHistoryPageResult {
+        try await gated("loading earlier thread history") { underlying in
+            guard let paginator = underlying as? any ThreadHistoryPaginationClient else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "loadOlderThreadHistory")
+            }
+            return try await paginator.loadOlderThreadHistory(threadID: threadID, machineID: machineID, beforeSeq: beforeSeq, limit: limit)
+        }
+    }
+    public func loadDeferredTurnWork(threadID: String, machineID: String?, runID: String) async throws -> ThreadHistoryPageResult? {
+        try await gated("loading earlier turn work") { underlying in
+            guard let paginator = underlying as? any ThreadHistoryPaginationClient else { return nil }
+            return try await paginator.loadDeferredTurnWork(threadID: threadID, machineID: machineID, runID: runID)
+        }
+    }
+}
+
+extension DeferredLiveGoatCoreClient: ThreadHistoryPaginationClient {
+    var supportsThreadHistoryPagination: Bool {
+        guard let ready = resolvedClientIfReady() else { return true }
+        return (ready as? any ThreadHistoryPaginationClient)?.supportsThreadHistoryPagination ?? false
+    }
+    func loadOlderThreadHistory(threadID: String, machineID: String?, beforeSeq: UInt64, limit: Int) async throws -> ThreadHistoryPageResult {
+        guard let paginator = resolveForPenPairing() as? any ThreadHistoryPaginationClient else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "loadOlderThreadHistory")
+        }
+        return try await paginator.loadOlderThreadHistory(threadID: threadID, machineID: machineID, beforeSeq: beforeSeq, limit: limit)
+    }
+    func loadDeferredTurnWork(threadID: String, machineID: String?, runID: String) async throws -> ThreadHistoryPageResult? {
+        guard let paginator = resolveForPenPairing() as? any ThreadHistoryPaginationClient else { return nil }
+        return try await paginator.loadDeferredTurnWork(threadID: threadID, machineID: machineID, runID: runID)
+    }
+}

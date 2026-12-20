@@ -300,6 +300,25 @@ impl SlotGovernor {
         None
     }
 
+    pub(crate) fn slot_role_for(&self, environment_id: &str, socket_id: &str) -> SocketRole {
+        if self
+            .home_slot
+            .as_ref()
+            .is_some_and(|h| h.environment_id == environment_id && h.socket_id == socket_id)
+        {
+            SocketRole::Home
+        } else if self
+            .direct_slot
+            .as_ref()
+            .is_some_and(|d| d.environment_id == environment_id && d.socket_id == socket_id)
+        {
+            SocketRole::Direct
+        } else {
+            self.held_role(environment_id)
+                .unwrap_or_else(|| self.resolve_role(environment_id))
+        }
+    }
+
     fn held_role(&self, environment_id: &str) -> Option<SocketRole> {
         if self
             .home_slot
