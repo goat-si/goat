@@ -291,7 +291,7 @@ private class DirectFilesStoreAdapter(private val handle: FilesStoreHandle) : Ru
         val normDir = validateBaseDir(dirPath)
         val updated = handle.setDirExpanded(normDir, expanded)
         synchronized(lock) {
-            if (updated) expandedDirs.add(normDir) else expandedDirs.remove(normDir)
+            if (expanded) expandedDirs.add(normDir) else expandedDirs.remove(normDir)
         }
         return updated
     }
@@ -354,9 +354,14 @@ private class DirectFilesStoreAdapter(private val handle: FilesStoreHandle) : Ru
         val norm = validateBaseDir(path)
         val hit = handle.invalidatePath(norm)
         synchronized(lock) {
-            entriesByDir.remove(norm)
-            if (norm.isNotEmpty()) {
+            if (norm.isEmpty()) {
+                entriesByDir.clear()
+                expandedDirs.clear()
+            } else {
+                entriesByDir.remove(norm)
+                expandedDirs.remove(norm)
                 entriesByDir.keys.removeAll { it.startsWith("$norm/") }
+                expandedDirs.removeAll { it.startsWith("$norm/") }
             }
         }
         return hit
