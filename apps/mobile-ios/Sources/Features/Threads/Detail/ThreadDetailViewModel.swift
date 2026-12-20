@@ -144,9 +144,31 @@ public final class ThreadDetailViewModel {
     @ObservationIgnored var lastAppliedDeltaRevision: UInt64 = 0
     @ObservationIgnored var lastAppliedZeroRevDeltaSignature: (itemID: String?, offsetUTF16: UInt64?, text: String, isFinal: Bool)?
     var activeDeltaItemID: String?
+    private final class SessionOpenedFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var opened = false
+
+        func claimOpen() -> Bool {
+            lock.withLock {
+                guard !opened else { return false }
+                opened = true
+                return true
+            }
+        }
+
+        func releaseIfOpened() -> Bool {
+            lock.withLock {
+                guard opened else { return false }
+                opened = false
+                return true
+            }
+        }
+    }
+
     @ObservationIgnored nonisolated let threadSessionBridge: RustThreadSessionBridge
     @ObservationIgnored nonisolated let sessionEnvironmentKey: String
     @ObservationIgnored nonisolated let sessionRawThreadID: String
+    @ObservationIgnored nonisolated private let sessionOpenedFlag = SessionOpenedFlag()
 
     public init(
         threadID: String,
@@ -184,10 +206,12 @@ public final class ThreadDetailViewModel {
         if let observer = draftStoreErrorObserver {
             draftNotificationCenter.removeObserver(observer)
         }
-        _ = try? threadSessionBridge.closeThreadSession(
-            environmentID: sessionEnvironmentKey,
-            threadID: sessionRawThreadID
-        )
+        if sessionOpenedFlag.releaseIfOpened() {
+            _ = try? threadSessionBridge.closeThreadSession(
+                environmentID: sessionEnvironmentKey,
+                threadID: sessionRawThreadID
+            )
+        }
     }
 
     /// Composite machine + thread identity used by SwiftUI `.task(id:)` so switching to an identical
@@ -340,11 +364,13 @@ public final class ThreadDetailViewModel {
 
     public func load() async {
         let nowMs = UInt64(max(0, (Date().timeIntervalSince1970 * 1000.0).rounded()))
-        _ = try? threadSessionBridge.openThreadSession(
-            environmentID: sessionEnvironmentKey,
-            threadID: sessionRawThreadID,
-            nowMs: nowMs
-        )
+        if sessionOpenedFlag.claimOpen() {
+            _ = try? threadSessionBridge.openThreadSession(
+                environmentID: sessionEnvironmentKey,
+                threadID: sessionRawThreadID,
+                nowMs: nowMs
+            )
+        }
         try? threadSessionBridge.setActiveSurface(
             .thread(environmentID: sessionEnvironmentKey, threadID: sessionRawThreadID)
         )
@@ -483,7 +509,7 @@ public final class ThreadDetailViewModel {
             }
             if deltaIsFinal {
                 let nowMs = UInt64(max(0, (Date().timeIntervalSince1970 * 1000.0).rounded()))
-                _ = try? threadSessionBridge.flushDueSessionDeltas(nowMs: nowMs &+ 1_000)
+                _ = try? threadSessionBridge.flushDueSessionDeltas(nowMs: nowMs)
                 finalizeStreamingTail()
                 lastAppliedDeltaRevision = 0
                 lastAppliedZeroRevDeltaSignature = nil
