@@ -225,6 +225,21 @@ final class WaveArchIOSMig09Tests: XCTestCase {
             XCTFail("Unlisted relay must be rejected")
         case .invalid(let reason):
             XCTAssertFalse(reason.contains(secretRelayHost), "Error reason must never echo untrusted relay host: \(reason)")
+            XCTAssertEqual(reason, "Pairing QR payload contains an invalid or disallowed Pen invite.")
+        }
+
+        // Unlisted relay containing the word "expired" must not be misclassified as an expired QR.
+        let spoofedExpiredHost = "expired.attacker.example"
+        let spoofedExpiredPen = makePenQRPayload(
+            version: 1,
+            relays: ["wss://\(spoofedExpiredHost)"]
+        )
+        switch QRPairingPayloadValidator.validate("goat2://pair?pen=\(spoofedExpiredPen)", now: refNow) {
+        case .valid:
+            XCTFail("Unlisted relay with 'expired' in host must be rejected")
+        case .invalid(let reason):
+            XCTAssertFalse(reason.contains(spoofedExpiredHost))
+            XCTAssertEqual(reason, "Pairing QR payload contains an invalid or disallowed Pen invite.")
         }
 
         let dupDirectPen = makePenQRPayload(
