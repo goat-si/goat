@@ -301,6 +301,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
             notifications: suspensionNotifications,
             lowPowerModeProvider: lowPowerModeProvider
         )
+        self.crashCaptureManager = crashCaptureManager ?? CrashCaptureManager.makeDefault()
         self.suspensionDriver.setQuiesceHandlers(
             onQuiesceMark: { [weak self] markMs, lowPowerMode in
                 self?.handleQuiesceMark(markMs: markMs, lowPowerMode: lowPowerMode)
@@ -309,7 +310,6 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                 self?.handleLowPowerModeChanged(lowPowerMode)
             }
         )
-        self.crashCaptureManager = crashCaptureManager ?? CrashCaptureManager.makeDefault()
     }
 
     /// Caps `URLCache.shared` memory and disk budgets so HTTP image/asset responses cannot grow
