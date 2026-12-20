@@ -572,8 +572,8 @@ extension LiveGoatCoreClient {
                 promoteConnectedSocket(environmentID: envID, socketID: socketID)
                 notifyWorkspaceChanged()
             } else {
-                let isRevoked = (detail ?? "").contains("4401")
-                let closeCode: UInt16? = isRevoked ? 4401 : detail.flatMap(UInt16.init)
+                let closeCode = UniFFINativeClientBridge.parseSocketCloseCode(from: detail)
+                let isRevoked = closeCode == 4401
                 let (wasActive, wasPending, shouldRetry) = lock.withLock { () -> (Bool, Bool, Bool) in
                     let activeMatch = (socketIDByEnv[envID] == socketID || socketID.isEmpty)
                     let pendingMatch = (pendingSocketIDByEnv[envID] == socketID)

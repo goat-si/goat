@@ -3,6 +3,7 @@ import SwiftUI
 /// RN BotsTabScreen: header, pinned faces, rows, pair card, offline strip, pending, new-bot sheet.
 public struct BotsTabView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.workspaceTabActive) private var isTabActive
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel: BotsViewModel
@@ -15,6 +16,10 @@ public struct BotsTabView: View {
         self.workspace = workspace
         _viewModel = State(initialValue: BotsViewModel())
         _routes = State(initialValue: BotsTabRoutes.attached(to: workspace))
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
@@ -68,7 +73,7 @@ public struct BotsTabView: View {
             .environment(\.goatPalette, palette)
         }
         .alert(
-            newBotAlert?.title ?? "New bot",
+            newBotAlert?.title ?? GoatL10n.string(.botsNew, locale: effectiveLocale),
             isPresented: Binding(
                 get: { newBotAlert != nil },
                 set: { if !$0 { newBotAlert = nil } }
@@ -85,7 +90,7 @@ public struct BotsTabView: View {
         return WorkspaceTabHeader(
             accountInitials: workspace.accountInitials,
             trailingSymbol: "plus",
-            trailingAccessibilityLabel: "New bot",
+            trailingAccessibilityLabel: GoatL10n.string(.botsNew, locale: effectiveLocale),
             // P5A2-03: with no machine the plus leads only to Add Environment; hidden until that route is registered.
             trailingVisible: BotsNewBotGate.plusVisible(newBotContext, addEnvironmentAvailable: routes.addEnvironmentAvailable()),
             onAccountTap: { workspace.presentAccountMenu() },
@@ -156,7 +161,7 @@ public struct BotsTabView: View {
                     Text("No bots available yet.")
                         .font(.system(size: 14))
                         .foregroundStyle(palette.foregroundMuted.color)
-                    Button("Refresh") {
+                    Button(GoatL10n.string(.actionRefresh, locale: effectiveLocale)) {
                         Task { await workspace.refresh() }
                     }
                     .font(.system(size: 14, weight: .medium))

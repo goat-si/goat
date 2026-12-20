@@ -143,10 +143,10 @@ public func inboxActionLabels(for item: InboxDecisionItem) -> [String] {
 }
 
 /// Row title (`InboxTabScreen.tsx` itemTitleOf).
-public func inboxItemTitle(_ item: InboxDecisionItem) -> String {
+public func inboxItemTitle(_ item: InboxDecisionItem, locale: Locale = GoatL10n.activeLocale) -> String {
     switch item.kind {
     case .approval:
-        return item.approval?.appName ?? item.approval?.detail ?? "Approval needed"
+        return item.approval?.appName ?? item.approval?.detail ?? GoatL10n.string(.inboxApprovalNeeded, locale: locale)
     case .userInput:
         return item.questions.first?.question ?? "Question waiting"
     case .decision:

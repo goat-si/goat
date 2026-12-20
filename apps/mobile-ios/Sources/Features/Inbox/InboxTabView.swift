@@ -4,6 +4,7 @@ import SwiftUI
 /// Header clock opens the decision inbox when that route exists. There is no pull to refresh.
 public struct InboxTabView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.workspaceTabActive) private var isTabActive
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel: InboxViewModel
@@ -25,6 +26,7 @@ public struct InboxTabView: View {
 
     public var body: some View {
         let active = isTabActive
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         // Gate hidden-tab queue sorting/filtering/diffing on `workspaceTabActive` while keeping
         // lifecycle flush modifiers attached so switching away from Inbox still flushes staged decisions.
         let items = active ? inboxOrderedQueue(workspace.inboxItems) : []
@@ -49,7 +51,7 @@ public struct InboxTabView: View {
                 onTrailingTap: { routes.openDecisionInbox?() }
             ) {
                 HStack(spacing: 8) {
-                    Text("Inbox")
+                    Text(GoatL10n.string(.inboxTitle, locale: effectiveLocale))
                         .font(GoatTokens.Typography.headerTitle)
                         .foregroundStyle(palette.foreground.color)
                     if workspace.needsYouCount > 0 {
@@ -62,7 +64,9 @@ public struct InboxTabView: View {
                             .frame(minWidth: 22)
                             .background(palette.primary.color)
                             .clipShape(Capsule())
-                            .accessibilityLabel("\(workspace.needsYouCount) pending")
+                            .accessibilityLabel(
+                                GoatL10n.format(.adaptivePendingBadge, locale: effectiveLocale, workspace.needsYouCount)
+                            )
                     }
                 }
             }
@@ -255,8 +259,9 @@ public struct InboxTabView: View {
                         Button {
                             viewModel.kindFilter = filter
                         } label: {
+                            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                             HStack(spacing: 6) {
-                                Text(filter.rawValue)
+                                Text(filter.localizedLabel(locale: effectiveLocale))
                                     .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(active ? palette.primaryForeground.color : palette.foreground.color)
                                 Text("\(count)")

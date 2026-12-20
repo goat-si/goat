@@ -49,6 +49,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
     #endif
     private var attachmentEpochByEnv: [String: UInt64] = [:]
     private var activeSocketByEnv: [String: String] = [:]
+    private var lastCloseCodeByEnv: [String: UInt16] = [:]
     private var revokedEnvs: Set<String> = []
     private var desiredSubscriptionsByEnv: [String: [DesiredSubscription]] = [:]
     private var desiredBySubID: [String: DesiredSubscription] = [:]
@@ -331,10 +332,20 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
         }
     }
 
+    func lastCloseCodeForTesting(environmentID: String) -> UInt16? {
+        lock.withLock { lastCloseCodeByEnv[environmentID] }
+    }
+
     func onSocketClosed(environmentID: String, socketID: String, closeCode: UInt16?) {
         lock.withLock {
             let activeSocket = activeSocketByEnv[environmentID]
             let matchesActive = (activeSocket == socketID || (socketID.isEmpty && activeSocket != nil))
+            guard matchesActive || activeSocket == nil else { return }
+            if let closeCode {
+                lastCloseCodeByEnv[environmentID] = closeCode
+            } else {
+                lastCloseCodeByEnv.removeValue(forKey: environmentID)
+            }
             guard matchesActive else { return }
             let epoch = attachmentEpochByEnv[environmentID] ?? 0
             if closeCode == 4401 {
@@ -362,6 +373,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
     func clearEnvironment(_ environmentID: String) {
         lock.withLock {
             let previousSocket = activeSocketByEnv.removeValue(forKey: environmentID)
+            lastCloseCodeByEnv.removeValue(forKey: environmentID)
             let epoch = attachmentEpochByEnv.removeValue(forKey: environmentID) ?? 0
             revokedEnvs.remove(environmentID)
             let scopes = Set((desiredSubscriptionsByEnv.removeValue(forKey: environmentID) ?? []).map(\.scopeID))

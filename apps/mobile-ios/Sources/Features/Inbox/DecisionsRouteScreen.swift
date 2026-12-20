@@ -33,6 +33,7 @@ enum DecisionsRouteContent: Equatable, Sendable {
 
 public struct DecisionsRouteScreen: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var workspace: WorkspaceViewModel
     @State private var viewModel = InboxViewModel()
     private let routes: InboxRoutes
@@ -80,7 +81,9 @@ public struct DecisionsRouteScreen: View {
             }
         }
         .background(palette.sheet.color.ignoresSafeArea())
-        .navigationTitle("Decisions")
+        .navigationTitle(
+            GoatL10n.string(.settingsDecisions, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+        )
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -110,7 +113,9 @@ public struct DecisionsRouteScreen: View {
                     .foregroundStyle(palette.danger.color)
                     .accessibilityAddTraits(.isStaticText)
                 muted(message, size: 14)
-                GoatCardActionButton("Retry") { Task { await workspace.refresh() } }
+                GoatCardActionButton(
+                    GoatL10n.string(.actionRetry, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                ) { Task { await workspace.refresh() } }
             }
         case .empty:
             GoatEmptyStateView(

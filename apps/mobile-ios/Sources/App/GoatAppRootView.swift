@@ -163,28 +163,8 @@ public struct GoatAppRootView: View {
                     workspaceViewModel.scheduleLiveRefresh(debounceMs: 80)
                 }
             }
-            .onReceive(
-                NotificationCenter.default.publisher(for: .goatLiveThreadDidChange)
-                    .receive(on: DispatchQueue.main)
-            ) { notification in
-                guard !workspaceViewModel.isBlockedByCutover,
-                      let info = notification.userInfo,
-                      let scopedID = info["threadId"] as? String else { return }
-                let rawID = (info["rawThreadId"] as? String) ?? HostScopedThreadID.rawThreadID(from: scopedID)
-                let envID = info["environmentId"] as? String
-                let activeOpen = Self.activeOpenThreadTarget(
-                    in: workspaceViewModel,
-                    scopedID: scopedID,
-                    rawID: rawID,
-                    envID: envID
-                )
-                guard let activeOpen,
-                      let detailVM = workspaceViewModel.existingDetailViewModel(
-                          for: activeOpen.threadID,
-                          machineID: activeOpen.machineID
-                      ) else { return }
-                detailVM.handleLiveThreadNotification(info)
-            }
+            // Note: `.goatLiveThreadDidChange` is observed exclusively by `ThreadScreenFocusEffects` on the
+            // mounted `ThreadDetailView`, avoiding duplicate 2x delta dispatch to `ThreadDetailViewModel`.
     }
 
     private func reportPresence(for phase: ScenePhase) {
@@ -199,52 +179,6 @@ public struct GoatAppRootView: View {
             activeThreadIDs: activeThreads
         )
         (workspaceViewModel.client as? any LivePresenceAndPushClient)?.updateClientPresence(presence)
-    }
-
-    private static func activeOpenThreadTarget(
-        in workspace: WorkspaceViewModel,
-        scopedID: String,
-        rawID: String,
-        envID: String?
-    ) -> (threadID: String, machineID: String?)? {
-        func matches(_ candidateThreadID: String, candidateEnv: String?) -> Bool {
-            let idMatches = candidateThreadID == scopedID
-                || candidateThreadID == rawID
-                || HostScopedThreadID.rawThreadID(from: candidateThreadID) == rawID
-            guard idMatches else { return false }
-            if let envID, !envID.isEmpty,
-               let candidateEnv, !candidateEnv.isEmpty,
-               candidateEnv != envID
-            {
-                return false
-            }
-            return true
-        }
-        if let selected = workspace.selectedThreadID {
-            let selectedEnv = workspace.selectedThreadMachineID ?? HostScopedThreadID.environmentID(from: selected)
-            if matches(selected, candidateEnv: selectedEnv) {
-                return (selected, selectedEnv ?? envID)
-            }
-        }
-        for layer in workspace.navigator.presentations.reversed() {
-            for route in (layer.path + [layer.root]).reversed() {
-                if case .thread(.existing(let ref)) = route {
-                    let refEnv = ref.environmentId.isEmpty ? nil : ref.environmentId
-                    if matches(ref.threadId, candidateEnv: refEnv) {
-                        return (ref.threadId, refEnv ?? envID)
-                    }
-                }
-            }
-        }
-        for route in workspace.navigator.path.reversed() {
-            if case .thread(.existing(let ref)) = route {
-                let refEnv = ref.environmentId.isEmpty ? nil : ref.environmentId
-                if matches(ref.threadId, candidateEnv: refEnv) {
-                    return (ref.threadId, refEnv ?? envID)
-                }
-            }
-        }
-        return nil
     }
 }
 
