@@ -67,6 +67,8 @@ public final class RemoteBrowserViewModel {
     var pendingReleases: [String: String] = [:]
 
     @ObservationIgnored let service: any RemoteBrowserServiceProtocol
+    @ObservationIgnored let liveViewStore: RustLiveViewStoreBridge
+    @ObservationIgnored var rustSessionID: String?
     @ObservationIgnored let sleep: @Sendable (UInt64) async -> Void
     @ObservationIgnored var targetEpoch = 0
     @ObservationIgnored var controlEpoch = 0
@@ -99,6 +101,7 @@ public final class RemoteBrowserViewModel {
         }
     ) {
         self.service = service
+        self.liveViewStore = RustLiveViewStoreBridge(environmentID: HostScopedThreadID.parse(threadId)?.environmentID ?? "default")
         self.threadId = threadId
         self.surface = surface
         self.activeTabId = initialTabId
@@ -316,6 +319,17 @@ public final class RemoteBrowserViewModel {
         frameTask = nil
         controlTask = nil
         guard loadState == .live, isForeground, capabilities.previewFrames, liveAccess != .off else { return }
+        if let prev = rustSessionID { _ = liveViewStore.closeSession(sessionID: prev) }
+        let sid = "\(surface == .browser ? "browser" : "desktop"):\(threadId):\(activeTabId ?? "main"):\(targetEpoch)"
+        rustSessionID = sid
+        let mode: RustLiveViewAccessMode = (liveAccess == .viewOnly) ? .viewOnly : .control
+        _ = liveViewStore.openSession(
+            sessionID: sid,
+            targetKind: surface == .browser ? .browserTab : .desktopApp,
+            targetID: activeTabId ?? threadId,
+            accessMode: mode
+        )
+        liveViewStore.setSessionStatus(sessionID: sid, status: .streaming)
         let generation = frameGeneration
         let epoch = targetEpoch
         let frames = service.frames(surface: surface, threadId: threadId, tabId: activeTabId)
@@ -368,10 +382,25 @@ public final class RemoteBrowserViewModel {
             frame = next
             frameImage = decoded
             streamUnavailableReason = nil
+            if let sid = rustSessionID {
+                _ = liveViewStore.ingestFrameTelemetry(
+                    sessionID: sid,
+                    seq: UInt64(max(0, next.seq)),
+                    frameWidth: UInt32(max(0, next.width)),
+                    frameHeight: UInt32(max(0, next.height)),
+                    viewportWidth: UInt32(max(0, next.viewportWidth ?? next.width)),
+                    viewportHeight: UInt32(max(0, next.viewportHeight ?? next.height)),
+                    capturedAtMs: UInt64(max(0, next.capturedAtMs ?? 0)),
+                    ageMs: 0
+                )
+            }
         case let .unavailable(reason):
             frame = nil
             frameImage = nil
             streamUnavailableReason = RemoteBrowserUnavailableReason(wireReason: reason)
+            if let sid = rustSessionID {
+                liveViewStore.setPrivacyCurtain(sessionID: sid, engagedReason: .unknown)
+            }
             interactionEpoch += 1
             log("picture unavailable: \(reason)")
         }
@@ -388,9 +417,16 @@ public final class RemoteBrowserViewModel {
         }
         if state.controller == .you {
             activeLease = (epoch, state.tabId ?? activeTabId)
+            if let sid = rustSessionID {
+                liveViewStore.applyControlLease(sessionID: sid, holder: .remoteViewer, leaseID: state.tabId, grantedAtMs: 0, expiresAtMs: 0)
+            }
         } else {
             pendingReleases[Self.releaseKey(state.tabId ?? activeTabId)] = nil
             if activeLease?.epoch == epoch { activeLease = nil }
+            if let sid = rustSessionID {
+                let holder: RustLiveViewLeaseHolder = state.controller == .agent ? .agent : (state.controller == .anotherViewer ? .localOperator : .none)
+                liveViewStore.applyControlLease(sessionID: sid, holder: holder, leaseID: nil, grantedAtMs: 0, expiresAtMs: 0)
+            }
             if control?.controller == .you { interactionEpoch += 1 }
         }
         control = state

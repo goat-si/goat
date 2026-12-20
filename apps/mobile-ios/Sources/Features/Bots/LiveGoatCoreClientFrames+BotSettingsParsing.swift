@@ -177,4 +177,146 @@ extension LiveGoatCoreClientBotSettingsStore {
     static func stringArray(_ raw: Any?) -> [String] {
         (raw as? [Any])?.compactMap { $0 as? String } ?? []
     }
+
+    static func parseHostNotificationSettings(_ obj: [String: Any]) -> HostNotificationSettings {
+        let quietHours: HostQuietHours? = (obj["quietHours"] as? [String: Any]).map { q in
+            HostQuietHours(
+                enabled: (q["enabled"] as? Bool) ?? false,
+                start: (q["start"] as? String) ?? "22:00",
+                end: (q["end"] as? String) ?? "08:00",
+                timezone: (q["timezone"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            )
+        }
+        return HostNotificationSettings(
+            quietHours: quietHours,
+            turnCompleteMode: (obj["turnCompleteMode"] as? String).flatMap(TurnCompleteNotificationMode.init(rawValue:)) ?? .unfocused,
+            phoneOnlyWhenAway: (obj["phoneOnlyWhenAway"] as? Bool) ?? true,
+            awayAfterSecs: (obj["awayAfterSecs"] as? Int) ?? 60,
+            heldEscalationSecs: (obj["heldEscalationSecs"] as? Int) ?? 30,
+            muteExemptNeedsYou: (obj["muteExemptNeedsYou"] as? Bool) ?? true,
+            agentScope: (obj["agentScope"] as? String).flatMap(AgentNotificationScope.init(rawValue:))
+        )
+    }
+
+    static func parseThreadServerSettings(_ obj: [String: Any], canWrite: Bool) -> SettingsThreadServerSettings {
+        SettingsThreadServerSettings(
+            autoResumeLimitedThreads: (obj["autoResumeLimitedThreads"] as? Bool) ?? false,
+            snoozeLimitedThreads: (obj["snoozeLimitedThreads"] as? Bool) ?? false,
+            autoSettleOnMerge: (obj["sidebarAutoSettleOnMerge"] as? Bool) ?? true,
+            autoSettleAfterDays: (obj["sidebarAutoSettleAfterDays"] as? Int) ?? (obj["autoSettleAfterDays"] as? Int),
+            canWrite: canWrite
+        )
+    }
+
+    static func parseFleetMachineRow(_ row: [String: Any], homeID: String?) -> LiveHubFleetNodeRecord? {
+        let statusObj = row["status"] as? [String: Any]
+        let machineObj = (statusObj?["machine"] as? [String: Any]) ?? (row["machine"] as? [String: Any])
+        guard let id = nonEmpty(machineObj?["nodeId"]) ?? nonEmpty(row["nodeId"]) ?? nonEmpty(row["id"]) else { return nil }
+        if (statusObj?["hidden"] as? Bool) == true || (row["hidden"] as? Bool) == true { return nil }
+        let name = nonEmpty(machineObj?["name"]) ?? nonEmpty(row["name"]) ?? nonEmpty(row["label"]) ?? id
+        let state = (nonEmpty(statusObj?["state"]) ?? nonEmpty(row["state"]) ?? nonEmpty(row["status"]) ?? "").lowercased()
+        let online = (row["online"] as? Bool) ?? (row["connected"] as? Bool) ?? (state == "online" || state == "connected")
+        let isLocalHostEntry = statusObj != nil && nonEmpty(row["penNodeId"]) == nil && statusObj?["link"] == nil
+        let isHub = (row["isHub"] as? Bool) ?? (id == homeID) || isLocalHostEntry
+        let linkObj = statusObj?["link"] as? [String: Any]
+        let pathObj = row["path"] as? [String: Any]
+        let transport = nonEmpty(linkObj?["kind"]) ?? nonEmpty(pathObj?["kind"]) ?? nonEmpty(row["transport"]) ?? nonEmpty(row["routeKind"])
+        let routes = (row["routes"] as? [String]).flatMap { $0.isEmpty ? nil : $0.joined(separator: ", ") } ?? nonEmpty(pathObj?["detail"])
+        let lastSeen = nonEmpty(statusObj?["lastSeenAt"]) ?? nonEmpty(row["lastSeenAt"]) ?? nonEmpty(row["lastSeenText"])
+        let enabledFlag = (statusObj?["enabled"] as? Bool) ?? (row["enabled"] as? Bool)
+        return LiveHubFleetNodeRecord(
+            nodeID: id, name: name, isOnline: online, isHub: isHub,
+            transportSummary: transport, routesSummary: routes, lastSeenText: lastSeen,
+            classBadges: (row["classes"] as? [String]) ?? (row["classBadges"] as? [String]) ?? [],
+            facts: (row["facts"] as? [String]) ?? [],
+            missingCLIs: (row["missingClis"] as? [String]) ?? (row["missingCLIs"] as? [String]) ?? [],
+            childOptIn: (row["childOptIn"] as? Bool) ?? enabledFlag,
+            removable: (row["removable"] as? Bool) ?? !isHub
+        )
+    }
+
+    static func parseFleetPeers(from root: [String: Any], existing: [LiveHubFleetNodeRecord]) -> [LiveHubFleetNodeRecord]? {
+        let snapshotObj = (root["snapshot"] as? [String: Any]) ?? root
+        let homeID = nonEmpty(root["homeNodeId"]) ?? nonEmpty((snapshotObj["home"] as? [String: Any])?["nodeId"])
+        if (root["type"] as? String) == "fleet_delta" || root["updated"] != nil || root["removed"] != nil {
+            var map = Dictionary(uniqueKeysWithValues: existing.map { ($0.nodeID, $0) })
+            for id in (root["removed"] as? [String]) ?? [] { map.removeValue(forKey: id) }
+            for row in (root["updated"] as? [[String: Any]]) ?? [] {
+                if let parsed = parseFleetMachineRow(row, homeID: homeID) { map[parsed.nodeID] = parsed }
+            }
+            return map.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+        guard let rawMachines = (snapshotObj["machines"] as? [[String: Any]]) ?? (snapshotObj["nodes"] as? [[String: Any]]) ?? (snapshotObj["peers"] as? [[String: Any]]) else { return nil }
+        return rawMachines.compactMap { parseFleetMachineRow($0, homeID: homeID) }
+    }
+}
+
+/// Complete Pool Owner snapshot parsed from `HostFrame::HostStatus.poolOwner`.
+struct LiveBotPoolOwner: Equatable, Sendable {
+    let clusterID: String
+    let nodeID: String
+    let generation: String
+    let rosterRevision: String
+    let roster: [String: String]
+    let poolMainNodeID: String?
+    let poolMainBotID: String?
+
+    var isRemoteHub: Bool { poolMainNodeID != nil }
+    var wireExpectedPoolOwner: [String: Any] {
+        ["clusterId": clusterID, "nodeId": nodeID, "generation": generation, "rosterRevision": rosterRevision]
+    }
+    func contains(botID: String) -> Bool { roster.values.contains(botID) }
+
+    static func parse(from hostStatusRoot: [String: Any]) -> LiveBotPoolOwner? {
+        guard let ownerObj = hostStatusRoot["poolOwner"] as? [String: Any],
+              (ownerObj["phase"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "ready",
+              let clusterID = LiveGoatCoreClientBotSettingsStore.nonEmpty(ownerObj["clusterId"]),
+              let nodeID = LiveGoatCoreClientBotSettingsStore.nonEmpty(ownerObj["nodeId"]),
+              let generation = parsePositiveCounterString(ownerObj["generation"]),
+              let rosterRevision = parsePositiveCounterString(ownerObj["rosterRevision"]) else { return nil }
+        if let vNum = ownerObj["v"] as? NSNumber, vNum.intValue != 1 { return nil }
+        let mainObj = hostStatusRoot["poolMain"] as? [String: Any]
+        let poolMainNodeID = LiveGoatCoreClientBotSettingsStore.nonEmpty(mainObj?["nodeId"])
+        if let poolMainNodeID, poolMainNodeID != nodeID { return nil }
+        return LiveBotPoolOwner(
+            clusterID: clusterID, nodeID: nodeID, generation: generation, rosterRevision: rosterRevision,
+            roster: (ownerObj["roster"] as? [String: String]) ?? [:],
+            poolMainNodeID: poolMainNodeID,
+            poolMainBotID: LiveGoatCoreClientBotSettingsStore.nonEmpty(mainObj?["botId"])
+        )
+    }
+
+    private static func parsePositiveCounterString(_ raw: Any?) -> String? {
+        if let str = raw as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let val = UInt64(trimmed), val > 0, String(val) == trimmed else { return nil }
+            return trimmed
+        }
+        if let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID(), num.uint64Value > 0 {
+            return String(num.uint64Value)
+        }
+        return nil
+    }
+}
+
+/// Logical-clock home claim matching `packages/contracts/src/settings.ts` (`GoatBotHomeClaim`).
+struct GoatBotHomeClaim: Equatable, Sendable {
+    let environmentID: String
+    let claimedAt: Int64
+    let claimID: String
+
+    static func compare(_ lhs: GoatBotHomeClaim, _ rhs: GoatBotHomeClaim) -> Int {
+        if lhs.claimedAt != rhs.claimedAt { return lhs.claimedAt < rhs.claimedAt ? -1 : 1 }
+        return lhs.claimID == rhs.claimID ? 0 : (lhs.claimID < rhs.claimID ? -1 : 1)
+    }
+
+    static func makeNext(
+        environmentID: String, nowMs: Int64, observedMax: GoatBotHomeClaim?,
+        randomID: () -> String = { UUID().uuidString }
+    ) -> GoatBotHomeClaim {
+        let logical = observedMax.map { $0.claimedAt < Int64.max ? $0.claimedAt + 1 : Int64.max } ?? 0
+        return GoatBotHomeClaim(environmentID: environmentID, claimedAt: max(max(0, nowMs), logical), claimID: randomID())
+    }
+
+    var wireObject: [String: Any] { ["environmentId": environmentID, "claimedAt": claimedAt, "claimId": claimID] }
 }

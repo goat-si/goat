@@ -13,6 +13,7 @@ import Observation
 @MainActor
 public final class LiveVoiceByokViewModel {
     private let client: any GoatCoreLiveVoiceProviding
+    private let rustSession: RustLiveVoiceSessionBridge
     public let environmentID: String
 
     public private(set) var providers: [LiveVoiceProviderStatus] = []
@@ -32,6 +33,15 @@ public final class LiveVoiceByokViewModel {
     ) {
         self.client = client
         self.environmentID = environmentID
+        self.rustSession = RustLiveVoiceSessionBridge(environmentID: environmentID)
+    }
+
+    /// Canonical BYOK provider catalog backed by Rust `LiveVoiceSessionHandle`.
+    public var byokCatalog: RustLiveVoiceByokCatalog { rustSession.byokProviderCatalog() }
+
+    /// Validates an official provider URL against Rust pinned-host guardrails.
+    public func validateProviderURL(_ url: String, for provider: LiveVoiceByokProvider) throws -> String {
+        try rustSession.validateProviderURL(provider: provider, url: url)
     }
 
     // MARK: - Queries
@@ -169,6 +179,14 @@ public final class LiveVoiceByokViewModel {
         // lingers on error or cancellation.
         draftKeysByProvider[provider] = ""
         rowErrorsByProvider[provider] = nil
+        // Reject consumer OAuth JWTs locally via Rust auth-guard before sending anything over Pen.
+        if trimmed.hasPrefix("eyJ"), trimmed.split(separator: ".").count == 3 {
+            do { _ = try rustSession.validateByokKey(provider: provider, rawApiKey: trimmed) }
+            catch {
+                rowErrorsByProvider[provider] = error.localizedDescription
+                return false
+            }
+        }
         isBusy = true
         defer { isBusy = false }
 
