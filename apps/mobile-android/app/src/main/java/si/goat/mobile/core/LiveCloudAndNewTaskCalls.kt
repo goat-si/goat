@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.features.cloudprojects.ApprovalKeyBindResult
@@ -128,7 +129,8 @@ internal class LiveCloudAndNewTaskCalls(
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val arr = root.optJSONArray("refs") ?: root.optJSONArray("branches") ?: JSONArray()
+                val payload = root.optJSONObject("listRefs") ?: root
+                val arr = payload.optJSONArray("refs") ?: payload.optJSONArray("branches") ?: JSONArray()
                 val branches = buildList(arr.length()) {
                     for (i in 0 until arr.length()) {
                         val b = arr.optJSONObject(i) ?: continue
@@ -139,12 +141,12 @@ internal class LiveCloudAndNewTaskCalls(
                                 current = b.optBoolean("current", false),
                                 isDefault = b.optBoolean("isDefault", false),
                                 isRemote = b.optBoolean("isRemote", false),
-                                worktreePath = b.optString("worktreePath").ifBlank { null },
+                                worktreePath = if (b.isNull("worktreePath")) null else b.optString("worktreePath").ifBlank { null },
                             ),
                         )
                     }
                 }
-                val next = root.optString("nextCursor").ifBlank { null }
+                val next = if (payload.isNull("nextCursor")) null else payload.optString("nextCursor").ifBlank { null }
                 CoreValueResult.Success(NewTaskBranchPage(branches = branches, nextCursor = next))
             }
         }
@@ -222,10 +224,12 @@ internal class LiveCloudAndNewTaskCalls(
         return when (val res = runtime.performCanonicalRpc(environmentId, "pull_request_linked_threads", params, freshCid())) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
-                val arr = runCatching { JSONObject(res.value).optJSONArray("threads") }.getOrNull()
+                val root = runCatching { JSONObject(res.value) }.getOrNull()
+                val payload = root?.optJSONObject("pullRequestLinkedThreads") ?: root
+                val arr = payload?.optJSONArray("threads")
                 val id = (0 until (arr?.length() ?: 0)).firstNotNullOfOrNull { idx ->
                     val t = arr?.optJSONObject(idx) ?: return@firstNotNullOfOrNull null
-                    if (t.optString("archivedAt").isBlank()) t.optString("id").ifBlank { null } else null
+                    if (t.isNull("archivedAt") || t.optString("archivedAt").isBlank()) t.optString("id").ifBlank { null } else null
                 }
                 CoreValueResult.Success(id)
             }
@@ -248,11 +252,22 @@ internal class LiveCloudAndNewTaskCalls(
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val detail = root.optJSONObject("detail") ?: root.optJSONObject("pullRequest") ?: root
+                val detailObj = root.optJSONObject("pullRequestDetail")
+                val summaryObj = detailObj?.optJSONObject("summary")
+                    ?: root.optJSONObject("pullRequest")
+                    ?: root.optJSONObject("detail")
+                    ?: detailObj
+                    ?: root
+                val headBranch = summaryObj.optString("headBranch").ifBlank {
+                    detailObj?.optString("headBranch").orEmpty().ifBlank { "main" }
+                }
+                val url = summaryObj.optString("url").ifBlank {
+                    detailObj?.optString("url").orEmpty()
+                }
                 CoreValueResult.Success(
                     NewTaskPullRequestHead(
-                        headBranch = detail.optString("headBranch", "main"),
-                        url = detail.optString("url"),
+                        headBranch = headBranch,
+                        url = url,
                     ),
                 )
             }
@@ -336,19 +351,26 @@ internal class LiveCloudAndNewTaskCalls(
             val params = JSONObject().put("query", query.trim().take(200)).put("limit", 30)
             val res = runtime.performCanonicalRpc(envId, "search_threads", params, freshCid())
             if (res is CoreValueResult.Success) {
-                val arr = runCatching { JSONObject(res.value).optJSONArray("hits") }.getOrNull() ?: continue
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: continue
+                val wrapper = root.optJSONObject("searchThreads") ?: root
+                val arr = wrapper.optJSONArray("matches")
+                    ?: wrapper.optJSONArray("hits")
+                    ?: root.optJSONArray("matches")
+                    ?: root.optJSONArray("hits")
+                    ?: continue
                 for (i in 0 until arr.length()) {
                     val h = arr.optJSONObject(i) ?: continue
+                    val matchEnv = h.optString("host").ifBlank { envId }
                     matches.add(
                         ThreadMessageSearchMatch(
-                            environmentId = envId,
+                            environmentId = matchEnv,
                             threadId = h.optString("threadId"),
                             messageId = h.optString("messageId").ifBlank { "hit-$i" },
                             source = h.optString("source", "assistant"),
                             snippet = h.optString("snippet"),
                             quality = if (h.has("quality")) h.optDouble("quality") else null,
                             hits = if (h.has("hits")) h.optInt("hits") else null,
-                            messageCreatedAt = h.optString("messageCreatedAt").ifBlank { null },
+                            messageCreatedAt = if (h.isNull("messageCreatedAt")) null else h.optString("messageCreatedAt").ifBlank { null },
                         ),
                     )
                 }
@@ -444,7 +466,10 @@ internal class LiveCloudAndNewTaskCalls(
             val minExistingSeq = runtime.threadFlows[scoped.compositeId]?.value?.items
                 ?.mapNotNull { it.seq?.takeIf { s -> s > 0L } }
                 ?.minOrNull()
-            val trackedOldest = oldestLoadedSeqByThread[scoped.compositeId]
+            val trackedOldest = listOfNotNull(
+                oldestLoadedSeqByThread[scoped.compositeId],
+                runtime.oldestLoadedSeqForThread(scoped.compositeId),
+            ).minOrNull()
             val beforeSeq = listOfNotNull(trackedOldest, minExistingSeq).minOrNull()
                 ?: runtime.latestSeqForThread(scoped.compositeId).takeIf { it > 0L }
                 ?: 9_007_199_254_740_991L
@@ -452,11 +477,13 @@ internal class LiveCloudAndNewTaskCalls(
                 runtime.threadFlows[scoped.compositeId]?.update { it?.copy(hasMoreHistory = false) }
                 return CoreActionResult.Accepted
             }
+            val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
             val params = JSONObject()
                 .put("threadId", scoped.threadId)
                 .put("before", beforeSeq)
                 .put("limit", 50)
-            return when (val res = runtime.performCanonicalRpc(scoped.environmentId.ifBlank { null }, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
+                .apply { machineRef?.let { put("machine", it) } }
+            return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
                 is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message)
                 is CoreValueResult.Success -> {
                     val root = runCatching { JSONObject(res.value) }.getOrNull()
@@ -473,6 +500,7 @@ internal class LiveCloudAndNewTaskCalls(
                     val cursorAdvanced = minSeq < Long.MAX_VALUE && minSeq < beforeSeq
                     if (minSeq < Long.MAX_VALUE) {
                         oldestLoadedSeqByThread.merge(scoped.compositeId, minSeq, ::minOf)
+                        runtime.recordOldestLoadedSeq(scoped.compositeId, minSeq)
                     }
                     val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
                     page.items.forEach { item ->
@@ -497,8 +525,6 @@ internal class LiveCloudAndNewTaskCalls(
                         val existingIds = base.items.mapTo(HashSet()) { it.id }
                         val olderUnique = page.items.filterNot { it.id in existingIds }
                         val nextItems = if (olderUnique.isNotEmpty()) {
-                            // Preserve strict newest-first order (index 0 at bottom of reverseLayout LazyColumn)
-                            // while deduplicating across pages.
                             val hasSeq = base.items.any { (it.seq ?: 0L) > 0L } && olderUnique.any { (it.seq ?: 0L) > 0L }
                             if (hasSeq) {
                                 LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(

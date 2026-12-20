@@ -77,13 +77,14 @@ internal class LiveNotesHostCalls(
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                if (root.optBoolean("exists", false)) {
+                val payload = root.optJSONObject("workspaceFileWritten") ?: root
+                if (payload.optBoolean("exists", false)) {
                     CoreValueResult.Success(NoteWriteOutcome.Exists)
-                } else if (root.optBoolean("conflict", false)) {
-                    val current = parseNoteDocument(input.path, root.optJSONObject("current")?.toString() ?: res.value)
+                } else if (payload.optBoolean("conflict", false)) {
+                    val current = parseNoteDocument(input.path, payload.optJSONObject("current")?.toString() ?: payload.toString())
                     CoreValueResult.Success(NoteWriteOutcome.Conflict(current))
                 } else {
-                    val saved = parseNoteDocument(input.path, res.value, fallbackBody = input.body, fallbackStatus = input.status)
+                    val saved = parseNoteDocument(input.path, payload.toString(), fallbackBody = input.body, fallbackStatus = input.status)
                     CoreValueResult.Success(NoteWriteOutcome.Saved(saved))
                 }
             }
@@ -119,7 +120,8 @@ internal class LiveNotesHostCalls(
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val arr = root.optJSONArray("projects") ?: JSONArray()
+                val payload = root.optJSONObject("machineNewThreadOptions") ?: root
+                val arr = payload.optJSONArray("projects") ?: JSONArray()
                 val list = buildList(arr.length()) {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
@@ -180,8 +182,19 @@ internal class LiveNotesHostCalls(
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val url = root.optString("url").ifBlank { root.optString("assetUrl") }
-                val expires = root.optLong("expiresAtEpochMs", runtime.clockMs() + 15 * 60_000L)
+                val payload = root.optJSONObject("assetUrl") ?: root
+                val relativeUrl = if (payload.isNull("relativeUrl")) "" else payload.optString("relativeUrl", "")
+                val fallbackUrl = if (payload.isNull("url")) "" else payload.optString("url", "")
+                val url = relativeUrl.ifBlank { fallbackUrl }.ifBlank {
+                    if (root.isNull("assetUrl")) "" else root.optString("assetUrl", "")
+                }
+                val defaultExpiry = runtime.clockMs() + 15 * 60_000L
+                val expires = when {
+                    payload.has("expiresAt") && !payload.isNull("expiresAt") -> payload.optLong("expiresAt", defaultExpiry)
+                    payload.has("expiresAtEpochMs") && !payload.isNull("expiresAtEpochMs") ->
+                        payload.optLong("expiresAtEpochMs", defaultExpiry)
+                    else -> defaultExpiry
+                }
                 CoreValueResult.Success(NoteFileMintResult(url = url, expiresAtEpochMs = expires))
             }
         }
@@ -203,10 +216,12 @@ internal class LiveNotesHostCalls(
 
     private fun parseNotesFeed(raw: String): NotesFeedSnapshot {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return NotesFeedSnapshot(emptyList())
-        val entries = root.optJSONArray("notes") ?: root.optJSONArray("entries") ?: JSONArray()
+        val payload = root.optJSONObject("workspaceListing") ?: root
+        val entries = payload.optJSONArray("notes") ?: payload.optJSONArray("entries") ?: JSONArray()
         val notes = buildList(entries.length()) {
             for (i in 0 until entries.length()) {
                 val item = entries.optJSONObject(i) ?: continue
+                if (item.optString("kind").equals("directory", ignoreCase = true)) continue
                 val path = item.optString("path").ifBlank { item.optString("relativePath") }
                 if (path.isBlank()) continue
                 val folder = path.substringBefore("/", "").takeIf { path.contains("/") && it.isNotEmpty() }
@@ -228,7 +243,7 @@ internal class LiveNotesHostCalls(
             }
         }
         val folders = notes.mapNotNull { it.folder }.distinct().sorted()
-        return NotesFeedSnapshot(notes = notes, folders = folders, truncated = root.optBoolean("truncated", false))
+        return NotesFeedSnapshot(notes = notes, folders = folders, truncated = payload.optBoolean("truncated", false))
     }
 
     private fun parseNoteDocument(
@@ -238,20 +253,25 @@ internal class LiveNotesHostCalls(
         fallbackStatus: NoteStatus? = null,
     ): NoteDocumentItem {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
-        val body = root.optString("body").ifBlank { root.optString("contents").ifBlank { fallbackBody } }
-        val statusStr = root.optString("status").lowercase()
+        val payload = root.optJSONObject("workspaceFile")
+            ?: root.optJSONObject("workspaceFileWritten")
+            ?: root
+        val body = payload.optString("body").ifBlank { payload.optString("contents").ifBlank { fallbackBody } }
+        val statusStr = payload.optString("status").lowercase()
         val status = NoteStatus.entries.firstOrNull { it.wireName == statusStr } ?: fallbackStatus ?: NoteStatus.IDEA
-        val folder = path.substringBefore("/", "").takeIf { path.contains("/") && it.isNotEmpty() }
+        val resolvedPath = payload.optString("relativePath").ifBlank { payload.optString("path").ifBlank { path } }
+        val folder = resolvedPath.substringBefore("/", "").takeIf { resolvedPath.contains("/") && it.isNotEmpty() }
+        val byteLen = if (payload.has("byteLength")) payload.optInt("byteLength") else payload.optInt("size", body.toByteArray(Charsets.UTF_8).size)
         return NoteDocumentItem(
-            path = root.optString("path").ifBlank { path },
+            path = resolvedPath,
             folder = folder,
-            title = root.optString("title").ifBlank { path.substringAfterLast('/').removeSuffix(".md") },
+            title = payload.optString("title").ifBlank { resolvedPath.substringAfterLast('/').removeSuffix(".md") },
             status = status,
-            pinned = root.optBoolean("pinned", false),
-            preview = root.optString("preview").ifBlank { body.lineSequence().firstOrNull { it.isNotBlank() }?.take(140).orEmpty() },
-            revision = root.optString("revision").ifBlank { root.optString("version") },
-            updatedAt = root.optString("updatedAt"),
-            size = root.optInt("size", body.toByteArray(Charsets.UTF_8).size),
+            pinned = payload.optBoolean("pinned", false),
+            preview = payload.optString("preview").ifBlank { body.lineSequence().firstOrNull { it.isNotBlank() }?.take(140).orEmpty() },
+            revision = payload.optString("revision").ifBlank { payload.optString("version") },
+            updatedAt = payload.optString("updatedAt"),
+            size = byteLen,
             body = body,
         )
     }

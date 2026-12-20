@@ -58,7 +58,13 @@ class LiveGoatCoreClient private constructor(
     ComposerAttachHostCalls by surfaces,
     InboxQueueClient by surfaces,
     ThreadsListActionsClient by surfaces,
-    ThreadsTerminalClient by surfaces {
+    ThreadsTerminalClient by surfaces,
+    ThreadsListClient by surfaces,
+    FleetHubClient by surfaces,
+    GoatLibraryClient by surfaces,
+    GoatMemoryClient by surfaces,
+    GoatBotLibraryClient by surfaces,
+    GoatRemoteMachinesSource by surfaces {
 
     constructor(
         penChannel: PenChannel,
@@ -244,22 +250,6 @@ class LiveGoatCoreClient private constructor(
         }
 
     init {
-        surfaces.git = LiveGitHostCalls(runtime)
-        surfaces.notes = LiveNotesHostCalls(runtime)
-        surfaces.media = LiveMediaHostCalls(penHttp)
-        surfaces.pullRequests = LivePullRequestCoreCalls(runtime)
-        surfaces.richContent = LiveRichContentHost(runtime, penHttp)
-        surfaces.terminals = terminalsStore
-        runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
-        runtime.frames.onRecordAttachmentThread = surfaces.richContent::recordAttachmentThread
-        runtime.frames.onCardsCaughtUp = { runtime.scope.launch { terminalsStore.loadThreadsTerminals() } }
-        surfaces.cloudAndNewTask = LiveCloudAndNewTaskCalls(
-            runtime = runtime,
-            actions = actions,
-            reconnectHost = ::reconnectHostById,
-            loadUsageSummary = ::loadUsageSummary,
-        )
-        surfaces.inboxAndThreads = LiveInboxAndThreadsActions(runtime, actions)
         pairingController = LiveGoatCoreClientPairing(
             bridge = bridge,
             penChannel = penChannel,
@@ -281,6 +271,29 @@ class LiveGoatCoreClient private constructor(
             ioDispatcher = ioDispatcher,
             clockMs = clockMs,
         )
+        surfaces.git = LiveGitHostCalls(runtime)
+        surfaces.notes = LiveNotesHostCalls(runtime)
+        surfaces.media = LiveMediaHostCalls(penHttp)
+        surfaces.pullRequests = LivePullRequestCoreCalls(runtime)
+        surfaces.richContent = LiveRichContentHost(runtime, penHttp)
+        surfaces.terminals = terminalsStore
+        runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
+        runtime.frames.onRecordAttachmentThread = surfaces.richContent::recordAttachmentThread
+        surfaces.cloudAndNewTask = LiveCloudAndNewTaskCalls(
+            runtime = runtime,
+            actions = actions,
+            reconnectHost = ::reconnectHostById,
+            loadUsageSummary = ::loadUsageSummary,
+        )
+        surfaces.inboxAndThreads = LiveInboxAndThreadsActions(runtime, actions)
+        surfaces.threadsAndFleet = LiveThreadsAndFleetClients(
+            runtime = runtime,
+            actions = actions,
+            cloudAndNewTask = surfaces.cloudAndNewTask,
+            switchActiveHost = ::switchActiveHost,
+            loadMoreThreadsAction = ::loadMoreThreads,
+        )
+        surfaces.libraryAndMemory = LiveLibraryAndMemoryClients(runtime, surfaces.richContent)
         runCatching { bridge.subscribeWake { _, _ -> runtime.scheduleDrain() } }
         runtime.paintHotShellFromCache()
         runtime.scope.launch {
@@ -478,8 +491,13 @@ class LiveGoatCoreClient private constructor(
     }
 
     override suspend fun loadMoreThreads(): CoreActionResult {
-        runtime.paintHotShellFromCache()
-        return CoreActionResult.Accepted
+        val attached = runtime.resolveAttachedSocket(null)
+            ?: return CoreActionResult.Unavailable("No paired host is connected.")
+        val requested = runtime.loadNextCardPage(environmentId = null, projectKey = null)
+        if (!requested) {
+            runtime.paintHotShellFromCache()
+        }
+        return if (attached.socketId.isNotBlank()) CoreActionResult.Accepted else CoreActionResult.Unavailable("Host is not connected.")
     }
 
     // ---- Path 5: Inbox Approvals & Questions ----
@@ -758,6 +776,7 @@ class LiveGoatCoreClient private constructor(
 
     override fun didEnterBackground() {
         visible = false
+        runtime.markBackgrounded()
         runtime.reportVisibility(false)
         runtime.reconnect.setForeground(false)
         runCatching {
@@ -778,6 +797,7 @@ class LiveGoatCoreClient private constructor(
         runtime.reconnect.setForeground(true)
         runCatching { bridge.resumeWrites(clockMs()); bridge.setActiveSurface(lastForegroundSurface, clockMs()) }
         runtime.retryOfflineHostsImmediately(reason = "foreground")
+        runtime.probeConnectedSocketsOnForeground()
         runtime.scheduleDrain()
     }
 
@@ -807,6 +827,8 @@ class LiveGoatCoreClient private constructor(
         const val TOPIC_SUBSCRIBE_USAGE: String = "subscribe_usage"
         const val TOPIC_SUBSCRIBE_INBOX: String = "subscribe_inbox"
         const val TOPIC_SUBSCRIBE_FLEET: String = "subscribe_fleet"
+        const val TOPIC_SUBSCRIBE_FLEET_SUMMARY: String = "subscribe_fleet_summary"
+        const val TOPIC_SUBSCRIBE_SETTINGS: String = "subscribe_settings"
         const val TOPIC_SUBSCRIBE_HOST_STATUS: String = "subscribe_host_status"
         const val TOPIC_SUBSCRIBE_THREAD: String = "subscribe_thread"
 

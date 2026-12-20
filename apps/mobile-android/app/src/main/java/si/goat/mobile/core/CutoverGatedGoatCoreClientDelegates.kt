@@ -99,6 +99,12 @@ internal class CutoverGatedGoatCoreClientDelegates(
     InboxQueueClient,
     ThreadsListActionsClient,
     ThreadsTerminalClient,
+    ThreadsListClient,
+    FleetHubClient,
+    GoatLibraryClient,
+    GoatMemoryClient,
+    GoatBotLibraryClient,
+    GoatRemoteMachinesSource,
     LiveViewHostRpc {
 
     lateinit var resolveClient: suspend () -> GoatCoreClient?
@@ -436,5 +442,111 @@ internal class CutoverGatedGoatCoreClientDelegates(
         val client = resolveClient() as? ThreadsTerminalClient
             ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Terminals unavailable." }, isUnavailable = true)
         return client.loadThreadsTerminals()
+    }
+
+    // ThreadsListClient
+    override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> =
+        combine(cutoverState, resolvedClientFlow) { state, client ->
+            if (isAllowed(state)) client as? ThreadsListClient else null
+        }.flatMapLatest { it?.threadsListMetadata ?: flowOf(emptyMap()) }
+            .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
+    override val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>> =
+        combine(cutoverState, resolvedClientFlow) { state, client ->
+            if (isAllowed(state)) client as? ThreadsListClient else null
+        }.flatMapLatest { it?.pendingThreadDrafts ?: flowOf(emptyList()) }
+            .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest): CoreValueResult<ThreadsIndexPageResult> {
+        val client = resolveClient() as? ThreadsListClient
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Threads list unavailable." }, isUnavailable = true)
+        return client.loadThreadsIndexPage(request)
+    }
+
+    override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long): CoreActionResult {
+        val client = resolveClient() as? ThreadsListClient
+            ?: return CoreActionResult.Unavailable(gateMessage().ifBlank { "Threads list unavailable." })
+        return client.markThreadsRead(threadIds, visitedAtEpochMs)
+    }
+
+    override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long): CoreActionResult {
+        val client = resolveClient() as? ThreadsListClient
+            ?: return CoreActionResult.Unavailable(gateMessage().ifBlank { "Threads list unavailable." })
+        return client.acknowledgeThreadWoke(threadId, visitedAtEpochMs)
+    }
+
+    override suspend fun loadShellSummaryCounts(): CoreValueResult<Map<String, ThreadsShellMachineCounts>> {
+        val client = resolveClient() as? ThreadsListClient
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Threads list unavailable." }, isUnavailable = true)
+        return client.loadShellSummaryCounts()
+    }
+
+    // FleetHubClient
+    override val fleetHubId: StateFlow<String?> =
+        combine(cutoverState, resolvedClientFlow) { state, client ->
+            if (isAllowed(state)) client as? FleetHubClient else null
+        }.flatMapLatest { it?.fleetHubId ?: flowOf(null) }
+            .stateIn(scope, SharingStarted.Eagerly, null)
+
+    override suspend fun setFleetHub(id: String): CoreActionResult {
+        val client = resolveClient() as? FleetHubClient
+            ?: return CoreActionResult.Unavailable(gateMessage().ifBlank { "Fleet hub unavailable." })
+        return client.setFleetHub(id)
+    }
+
+    // GoatLibraryClient
+    override val libraryProjects: StateFlow<List<LibraryProject>> =
+        combine(cutoverState, resolvedClientFlow) { state, client ->
+            if (isAllowed(state)) client as? GoatLibraryClient else null
+        }.flatMapLatest { it?.libraryProjects ?: flowOf(emptyList()) }
+            .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    override val libraryPhoneCapabilities: StateFlow<Map<String, LibraryPhoneCapabilities>> =
+        combine(cutoverState, resolvedClientFlow) { state, client ->
+            if (isAllowed(state)) client as? GoatLibraryClient else null
+        }.flatMapLatest { it?.libraryPhoneCapabilities ?: flowOf(emptyMap()) }
+            .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
+    // GoatRemoteMachinesSource
+    override val remoteMachines: StateFlow<Map<String, String>> =
+        combine(cutoverState, resolvedClientFlow) { state, client ->
+            if (isAllowed(state)) client as? GoatRemoteMachinesSource else null
+        }.flatMapLatest { it?.remoteMachines ?: flowOf(emptyMap()) }
+            .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
+    // GoatMemoryClient
+    override suspend fun memoryStatus(environmentId: String): MemoryStatus? =
+        (resolveClient() as? GoatMemoryClient)?.memoryStatus(environmentId)
+
+    override suspend fun memoryListFiles(environmentId: String): List<MemoryFile> {
+        val client = resolveClient() as? GoatMemoryClient
+            ?: throw MemoryClientException(gateMessage().ifBlank { "Host memory unavailable." }, code = "not_available")
+        return client.memoryListFiles(environmentId)
+    }
+
+    override suspend fun memoryReadFile(environmentId: String, path: String): MemoryDocument {
+        val client = resolveClient() as? GoatMemoryClient
+            ?: throw MemoryClientException(gateMessage().ifBlank { "Host memory unavailable." }, code = "not_available")
+        return client.memoryReadFile(environmentId, path)
+    }
+
+    override suspend fun listBotNotes(environmentId: String): BotNotes {
+        val client = resolveClient() as? GoatMemoryClient
+            ?: throw BotNotesException("ChannelGatewayError", gateMessage().ifBlank { "Bot notes unavailable." })
+        return client.listBotNotes(environmentId)
+    }
+
+    // GoatBotLibraryClient
+    override suspend fun listBotLibraryFiles(environmentId: String): BotLibraryListing {
+        val client = resolveClient() as? GoatBotLibraryClient
+            ?: throw IllegalStateException(gateMessage().ifBlank { "Bot library unavailable." })
+        return client.listBotLibraryFiles(environmentId)
+    }
+
+    override suspend fun readBotLibraryFile(environmentId: String, relativePath: String): BotLibraryContent {
+        val client = resolveClient() as? GoatBotLibraryClient
+            ?: throw IllegalStateException(gateMessage().ifBlank { "Bot library unavailable." })
+        return client.readBotLibraryFile(environmentId, relativePath)
+>>>>>>> cf122f769a1192096e6247cb1aee4a87f1dc690e
     }
 }

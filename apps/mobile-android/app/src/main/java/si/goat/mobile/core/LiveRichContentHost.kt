@@ -100,11 +100,15 @@ internal class LiveRichContentHost(
 
     override suspend fun listArtifacts(environmentId: String): HostCallResult<ArtifactListRead> =
         rpcHost(environmentId, "artifact_list", JSONObject()) { root ->
-            val arr = root.optJSONArray("artifacts") ?: root.optJSONArray("records") ?: JSONArray()
+            val payload = root.optJSONObject("artifactList") ?: root
+            val arr = payload.optJSONArray("artifacts") ?: payload.optJSONArray("records") ?: JSONArray()
             val records = buildList(arr.length()) {
                 for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { add(parseArtifactRecord(it)) }
             }
-            ArtifactListRead(records = records, complete = root.optBoolean("complete", true))
+            val hasNextCursor = payload.has("nextCursor") && !payload.isNull("nextCursor") &&
+                payload.optString("nextCursor").isNotBlank()
+            val complete = if (payload.has("complete")) payload.optBoolean("complete", !hasNextCursor) else !hasNextCursor
+            ArtifactListRead(records = records, complete = complete)
         }
 
     override suspend fun getArtifact(environmentId: String, artifactId: String): HostCallResult<ArtifactDetail> =
@@ -117,9 +121,10 @@ internal class LiveRichContentHost(
     ): HostCallResult<ArtifactText> {
         val params = JSONObject().put("artifactId", artifactId).put("version", version)
         return rpcHost(environmentId, "artifact_read_text", params) { root ->
-            val record = parseArtifactRecord(root.optJSONObject("artifact") ?: root, fallbackId = artifactId)
-            val ver = parseArtifactVersion(root.optJSONObject("version") ?: root, artifactId, version)
-            ArtifactText(artifact = record, version = ver, text = root.optString("text"))
+            val payload = root.optJSONObject("artifactText") ?: root
+            val record = parseArtifactRecord(payload.optJSONObject("artifact") ?: payload, fallbackId = artifactId)
+            val ver = parseArtifactVersion(payload.optJSONObject("version") ?: payload, artifactId, version)
+            ArtifactText(artifact = record, version = ver, text = payload.optString("text"))
         }
     }
 
@@ -158,9 +163,10 @@ internal class LiveRichContentHost(
     ): HostCallResult<ArtifactDeleted> {
         val params = JSONObject().put("artifactId", artifactId).put("expectedVersion", expectedVersion)
         return rpcHost(environmentId, "artifact_delete", params) { root ->
+            val payload = root.optJSONObject("artifactDeleted") ?: root
             ArtifactDeleted(
-                artifact = parseArtifactRecord(root.optJSONObject("artifact") ?: root, fallbackId = artifactId),
-                replayed = root.optBoolean("replayed", false),
+                artifact = parseArtifactRecord(payload.optJSONObject("artifact") ?: payload, fallbackId = artifactId),
+                replayed = payload.optBoolean("replayed", false),
             )
         }
     }
@@ -176,10 +182,11 @@ internal class LiveRichContentHost(
             .put("version", version)
             .put("expectedVersion", expectedVersion)
         return rpcHost(environmentId, "artifact_restore", params) { root ->
+            val payload = root.optJSONObject("artifactWrite") ?: root
             ArtifactWrite(
-                artifact = parseArtifactRecord(root.optJSONObject("artifact") ?: root, fallbackId = artifactId),
-                version = parseArtifactVersion(root.optJSONObject("version") ?: root, artifactId, version),
-                replayed = root.optBoolean("replayed", false),
+                artifact = parseArtifactRecord(payload.optJSONObject("artifact") ?: payload, fallbackId = artifactId),
+                version = parseArtifactVersion(payload.optJSONObject("version") ?: payload, artifactId, version),
+                replayed = payload.optBoolean("replayed", false),
             )
         }
     }
@@ -191,7 +198,8 @@ internal class LiveRichContentHost(
         val rawTid = HostScopedThreadId.parse(threadId, environmentId).threadId
         val params = JSONObject().put("threadId", rawTid)
         return rpcHost(environmentId, "artifact_list", params) { root ->
-            val arr = root.optJSONArray("artifacts") ?: root.optJSONArray("records") ?: JSONArray()
+            val payload = root.optJSONObject("artifactList") ?: root
+            val arr = payload.optJSONArray("artifacts") ?: payload.optJSONArray("records") ?: JSONArray()
             val byMsg = LinkedHashMap<String, MutableList<TurnArtifactTarget>>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -276,16 +284,17 @@ internal class LiveRichContentHost(
             .put("itemId", itemId)
             .put("request", JSONObject().put("op", "read_resource").put("uri", uri))
         return rpcHost(environmentId, "mcp_app_request", params) { root ->
-            val domainsArr = root.optJSONArray("frameDomains") ?: JSONArray()
+            val payload = root.optJSONObject("mcpReadResource") ?: root
+            val domainsArr = payload.optJSONArray("frameDomains") ?: JSONArray()
             val domains = buildList(domainsArr.length()) {
                 for (i in 0 until domainsArr.length()) {
                     domainsArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
                 }
             }
             McpAppDocument(
-                server = root.optString("server").ifBlank { root.optString("title", "MCP App") },
-                frameUrl = root.optString("frameUrl").ifBlank { root.optString("url") },
-                allow = root.optString("allow"),
+                server = payload.optString("server").ifBlank { payload.optString("title", "MCP App") },
+                frameUrl = payload.optString("frameUrl").ifBlank { payload.optString("url") },
+                allow = payload.optString("allow"),
                 frameDomains = domains,
             )
         }
@@ -409,9 +418,10 @@ internal class LiveRichContentHost(
 
     private fun extractValidatedAssetPath(rawJson: String): String? {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
-        val candidate = root.optJSONObject("assetUrl")?.optString("relativeUrl").orEmpty().trim()
-            .ifEmpty { root.optString("relativeUrl").trim() }
-            .ifEmpty { root.optString("url").trim() }
+        val payload = root.optJSONObject("assetUrl") ?: root
+        val relativeUrl = if (payload.isNull("relativeUrl")) "" else payload.optString("relativeUrl", "").trim()
+        val fallbackUrl = if (payload.isNull("url")) "" else payload.optString("url", "").trim()
+        val candidate = relativeUrl.ifEmpty { fallbackUrl }
         return candidate.takeIf { isValidHostAssetPath(it) }
     }
 
@@ -482,8 +492,9 @@ internal class LiveRichContentHost(
         )
 
     private fun parseArtifactDetail(root: JSONObject, artifactId: String): ArtifactDetail {
-        val record = parseArtifactRecord(root.optJSONObject("artifact") ?: root, fallbackId = artifactId)
-        val arr = root.optJSONArray("versions") ?: JSONArray()
+        val payload = root.optJSONObject("artifactDetail") ?: root
+        val record = parseArtifactRecord(payload.optJSONObject("artifact") ?: payload, fallbackId = artifactId)
+        val arr = payload.optJSONArray("versions") ?: JSONArray()
         val versions = buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 arr.optJSONObject(i)?.let { add(parseArtifactVersion(it, record.artifactId)) }

@@ -89,12 +89,12 @@ internal object LiveGoatCoreClientFeedParser {
 
         val result = ArrayList<ThreadFeedItem>(array.length())
         var maxSeq = 0L
-        var minSeq: Long? = null
+        var minSeq = Long.MAX_VALUE
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
             val seq = obj.optLong("seq", 0L)
             if (seq > maxSeq) maxSeq = seq
-            if (seq > 0L && (minSeq == null || seq < minSeq)) minSeq = seq
+            if (seq in 1L until minSeq) minSeq = seq
             val tag = obj.optNonNullString("type").lowercase()
             if (tag == "input.accepted") {
                 val inputId = obj.optNonNullString("inputId").trim()
@@ -127,14 +127,16 @@ internal object LiveGoatCoreClientFeedParser {
             incomingChronological = result,
             evictStreamingPlaceholders = !openRunIds.isNotEmpty(),
         )
+        val resolvedMinSeq = if (minSeq < Long.MAX_VALUE) minSeq else 0L
         return ParsedThreadPage(
             items = orderedNewestFirst,
             maxSeq = maxSeq,
+            minSeq = resolvedMinSeq,
+            hasMore = hasMore,
             runBoundaries = boundaries,
             sawRunLifecycle = sawRunLifecycle,
             hasOpenRun = openRunIds.isNotEmpty(),
-            hasMore = hasMore,
-            oldestSeq = minSeq,
+            oldestSeq = resolvedMinSeq.takeIf { it > 0L },
         )
     }
 

@@ -65,6 +65,12 @@ class CutoverGatedGoatCoreClient private constructor(
     InboxQueueClient by delegates,
     ThreadsListActionsClient by delegates,
     ThreadsTerminalClient by delegates,
+    ThreadsListClient by delegates,
+    FleetHubClient by delegates,
+    GoatLibraryClient by delegates,
+    GoatMemoryClient by delegates,
+    GoatBotLibraryClient by delegates,
+    GoatRemoteMachinesSource by delegates,
     LiveViewHostRpc by delegates {
 
     constructor(
