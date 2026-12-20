@@ -13,17 +13,19 @@ use crate::outbox_delivery::types::{
     OutboxWaitReason, estimate_change_bytes, validate_enqueue_request,
 };
 use crate::outbox_delivery::{
-    MAX_ACKED_REQUEST_LEDGER, MAX_OUTBOX_ENTRIES, OutboxDeliveryError, OutboxEntryKind,
-    OutboxEntryStatus,
+    DEFAULT_IN_FLIGHT_TIMEOUT_MS, MAX_ACKED_REQUEST_LEDGER, MAX_OUTBOX_ENTRIES,
+    OutboxDeliveryError, OutboxEntryKind, OutboxEntryStatus,
 };
 
 /// Pure deterministic outbox delivery state machine.
 #[derive(Debug, Clone)]
 pub struct OutboxDeliveryEngine {
     pub(crate) policy: RetryPolicy,
+    pub(crate) in_flight_timeout_ms: u64,
     pub(crate) migration_cleanup_complete: bool,
     pub(crate) tombstone_floors: BTreeMap<String, u64>,
     pub(crate) socket_generations: BTreeMap<String, u64>,
+    pub(crate) in_flight_started_at_ms: BTreeMap<String, u64>,
     pub(crate) entries: BTreeMap<String, OutboxEntry>,
     pub(crate) request_id_to_entry_id: BTreeMap<String, String>,
     pub(crate) acked_order: VecDeque<(String, String)>,
@@ -46,9 +48,11 @@ impl OutboxDeliveryEngine {
     pub fn new(policy: RetryPolicy) -> Self {
         Self {
             policy,
+            in_flight_timeout_ms: DEFAULT_IN_FLIGHT_TIMEOUT_MS,
             migration_cleanup_complete: true,
             tombstone_floors: BTreeMap::new(),
             socket_generations: BTreeMap::new(),
+            in_flight_started_at_ms: BTreeMap::new(),
             entries: BTreeMap::new(),
             request_id_to_entry_id: BTreeMap::new(),
             acked_order: VecDeque::new(),
@@ -82,9 +86,11 @@ impl OutboxDeliveryEngine {
     ) -> Self {
         Self {
             policy,
+            in_flight_timeout_ms: DEFAULT_IN_FLIGHT_TIMEOUT_MS,
             migration_cleanup_complete,
             tombstone_floors,
             socket_generations: BTreeMap::new(),
+            in_flight_started_at_ms: BTreeMap::new(),
             entries,
             request_id_to_entry_id,
             acked_order,
@@ -127,6 +133,23 @@ impl OutboxDeliveryEngine {
     pub fn set_policy(&mut self, policy: RetryPolicy) -> Result<(), OutboxDeliveryError> {
         policy.validate()?;
         self.policy = policy;
+        Ok(())
+    }
+
+    pub fn in_flight_timeout_ms(&self) -> u64 {
+        self.in_flight_timeout_ms
+    }
+
+    pub fn set_in_flight_timeout_ms(&mut self, timeout_ms: u64) -> Result<(), OutboxDeliveryError> {
+        if timeout_ms == 0 {
+            return Err(OutboxDeliveryError::Contract(
+                CoreContractError::InvalidInput {
+                    field: "in_flight_timeout_ms".into(),
+                    reason: "in_flight_timeout_ms must be > 0".into(),
+                },
+            ));
+        }
+        self.in_flight_timeout_ms = timeout_ms;
         Ok(())
     }
 
@@ -173,6 +196,7 @@ impl OutboxDeliveryEngine {
 
         let mut rejected_count = 0u32;
         for entry_id in rejected_ids {
+            self.in_flight_started_at_ms.remove(&entry_id);
             if let Some(entry) = self.entries.get_mut(&entry_id) {
                 entry.status = OutboxEntryStatus::FailedPermanent;
                 entry.is_editing = false;

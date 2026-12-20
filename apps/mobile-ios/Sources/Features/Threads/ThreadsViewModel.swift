@@ -575,11 +575,28 @@ public final class ThreadsViewModel {
         guard !plan.markReadIDs.isEmpty, let list = ThreadListClientResolver.resolve(client) else { return }
         let start = now()
         let visitedAt = shown.compactMap { lifecycle.lifecycle(for: $0).wokeAt }.filter { $0 > start }.max()
+        var anyVisited = false
+        var haltedForBackpressure = false
         for id in plan.markReadIDs {
-            let visited = await run("Mark thread as read", refresh) {
-                try await list.markThreadRead(threadID: id, visitedAt: visitedAt)
+            if haltedForBackpressure {
+                priorityHolds[id] = released[id] ?? lifecycle.lifecycle(for: id).settled
+                continue
             }
-            if !visited { priorityHolds[id] = released[id] ?? lifecycle.lifecycle(for: id).settled }
+            do {
+                try await list.markThreadRead(threadID: id, visitedAt: visitedAt)
+                anyVisited = true
+            } catch {
+                priorityHolds[id] = released[id] ?? lifecycle.lifecycle(for: id).settled
+                let message = GoatCoreError.userFacingMessage(for: error, fallback: "Try again.")
+                alert = ThreadsAlert(title: "Mark thread as read", message: message)
+                if GoatCoreError.isTransportBackpressure(error) {
+                    haltedForBackpressure = true
+                }
+            }
+        }
+        if anyVisited {
+            effects.lightImpact()
+            await refresh()
         }
     }
 

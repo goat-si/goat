@@ -13,8 +13,8 @@ import (
 // own keepalive closes such an answered session 4408 within one ping interval and pong timeout and gives its slot back,
 // while a client that keeps reading (every WebSocket stack answers a ping while it reads) is never touched.
 func TestDirectKeepaliveClosesAnAnsweredSessionWhoseClientStoppedAnsweringPings(t *testing.T) {
-	if DirectPingInterval+DirectPongTimeout > 25*time.Second || DirectPingInterval+DirectPongTimeout >= DirectIdleTimeout {
-		t.Fatal("the direct keepalive must find a half-open client within 25 s, well before the idle timeout")
+	if DirectPingInterval+DirectPongTimeout < 3*time.Second || DirectPingInterval+DirectPongTimeout > 4*time.Second || DirectPingInterval+DirectPongTimeout >= DirectIdleTimeout {
+		t.Fatalf("the direct keepalive must detect a dead direct link in 3-4 s, got %v", DirectPingInterval+DirectPongTimeout)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

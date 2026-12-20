@@ -289,6 +289,11 @@ public enum LiveHtmlSecurityPolicy {
                 if let mode = params?["mode"] as? String, (mode == "inline" || mode == "fullscreen") {
                     return .requestDisplayMode(mode)
                 }
+            case "goat/send-prompt":
+                if let prompt = (params?["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !prompt.isEmpty {
+                    return .sendPrompt(String(prompt.prefix(4000)))
+                }
             case "ui/resource-teardown":
                 return .teardownRequested
             default:

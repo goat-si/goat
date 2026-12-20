@@ -650,6 +650,8 @@ mod tail_tests {
 mod bot_api_confinement_tests;
 #[cfg(test)]
 mod external_mcp_tests;
+#[cfg(test)]
+mod resume_fallback_tests;
 
 #[cfg(test)]
 mod goal_mapping_tests {

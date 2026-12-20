@@ -10,7 +10,50 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
         query: String,
         scope: HistorySearchScope
     ) async throws -> HistorySearchResult {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return .empty }
         let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        // For in-thread search on remote fleet threads (`goat2-remote:<node>:<id>` or relayed peer),
+        // route through `ClientFrame::FindInThread` (with `machine`) instead of dropping to empty.
+        if scope == .thread,
+           (HistorySearchWire.decodeRemoteThreadID(threadID) != nil
+            || (try? resolveReadPageTarget(threadID: threadID, machineID: environmentID).remoteMachineWire) != nil) {
+            let found = try await findInThread(
+                environmentID: environmentID,
+                threadID: threadID,
+                query: trimmed,
+                includeInherited: true
+            )
+            let remoteHost = found.machineNodeId ?? HistorySearchWire.decodeRemoteThreadID(threadID)?.nodeId
+            let hostName = remoteHost.map { machineDisplayName(for: $0) }
+            let hitThreadID: String = {
+                if let remoteHost, !remoteHost.isEmpty {
+                    let wireID = found.threadId.isEmpty ? rawThreadID : found.threadId
+                    return "goat2-remote:\(remoteHost):\(wireID)"
+                }
+                return found.threadId.isEmpty ? rawThreadID : found.threadId
+            }()
+            var seenEntries = Set<String>()
+            let hits: [HistorySearchHit] = found.matches.compactMap { coord in
+                guard seenEntries.insert(coord.entryId).inserted else { return nil }
+                return HistorySearchHit(
+                    threadId: hitThreadID,
+                    title: "",
+                    source: .assistant,
+                    snippet: trimmed,
+                    messageId: coord.entryId,
+                    messageCreatedAt: nil,
+                    hostName: hostName
+                )
+            }
+            return HistorySearchResult(
+                hits: hits,
+                localOnly: false,
+                truncated: found.truncated,
+                indexComplete: !found.incomplete
+            )
+        }
+
         let explicitEnv = (environmentID?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
         let scopedEnv = HostScopedThreadID.environmentID(from: threadID)
         let candidateEnv = explicitEnv ?? scopedEnv ?? lock.withLock { activeMachineID ?? machineOrder.first }
@@ -18,7 +61,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
             throw GoatCoreError.environmentOffline(environmentID: "")
         }
 
-        // Resolve relayed fleet threads: RN `historySearch.ts:46-63` rejects `.thread`/`.subtree` on remote
+        // Resolve relayed fleet threads: RN `historySearch.ts:46-63` rejects `.subtree` on remote
         // fleet peers (returning `.empty`) and routes `.all` to the relaying transport host.
         let scopedKey = HostScopedThreadID.format(environmentID: targetEnv, threadID: rawThreadID)
         let lifecycle = frames.threadList.lifecycleRecord(forScopedID: scopedKey)
@@ -94,6 +137,87 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
             }
         }
         return parsed
+    }
+
+    /// Calls canonical `ClientFrame::FindInThread` (`find_in_thread` -> `HostFrame::ThreadFindMatches`),
+    /// routing remote fleet threads (`goat2-remote:<nodeId>:<rawThreadId>`) via `machine` on the owning transport.
+    public func findInThread(
+        environmentID: String?,
+        threadID: String,
+        query: String,
+        includeInherited: Bool = true
+    ) async throws -> ThreadFindResult {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .empty(threadId: HostScopedThreadID.rawThreadID(from: threadID))
+        }
+
+        var transportEnvID: String
+        let wireThreadID: String
+        let remoteMachineWire: [String: Any]?
+        if let target = try? resolveReadPageTarget(threadID: threadID, machineID: environmentID) {
+            transportEnvID = target.transportEnvironmentID
+            wireThreadID = target.wireThreadID
+            remoteMachineWire = target.remoteMachineWire
+        } else if let decoded = HistorySearchWire.decodeRemoteThreadID(threadID) {
+            let resolvedEnv = (environmentID?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? HostScopedThreadID.environmentID(from: threadID)
+                ?? lock.withLock {
+                    let connected = Set(socketIDByEnv.keys)
+                    if let peer = frames.catalog.fleetPeer(nodeID: decoded.nodeId, connectedTransports: connected) {
+                        return peer.transportEnvironmentID
+                    }
+                    return activeMachineID ?? machineOrder.first
+                }
+            guard let envID = resolvedEnv, !envID.isEmpty else {
+                throw GoatCoreError.environmentOffline(environmentID: "")
+            }
+            transportEnvID = envID
+            wireThreadID = decoded.rawThreadId
+            let displayName = machineDisplayName(for: decoded.nodeId)
+            remoteMachineWire = ["nodeId": decoded.nodeId, "name": displayName.isEmpty ? decoded.nodeId : displayName]
+        } else {
+            let resolvedEnv = (environmentID?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? HostScopedThreadID.environmentID(from: threadID)
+                ?? lock.withLock { activeMachineID ?? machineOrder.first }
+            guard let envID = resolvedEnv, !envID.isEmpty else {
+                throw GoatCoreError.environmentOffline(environmentID: "")
+            }
+            transportEnvID = envID
+            wireThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+            remoteMachineWire = nil
+        }
+
+        // If `transportEnvID` is an unpaired fleet peer without a direct socket, route via its connected hub.
+        if let remoteNode = (remoteMachineWire?["nodeId"] as? String)
+            ?? HistorySearchWire.decodeRemoteThreadID(threadID)?.nodeId,
+           !remoteNode.isEmpty {
+            let rerouted: String? = lock.withLock {
+                guard socketIDByEnv[transportEnvID] == nil else { return nil }
+                let connected = Set(socketIDByEnv.keys)
+                return frames.catalog.fleetPeer(nodeID: remoteNode, connectedTransports: connected)?.transportEnvironmentID
+            }
+            if let rerouted, !rerouted.isEmpty {
+                transportEnvID = rerouted
+            }
+        }
+
+        guard let params = HistorySearchWire.findInThreadRequestParams(
+            query: trimmed,
+            threadId: wireThreadID,
+            machine: remoteMachineWire,
+            includeInherited: includeInherited
+        ) else {
+            return .empty(threadId: wireThreadID)
+        }
+
+        let rawJSON = try await performCanonicalRPC(
+            environmentID: transportEnvID,
+            method: "find_in_thread",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: nil
+        )
+        return try HistorySearchWire.parseFindInThreadResponseJSON(rawJSON)
     }
 
     enum ServerThreadSearchOutcome {

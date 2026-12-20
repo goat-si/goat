@@ -336,6 +336,24 @@ internal fun McpAppWebViewHost(
                         )
                     }
 
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        val url = request?.url?.toString().orEmpty()
+                        if (url.isNotEmpty() && !shouldAllowMcpAppNavigation(url, document.frameUrl, frameDomains)) {
+                            return WebResourceResponse(
+                                "text/plain",
+                                "utf-8",
+                                403,
+                                "Forbidden",
+                                mapOf("X-Content-Type-Options" to "nosniff"),
+                                java.io.ByteArrayInputStream(ByteArray(0)),
+                            )
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         controller.markPageReady()
                         latestOnPageLoaded.value()
@@ -375,7 +393,11 @@ internal fun McpAppWebViewHost(
                     }
                 }
                 controller.attach(this)
-                loadDataWithBaseURL("about:blank", outerHtml, "text/html", "utf-8", null)
+                if (!isAllowedMcpAppExternalUrl(document.frameUrl)) {
+                    latestOnLoadError.value()
+                } else {
+                    loadDataWithBaseURL("about:blank", outerHtml, "text/html", "utf-8", null)
+                }
             }
         },
         onRelease = { view ->

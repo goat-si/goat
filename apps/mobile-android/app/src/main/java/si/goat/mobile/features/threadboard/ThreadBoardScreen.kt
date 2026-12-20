@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -50,6 +53,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
@@ -108,9 +112,17 @@ fun ThreadBoardSheet(
                 }
             }
         }
-        BoxWithConstraints {
+        // P0-10: Apply imePadding() OUTSIDE BoxWithConstraints so the keyboard lifts the sheet
+        // instead of subtracting IME height from a fixed inner Column height and crushing QuickSteer.
+        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        BoxWithConstraints(Modifier.fillMaxWidth().imePadding()) {
             val wide = maxWidth >= GoatTokens.MediumBreakpoint + 100.dp
-            Column(Modifier.fillMaxWidth().height(maxHeight * if (wide) 0.85f else 0.62f).imePadding()) {
+            val sheetHeight = resolveThreadBoardSheetHeight(
+                availableHeight = maxHeight,
+                wide = wide,
+                imeVisible = imeVisible,
+            )
+            Column(Modifier.fillMaxWidth().height(sheetHeight)) {
                 BoardHeader(state, dismissSheet)
                 ThreadBoardBody(
                     viewModel = viewModel,
@@ -124,6 +136,20 @@ fun ThreadBoardSheet(
             }
         }
     }
+}
+
+internal fun resolveThreadBoardSheetHeight(
+    availableHeight: Dp,
+    wide: Boolean,
+    imeVisible: Boolean,
+): Dp {
+    val fraction = when {
+        imeVisible && wide -> 0.90f
+        imeVisible -> 0.88f
+        wide -> 0.85f
+        else -> 0.62f
+    }
+    return (availableHeight * fraction).coerceAtMost(availableHeight)
 }
 
 /** ThreadBoardScreenView.swift:57-118: title, "N needs you · N active", read-only marker, close. */

@@ -166,7 +166,7 @@ public struct PullRequestFilesSheetContentView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(palette.iconMuted.color)
                     .frame(width: 12)
                 Image(systemName: "folder")

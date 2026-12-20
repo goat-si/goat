@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use goat2_client_core::composer::ComposerDraftKey;
+use goat2_client_core::composer::{ComposerDraftKey, ComposerModelSelection};
 use goat2_client_core::outbox_delivery::RetryPolicy;
 
 use crate::composer_outbox_ffi::outbox_types::{
@@ -12,7 +12,9 @@ use crate::composer_outbox_ffi::outbox_types::{
     FfiOutboxRetryPolicy, FfiOutboxUploadedAttachment, FfiOutboxWaitReason, FfiSubmitDraftOutcome,
 };
 use crate::composer_outbox_ffi::persistence::OutboxFileStore;
-use crate::composer_outbox_ffi::state::{ComposerOutboxState, clamp_drain_budget};
+use crate::composer_outbox_ffi::state::{
+    ComposerOutboxState, clamp_drain_budget, validate_model_selection,
+};
 use crate::composer_outbox_ffi::types::{
     ComposerOutboxWakeListener, FfiComposerAttachment, FfiComposerChangeBatch, FfiComposerDraftKey,
     FfiComposerDraftState, FfiComposerError, FfiComposerModelSelection, FfiValidatedSendPayload,
@@ -145,17 +147,78 @@ impl ComposerOutboxHandle {
             .map(|state| guard.to_ffi_draft(state)))
     }
 
+    /// List all active composer drafts in deterministic key order.
+    pub fn list_drafts(&self) -> Result<Vec<FfiComposerDraftState>, FfiComposerError> {
+        let guard = self.lock_state_composer()?;
+        let mut out = Vec::with_capacity(guard.tracked_draft_keys.len());
+        for key in &guard.tracked_draft_keys {
+            if let Some(state) = guard.composer.get_draft(key) {
+                out.push(guard.to_ffi_draft(state.clone()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Return the persisted sticky model selection used for newly created drafts, if any.
+    pub fn get_sticky_model_selection(
+        &self,
+    ) -> Result<Option<FfiComposerModelSelection>, FfiComposerError> {
+        let guard = self.lock_state_composer()?;
+        Ok(guard.sticky_model_selection.clone().map(Into::into))
+    }
+
+    /// Persist the sticky model selection in `composer-outbox.json` (schema v2) with rollback on
+    /// storage failure.
+    pub fn set_sticky_model_selection(
+        &self,
+        selection: Option<FfiComposerModelSelection>,
+    ) -> Result<(), FfiOutboxError> {
+        let core_selection: Option<ComposerModelSelection> = selection.map(Into::into);
+        if let Some(ref sel) = core_selection {
+            validate_model_selection(sel)?;
+        }
+        let mut guard = self.lock_state_outbox()?;
+        if guard.sticky_model_selection == core_selection {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut guard.sticky_model_selection, core_selection);
+        if let Err(err) = guard.persist_current_snapshot() {
+            guard.sticky_model_selection = previous;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Atomically flush all current composer drafts, sticky selection, and outbox state to
+    /// `composer-outbox.json` (schema v2). No-op for in-memory handles.
+    pub fn flush_drafts(&self) -> Result<(), FfiOutboxError> {
+        let mut guard = self.lock_state_outbox()?;
+        guard.sync_tracked_draft_keys();
+        guard.persist_current_snapshot()
+    }
+
     pub fn set_draft_text(
         &self,
         key: FfiComposerDraftKey,
         text: String,
         now_ms: u64,
     ) -> Result<FfiComposerDraftState, FfiComposerError> {
-        self.mutate_composer_draft(|store| {
-            store
-                .set_draft_text(key.into(), text, now_ms)
-                .map_err(Into::into)
-        })
+        let core_key: ComposerDraftKey = key.into();
+        let (result, wake) = {
+            let mut guard = self.lock_state_composer()?;
+            let state = guard
+                .composer
+                .set_draft_text(core_key.clone(), text, now_ms)?;
+            guard.tracked_draft_keys.insert(core_key);
+            guard.drafts_dirty = true;
+            let ffi = guard.to_ffi_draft(state);
+            let wake = guard.take_wake();
+            (ffi, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(result)
     }
 
     pub fn add_attachment(
@@ -164,11 +227,22 @@ impl ComposerOutboxHandle {
         manifest: FfiComposerAttachment,
         now_ms: u64,
     ) -> Result<FfiComposerDraftState, FfiComposerError> {
-        self.mutate_composer_draft(|store| {
-            store
-                .add_attachment(key.into(), manifest.into(), now_ms)
-                .map_err(Into::into)
-        })
+        let core_key: ComposerDraftKey = key.into();
+        let (result, wake) = {
+            let mut guard = self.lock_state_composer()?;
+            let state = guard
+                .composer
+                .add_attachment(core_key.clone(), manifest.into(), now_ms)?;
+            guard.tracked_draft_keys.insert(core_key);
+            guard.drafts_dirty = true;
+            let ffi = guard.to_ffi_draft(state);
+            let wake = guard.take_wake();
+            (ffi, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(result)
     }
 
     pub fn remove_attachment(
@@ -178,11 +252,21 @@ impl ComposerOutboxHandle {
         now_ms: u64,
     ) -> Result<bool, FfiComposerError> {
         let core_key: ComposerDraftKey = key.into();
-        self.mutate_composer(|store| {
-            store
-                .remove_attachment(&core_key, &attachment_id, now_ms)
-                .map_err(Into::into)
-        })
+        let (removed, wake) = {
+            let mut guard = self.lock_state_composer()?;
+            let removed = guard
+                .composer
+                .remove_attachment(&core_key, &attachment_id, now_ms)?;
+            if removed {
+                guard.drafts_dirty = true;
+            }
+            let wake = guard.take_wake();
+            (removed, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(removed)
     }
 
     pub fn rebase_draft_attachments(
@@ -192,11 +276,22 @@ impl ComposerOutboxHandle {
         now_ms: u64,
     ) -> Result<FfiComposerDraftState, FfiComposerError> {
         let core_key: ComposerDraftKey = key.into();
-        self.mutate_composer_draft(|store| {
-            store
-                .rebase_draft_attachments(&core_key, &current_documents_uri, now_ms)
-                .map_err(Into::into)
-        })
+        let (result, wake) = {
+            let mut guard = self.lock_state_composer()?;
+            let state = guard.composer.rebase_draft_attachments(
+                &core_key,
+                &current_documents_uri,
+                now_ms,
+            )?;
+            guard.drafts_dirty = true;
+            let ffi = guard.to_ffi_draft(state);
+            let wake = guard.take_wake();
+            (ffi, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(result)
     }
 
     pub fn set_model_selection(
@@ -205,11 +300,23 @@ impl ComposerOutboxHandle {
         selection: FfiComposerModelSelection,
         now_ms: u64,
     ) -> Result<FfiComposerDraftState, FfiComposerError> {
-        self.mutate_composer_draft(|store| {
-            store
-                .set_model_selection(key.into(), selection.into(), now_ms)
-                .map_err(Into::into)
-        })
+        let core_key: ComposerDraftKey = key.into();
+        let (result, wake) = {
+            let mut guard = self.lock_state_composer()?;
+            let state =
+                guard
+                    .composer
+                    .set_model_selection(core_key.clone(), selection.into(), now_ms)?;
+            guard.tracked_draft_keys.insert(core_key);
+            guard.drafts_dirty = true;
+            let ffi = guard.to_ffi_draft(state);
+            let wake = guard.take_wake();
+            (ffi, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(result)
     }
 
     pub fn set_draft_context(
@@ -219,14 +326,17 @@ impl ComposerOutboxHandle {
         editing_outbox_entry_id: Option<String>,
         now_ms: u64,
     ) -> Result<FfiComposerDraftState, FfiComposerError> {
+        let core_key: ComposerDraftKey = key.into();
         let (result, wake) = {
             let mut guard = self.lock_state_composer()?;
             let state = guard.set_draft_context_atomic(
-                key.into(),
+                core_key.clone(),
                 reply_to_message_id,
                 editing_outbox_entry_id,
                 now_ms,
             )?;
+            guard.tracked_draft_keys.insert(core_key);
+            guard.drafts_dirty = true;
             let ffi = guard.to_ffi_draft(state);
             let wake = guard.take_wake();
             (ffi, wake)
@@ -244,14 +354,16 @@ impl ComposerOutboxHandle {
         initial_text: String,
         now_ms: u64,
     ) -> Result<FfiComposerDraftState, FfiOutboxError> {
+        let core_key: ComposerDraftKey = key.into();
         let (result, wake) = {
             let mut guard = self.lock_state_outbox()?;
             let state = guard.begin_editing_outbox_entry_atomic(
-                key.into(),
+                core_key.clone(),
                 &entry_id,
                 initial_text,
                 now_ms,
             )?;
+            guard.tracked_draft_keys.insert(core_key);
             let ffi = guard.to_ffi_draft(state);
             let wake = guard.take_wake();
             (ffi, wake)
@@ -270,14 +382,32 @@ impl ComposerOutboxHandle {
         preserve_model_selection: bool,
         now_ms: u64,
     ) -> Result<FfiSubmitDraftOutcome, FfiOutboxError> {
+        let core_key: ComposerDraftKey = key.into();
         let (outcome, wake) = {
             let mut guard = self.lock_state_outbox()?;
-            let outcome = guard.commit_editing_outbox_entry_atomic(
-                key.into(),
+            if guard
+                .active_edits
+                .get(&core_key)
+                .is_some_and(|session| session.stashed_draft.is_none())
+            {
+                let preview =
+                    guard.preview_cleared_draft(&core_key, preserve_model_selection, now_ms);
+                guard.pending_draft_override = Some((core_key.clone(), preview));
+            }
+            let result = guard.commit_editing_outbox_entry_atomic(
+                core_key,
                 edit_session_id,
                 preserve_model_selection,
                 now_ms,
-            )?;
+            );
+            guard.pending_draft_override = None;
+            let outcome = result?;
+            if matches!(
+                outcome.enqueue_outcome,
+                FfiOutboxEnqueueOutcome::Enqueued { .. }
+            ) {
+                guard.sync_tracked_draft_keys();
+            }
             let wake = guard.take_wake();
             (outcome, wake)
         };
@@ -298,6 +428,7 @@ impl ComposerOutboxHandle {
             let mut guard = self.lock_state_outbox()?;
             let result =
                 guard.cancel_editing_outbox_entry_atomic(&core_key, edit_session_id, now_ms)?;
+            guard.sync_tracked_draft_keys();
             let wake = guard.take_wake();
             (result, wake)
         };
@@ -330,6 +461,10 @@ impl ComposerOutboxHandle {
         let (cleared, wake) = {
             let mut guard = self.lock_state_composer()?;
             let cleared = guard.clear_draft_atomic(&core_key, preserve_model_selection, now_ms)?;
+            if cleared {
+                guard.sync_tracked_draft_keys();
+                guard.drafts_dirty = true;
+            }
             let wake = guard.take_wake();
             (cleared, wake)
         };
@@ -348,16 +483,24 @@ impl ComposerOutboxHandle {
         preserve_model_selection: bool,
         now_ms: u64,
     ) -> Result<FfiSubmitDraftOutcome, FfiOutboxError> {
+        let core_key: ComposerDraftKey = key.into();
         let (outcome, wake) = {
             let mut guard = self.lock_state_outbox()?;
-            let outcome = guard.submit_draft_atomic(
-                key.into(),
+            let preview = guard.preview_cleared_draft(&core_key, preserve_model_selection, now_ms);
+            guard.pending_draft_override = Some((core_key.clone(), preview));
+            let result = guard.submit_draft_atomic(
+                core_key,
                 entry_id,
                 client_request_id,
                 kind,
                 preserve_model_selection,
                 now_ms,
-            )?;
+            );
+            guard.pending_draft_override = None;
+            let outcome = result?;
+            if outcome.draft_cleared {
+                guard.sync_tracked_draft_keys();
+            }
             let wake = guard.take_wake();
             (outcome, wake)
         };
@@ -389,6 +532,7 @@ impl ComposerOutboxHandle {
         let (count, wake) = {
             let mut guard = self.lock_state_outbox()?;
             let count = guard.set_tombstone_floor_atomic(environment_id, floor_epoch, now_ms)?;
+            guard.sync_tracked_draft_keys();
             let wake = guard.take_wake();
             (count, wake)
         };
@@ -616,6 +760,7 @@ impl ComposerOutboxHandle {
         let (removed, wake) = {
             let mut guard = self.lock_state_outbox()?;
             let removed = guard.cancel_outbox_entry_atomic(&entry_id, now_ms)?;
+            guard.sync_tracked_draft_keys();
             let wake = guard.take_wake();
             (removed, wake)
         };
@@ -754,5 +899,17 @@ impl ComposerOutboxHandle {
             next_listener_id: AtomicU64::new(1),
             listener_failures: AtomicU64::new(0),
         }))
+    }
+}
+
+impl Drop for ComposerOutboxHandle {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.lock()
+            && guard.store.is_some()
+            && guard.drafts_dirty
+        {
+            guard.sync_tracked_draft_keys();
+            let _ = guard.persist_current_snapshot();
+        }
     }
 }

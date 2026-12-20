@@ -617,6 +617,7 @@ struct StreamingText {
     written: u64,
     after_seq: u64,
     at: String,
+    genui_gate: Option<goat2_host_kit::genui_sanitize::GenUiStreamGate>,
 }
 
 /// Orders streaming writes host-wide ([StreamingText::written]).
@@ -640,6 +641,12 @@ impl StreamingText {
             }
         }
         offset
+    }
+
+    pub(super) fn gate_emit(&mut self, text: Option<&str>) -> Option<(u64, String)> {
+        let out =
+            goat2_host_kit::genui_sanitize::GenUiStreamGate::step_opt(&mut self.genui_gate, text)?;
+        Some((self.push(&out), out))
     }
 
     /// What a snapshot sends: at most the limit's tail, with its base.
@@ -953,6 +960,8 @@ impl ToolOutput {
     }
 }
 
+#[cfg(test)]
+mod genui_validation_tests;
 #[cfg(test)]
 mod pen_shutdown_tests;
 #[cfg(test)]

@@ -60,6 +60,8 @@ pub(super) struct Stream {
     pub(super) widget_truncated: bool,
     /// Active prefix hold for bot assistant text streams; `None` once diverged or unused.
     pub(super) hold: Option<goat2_host_kit::push::silence::BotNoReplyStreamHold>,
+    /// Defense-in-depth GenUI fenced-block validator/sanitizer gate for markdown streams.
+    pub(super) genui_gate: Option<goat2_host_kit::genui_sanitize::GenUiStreamGate>,
 }
 impl Stream {
     pub(super) fn is_widget(&self) -> bool {
@@ -192,7 +194,17 @@ impl Streams {
             } else {
                 None
             };
-            if hold.is_none() {
+            let mut genui_gate =
+                goat2_host_kit::genui_sanitize::GenUiStreamGate::for_kind(item.stream_kind);
+            let text = if hold.is_none() {
+                match genui_gate.as_mut() {
+                    Some(gate) => gate.push(&text),
+                    None => text,
+                }
+            } else {
+                String::new()
+            };
+            if hold.is_none() && (!text.is_empty() || item.base > 0) {
                 send(
                     tx,
                     HostFrame::TextAppend {
@@ -220,6 +232,7 @@ impl Streams {
                     replace: false,
                     widget_truncated,
                     hold,
+                    genui_gate,
                 },
             );
         }
@@ -255,22 +268,29 @@ impl Streams {
             replace: false,
             widget_truncated: false,
             hold: hold_new.then(goat2_host_kit::push::silence::BotNoReplyStreamHold::new),
+            genui_gate: goat2_host_kit::genui_sanitize::GenUiStreamGate::for_kind(kind),
         });
         if offset == stream.units {
             let units = utf16_len(&text);
             if let Some(hold) = stream.hold.as_mut() {
-                stream.text.push_str(&text);
                 stream.units += units;
                 match hold.push(&text) {
                     goat2_host_kit::push::silence::StreamHoldAction::Holding => return true,
                     goat2_host_kit::push::silence::StreamHoldAction::Emit(emitted) => {
                         stream.hold = None;
-                        if !emitted.is_empty() {
+                        if let Some(safe) =
+                            goat2_host_kit::genui_sanitize::GenUiStreamGate::push_opt(
+                                &mut stream.genui_gate,
+                                &emitted,
+                            )
+                        {
+                            let wire_offset = stream.base + utf16_len(&stream.text);
+                            stream.text.push_str(&safe);
                             if stream.unsent.is_none() {
                                 self.pending.push(item_id);
                             }
-                            self.pending_bytes += emitted.len();
-                            stream.unsent = Some((stream.base, emitted));
+                            self.pending_bytes += safe.len();
+                            stream.unsent = Some((wire_offset, safe));
                         }
                         return true;
                     }
@@ -338,8 +358,15 @@ impl Streams {
                 }
                 return true;
             }
-            stream.text.push_str(&text);
             stream.units += units;
+            let Some(emitted) = goat2_host_kit::genui_sanitize::GenUiStreamGate::push_opt(
+                &mut stream.genui_gate,
+                &text,
+            ) else {
+                return true;
+            };
+            let wire_offset = stream.base + utf16_len(&stream.text);
+            stream.text.push_str(&emitted);
             stream.keep_tail();
             if !stream.replace && stream.unsent.is_none() {
                 self.pending.push(item_id);
@@ -347,10 +374,10 @@ impl Streams {
             if stream.replace {
                 // The tail goes out whole at the next flush.
             } else {
-                self.pending_bytes += text.len();
+                self.pending_bytes += emitted.len();
                 match &mut stream.unsent {
-                    Some((_, unsent)) => unsent.push_str(&text),
-                    None => stream.unsent = Some((offset, text)),
+                    Some((_, unsent)) => unsent.push_str(&emitted),
+                    None => stream.unsent = Some((wire_offset, emitted)),
                 }
                 let behind = stream
                     .unsent
@@ -385,6 +412,7 @@ impl Streams {
             // Already included in the snapshot.
             offset < stream.units
                 && (stream.widget_truncated
+                    || (stream.genui_gate.is_some() && offset + utf16_len(&text) <= stream.units)
                     || text_matches_at(&stream.text, offset - stream.base, &text))
         }
     }
@@ -406,6 +434,7 @@ impl Streams {
             return;
         };
         let target_stream = stream.stream;
+        let mut tail = String::new();
         if let Some(hold) = stream.hold.take() {
             match hold.finish() {
                 None => {
@@ -413,13 +442,33 @@ impl Streams {
                     return;
                 }
                 Some(remaining) if !remaining.is_empty() => {
-                    if stream.unsent.is_none() {
-                        self.pending.push(item_id.clone());
+                    if let Some(safe) = goat2_host_kit::genui_sanitize::GenUiStreamGate::push_opt(
+                        &mut stream.genui_gate,
+                        &remaining,
+                    ) {
+                        tail.push_str(&safe);
                     }
-                    self.pending_bytes += remaining.len();
-                    stream.unsent = Some((stream.base, remaining));
                 }
                 Some(_) => {}
+            }
+        }
+        if let Some(flushed) =
+            goat2_host_kit::genui_sanitize::GenUiStreamGate::finish_opt(&mut stream.genui_gate)
+        {
+            tail.push_str(&flushed);
+        }
+        if !tail.is_empty() {
+            let wire_offset = stream.base + utf16_len(&stream.text);
+            stream.text.push_str(&tail);
+            if !stream.replace && stream.unsent.is_none() {
+                self.pending.push(item_id.clone());
+            }
+            if !stream.replace {
+                self.pending_bytes += tail.len();
+                match &mut stream.unsent {
+                    Some((_, unsent)) => unsent.push_str(&tail),
+                    None => stream.unsent = Some((wire_offset, tail)),
+                }
             }
         }
         self.flush_matching(host, tx, full, sub, id, |s| s.stream == target_stream);

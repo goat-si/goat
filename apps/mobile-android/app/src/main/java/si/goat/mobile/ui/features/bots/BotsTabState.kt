@@ -51,7 +51,10 @@ internal class BotsTabState(
         if (onBotsTab != visible) { onBotsTab = visible; navigationRevision++ }
     }
 
-    init { synchronizeSelection(client.workspace.value) }
+    init {
+        BotRosterPersistence.shared.attachStore(storage)
+        synchronizeSelection(client.workspace.value)
+    }
     suspend fun observeFleet() {
         fleet.stateFlow.collect {
             fleetState = it
@@ -146,7 +149,8 @@ internal class BotsTabState(
                         service.botRoster.value.environmentId == newBotOrigin &&
                         client.workspace.value.hosts.any { it.id == environment && it.isOnline && !it.authExpired }) {
                         if (newBotOrigin == environment) {
-                            if (canOpenBot()) onOpenBot(result.value.id, null)
+                            // S3-06: pass explicit `environment` (never null) so secondary paired computers open the right machine.
+                            if (canOpenBot()) onOpenBot(result.value.id, environment)
                         } else if (canOpenThread()) onOpenThread(environment, result.value.sessionThreadId)
                     }
                 }

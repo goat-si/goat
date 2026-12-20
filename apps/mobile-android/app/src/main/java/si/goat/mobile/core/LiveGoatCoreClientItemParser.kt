@@ -19,6 +19,7 @@ internal object LiveGoatCoreClientItemParser {
         tsMs: Long?,
         hostRequestIdByItemId: Map<String, String>,
         runStartMsById: Map<String, Long>,
+        inputHumanByInputId: Map<String, Boolean> = emptyMap(),
     ): ThreadFeedItem? {
         val id = item.optNonNullString("id").ifBlank { if (seq > 0L) "seq-$seq" else "item-$index" }
         val bodyType = item.optNonNullString("type").lowercase()
@@ -26,8 +27,9 @@ internal object LiveGoatCoreClientItemParser {
         val itemSeq = seq.takeIf { it > 0L }
         val parsed = when (bodyType) {
             "user_message" -> {
-                val text = item.optNonNullString("text")
                 val msgId = item.optNonNullString("messageId").trim().ifEmpty { id }
+                if (!isHumanUserMessageItem(item, msgId, id, inputHumanByInputId)) return null
+                val text = item.optNonNullString("text")
                 val files = item.messageAttachments()
                 if (text.isBlank() && files.isEmpty()) null else ThreadFeedItem(
                     attachments = files, id = msgId, kind = ThreadMessageKind.USER, authorLabel = "You",
@@ -122,27 +124,177 @@ internal object LiveGoatCoreClientItemParser {
             "web_search", "file_search", "dynamic_tool", "todo_list", "checkpoint", "thread_created" -> {
                 parseOtherToolItem(item, bodyType, id, timestampLabel, durationLabel, runId, tsMs)
             }
-            "approval_request" -> {
-                val reqId = hostRequestIdByItemId[id] ?: item.optNonNullString("requestId").ifBlank { id }
-                val prompt = item.optNonNullString("prompt")
-                    .ifBlank { item.optNonNullString("reason").ifBlank { "Approval requested" } }
-                ThreadFeedItem(
-                    id = reqId,
-                    kind = ThreadMessageKind.APPROVAL,
-                    authorLabel = "Approval",
-                    body = prompt,
+            "system_notice" -> {
+                val msg = item.optNonNullString("message").trim()
+                    .ifEmpty { item.optNonNullString("text").trim() }
+                if (msg.isEmpty()) null else ThreadFeedItem(
+                    id = id,
+                    kind = ThreadMessageKind.SYSTEM,
+                    authorLabel = "System",
+                    body = msg,
                     timestampLabel = timestampLabel,
-                    approval = InlineApprovalPayload(
-                        approvalId = reqId,
-                        title = "Approval requested",
-                        command = prompt,
-                        riskLabel = item.optNonNullString("requestKind").ifBlank { "Review required" },
-                        decisionState = InlineDecisionState.PENDING,
-                        request = item.approvalDetails(reqId, prompt),
+                    runId = runId,
+                    createdAtEpochMs = tsMs,
+                )
+            }
+            "workspace_preparation" -> {
+                val error = item.optNonNullString("error").trim()
+                val log = item.optNonNullString("log").trim()
+                val reason = item.optNonNullString("reason").trim()
+                val failed = error.isNotEmpty() || item.optNonNullString("status").lowercase() in setOf("failed", "error")
+                val summary = error.ifEmpty { reason.ifEmpty { "Workspace preparation" } }
+                ThreadFeedItem(
+                    id = id,
+                    kind = ThreadMessageKind.TOOL,
+                    authorLabel = "Workspace",
+                    body = "",
+                    timestampLabel = timestampLabel,
+                    toolCall = ToolCallPayload(
+                        toolName = "workspace_preparation",
+                        commandOrPath = reason,
+                        summary = summary,
+                        outputPreview = log.ifEmpty { error },
+                        status = if (failed) ToolCallStatus.FAILED else ToolCallStatus.SUCCEEDED,
+                        durationLabel = durationLabel,
+                        itemType = "workspace_preparation",
+                        isSevereError = failed,
+                        errorLog = log.ifEmpty { null },
                     ),
                     runId = runId,
                     createdAtEpochMs = tsMs,
                 )
+            }
+            "compaction" -> {
+                val summary = item.optNonNullString("summary").trim()
+                val beforeTokens = item.optLong("beforeTokenCount", -1L)
+                val afterTokens = item.optLong("afterTokenCount", -1L)
+                val body = summary.ifEmpty {
+                    if (beforeTokens > 0L && afterTokens >= 0L) {
+                        "Conversation compacted ($beforeTokens -> $afterTokens tokens)"
+                    } else {
+                        "Conversation compacted"
+                    }
+                }
+                ThreadFeedItem(
+                    id = id,
+                    kind = ThreadMessageKind.SYSTEM,
+                    authorLabel = "System",
+                    body = body,
+                    timestampLabel = timestampLabel,
+                    runId = runId,
+                    createdAtEpochMs = tsMs,
+                )
+            }
+            "handoff" -> {
+                val summary = item.optNonNullString("summary").trim()
+                val toModel = item.optNonNullString("toModel").trim()
+                val toProvider = item.optNonNullString("toProviderInstanceId").trim()
+                val handoffStatus = item.optNonNullString("handoffStatus").trim()
+                val body = summary.ifEmpty {
+                    val target = toModel.ifEmpty { toProvider.ifEmpty { "another model" } }
+                    if (handoffStatus.equals("failed", ignoreCase = true)) {
+                        "Context handoff to $target failed"
+                    } else {
+                        "Handed off context to $target"
+                    }
+                }
+                ThreadFeedItem(
+                    id = id,
+                    kind = ThreadMessageKind.SYSTEM,
+                    authorLabel = "System",
+                    body = body,
+                    timestampLabel = timestampLabel,
+                    runId = runId,
+                    createdAtEpochMs = tsMs,
+                )
+            }
+            "screen_cell" -> {
+                val action = item.optNonNullString("action").trim().ifEmpty { "screen_cell" }
+                val engine = item.optNonNullString("engine").trim()
+                val cellStatus = item.optNonNullString("cellStatus").trim().lowercase()
+                val status = when (cellStatus) {
+                    "failed", "error", "refused", "denied" -> ToolCallStatus.FAILED
+                    "running", "pending" -> ToolCallStatus.RUNNING
+                    else -> ToolCallStatus.SUCCEEDED
+                }
+                val cellDuration = item.optLong("durationMs", -1L).takeIf { it > 0L }
+                    ?.let(LiveGoatCoreClientFeedParser::formatDurationMs)
+                    ?: durationLabel
+                val imagesArr = item.optJSONArray("images")
+                val imageAttachments = buildList {
+                    if (imagesArr != null) {
+                        for (i in 0 until imagesArr.length()) {
+                            val imgObj = imagesArr.optJSONObject(i) ?: continue
+                            val attId = imgObj.optNonNullString("attachmentId").trim()
+                            if (attId.isNotEmpty()) {
+                                add(
+                                    ComposerAttachment(
+                                        id = attId,
+                                        name = "screen-$i.png",
+                                        kind = AttachmentKind.IMAGE,
+                                        sizeLabel = "",
+                                        mimeType = "image/png",
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+                val label = if (engine.isNotEmpty()) "$action · $engine" else action
+                ThreadFeedItem(
+                    id = id,
+                    kind = ThreadMessageKind.TOOL,
+                    authorLabel = "Screen",
+                    body = "",
+                    timestampLabel = timestampLabel,
+                    attachments = imageAttachments,
+                    toolCall = ToolCallPayload(
+                        toolName = "screen_cell",
+                        commandOrPath = engine,
+                        summary = label,
+                        outputPreview = cellStatus,
+                        status = status,
+                        durationLabel = cellDuration,
+                        itemType = "screen_cell",
+                    ),
+                    runId = runId,
+                    createdAtEpochMs = tsMs,
+                )
+            }
+            "approval_request" -> {
+                val reqKind = item.optNonNullString("requestKind").trim().lowercase()
+                val reqId = hostRequestIdByItemId[id] ?: item.optNonNullString("requestId").ifBlank { id }
+                val prompt = item.optNonNullString("prompt")
+                    .ifBlank { item.optNonNullString("reason").ifBlank { "Approval requested" } }
+                if (reqKind == "codex-hooks") {
+                    ThreadFeedItem(
+                        id = reqId,
+                        kind = ThreadMessageKind.SYSTEM,
+                        authorLabel = "System",
+                        body = prompt,
+                        timestampLabel = timestampLabel,
+                        runId = runId,
+                        createdAtEpochMs = tsMs,
+                    )
+                } else {
+                    ThreadFeedItem(
+                        id = reqId,
+                        kind = ThreadMessageKind.APPROVAL,
+                        authorLabel = "Approval",
+                        body = prompt,
+                        timestampLabel = timestampLabel,
+                        approval = InlineApprovalPayload(
+                            approvalId = reqId,
+                            title = "Approval requested",
+                            command = prompt,
+                            riskLabel = item.optNonNullString("requestKind").ifBlank { "Review required" },
+                            decisionState = InlineDecisionState.PENDING,
+                            request = item.approvalDetails(reqId, prompt),
+                        ),
+                        runId = runId,
+                        createdAtEpochMs = tsMs,
+                    )
+                }
             }
             "user_input_request" -> {
                 val reqId = hostRequestIdByItemId[id] ?: item.optNonNullString("requestId").ifBlank { id }
@@ -200,11 +352,15 @@ internal object LiveGoatCoreClientItemParser {
             "thread_created" -> "Started thread ${item.optNonNullString("targetThreadId")}".trim()
             else -> toolName
         }
+        val outputMeta = if (bodyType == "dynamic_tool") item.optJSONObject("outputMeta") else null
         val outputPreview = when (bodyType) {
             "dynamic_tool" -> if (item.has("output") && !item.isNull("output")) {
                 item.opt("output")?.toString().orEmpty().take(400)
             } else {
-                ""
+                outputMeta?.optJSONObject("settle")?.optNonNullString("reason").orEmpty()
+                    .ifBlank { outputMeta?.optJSONObject("htmlRender")?.optNonNullString("title").orEmpty() }
+                    .ifBlank { outputMeta?.optJSONObject("screenRun")?.optNonNullString("title").orEmpty() }
+                    .take(400)
             }
             else -> ""
         }
@@ -213,13 +369,20 @@ internal object LiveGoatCoreClientItemParser {
             "failed", "error" -> ToolCallStatus.FAILED
             else -> ToolCallStatus.SUCCEEDED
         }
-        val result = if (bodyType == "dynamic_tool" && item.optString("status") == "completed") {
+        val isCompletedDynamic = bodyType == "dynamic_tool" &&
+            item.optNonNullString("status").lowercase() in setOf("", "completed", "succeeded")
+        val result = if (isCompletedDynamic) {
             toolResult(item.opt("output"))
         } else null
+        val metaArtifact = if (isCompletedDynamic) extractOutputMetaArtifact(outputMeta) else null
+        val resultArtifact = result.turnArtifact(toolName, item.optJSONObject("input"))
+        val artifacts = listOfNotNull(resultArtifact, metaArtifact).distinctBy { it.artifactId }
+        val hasInlineApp = result?.matchesInlineApp(toolName) == true ||
+            (isCompletedDynamic && outputMeta?.matchesInlineApp(toolName) == true)
         return ThreadFeedItem(
             id = id,
-            artifacts = listOfNotNull(result.turnArtifact(toolName, item.optJSONObject("input"))),
-            hasInlineApp = result?.matchesInlineApp(toolName) == true,
+            artifacts = artifacts,
+            hasInlineApp = hasInlineApp,
             revision = item.optNonNullString("revision").takeIf { it.isNotEmpty() },
             kind = ThreadMessageKind.TOOL,
             authorLabel = toolName,
@@ -369,16 +532,8 @@ internal object LiveGoatCoreClientItemParser {
         val rawKind = (rawType.ifBlank { obj.optNonNullString("kind") })
             .ifBlank { explicitRole.ifBlank { "assistant" } }
             .lowercase()
-        val fromKind = obj.optJSONObject("from")?.optNonNullString("kind")?.trim()?.lowercase().orEmpty()
-        val createdBy = obj.optNonNullString("createdBy").trim().lowercase()
-        val legacySource = obj.optNonNullString("source").trim().lowercase()
-        if (rawType == "input.accepted") {
-            val nonHumanCreator = createdBy.isNotEmpty() && createdBy !in setOf("user", "person", "human")
-            val nonHumanFrom = fromKind.isNotEmpty() && fromKind !in HUMAN_INPUT_FROM_KINDS
-            val nonHumanLegacy = legacySource.isNotEmpty() && legacySource !in HUMAN_INPUT_FROM_KINDS
-            if (nonHumanCreator || nonHumanFrom || nonHumanLegacy) {
-                return null
-            }
+        if (rawType == "input.accepted" && !isHumanInputAccepted(obj)) {
+            return null
         }
         val kind = when {
             explicitRole == "assistant" || explicitRole == "model" || explicitRole == "plan" -> ThreadMessageKind.ASSISTANT
@@ -488,10 +643,62 @@ internal object LiveGoatCoreClientItemParser {
         return LiveGoatCoreClientFeedParser.formatDurationMs(deltaMs)
     }
 
+    fun isHumanInputAccepted(obj: JSONObject): Boolean {
+        if (obj.optNonNullString("senderThreadId").trim().isNotEmpty()) return false
+        val fromKind = obj.optJSONObject("from")?.optNonNullString("kind")?.trim()?.lowercase().orEmpty()
+        val createdBy = obj.optNonNullString("createdBy").trim().lowercase()
+        val creationSource = obj.optNonNullString("creationSource").trim().lowercase()
+        val legacySource = obj.optNonNullString("source").trim().lowercase()
+        val nonHumanCreator = createdBy.isNotEmpty() && createdBy !in HUMAN_CREATORS
+        val nonHumanFrom = fromKind.isNotEmpty() && fromKind !in HUMAN_INPUT_FROM_KINDS
+        val nonHumanCreationSource = creationSource.isNotEmpty() &&
+            (creationSource in NON_HUMAN_CREATION_SOURCES ||
+                (creationSource !in HUMAN_CREATION_SOURCES && creationSource !in HUMAN_INPUT_FROM_KINDS))
+        val nonHumanLegacy = legacySource.isNotEmpty() &&
+            legacySource !in HUMAN_INPUT_FROM_KINDS && legacySource !in HUMAN_CREATION_SOURCES
+        return !(nonHumanCreator || nonHumanFrom || nonHumanCreationSource || nonHumanLegacy)
+    }
+
+    fun isHumanUserMessageItem(
+        item: JSONObject,
+        msgId: String,
+        id: String,
+        inputHumanByInputId: Map<String, Boolean>,
+    ): Boolean {
+        if (item.optNonNullString("senderThreadId").trim().isNotEmpty()) return false
+        val createdBy = item.optNonNullString("createdBy").trim().lowercase()
+        if (createdBy.isNotEmpty() && createdBy !in HUMAN_CREATORS) return false
+        val creationSource = item.optNonNullString("creationSource").trim().lowercase()
+        if (creationSource.isNotEmpty()) {
+            if (creationSource in NON_HUMAN_CREATION_SOURCES) return false
+            if (creationSource !in HUMAN_CREATION_SOURCES && creationSource !in HUMAN_INPUT_FROM_KINDS) return false
+            if (creationSource == "provider") {
+                val text = item.optNonNullString("text").trimStart()
+                if (text.startsWith("<goat_skill")) return false
+            }
+        }
+        val inherited = inputHumanByInputId[msgId] ?: inputHumanByInputId[id]
+        if (inherited == false) return false
+        return true
+    }
+
+    private fun extractOutputMetaArtifact(outputMeta: JSONObject?): TurnArtifactTarget? {
+        val art = outputMeta?.optJSONObject("artifact") ?: return null
+        val id = art.optNonNullString("artifactId").trim()
+        if (id.isEmpty()) return null
+        val version = art.optInt("version", 0).takeIf { it > 0 }
+        val title = art.optNonNullString("title").trim().ifEmpty { null }
+        return TurnArtifactTarget(id, id, title, version)
+    }
+
     private fun JSONObject.optNonNullString(key: String): String =
         if (isNull(key)) "" else optString(key, "")
 
+    private val HUMAN_CREATORS = setOf("user", "person", "human")
     private val HUMAN_INPUT_FROM_KINDS = setOf("user", "person", "human", "slack", "discord", "telegram", "sidecar")
+    // Rust `CreationSource`: web | mobile | server | provider | mcp (`crates/goat2-contracts/src/turn_item/types.rs:66-72`)
+    private val HUMAN_CREATION_SOURCES = setOf("web", "mobile", "server", "provider")
+    private val NON_HUMAN_CREATION_SOURCES = setOf("mcp", "system", "routine", "cron", "watchdog", "child", "agent")
 }
 
 private fun JSONObject.messageAttachments(): List<ComposerAttachment> {

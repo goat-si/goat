@@ -124,6 +124,52 @@ class Wave8FLocalizationCompletenessTest {
         )
     }
 
+    private fun parseAllStringsInLocale(resDir: File, localeDir: String): ParsedCatalog {
+        val dir = File(resDir, localeDir)
+        assertTrue("Missing locale directory $localeDir at ${dir.path}", dir.isDirectory)
+        val xmlFiles = dir.listFiles { f -> f.isFile && f.extension == "xml" }?.sortedBy { it.name }.orEmpty()
+        assertTrue("No XML files found in $localeDir", xmlFiles.isNotEmpty())
+
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            isExpandEntityReferences = false
+        }
+        val builder = factory.newDocumentBuilder()
+
+        val orderedKeys = mutableListOf<String>()
+        val entries = LinkedHashMap<String, String>()
+        val duplicates = mutableListOf<String>()
+
+        for (file in xmlFiles) {
+            val doc = builder.parse(file)
+            val root = doc.documentElement
+            if (root.tagName != "resources") continue
+            val nodes = root.getElementsByTagName("string")
+            for (i in 0 until nodes.length) {
+                val element = nodes.item(i) as Element
+                if (element.getAttribute("translatable") == "false") continue
+                val name = element.getAttribute("name")
+                assertTrue(
+                    "$localeDir/${file.name} has invalid Android key '$name'",
+                    VALID_ANDROID_KEY_REGEX.matches(name),
+                )
+                orderedKeys.add(name)
+                if (entries.containsKey(name)) {
+                    duplicates.add("$name (${file.name})")
+                }
+                entries[name] = element.textContent
+            }
+        }
+
+        return ParsedCatalog(
+            localeDir = localeDir,
+            orderedKeys = orderedKeys,
+            entries = entries,
+            duplicateKeys = duplicates,
+        )
+    }
+
     private data class FormatSpecParseResult(
         val specifiers: List<String>,
         val invalidTokens: List<String>,
@@ -359,6 +405,89 @@ class Wave8FLocalizationCompletenessTest {
                 iosTypes,
             )
         }
+    }
+
+    @Test
+    fun allNineLocalesHaveFullStringResourceParityAcrossAllXmlFiles() {
+        val resDir = resolveResDir()
+        val defaultCatalog = parseAllStringsInLocale(resDir, "values")
+        assertTrue(
+            "Expected full Android catalog (>= 2076 translatable keys), found ${defaultCatalog.entries.size}",
+            defaultCatalog.entries.size >= 2076,
+        )
+        assertTrue(
+            "values/ contains duplicate keys across XML files: ${defaultCatalog.duplicateKeys}",
+            defaultCatalog.duplicateKeys.isEmpty(),
+        )
+
+        val defaultKeys = defaultCatalog.entries.keys
+        val failures = mutableListOf<String>()
+
+        for (localeDir in REQUIRED_LOCALE_DIRS) {
+            val catalog = parseAllStringsInLocale(resDir, localeDir)
+            if (catalog.duplicateKeys.isNotEmpty()) {
+                failures += "$localeDir duplicate keys: ${catalog.duplicateKeys.take(10)}"
+            }
+            val missing = defaultKeys - catalog.entries.keys
+            val extra = catalog.entries.keys - defaultKeys
+            if (missing.isNotEmpty()) {
+                failures += "$localeDir missing ${missing.size} keys (sample: ${missing.sorted().take(10)})"
+            }
+            if (extra.isNotEmpty()) {
+                failures += "$localeDir extra ${extra.size} keys (sample: ${extra.sorted().take(10)})"
+            }
+            for ((key, value) in catalog.entries) {
+                if (value.trim().isEmpty()) {
+                    failures += "$localeDir key '$key' has empty/blank value"
+                }
+                val escapeIssue = hasUnescapedAndroidCharacter(value)
+                if (escapeIssue != null) {
+                    failures += "$localeDir key '$key' has AAPT2 escaping issue ($escapeIssue) in '$value'"
+                }
+            }
+        }
+
+        assertTrue(
+            "Full 9-locale string parity failures:\n${failures.joinToString("\n")}",
+            failures.isEmpty(),
+        )
+    }
+
+    @Test
+    fun allNineLocalesHaveMatchingFormatSpecifiersAcrossAllXmlFiles() {
+        val resDir = resolveResDir()
+        val defaultCatalog = parseAllStringsInLocale(resDir, "values")
+        val allCatalogs = REQUIRED_LOCALE_DIRS.associateWith { parseAllStringsInLocale(resDir, it) }
+        val failures = mutableListOf<String>()
+
+        for ((key, enValue) in defaultCatalog.entries) {
+            val enParsed = parseAndroidFormatSpecifiers(enValue)
+            if (enParsed.invalidTokens.isNotEmpty()) {
+                failures += "values key '$key' has invalid format tokens ${enParsed.invalidTokens} in '$enValue'"
+            }
+            val expectedSpecs = enParsed.specifiers.sorted()
+            val expectedPlaceholders = RN_TEMPLATE_LEAK_REGEX.findAll(enValue).map { it.value }.sorted().toList()
+
+            for ((localeDir, catalog) in allCatalogs) {
+                val value = catalog.entries[key] ?: continue
+                val parsed = parseAndroidFormatSpecifiers(value)
+                if (parsed.invalidTokens.isNotEmpty()) {
+                    failures += "$localeDir key '$key' has invalid format tokens ${parsed.invalidTokens} in '$value'"
+                }
+                if (parsed.specifiers.sorted() != expectedSpecs) {
+                    failures += "$localeDir key '$key' format specifiers ${parsed.specifiers} != $expectedSpecs"
+                }
+                val actualPlaceholders = RN_TEMPLATE_LEAK_REGEX.findAll(value).map { it.value }.sorted().toList()
+                if (actualPlaceholders != expectedPlaceholders) {
+                    failures += "$localeDir key '$key' template tokens $actualPlaceholders != $expectedPlaceholders"
+                }
+            }
+        }
+
+        assertTrue(
+            "Full 9-locale format-specifier parity failures:\n${failures.joinToString("\n")}",
+            failures.isEmpty(),
+        )
     }
 
     /// Dependency-free strict JSON parser so JVM unit tests never touch Android's stubbed org.json.

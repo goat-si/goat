@@ -572,7 +572,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         switch coreError {
         case .coreBindingNotAttached, .authExpired, .remoteOutdated:
             return true
-        case .environmentOffline, .invalidPairingInput, .rpcFailure, .mcpAppRefused:
+        case .environmentOffline, .invalidPairingInput, .rpcFailure, .transportBackpressure, .mcpAppRefused:
             return false
         }
     }

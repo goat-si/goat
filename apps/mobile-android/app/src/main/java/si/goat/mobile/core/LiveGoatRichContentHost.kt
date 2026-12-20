@@ -1,27 +1,39 @@
 package si.goat.mobile.core
 
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.cutover.SecureSecretStore
 import si.goat.mobile.features.artifacts.ARTIFACT_LIST_MAX_PAGES
 import si.goat.mobile.features.artifacts.ARTIFACT_LIST_PAGE
+import si.goat.mobile.features.mcpapp.MCP_APP_MAX_DOWNLOAD_BYTES
+import si.goat.mobile.features.mcpapp.McpAppLoopbackServer
+import si.goat.mobile.features.mcpapp.isAllowedMcpAppExternalUrl
 import si.goat.mobile.features.threadboard.decodeRemoteMachineThreadId
+import java.io.File
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Live `GoatRichContentHost` implementation for [LiveGoatCoreClient]:
- * - Live Artifacts RPCs (`artifact_list`, `artifact_get`, `artifact_read_text`,
+ * Consolidated live `GoatRichContentHost` + `DirectDiskRichMediaHost` implementation for [LiveGoatCoreClient]:
+ * - Live Artifacts RPCs with remote fleet routing (`artifact_list`, `artifact_get`, `artifact_read_text`,
  *   `artifact_set_pinned`, `artifact_rename`, `artifact_set_starred`, `artifact_delete`, `artifact_restore`)
- * - Sent attachment binary fetch (`create_asset_url` + Pen HTTP binary download)
- * - Inline Markdown workspace media fetch (`workspace_asset_url` / `create_asset_url` + Pen HTTP binary download)
+ * - Sent attachment binary fetch (`create_asset_url` + Pen HTTP download) with shared optimistic cache
+ * - Inline Markdown workspace media fetch (`workspace_asset_url` / direct `/api/assets/`, `/api/bots/avatars/`,
+ *   `/api/media-gen/file/` with `.jpeg` + `?machine=` support; never falls back to relative `cwd = "."` or `"/"`)
+ * - MCP App resolution via `create_asset_url` + hardened `127.0.0.1` loopback server (`P0-18`, `S5-01`)
+ * - Full MCP App JSON-RPC 2.0 session with `ui/initialize`, `tool_info` + confirmation security gate on
+ *   `tools/call`, `resources/read`, `ui/update-model-context`, `ui/open-link`, `ui/message`, `ui/download-file` (`S5-02`)
  * - Cross-machine `heldThreadRefs()` across all paired and fleet machines.
  */
 internal class LiveGoatRichContentHost(
@@ -30,11 +42,76 @@ internal class LiveGoatRichContentHost(
     private val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
     private val penHttp: LivePenHttp,
     private val secretStore: SecureSecretStore?,
-) : GoatRichContentHost {
+) : GoatRichContentHost, DirectDiskRichMediaHost {
 
     private val linkFlows = ConcurrentHashMap<String, StateFlow<EnvironmentLinkPhase>>()
     private val awaitingFlows = ConcurrentHashMap<String, StateFlow<Boolean>>()
     private val cachesByEnv = ConcurrentHashMap<String, ArtifactKeyValueStore>()
+    private val attachmentThreadByKey = ConcurrentHashMap<String, String>()
+    private val optimisticLock = Any()
+    private val optimisticAttachments = LinkedHashMap<String, HostMediaPayload>(16, 0.75f, true)
+    private var optimisticTotalBytes: Long = 0L
+    private val mcpServerNameByItem = ConcurrentHashMap<String, String>()
+    private val mcpToolCallByItem = ConcurrentHashMap<String, McpAppToolCallPayload>()
+
+    init {
+        synchronized(registryLock) {
+            registry[runtime] = this
+        }
+    }
+
+    fun recordAttachmentThread(environmentId: String, threadId: String, attachmentId: String) {
+        val env = environmentId.trim()
+        val parsed = HostScopedThreadId.parse(threadId, env)
+        val tid = parsed.threadId.trim()
+        val aid = attachmentId.trim()
+        if (env.isNotEmpty() && tid.isNotEmpty() && aid.isNotEmpty()) {
+            attachmentThreadByKey["$env::$aid"] = tid
+            val remote = decodeRemoteMachineThreadId(tid)
+            if (remote != null) {
+                attachmentThreadByKey["${remote.nodeId}::$aid"] = tid
+            }
+        }
+    }
+
+    fun cacheOptimisticAttachment(
+        environmentId: String,
+        threadId: String,
+        attachmentId: String,
+        name: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ) {
+        recordAttachmentThread(environmentId, threadId, attachmentId)
+        if (bytes.isEmpty() || bytes.size.toLong() > MAX_OPTIMISTIC_ENTRY_BYTES) return
+        val key = "${environmentId.trim()}::${attachmentId.trim()}"
+        val payload = HostMediaPayload(
+            name = name.ifBlank { attachmentId },
+            mimeType = mimeType.ifBlank { "application/octet-stream" },
+            bytes = bytes.copyOf(),
+            sourceUrl = "local://optimistic/$attachmentId",
+        )
+        synchronized(optimisticLock) {
+            optimisticAttachments.remove(key)?.let { prev -> optimisticTotalBytes -= prev.bytes.size.toLong() }
+            optimisticAttachments[key] = payload
+            optimisticTotalBytes += payload.bytes.size.toLong()
+            val iter = optimisticAttachments.entries.iterator()
+            while (
+                iter.hasNext() &&
+                (optimisticAttachments.size > MAX_OPTIMISTIC_ENTRIES || optimisticTotalBytes > MAX_OPTIMISTIC_TOTAL_BYTES)
+            ) {
+                val eldest = iter.next()
+                if (eldest.key == key) break
+                optimisticTotalBytes -= eldest.value.bytes.size.toLong()
+                iter.remove()
+            }
+        }
+    }
+
+    private fun getOptimisticAttachment(environmentId: String, attachmentId: String): HostMediaPayload? =
+        synchronized(optimisticLock) { optimisticAttachments["${environmentId.trim()}::${attachmentId.trim()}"] }
+
+    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     override fun observeEnvironmentLink(environmentId: String): StateFlow<EnvironmentLinkPhase> =
         linkFlows.computeIfAbsent(environmentId) { envId ->
@@ -78,7 +155,9 @@ internal class LiveGoatRichContentHost(
             val res = artifactRpc(envId, "artifact_list", params)
             if (res is HostCallResult.Failure) return res
             val root = (res as HostCallResult.Success).value
-            val container = root.optJSONObject("artifactList") ?: root.optJSONObject("value")?.optJSONObject("artifactList") ?: root
+            val container = root.optJSONObject("artifactList")
+                ?: root.optJSONObject("value")?.optJSONObject("artifactList")
+                ?: root
             val arr = container.optJSONArray("artifacts") ?: JSONArray()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -240,8 +319,14 @@ internal class LiveGoatRichContentHost(
         environmentId: String,
         threadId: String,
     ): HostCallResult<Map<String, List<TurnArtifactTarget>>> {
-        val scopedKey = HostScopedThreadId.format(environmentId, HostScopedThreadId.parse(threadId).threadId)
-        val items = threadFlows[scopedKey]?.value?.items.orEmpty()
+        val parsed = HostScopedThreadId.parse(threadId, environmentId)
+        val decoded = decodeRemoteMachineThreadId(parsed.threadId)
+        val env = decoded?.nodeId ?: parsed.environmentId.ifBlank { environmentId }
+        val rawTid = decoded?.threadId ?: parsed.threadId
+        val scopedKey = HostScopedThreadId.format(env, rawTid)
+        val items = threadFlows[scopedKey]?.value?.items
+            ?: threadFlows[HostScopedThreadId.format(environmentId, parsed.threadId)]?.value?.items
+            ?: emptyList()
         val byRun = items.asReversed().artifactsByRun()
         val mapped = LinkedHashMap<String, List<TurnArtifactTarget>>()
         for (item in items) {
@@ -262,28 +347,113 @@ internal class LiveGoatRichContentHost(
         if (cleanAttachmentId.isEmpty()) {
             return HostCallResult.Failure(HostCallError(code = "not_found", message = "Missing attachment id."))
         }
-        val (transportEnv, rawThreadId, remoteMachine) = resolveMediaRoute(environmentId, threadId)
-            ?: return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED))
-        if (rawThreadId.isBlank()) {
-            return HostCallResult.Failure(HostCallError(code = "not_found", message = "Missing thread context for attachment."))
+        val optimistic = getOptimisticAttachment(environmentId, cleanAttachmentId)
+        val effectiveThreadId = threadId?.takeIf { it.isNotBlank() }
+            ?: attachmentThreadByKey["${environmentId.trim()}::$cleanAttachmentId"]
+        val route = resolveMediaRoute(environmentId, effectiveThreadId)
+        if (route == null || route.rawThreadId.isBlank()) {
+            return optimistic?.let { HostCallResult.Success(it) }
+                ?: HostCallResult.Failure(
+                    HostCallError(
+                        code = if (route == null) HostCallError.NOT_CONNECTED else "not_found",
+                        message = "Missing thread context for attachment.",
+                    ),
+                )
         }
         val params = JSONObject().apply {
-            put("threadId", rawThreadId)
+            put("threadId", route.rawThreadId)
             put("attachmentId", cleanAttachmentId)
-            remoteMachine?.let { (nodeId, name) ->
+            route.remoteMachine?.let { (nodeId, name) ->
                 put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
             }
         }
-        val minted = artifactRpc(transportEnv, "create_asset_url", params)
-        if (minted is HostCallResult.Failure) return minted
+        val minted = directRpc(route.transportEnvironmentId, "create_asset_url", params)
+        if (minted is HostCallResult.Failure) {
+            return optimistic?.let { HostCallResult.Success(it) } ?: minted
+        }
         val relativeUrl = extractRelativeAssetUrl((minted as HostCallResult.Success).value)
-            ?: return HostCallResult.Failure(HostCallError(code = HostCallError.BAD_ANSWER))
-        return downloadAssetPayload(
-            transportEnv = transportEnv,
-            relativeUrl = relativeUrl,
+            ?.takeIf(::isAllowedRichAssetPath)
+            ?: return optimistic?.let { HostCallResult.Success(it) }
+                ?: HostCallResult.Failure(HostCallError(code = HostCallError.BAD_ANSWER))
+        val requestPath = appendMachineQueryIfNeeded(relativeUrl, route.remoteMachine?.first)
+        val fetched = downloadAssetPayload(
+            transportEnv = route.transportEnvironmentId,
+            relativeUrl = requestPath,
             fallbackName = cleanAttachmentId,
             fallbackMime = inferMimeFromName(relativeUrl),
         )
+        return if (fetched is HostCallResult.Failure && optimistic != null) {
+            HostCallResult.Success(optimistic)
+        } else {
+            fetched
+        }
+    }
+
+    override suspend fun fetchThreadAttachmentToFile(
+        environmentId: String,
+        threadId: String?,
+        attachmentId: String,
+        sinkFile: File,
+    ): HostCallResult<Pair<String, String>> {
+        val cleanAttachmentId = attachmentId.trim()
+        if (cleanAttachmentId.isEmpty()) {
+            return HostCallResult.Failure(HostCallError(code = "not_found", message = "Missing attachment id."))
+        }
+        val optimistic = getOptimisticAttachment(environmentId, cleanAttachmentId)
+        val effectiveThreadId = threadId?.takeIf { it.isNotBlank() }
+            ?: attachmentThreadByKey["${environmentId.trim()}::$cleanAttachmentId"]
+        val route = resolveMediaRoute(environmentId, effectiveThreadId)
+        if (route == null || route.rawThreadId.isBlank()) {
+            return if (optimistic != null) {
+                sinkFile.writeBytes(optimistic.bytes)
+                HostCallResult.Success(optimistic.name to optimistic.mimeType)
+            } else {
+                HostCallResult.Failure(
+                    HostCallError(
+                        code = if (route == null) HostCallError.NOT_CONNECTED else "not_found",
+                        message = "Missing thread context for attachment.",
+                    ),
+                )
+            }
+        }
+        val params = JSONObject().apply {
+            put("threadId", route.rawThreadId)
+            put("attachmentId", cleanAttachmentId)
+            route.remoteMachine?.let { (nodeId, name) ->
+                put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+            }
+        }
+        val minted = directRpc(route.transportEnvironmentId, "create_asset_url", params)
+        if (minted is HostCallResult.Failure) {
+            if (optimistic != null) {
+                sinkFile.writeBytes(optimistic.bytes)
+                return HostCallResult.Success(optimistic.name to optimistic.mimeType)
+            }
+            return minted
+        }
+        val relativeUrl = extractRelativeAssetUrl((minted as HostCallResult.Success).value)
+            ?.takeIf(::isAllowedRichAssetPath)
+        if (relativeUrl == null) {
+            if (optimistic != null) {
+                sinkFile.writeBytes(optimistic.bytes)
+                return HostCallResult.Success(optimistic.name to optimistic.mimeType)
+            }
+            return HostCallResult.Failure(HostCallError(code = HostCallError.BAD_ANSWER))
+        }
+        val requestPath = appendMachineQueryIfNeeded(relativeUrl, route.remoteMachine?.first)
+        val fetched = downloadAssetToFile(
+            transportEnv = route.transportEnvironmentId,
+            relativeUrl = requestPath,
+            sinkFile = sinkFile,
+            fallbackName = cleanAttachmentId,
+            fallbackMime = inferMimeFromName(relativeUrl),
+        )
+        return if (fetched is HostCallResult.Failure && optimistic != null) {
+            sinkFile.writeBytes(optimistic.bytes)
+            HostCallResult.Success(optimistic.name to optimistic.mimeType)
+        } else {
+            fetched
+        }
     }
 
     override suspend fun loadThreadImage(
@@ -297,74 +467,655 @@ internal class LiveGoatRichContentHost(
         }
         decodeDataUriImage(trimmed)?.let { return HostCallResult.Success(it) }
 
-        val (transportEnv, rawThreadId, remoteMachine) = resolveMediaRoute(environmentId, threadId)
+        val route = resolveMediaRoute(environmentId, threadId)
             ?: return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED))
 
-        // Direct host-minted asset path (e.g. `/api/assets/...` or `/api/bots/avatars/...`).
-        if (LivePenHttp.isAllowedAssetPath(trimmed)) {
-            return downloadAssetPayload(
-                transportEnv = transportEnv,
-                relativeUrl = trimmed,
-                fallbackName = trimmed.substringAfterLast('/').ifBlank { "image.png" },
-                fallbackMime = inferMimeFromName(trimmed),
-            )
+        val resolvedPath = resolveThreadImageAssetPath(environmentId, route, trimmed)
+        if (resolvedPath is HostCallResult.Failure) return resolvedPath
+        val assetPath = (resolvedPath as HostCallResult.Success).value
+        val fileName = trimmed.substringAfterLast('/').substringBefore('?').ifBlank { "image.png" }
+        return downloadAssetPayload(
+            transportEnv = route.transportEnvironmentId,
+            relativeUrl = assetPath,
+            fallbackName = fileName,
+            fallbackMime = inferMimeFromName(fileName),
+        )
+    }
+
+    override suspend fun fetchThreadImageToFile(
+        environmentId: String,
+        threadId: String?,
+        source: String,
+        sinkFile: File,
+    ): HostCallResult<Pair<String, String>> {
+        val trimmed = source.trim()
+        if (trimmed.isEmpty()) {
+            return HostCallResult.Failure(HostCallError(code = "not_found", message = "Empty image source."))
+        }
+        decodeDataUriImage(trimmed)?.let { dataImg ->
+            sinkFile.writeBytes(dataImg.bytes)
+            return HostCallResult.Success(dataImg.name to dataImg.mimeType)
         }
 
-        val normalizedSource = trimmed.removePrefix("file://")
-        val scopedKey = if (rawThreadId.isNotBlank()) HostScopedThreadId.format(environmentId, rawThreadId) else ""
-        val summary = workspaceFlow.value.threads.firstOrNull {
-            it.id == scopedKey || (rawThreadId.isNotBlank() && HostScopedThreadId.parse(it.id, it.environmentId).threadId == rawThreadId)
+        val route = resolveMediaRoute(environmentId, threadId)
+            ?: return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED))
+
+        val resolvedPath = resolveThreadImageAssetPath(environmentId, route, trimmed)
+        if (resolvedPath is HostCallResult.Failure) return resolvedPath
+        val assetPath = (resolvedPath as HostCallResult.Success).value
+        val fileName = trimmed.substringAfterLast('/').substringBefore('?').ifBlank { "image.png" }
+        return downloadAssetToFile(
+            transportEnv = route.transportEnvironmentId,
+            relativeUrl = assetPath,
+            sinkFile = sinkFile,
+            fallbackName = fileName,
+            fallbackMime = inferMimeFromName(fileName),
+        )
+    }
+
+    private suspend fun resolveThreadImageAssetPath(
+        environmentId: String,
+        route: MediaRoute,
+        trimmed: String,
+    ): HostCallResult<String> {
+        if (isAllowedRichAssetPath(trimmed)) {
+            return HostCallResult.Success(appendMachineQueryIfNeeded(trimmed, route.remoteMachine?.first))
         }
-        val threadCwd = summary?.threadCwd?.takeIf { it.isNotBlank() }
-            ?: summary?.workspaceRoot?.takeIf { it.isNotBlank() }
-            ?: "/"
+        val normalizedSource = trimmed.removePrefix("file://")
+        val targetEnv = route.remoteMachine?.first ?: environmentId.trim()
+        val threadCwd = resolveAbsoluteWorkspaceCwd(targetEnv, route.rawThreadId)
+            ?: return HostCallResult.Failure(
+                HostCallError(
+                    code = "invalid_request",
+                    message = "Workspace path is unavailable for this thread.",
+                ),
+            )
         val relativePath = computeWorkspaceAssetPath(normalizedSource, threadCwd)
         val params = JSONObject().apply {
             put("cwd", threadCwd)
             put("relativePath", relativePath)
-            if (rawThreadId.isNotBlank()) put("threadId", rawThreadId)
-            remoteMachine?.let { (nodeId, name) ->
+            if (route.rawThreadId.isNotBlank()) put("threadId", route.rawThreadId)
+            route.remoteMachine?.let { (nodeId, name) ->
                 put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
             }
         }
-        val minted = artifactRpc(transportEnv, "workspace_asset_url", params)
+        val minted = directRpc(route.transportEnvironmentId, "workspace_asset_url", params)
         if (minted is HostCallResult.Failure) return minted
         val relativeUrl = extractRelativeAssetUrl((minted as HostCallResult.Success).value)
+            ?.takeIf(::isAllowedRichAssetPath)
             ?: return HostCallResult.Failure(HostCallError(code = HostCallError.BAD_ANSWER))
-        val fileName = normalizedSource.substringAfterLast('/').substringBefore('?').ifBlank { "image.png" }
-        return downloadAssetPayload(
-            transportEnv = transportEnv,
-            relativeUrl = relativeUrl,
-            fallbackName = fileName,
-            fallbackMime = inferMimeFromName(fileName),
+        return HostCallResult.Success(appendMachineQueryIfNeeded(relativeUrl, route.remoteMachine?.first))
+    }
+
+    /**
+     * Resolves an MCP App by reading item metadata (`get_turn_item`), minting its HTML via
+     * `create_asset_url` (with `machine` forwarded for `goat2-remote:` threads), downloading the
+     * HTML over Pen HTTP, and serving it via [McpAppLoopbackServer] (`P0-18`, `S5-01`).
+     */
+    override suspend fun resolveMcpApp(
+        environmentId: String,
+        threadId: String,
+        itemId: String,
+        revision: String?,
+    ): HostCallResult<McpAppDocument> {
+        val cleanItemId = itemId.trim()
+        if (cleanItemId.isEmpty()) {
+            return HostCallResult.Failure(HostCallError(code = "invalid_request", message = "Missing MCP app item id."))
+        }
+        val route = resolveMediaRoute(environmentId, threadId)
+            ?: return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED))
+        if (route.rawThreadId.isBlank()) {
+            return HostCallResult.Failure(HostCallError(code = "invalid_request", message = "Missing thread id for MCP app."))
+        }
+
+        var serverName = "MCP App"
+        var allowAttr = ""
+        var frameDomains: List<String> = emptyList()
+        var attachmentId = cleanItemId
+        var toolCallPayload: McpAppToolCallPayload? = null
+
+        val itemParams = JSONObject().apply {
+            put("threadId", route.rawThreadId)
+            put("itemId", cleanItemId)
+            route.remoteMachine?.let { (nodeId, name) ->
+                put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+            }
+        }
+        val itemRes = directRpc(route.transportEnvironmentId, "get_turn_item", itemParams)
+        if (itemRes is HostCallResult.Success) {
+            val itemMeta = parseMcpAppItemMeta(itemRes.value)
+            if (itemMeta != null) {
+                itemMeta.server?.takeIf { it.isNotBlank() }?.let { serverName = it }
+                itemMeta.allow?.let { allowAttr = it }
+                if (itemMeta.frameDomains.isNotEmpty()) frameDomains = itemMeta.frameDomains
+                itemMeta.attachmentId?.takeIf { it.isNotBlank() }?.let { attachmentId = it }
+                toolCallPayload = McpAppToolCallPayload(
+                    arguments = itemMeta.toolArguments,
+                    result = itemMeta.toolResult,
+                )
+            }
+        }
+        val itemCacheKey = "${route.transportEnvironmentId}:${route.rawThreadId}:$cleanItemId"
+        mcpServerNameByItem[itemCacheKey] = serverName
+        if (toolCallPayload != null) {
+            mcpToolCallByItem[itemCacheKey] = toolCallPayload
+        } else {
+            mcpToolCallByItem.remove(itemCacheKey)
+        }
+
+        val assetParams = JSONObject().apply {
+            put("threadId", route.rawThreadId)
+            put("attachmentId", attachmentId)
+            route.remoteMachine?.let { (nodeId, name) ->
+                put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+            }
+        }
+        val minted = directRpc(route.transportEnvironmentId, "create_asset_url", assetParams)
+        if (minted is HostCallResult.Failure) return minted
+        val mintedJson = (minted as HostCallResult.Success).value
+        val assetObj = mintedJson.optJSONObject("assetUrl")
+            ?: mintedJson.optJSONObject("value")?.optJSONObject("assetUrl")
+            ?: mintedJson
+        val relativeUrl = extractRelativeAssetUrl(mintedJson)
+            ?: return HostCallResult.Failure(HostCallError(code = HostCallError.BAD_ANSWER))
+        val expiresAtMs = assetObj.optLong("expiresAt", 0L)
+            .takeIf { it > System.currentTimeMillis() }
+            ?: (System.currentTimeMillis() + DEFAULT_MCP_LOOPBACK_TTL_MS)
+
+        if (isAllowedMcpAppExternalUrl(relativeUrl)) {
+            return HostCallResult.Success(
+                McpAppDocument(
+                    server = serverName,
+                    frameUrl = relativeUrl,
+                    allow = allowAttr,
+                    frameDomains = frameDomains,
+                ),
+            )
+        }
+        if (!isAllowedRichAssetPath(relativeUrl)) {
+            return HostCallResult.Failure(HostCallError(code = HostCallError.BAD_ANSWER))
+        }
+        val fetchPath = appendMachineQueryIfNeeded(relativeUrl, route.remoteMachine?.first)
+        val downloaded = downloadAssetPayload(
+            transportEnv = route.transportEnvironmentId,
+            relativeUrl = fetchPath,
+            fallbackName = "app.html",
+            fallbackMime = "text/html; charset=utf-8",
         )
+        if (downloaded is HostCallResult.Failure) return downloaded
+        val payload = (downloaded as HostCallResult.Success).value
+        val loopbackUrl = try {
+            McpAppLoopbackServer.shared.register(
+                bytes = payload.bytes,
+                contentType = payload.mimeType.ifBlank { "text/html; charset=utf-8" },
+                filename = payload.name.ifBlank { "$attachmentId.html" },
+                frameDomains = frameDomains,
+                expiresAtMs = expiresAtMs,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            return HostCallResult.Failure(
+                HostCallError(code = HostCallError.NOT_CONNECTED, message = error.message),
+            )
+        }
+        return HostCallResult.Success(
+            McpAppDocument(
+                server = serverName,
+                frameUrl = loopbackUrl,
+                allow = allowAttr,
+                frameDomains = frameDomains,
+            ),
+        )
+    }
+
+    /**
+     * Opens a JSON-RPC 2.0 MCP App session with:
+     * - `ui/initialize` handshake (`protocolVersion`, `hostInfo`, `hostCapabilities`, `hostContext`)
+     * - `tools/call` gated by `tool_info` (`callable` + `readOnly` / `bridge.confirm`) (`S5-02` Security P0)
+     * - `resources/read`, `ui/update-model-context`, `ui/open-link`, `ui/message`, `ui/download-file`
+     * - Full `goat2-remote:` decoding and `machine` forwarding.
+     */
+    override suspend fun openMcpAppSession(
+        environmentId: String,
+        threadId: String,
+        conversationThreadId: String,
+        itemId: String,
+        bridge: McpAppBridge,
+    ): HostCallResult<McpAppSession> {
+        val route = resolveMediaRoute(environmentId, threadId)
+            ?: return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED))
+        if (route.rawThreadId.isBlank()) {
+            return HostCallResult.Failure(HostCallError(code = "invalid_request", message = "Missing thread id."))
+        }
+        val convRoute = resolveMediaRoute(environmentId, conversationThreadId) ?: route
+        val rawConvTid = convRoute.rawThreadId.ifBlank { route.rawThreadId }
+        val itemCacheKey = "${route.transportEnvironmentId}:${route.rawThreadId}:${itemId.trim()}"
+        val serverName = mcpServerNameByItem[itemCacheKey] ?: "MCP App"
+        val initialToolCall = mcpToolCallByItem[itemCacheKey]
+
+        val session = object : McpAppSession {
+            @Volatile private var closed = false
+            @Volatile private var toolCallSent = false
+
+            private fun notify(method: String, params: JSONObject) {
+                if (closed) return
+                bridge.postToApp(
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("method", method)
+                        .put("params", params)
+                        .toString(),
+                )
+            }
+
+            private fun replyResult(id: Any?, result: Any) {
+                if (closed || id == null) return
+                bridge.postToApp(
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", id)
+                        .put("result", result)
+                        .toString(),
+                )
+            }
+
+            private fun replyError(id: Any?, code: Int, message: String) {
+                if (closed || id == null) return
+                bridge.postToApp(
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", id)
+                        .put("error", JSONObject().put("code", code).put("message", message))
+                        .toString(),
+                )
+            }
+
+            override fun receive(message: String, userActivated: Boolean) {
+                if (closed) return
+                val reqObj = runCatching { JSONObject(message) }.getOrNull() ?: return
+                val id = reqObj.opt("id")?.takeUnless { it === JSONObject.NULL }
+                val method = reqObj.optString("method").trim()
+                val params = reqObj.optJSONObject("params") ?: JSONObject()
+
+                if (method.isEmpty()) {
+                    // Legacy op-based request fallback
+                    val op = reqObj.optString("op").trim()
+                    if (op.isEmpty()) return
+                    runtime.scope.launch {
+                        handleLegacyOp(op, reqObj, id)
+                    }
+                    return
+                }
+
+                when (method) {
+                    "ui/initialize" -> {
+                        val requestedVersion = params.optString("protocolVersion").trim().ifEmpty { "2026-01-26" }
+                        val hostCtx = serializeHostContext(bridge.hostContext())
+                        val result = JSONObject()
+                            .put("protocolVersion", requestedVersion)
+                            .put("hostInfo", JSONObject().put("name", "goat").put("version", "2.0.0"))
+                            .put(
+                                "hostCapabilities",
+                                JSONObject()
+                                    .put("openLinks", JSONObject())
+                                    .put("serverTools", JSONObject())
+                                    .put("serverResources", JSONObject())
+                                    .put("updateModelContext", JSONObject().put("text", JSONObject()))
+                                    .put("message", JSONObject().put("text", JSONObject()))
+                                    .put("downloadFile", JSONObject()),
+                            )
+                            .put("hostContext", hostCtx)
+                        replyResult(id, result)
+                    }
+                    "ping" -> replyResult(id, JSONObject())
+                    "ui/notifications/initialized" -> {
+                        if (!toolCallSent) {
+                            toolCallSent = true
+                            val toolCall = initialToolCall ?: mcpToolCallByItem[itemCacheKey]
+                            if (toolCall != null) {
+                                notify(
+                                    "ui/notifications/tool-input",
+                                    JSONObject().put("arguments", toolCall.arguments),
+                                )
+                                toolCall.result?.let { resultObj ->
+                                    notify("ui/notifications/tool-result", resultObj)
+                                }
+                            }
+                        }
+                    }
+                    "ui/notifications/size-changed",
+                    -> Unit
+                    "tools/call" -> runtime.scope.launch {
+                        handleToolsCall(id, params)
+                    }
+                    "resources/read" -> runtime.scope.launch {
+                        handleResourcesRead(id, params)
+                    }
+                    "ui/update-model-context" -> runtime.scope.launch {
+                        handleUpdateModelContext(id, params)
+                    }
+                    "ui/open-link" -> runtime.scope.launch {
+                        handleOpenLink(id, params)
+                    }
+                    "ui/message" -> runtime.scope.launch {
+                        handleSendMessage(id, params)
+                    }
+                    "ui/download-file" -> runtime.scope.launch {
+                        handleDownloadFile(id, params)
+                    }
+                    else -> {
+                        if (id != null) replyError(id, -32601, "Method not supported: $method")
+                    }
+                }
+            }
+
+            private suspend fun handleLegacyOp(op: String, raw: JSONObject, id: Any?) {
+                when (op) {
+                    "call_tool" -> handleToolsCall(id, raw)
+                    "read_resource" -> handleResourcesRead(id, raw)
+                    "update_model_context" -> handleUpdateModelContext(id, raw)
+                    "tool_info" -> {
+                        val name = raw.optString("name").trim()
+                        if (name.isEmpty()) {
+                            replyError(id, -32602, "Missing tool name.")
+                            return
+                        }
+                        when (val infoRes = sendMcpAppRpc(JSONObject().put("op", "tool_info").put("name", name))) {
+                            is HostCallResult.Failure -> replyError(id, -32000, infoRes.error.message ?: "tool_info failed")
+                            is HostCallResult.Success -> {
+                                val payload = infoRes.value.optJSONObject("mcpToolInfo")
+                                    ?: infoRes.value.optJSONObject("value")?.optJSONObject("mcpToolInfo")
+                                    ?: infoRes.value
+                                replyResult(id, payload)
+                            }
+                        }
+                    }
+                    else -> replyError(id, -32601, "Unsupported op: $op")
+                }
+            }
+
+            private suspend fun handleToolsCall(id: Any?, params: JSONObject) {
+                val toolName = params.optString("name").trim()
+                if (toolName.isEmpty()) {
+                    replyError(id, -32602, "Tool name is required.")
+                    return
+                }
+                val args = params.optJSONObject("arguments") ?: JSONObject()
+
+                // Mandatory security gate: inspect tool_info before executing call_tool.
+                val infoRes = sendMcpAppRpc(JSONObject().put("op", "tool_info").put("name", toolName))
+                if (infoRes is HostCallResult.Failure) {
+                    replyError(id, -32000, infoRes.error.message ?: "Could not verify tool permissions.")
+                    return
+                }
+                val infoRoot = (infoRes as HostCallResult.Success).value
+                val infoObj = infoRoot.optJSONObject("mcpToolInfo")
+                    ?: infoRoot.optJSONObject("value")?.optJSONObject("mcpToolInfo")
+                    ?: infoRoot
+                val callable = infoObj.optBoolean("callable", false)
+                val readOnly = infoObj.optBoolean("readOnly", false)
+                val toolTitle = infoObj.optNonNullString("title").takeIf { it.isNotBlank() } ?: toolName
+
+                if (!callable) {
+                    replyError(id, -32601, "Tool '$toolName' is not callable from this app.")
+                    return
+                }
+                if (!readOnly) {
+                    val formattedArgs = if (args.length() == 0) "{}" else runCatching { args.toString(2) }.getOrDefault(args.toString())
+                    val approved = bridge.confirm(
+                        title = "Allow $serverName to run $toolTitle?",
+                        message = formattedArgs,
+                        action = "Allow",
+                    )
+                    if (!approved || closed) {
+                        replyError(id, -32000, "User declined tool call.")
+                        return
+                    }
+                }
+
+                val callBody = JSONObject()
+                    .put("op", "call_tool")
+                    .put("name", toolName)
+                    .put("arguments", args)
+                when (val callRes = sendMcpAppRpc(callBody)) {
+                    is HostCallResult.Failure -> replyError(id, -32000, callRes.error.message ?: "Tool call failed.")
+                    is HostCallResult.Success -> {
+                        val payload = callRes.value.optJSONObject("mcpCallTool")
+                            ?: callRes.value.optJSONObject("value")?.optJSONObject("mcpCallTool")
+                            ?: callRes.value
+                        replyResult(id, payload)
+                    }
+                }
+            }
+
+            private suspend fun handleResourcesRead(id: Any?, params: JSONObject) {
+                val uri = params.optString("uri").trim()
+                if (uri.isEmpty()) {
+                    replyError(id, -32602, "Resource URI is required.")
+                    return
+                }
+                when (val res = sendMcpAppRpc(JSONObject().put("op", "read_resource").put("uri", uri))) {
+                    is HostCallResult.Failure -> replyError(id, -32000, res.error.message ?: "Resource read failed.")
+                    is HostCallResult.Success -> {
+                        val payload = res.value.optJSONObject("mcpReadResource")
+                            ?: res.value.optJSONObject("value")?.optJSONObject("mcpReadResource")
+                            ?: res.value
+                        replyResult(id, payload)
+                    }
+                }
+            }
+
+            private suspend fun handleUpdateModelContext(id: Any?, params: JSONObject) {
+                // Security: unconditionally pin conversationThreadId to the host-validated thread (never trust iframe params).
+                val body = JSONObject().apply {
+                    put("op", "update_model_context")
+                    put("conversationThreadId", rawConvTid)
+                    params.optJSONArray("content")?.let { put("content", it) }
+                    params.optJSONObject("structuredContent")?.let { put("structuredContent", it) }
+                }
+                when (val res = sendMcpAppRpc(body)) {
+                    is HostCallResult.Failure -> replyError(id, -32000, res.error.message ?: "Could not update context.")
+                    is HostCallResult.Success -> replyResult(id, JSONObject())
+                }
+            }
+
+            private suspend fun handleOpenLink(id: Any?, params: JSONObject) {
+                val url = params.optString("url").trim()
+                if (!isAllowedMcpAppExternalUrl(url)) {
+                    replyError(id, -32602, "Invalid link URL.")
+                    return
+                }
+                val approved = bridge.confirm(
+                    title = "Open link from $serverName?",
+                    message = url,
+                    action = "Open",
+                )
+                if (!approved || closed) {
+                    replyError(id, -32000, "User declined opening link.")
+                    return
+                }
+                if (bridge.openLink(url)) {
+                    replyResult(id, JSONObject())
+                } else {
+                    replyError(id, -32000, "Could not open link.")
+                }
+            }
+
+            private suspend fun handleSendMessage(id: Any?, params: JSONObject) {
+                val text = extractMcpMessageText(params)
+                if (text.isBlank()) {
+                    replyError(id, -32602, "Message content is empty.")
+                    return
+                }
+                val approved = bridge.confirm(
+                    title = "Send message from $serverName?",
+                    message = text,
+                    action = "Send",
+                )
+                if (!approved || closed) {
+                    replyError(id, -32000, "User declined sending message.")
+                    return
+                }
+                val sendParams = JSONObject()
+                    .put("threadId", rawConvTid)
+                    .put("text", text)
+                    .put("mode", "followup")
+                    .apply {
+                        convRoute.remoteMachine?.let { (nodeId, name) ->
+                            put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+                        }
+                    }
+                when (val res = directRpc(convRoute.transportEnvironmentId, LiveGoatCoreClient.METHOD_SEND_INPUT, sendParams)) {
+                    is HostCallResult.Failure -> replyError(id, -32000, res.error.message ?: "Could not send message.")
+                    is HostCallResult.Success -> replyResult(id, JSONObject())
+                }
+            }
+
+            private suspend fun handleDownloadFile(id: Any?, params: JSONObject) {
+                val contents = params.optJSONArray("contents")
+                if (contents == null || contents.length() == 0) {
+                    replyError(id, -32602, "No file contents provided.")
+                    return
+                }
+                val decodedFiles = mutableListOf<Triple<String, String, ByteArray>>()
+                var totalBytes = 0L
+
+                fun appendContentObject(obj: JSONObject, fallbackIndex: Int, fallbackName: String? = null): Boolean {
+                    val rawName = obj.optNonNullString("uri").substringAfterLast('/')
+                        .ifBlank { obj.optNonNullString("name").ifBlank { fallbackName ?: "download-$fallbackIndex" } }
+                    val mime = obj.optNonNullString("mimeType").ifBlank { "application/octet-stream" }
+                    val blob = obj.optNonNullString("blob")
+                    val text = obj.optNonNullString("text")
+                    val bytes = when {
+                        blob.isNotEmpty() -> runCatching { Base64.decode(blob, Base64.DEFAULT) }.getOrNull()
+                        text.isNotEmpty() -> text.toByteArray(Charsets.UTF_8)
+                        else -> null
+                    } ?: return true
+                    totalBytes += bytes.size.toLong()
+                    if (totalBytes > MCP_APP_MAX_DOWNLOAD_BYTES) return false
+                    decodedFiles.add(Triple(rawName, mime, bytes))
+                    return true
+                }
+
+                for (i in 0 until contents.length()) {
+                    val item = contents.optJSONObject(i) ?: continue
+                    val itemType = item.optNonNullString("type").lowercase(Locale.US)
+                    val embeddedResource = item.optJSONObject("resource")
+                    if (embeddedResource != null) {
+                        if (!appendContentObject(embeddedResource, i + 1, item.optNonNullString("name").ifBlank { null })) {
+                            replyError(id, -32602, "Download exceeds 25 MB limit.")
+                            return
+                        }
+                        continue
+                    }
+                    if (itemType == "resource_link") {
+                        val uri = item.optNonNullString("uri").trim()
+                        if (uri.isEmpty()) continue
+                        val readRes = sendMcpAppRpc(JSONObject().put("op", "read_resource").put("uri", uri))
+                        if (readRes is HostCallResult.Failure) {
+                            replyError(id, -32000, readRes.error.message ?: "Could not read linked resource.")
+                            return
+                        }
+                        val payload = (readRes as HostCallResult.Success).value.let { root ->
+                            root.optJSONObject("mcpReadResource")
+                                ?: root.optJSONObject("value")?.optJSONObject("mcpReadResource")
+                                ?: root
+                        }
+                        val resolvedContents = payload.optJSONArray("contents") ?: continue
+                        for (j in 0 until resolvedContents.length()) {
+                            val resolvedObj = resolvedContents.optJSONObject(j) ?: continue
+                            if (!appendContentObject(resolvedObj, i + 1, item.optNonNullString("name").ifBlank { null })) {
+                                replyError(id, -32602, "Download exceeds 25 MB limit.")
+                                return
+                            }
+                        }
+                        continue
+                    }
+                    if (!appendContentObject(item, i + 1)) {
+                        replyError(id, -32602, "Download exceeds 25 MB limit.")
+                        return
+                    }
+                }
+                if (decodedFiles.isEmpty()) {
+                    replyError(id, -32602, "No valid file content to save.")
+                    return
+                }
+                val approved = bridge.confirm(
+                    title = "Save file from $serverName?",
+                    message = decodedFiles.joinToString(", ") { it.first },
+                    action = "Save",
+                )
+                if (!approved || closed) {
+                    replyError(id, -32000, "User declined file save.")
+                    return
+                }
+                var allOk = true
+                for ((name, mime, bytes) in decodedFiles) {
+                    if (!bridge.shareFile(name, mime, bytes)) allOk = false
+                }
+                if (allOk) replyResult(id, JSONObject()) else replyError(id, -32000, "Could not save file.")
+            }
+
+            private suspend fun sendMcpAppRpc(requestBody: JSONObject): HostCallResult<JSONObject> {
+                val rpcParams = JSONObject()
+                    .put("threadId", route.rawThreadId)
+                    .put("itemId", itemId)
+                    .put("request", requestBody)
+                    .apply {
+                        route.remoteMachine?.let { (nodeId, name) ->
+                            put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+                        }
+                    }
+                return directRpc(route.transportEnvironmentId, "mcp_app_request", rpcParams)
+            }
+
+            override fun close() {
+                closed = true
+            }
+        }
+        return HostCallResult.Success(session)
     }
 
     override fun heldThreadRefs(): List<HeldThreadRef> {
         val seen = LinkedHashSet<HeldThreadRef>()
         for (summary in workspaceFlow.value.threads) {
             val parsed = HostScopedThreadId.parse(summary.id, summary.environmentId)
-            val env = summary.environmentId.ifBlank { parsed.environmentId }
-            val tid = parsed.threadId
+            val decoded = decodeRemoteMachineThreadId(parsed.threadId)
+            val env = decoded?.nodeId ?: summary.environmentId.ifBlank { parsed.environmentId }
+            val tid = decoded?.threadId ?: parsed.threadId
             if (env.isNotBlank() && tid.isNotBlank()) {
                 seen.add(HeldThreadRef(environmentId = env, threadId = tid))
             }
         }
         for (scopedKey in threadFlows.keys) {
             val parsed = HostScopedThreadId.parse(scopedKey)
-            if (parsed.environmentId.isNotBlank() && parsed.threadId.isNotBlank()) {
-                seen.add(HeldThreadRef(environmentId = parsed.environmentId, threadId = parsed.threadId))
+            val decoded = decodeRemoteMachineThreadId(parsed.threadId)
+            val env = decoded?.nodeId ?: parsed.environmentId
+            val tid = decoded?.threadId ?: parsed.threadId
+            if (env.isNotBlank() && tid.isNotBlank()) {
+                seen.add(HeldThreadRef(environmentId = env, threadId = tid))
             }
         }
         return seen.toList()
     }
 
     override fun observeAwaitingUser(environmentId: String, threadId: String): StateFlow<Boolean> {
-        val scopedKey = HostScopedThreadId.format(environmentId, HostScopedThreadId.parse(threadId).threadId)
+        val parsed = HostScopedThreadId.parse(threadId, environmentId)
+        val decoded = decodeRemoteMachineThreadId(parsed.threadId)
+        val effectiveEnv = decoded?.nodeId ?: parsed.environmentId.ifBlank { environmentId }
+        val rawTid = decoded?.threadId ?: parsed.threadId
+        val scopedKey = HostScopedThreadId.format(effectiveEnv, rawTid)
         return awaitingFlows.computeIfAbsent(scopedKey) { key ->
-            val flow = threadFlows[key] ?: return@computeIfAbsent MutableStateFlow(false)
-            flow.map { snap -> snap != null && (snap.openApprovals().isNotEmpty() || snap.openQuestions().isNotEmpty()) }
-                .stateIn(runtime.scope, SharingStarted.Eagerly, false)
+            val flow = threadFlows[key]
+            if (flow != null) {
+                flow.map { snap -> snap != null && (snap.openApprovals().isNotEmpty() || snap.openQuestions().isNotEmpty()) }
+                    .stateIn(runtime.scope, SharingStarted.Eagerly, false)
+            } else {
+                workspaceFlow.map { snap ->
+                    snap.inboxItems.any { it.requiresAction && (it.threadId == key || it.threadId == threadId) }
+                }.stateIn(runtime.scope, SharingStarted.WhileSubscribed(5_000L), false)
+            }
         }
     }
 
@@ -374,18 +1125,70 @@ internal class LiveGoatRichContentHost(
         val remoteMachine: Pair<String, String>?,
     )
 
+    private data class McpAppToolCallPayload(
+        val arguments: JSONObject,
+        val result: JSONObject?,
+    )
+
+    private data class McpAppItemMeta(
+        val server: String?,
+        val attachmentId: String?,
+        val allow: String?,
+        val frameDomains: List<String>,
+        val toolArguments: JSONObject = JSONObject(),
+        val toolResult: JSONObject? = null,
+    )
+
     private fun resolveMediaRoute(environmentId: String, threadId: String?): MediaRoute? {
-        val parsedThread = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it, environmentId) }
+        val explicitEnv = environmentId.trim()
+        val parsedThread = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it, explicitEnv) }
         val decodedRemote = parsedThread?.threadId?.let(::decodeRemoteMachineThreadId)
         val rawThreadId = decodedRemote?.threadId ?: parsedThread?.threadId.orEmpty()
         val targetEnv = decodedRemote?.nodeId
             ?: parsedThread?.environmentId?.takeIf { it.isNotBlank() }
-            ?: environmentId.trim()
-        val route = runtime.resolveRouteTarget(targetEnv) ?: return null
-        val transportEnv = route.transportEnvironmentId
-        if (runtime.resolveAttachedSocket(transportEnv) == null) return null
-        val remoteMachine = route.remoteMachine ?: decodedRemote?.let { it.nodeId to it.nodeId }
-        return MediaRoute(transportEnv, rawThreadId, remoteMachine)
+            ?: explicitEnv
+        val route = runtime.resolveRouteTarget(targetEnv)
+        if (route != null && runtime.resolveAttachedSocket(route.transportEnvironmentId) != null) {
+            val remoteMachine = route.remoteMachine ?: decodedRemote?.let { it.nodeId to it.nodeId }
+            return MediaRoute(route.transportEnvironmentId, rawThreadId, remoteMachine)
+        }
+        // If `threadId` carried `goat2-remote:<peerNode>:<rawTid>` over a directly attached hub `explicitEnv`,
+        // route via `explicitEnv` with `machine = peerNode` even before fleet metadata registers the peer.
+        if (decodedRemote != null && explicitEnv.isNotEmpty() && runtime.resolveAttachedSocket(explicitEnv) != null) {
+            return MediaRoute(explicitEnv, rawThreadId, decodedRemote.nodeId to decodedRemote.nodeId)
+        }
+        return null
+    }
+
+    private fun resolveAbsoluteWorkspaceCwd(targetEnv: String, rawThreadId: String): String? {
+        val scopedKey = if (rawThreadId.isNotBlank()) HostScopedThreadId.format(targetEnv, rawThreadId) else ""
+        val summary = workspaceFlow.value.threads.firstOrNull {
+            it.id == scopedKey ||
+                (rawThreadId.isNotBlank() && HostScopedThreadId.parse(it.id, it.environmentId).threadId == rawThreadId)
+        }
+        val fromSummary = summary?.threadCwd?.takeIf(::isAbsoluteWorkspacePath)
+            ?: summary?.workspaceRoot?.takeIf(::isAbsoluteWorkspacePath)
+        if (fromSummary != null) return fromSummary
+        val projectRoot = runtime.frames.allProjects()
+            .firstOrNull { (envId, proj) ->
+                envId == targetEnv && !proj.archived && isAbsoluteWorkspacePath(proj.workspaceRoot)
+            }?.second?.workspaceRoot
+        return projectRoot?.takeIf(::isAbsoluteWorkspacePath)
+    }
+
+    private fun isAbsoluteWorkspacePath(path: String?): Boolean {
+        val trimmed = path?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed == "." || trimmed == "/") return false
+        if (trimmed.startsWith("/")) return true
+        return trimmed.length >= 3 && trimmed[0].isLetter() && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/')
+    }
+
+    private fun appendMachineQueryIfNeeded(path: String, machineNodeId: String?): String {
+        val node = machineNodeId?.trim().orEmpty()
+        if (node.isEmpty()) return path
+        if (path.contains("?machine=") || path.contains("&machine=")) return path
+        val sep = if ('?' in path) '&' else '?'
+        return "$path${sep}machine=${URLEncoder.encode(node, "UTF-8")}"
     }
 
     private suspend fun downloadAssetPayload(
@@ -394,10 +1197,26 @@ internal class LiveGoatRichContentHost(
         fallbackName: String,
         fallbackMime: String,
     ): HostCallResult<HostMediaPayload> = try {
-        val (bytes, headerMime) = penHttp.fetchAsset(transportEnv, relativeUrl)
-        val mime = headerMime?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackMime
+        val (bytes, headerMime) = penHttp.fetchBytes(transportEnv, relativeUrl)
+        val mime = headerMime.substringBefore(';').trim().takeIf { it.isNotEmpty() } ?: fallbackMime
         HostCallResult.Success(HostMediaPayload(name = fallbackName, mimeType = mime, bytes = bytes, sourceUrl = relativeUrl))
-    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED, message = error.message))
+    }
+
+    private suspend fun downloadAssetToFile(
+        transportEnv: String,
+        relativeUrl: String,
+        sinkFile: File,
+        fallbackName: String,
+        fallbackMime: String,
+    ): HostCallResult<Pair<String, String>> = try {
+        val headerMime = penHttp.fetchToFile(transportEnv, relativeUrl, sinkFile)
+        val mime = headerMime.substringBefore(';').trim().takeIf { it.isNotEmpty() } ?: fallbackMime
+        HostCallResult.Success(fallbackName to mime)
+    } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Throwable) {
         HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED, message = error.message))
@@ -409,10 +1228,34 @@ internal class LiveGoatRichContentHost(
         params: JSONObject,
     ): HostCallResult<JSONObject> {
         val envId = environmentId.trim()
-        if (envId.isEmpty() || runtime.resolveAttachedSocket(envId) == null) {
+        if (envId.isEmpty()) {
             return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED))
         }
-        return when (val res = runtime.performCanonicalRpc(envId, method, params, UUID.randomUUID().toString())) {
+        val route = runtime.resolveRouteTarget(envId)
+            ?: return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED))
+        val transportEnv = route.transportEnvironmentId
+        if (runtime.resolveAttachedSocket(transportEnv) == null) {
+            return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED))
+        }
+        val wiredParams = JSONObject(params.toString()).apply {
+            if (!has("machine")) {
+                route.remoteMachine?.let { (nodeId, name) ->
+                    put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+                }
+            }
+        }
+        return directRpc(transportEnv, method, wiredParams)
+    }
+
+    private suspend fun directRpc(
+        transportEnv: String,
+        method: String,
+        params: JSONObject,
+    ): HostCallResult<JSONObject> {
+        if (transportEnv.isBlank() || runtime.resolveAttachedSocket(transportEnv) == null) {
+            return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED))
+        }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, method, params, freshCid())) {
             is CoreValueResult.Failure -> HostCallResult.Failure(
                 HostCallError(
                     code = translateRpcErrorCode(res.errorCode) ?: if (res.isUnavailable) HostCallError.NOT_CONNECTED else null,
@@ -440,7 +1283,123 @@ internal class LiveGoatRichContentHost(
 
     private fun extractRelativeAssetUrl(root: JSONObject): String? {
         val asset = root.optJSONObject("assetUrl") ?: root.optJSONObject("value")?.optJSONObject("assetUrl") ?: root
-        return asset.optNonNullString("relativeUrl").trim().takeIf { it.isNotEmpty() }
+        val relative = asset.optNonNullString("relativeUrl").trim()
+        if (relative.isNotEmpty()) return relative
+        return asset.optNonNullString("url").trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun parseMcpAppItemMeta(root: JSONObject): McpAppItemMeta? {
+        val item = root.optJSONObject("turnItem")
+            ?: root.optJSONObject("value")?.optJSONObject("turnItem")
+            ?: root.optJSONObject("item")
+            ?: root
+        val body = item.optJSONObject("body") ?: item
+        val outputMeta = body.optJSONObject("outputMeta") ?: item.optJSONObject("outputMeta")
+        val output = body.optJSONObject("output") ?: item.optJSONObject("output")
+        val appObj = outputMeta?.optJSONObject("goatMcpApp")
+            ?: outputMeta?.optJSONObject("t3McpApp")
+            ?: output?.optJSONObject("goatMcpApp")
+            ?: output?.optJSONObject("t3McpApp")
+            ?: body.optJSONObject("goatMcpApp")
+            ?: body.optJSONObject("t3McpApp")
+            ?: item.optJSONObject("goatMcpApp")
+            ?: item.optJSONObject("t3McpApp")
+            ?: outputMeta?.optJSONObject("inlineApp")
+            ?: outputMeta?.optJSONObject("app")
+            ?: body.optJSONObject("inlineApp")
+            ?: body.optJSONObject("mcpApp")
+            ?: item.optJSONObject("inlineApp")
+            ?: item.optJSONObject("mcpApp")
+            ?: return null
+        val server = appObj.optNonNullString("server")
+            .ifBlank { appObj.optNonNullString("serverName") }
+            .ifBlank { appObj.optNonNullString("title") }
+            .takeIf { it.isNotBlank() }
+        val attachmentId = appObj.optNonNullString("attachmentId")
+            .ifBlank { appObj.optNonNullString("htmlAttachmentId") }
+            .ifBlank { body.optNonNullString("attachmentId") }
+            .takeIf { it.isNotBlank() }
+        val allow = buildMcpAppAllowAttribute(appObj.optJSONObject("permissions"))
+            .ifBlank { appObj.optNonNullString("allow") }
+            .takeIf { it.isNotBlank() }
+        val csp = appObj.optJSONObject("csp")
+        val domainsArr = csp?.optJSONArray("frameDomains") ?: appObj.optJSONArray("frameDomains") ?: JSONArray()
+        val domains = buildList(domainsArr.length()) {
+            for (i in 0 until domainsArr.length()) {
+                domainsArr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+            }
+        }
+        val toolArguments = body.optJSONObject("input")
+            ?: item.optJSONObject("input")
+            ?: JSONObject()
+        val rawResult = output?.optJSONObject("result")
+            ?: output?.takeIf { it.has("content") || it.has("structuredContent") || it.has("isError") }
+        val toolResult = rawResult?.let(::normalizeMcpAppToolResult)
+        return McpAppItemMeta(
+            server = server,
+            attachmentId = attachmentId,
+            allow = allow,
+            frameDomains = domains,
+            toolArguments = toolArguments,
+            toolResult = toolResult,
+        )
+    }
+
+    private fun buildMcpAppAllowAttribute(permissions: JSONObject?): String {
+        if (permissions == null) return ""
+        fun granted(key: String): Boolean =
+            permissions.optJSONObject(key) != null || permissions.optBoolean(key, false)
+        val features = ArrayList<String>(4)
+        if (granted("camera")) features.add("camera")
+        if (granted("microphone")) features.add("microphone")
+        if (granted("geolocation")) features.add("geolocation")
+        if (granted("clipboardWrite")) features.add("clipboard-write")
+        return features.joinToString("; ")
+    }
+
+    private fun normalizeMcpAppToolResult(raw: JSONObject): JSONObject {
+        val out = JSONObject()
+        out.put("content", raw.optJSONArray("content") ?: JSONArray())
+        raw.optJSONObject("structuredContent")?.let { out.put("structuredContent", it) }
+        if (raw.has("isError") && !raw.isNull("isError")) {
+            out.put("isError", raw.optBoolean("isError", false))
+        }
+        return out
+    }
+
+    private fun serializeHostContext(ctx: McpAppHostContext): JSONObject {
+        val dims = JSONObject().put("width", ctx.containerWidth).apply {
+            ctx.containerHeight?.let { put("height", it) }
+            ctx.containerMaxHeight?.let { put("maxHeight", it) }
+        }
+        val vars = JSONObject().apply {
+            ctx.styleVariables.forEach { (k, v) -> put(k, v) }
+        }
+        return JSONObject()
+            .put("displayMode", ctx.displayMode.wire)
+            .put("availableDisplayModes", JSONArray(ctx.availableDisplayModes.map { it.wire }))
+            .put("containerDimensions", dims)
+            .put("theme", ctx.theme)
+            .put("styles", JSONObject().put("variables", vars))
+            .put("locale", ctx.locale)
+            .put("timeZone", ctx.timeZone)
+            .put("userAgent", ctx.userAgent)
+            .put("platform", ctx.platform)
+            .put("deviceCapabilities", JSONObject().put("touch", ctx.touch).put("hover", ctx.hover))
+    }
+
+    private fun extractMcpMessageText(params: JSONObject): String {
+        val direct = params.optNonNullString("text").trim()
+        if (direct.isNotEmpty()) return direct
+        val content = params.optJSONArray("content") ?: return ""
+        return buildList(content.length()) {
+            for (i in 0 until content.length()) {
+                val block = content.optJSONObject(i) ?: continue
+                if (block.optString("type") == "text") {
+                    block.optNonNullString("text").trim().takeIf { it.isNotEmpty() }?.let(::add)
+                }
+            }
+        }.joinToString("\n")
     }
 
     private fun computeWorkspaceAssetPath(source: String, cwd: String): String {
@@ -464,16 +1423,18 @@ internal class LiveGoatRichContentHost(
         return HostMediaPayload(name = "image.${mime.substringAfter('/').substringBefore('+')}", mimeType = mime, bytes = bytes)
     }
 
-    private fun inferMimeFromName(name: String): String = when (name.substringBefore('?').substringAfterLast('.', "").lowercase(Locale.US)) {
-        "jpg", "jpeg" -> "image/jpeg"
-        "gif" -> "image/gif"
-        "webp" -> "image/webp"
-        "svg" -> "image/svg+xml"
-        "heic" -> "image/heic"
-        "heif" -> "image/heif"
-        "pdf" -> "application/pdf"
-        else -> "image/png"
-    }
+    private fun inferMimeFromName(name: String): String =
+        when (name.substringBefore('?').substringAfterLast('.', "").lowercase(Locale.US)) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            "svg" -> "image/svg+xml"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
+            "pdf" -> "application/pdf"
+            "html", "htm" -> "text/html; charset=utf-8"
+            else -> "image/png"
+        }
 
     private fun parseArtifactRecord(obj: JSONObject): ArtifactRecord? {
         val id = obj.optNonNullString("artifactId").trim()
@@ -525,6 +1486,47 @@ internal class LiveGoatRichContentHost(
 
     private fun JSONObject.optNonNullString(key: String): String =
         if (isNull(key)) "" else optString(key, "")
+
+    companion object {
+        private const val MAX_OPTIMISTIC_ENTRIES: Int = 24
+        private const val MAX_OPTIMISTIC_ENTRY_BYTES: Long = 10L * 1024L * 1024L
+        private const val MAX_OPTIMISTIC_TOTAL_BYTES: Long = 24L * 1024L * 1024L
+        private const val DEFAULT_MCP_LOOPBACK_TTL_MS: Long = 5L * 60L * 1000L
+
+        private val registryLock = Any()
+        private val registry = WeakHashMap<LiveGoatCoreClientRuntime, LiveGoatRichContentHost>()
+
+        private val MEDIA_GEN_FILE_PATH = Regex("^/api/media-gen/file/[A-Za-z0-9._-]{1,256}$")
+
+        internal fun forRuntime(
+            runtime: LiveGoatCoreClientRuntime,
+            penHttp: LivePenHttp,
+        ): LiveGoatRichContentHost = synchronized(registryLock) {
+            registry[runtime] ?: LiveGoatRichContentHost(
+                runtime = runtime,
+                workspaceFlow = runtime.workspaceFlow,
+                threadFlows = runtime.threadFlows,
+                penHttp = penHttp,
+                secretStore = null,
+            ).also { registry[runtime] = it }
+        }
+
+        internal fun isAllowedRichAssetPath(path: String): Boolean {
+            val trimmed = path.trim()
+            if (!LivePenHttp.isValidMediaPath(trimmed)) return false
+            if ('#' in trimmed || '\\' in trimmed) return false
+            val base = trimmed.substringBefore('?')
+            return when {
+                base.startsWith("/api/assets/") -> {
+                    val segments = base.removePrefix("/api/assets/").split('/')
+                    segments.size == 2 && segments.all(String::isNotBlank)
+                }
+                avatarPath.matches(base) -> true
+                MEDIA_GEN_FILE_PATH.matches(base) -> true
+                else -> false
+            }
+        }
+    }
 }
 
 private class PrefixedArtifactKeyValueStore(

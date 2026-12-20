@@ -32,7 +32,9 @@ class GoatBotFullViewModel(
     private val searchGeneration = AtomicLong(0L)
     private val peekGeneration = AtomicLong(0L)
     private var updatesJob: Job? = null
+    private val discardedEntryIds = HashSet<String>()
     private var cachedEntriesRef: List<GoatBotEntry>? = null
+    private var cachedDiscardedSize: Int = 0
     private var cachedDayEpoch: Long = Long.MIN_VALUE
     private var cachedRows: List<GoatBotChatRow> = emptyList()
     private val _uiState = MutableStateFlow(GoatBotFullUiState())
@@ -411,6 +413,91 @@ class GoatBotFullViewModel(
         runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.selectChatTab(tabId, threadId) })
     }
 
+    fun closeChatTab(threadId: String) {
+        val state = _uiState.value
+        if (state.isSwitchingChat || state.snapshot?.chatTabsSupported != true) return
+        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.closeChatTab(threadId) })
+    }
+
+    /** Sends a follow-up prompt triggered by a GenUI card inside GOAT Bot chat (`S5-05`). */
+    fun sendFollowUp(text: String) {
+        val trimmed = text.trim()
+        val snap = _uiState.value.snapshot
+        if (trimmed.isEmpty() || _uiState.value.isSending || snap?.isOnline != true) return
+        runMutating({ it.copy(isSending = true, actionErrorMessage = null) }, { it.copy(isSending = false) }, { service.sendMessage(trimmed) })
+    }
+
+    /** Retries a failed/queued user message (`GoatBotUserBubble` Retry parity). */
+    fun retryMessage(entryId: String) {
+        val state = _uiState.value
+        if (state.isSending || state.snapshot?.isOnline != true) return
+        val target = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.User>()
+            ?.firstOrNull { it.id == entryId } ?: return
+        val trimmed = target.text.trim()
+        if (trimmed.isEmpty()) return
+        edit { it.copy(isSending = true, actionErrorMessage = null) }
+        viewModelScope.launch {
+            try {
+                writeMutex.withLock {
+                    when (val result = service.sendMessage(trimmed)) {
+                        is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
+                        is M4CResult.Success -> {
+                            discardedEntryIds.add(entryId)
+                            applySnapshot(result.value)
+                        }
+                    }
+                }
+            } finally {
+                edit { it.copy(isSending = false) }
+            }
+        }
+    }
+
+    /** Moves a failed/queued user message back into the composer for editing (`GoatBotUserBubble` Edit parity). */
+    fun editFailedMessage(entryId: String) {
+        val state = _uiState.value
+        val target = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.User>()
+            ?.firstOrNull { it.id == entryId } ?: return
+        if (state.composerText.isNotBlank() || state.attachments.isNotEmpty()) {
+            edit { it.copy(draftOccupiedAlertVisible = true) }
+            return
+        }
+        discardedEntryIds.add(entryId)
+        edit { it.copy(composerText = target.text, actionErrorMessage = null) }
+    }
+
+    /** Discards a failed/queued user message from the transcript (`GoatBotUserBubble` Discard parity). */
+    fun discardMessage(entryId: String) {
+        if (discardedEntryIds.add(entryId)) {
+            edit { it }
+        }
+    }
+
+    /** Proactive bot actions (`S3-08`). */
+    fun loadProactiveBriefings(limit: Int = 10) {
+        viewModelScope.launch {
+            when (val res = service.loadProactiveBriefings(limit)) {
+                is M4CResult.Failure -> edit { it.copy(actionErrorMessage = res.error.message) }
+                is M4CResult.Success -> edit { state ->
+                    val snap = state.snapshot ?: return@edit state
+                    state.copy(loadState = GoatBotLoadState.Loaded(snap.copy(proactive = res.value)))
+                }
+            }
+        }
+    }
+
+    fun dismissProactiveBriefing(briefingId: String) {
+        viewModelScope.launch {
+            when (val res = service.dismissProactiveBriefing(briefingId)) {
+                is M4CResult.Failure -> edit { it.copy(actionErrorMessage = res.error.message) }
+                is M4CResult.Success -> edit { state ->
+                    val snap = state.snapshot ?: return@edit state
+                    state.copy(loadState = GoatBotLoadState.Loaded(snap.copy(proactive = res.value)))
+                }
+            }
+        }
+    }
+
     fun loadOlderHistory() {
         val state = _uiState.value
         val snap = state.snapshot ?: return
@@ -579,11 +666,28 @@ class GoatBotFullViewModel(
 
     private fun render(state: GoatBotFullUiState): GoatBotFullUiState {
         val now = clock()
-        val entries = state.snapshot?.entries
+        val rawEntries = state.snapshot?.entries
+        val filteredState = if (rawEntries != null && discardedEntryIds.isNotEmpty()) {
+            val snap = state.snapshot!!
+            state.copy(loadState = GoatBotLoadState.Loaded(snap.copy(entries = rawEntries.filterNot { it.id in discardedEntryIds })))
+        } else {
+            state
+        }
+        val entries = filteredState.snapshot?.entries
         val day = localDayEpoch(now, zone)
-        val reuse = if (entries != null && entries === cachedEntriesRef && day == cachedDayEpoch) cachedRows else null
-        val rendered = renderGoatBotUiState(state = state, now = now, zone = zone, locale = locale, reusableRows = reuse)
-        cachedEntriesRef = entries
+        val reuse = if (
+            entries != null &&
+            rawEntries === cachedEntriesRef &&
+            discardedEntryIds.size == cachedDiscardedSize &&
+            day == cachedDayEpoch
+        ) {
+            cachedRows
+        } else {
+            null
+        }
+        val rendered = renderGoatBotUiState(state = filteredState, now = now, zone = zone, locale = locale, reusableRows = reuse)
+        cachedEntriesRef = rawEntries
+        cachedDiscardedSize = discardedEntryIds.size
         cachedDayEpoch = day
         cachedRows = rendered.rows
         return rendered

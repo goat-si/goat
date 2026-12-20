@@ -107,6 +107,8 @@ public struct BotsBodyInput: Sendable, Equatable {
     public var activeMachineName: String?
     public var activeMachineOnline: Bool
     public var retryPossible: Bool
+    public var botsCount: Int
+    public var isBotsSyncing: Bool
 
     public init(
         phase: Phase,
@@ -115,7 +117,9 @@ public struct BotsBodyInput: Sendable, Equatable {
         onlineCount: Int = 0,
         activeMachineName: String? = nil,
         activeMachineOnline: Bool = false,
-        retryPossible: Bool = false
+        retryPossible: Bool = false,
+        botsCount: Int = 0,
+        isBotsSyncing: Bool = false
     ) {
         self.phase = phase
         self.hasSnapshot = hasSnapshot
@@ -124,6 +128,8 @@ public struct BotsBodyInput: Sendable, Equatable {
         self.activeMachineName = activeMachineName
         self.activeMachineOnline = activeMachineOnline
         self.retryPossible = retryPossible
+        self.botsCount = botsCount
+        self.isBotsSyncing = isBotsSyncing
     }
 }
 
@@ -197,7 +203,11 @@ public enum BotsBodyState: Sendable, Equatable {
         if input.machineCount == 0 {
             return .pairCard
         }
-        return .roster(strip: connectionStrip(for: input))
+        let strip = connectionStrip(for: input)
+        if input.botsCount == 0 && input.isBotsSyncing && strip == nil && input.onlineCount > 0 {
+            return .pending(pendingBody(for: input))
+        }
+        return .roster(strip: strip)
     }
 
     private static func pendingBody(for input: BotsBodyInput) -> BotsPendingBody {

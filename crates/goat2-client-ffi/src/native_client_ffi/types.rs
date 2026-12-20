@@ -84,6 +84,11 @@ pub struct FfiNativeClientConfig {
     pub conversation_cache: ConversationCacheConfig,
     pub shell_cache: CacheShellConfig,
     pub pen_transport: PenTransportConfig,
+    /// Optional path to the persistent Pen direct-hint cache file (`goat-pen-direct-addrs.json`).
+    /// When provided (or set on `pen_transport.direct_hints_path`), `NativeClientHandle` opens the
+    /// shared `PenDirectHintCache` and wires it into both Pen transport and HTTP media.
+    #[uniffi(default = None)]
+    pub direct_hints_path: Option<String>,
 }
 
 /// Translate a logical M1-H2 domain RPC method onto the exact `goat2-contracts::ClientFrame` tag.
@@ -102,6 +107,7 @@ pub fn default_native_client_config(conversations_db_path: String) -> FfiNativeC
         conversation_cache: default_conversation_cache_config(),
         shell_cache: default_cache_shell_config(),
         pen_transport: default_pen_transport_config(),
+        direct_hints_path: None,
     }
 }
 
@@ -116,6 +122,9 @@ pub enum FfiNativeClientChange {
         text: String,
         is_final: bool,
         revision: u64,
+        stream_kind: Option<String>,
+        replace: bool,
+        machine_node_id: Option<String>,
     },
     InboxSummaryUpdated {
         needs_you_count: u32,
@@ -142,7 +151,8 @@ pub enum FfiNativeClientChange {
         method: String,
         ok: bool,
         result_json: Option<String>,
-        error_code: Option<i64>,
+        error_code: Option<String>,
+        error_message: Option<String>,
         revision: u64,
     },
     RpcProgressReceived {
@@ -175,6 +185,9 @@ impl From<PipelineChange> for FfiNativeClientChange {
                 text,
                 is_final,
                 revision,
+                stream_kind,
+                replace,
+                machine_node_id,
             } => Self::VisibleThreadDelta {
                 environment_id,
                 thread_id,
@@ -183,6 +196,9 @@ impl From<PipelineChange> for FfiNativeClientChange {
                 text,
                 is_final,
                 revision,
+                stream_kind,
+                replace,
+                machine_node_id,
             },
             PipelineChange::InboxSummaryUpdated {
                 needs_you_count,
@@ -226,6 +242,7 @@ impl From<PipelineChange> for FfiNativeClientChange {
                 ok,
                 result_json,
                 error_code,
+                error_message,
                 revision,
             } => Self::RpcResponseReceived {
                 environment_id,
@@ -234,6 +251,7 @@ impl From<PipelineChange> for FfiNativeClientChange {
                 ok,
                 result_json,
                 error_code,
+                error_message,
                 revision,
             },
             PipelineChange::RpcProgressReceived {

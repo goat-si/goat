@@ -246,6 +246,9 @@ mod tests {
                 path: path.into(),
                 size_bytes: 1,
             }),
+            duration_ms: None,
+            width: None,
+            height: None,
         }
     }
 

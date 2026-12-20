@@ -53,7 +53,7 @@ class PhoneAlertDeliveryTest {
         poster.onFrame("env", frame, NotificationPrivacyMode.SAFE_GENERIC)
         val threadIntent = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
         val threadLink = GoatDeepLink.parse(threadIntent.data.toString()) as GoatDeepLink.Detail
-        assertEquals(GoatRoute.Thread(GoatThreadTarget.Existing(si.goat.mobile.navigation.GoatThreadRef("env", "env::t1"))), threadLink.route)
+        assertEquals(GoatRoute.Thread(GoatThreadTarget.Existing(si.goat.mobile.navigation.GoatThreadRef("env", "t1"))), threadLink.route)
         poster.onFrame("env", frame.replace("\"Aa\"", "\"ev2\"").replace("\"threadId\"", "\"botId\":\"bot-1\",\"threadId\""), NotificationPrivacyMode.SAFE_GENERIC)
         val botIntent = shadowOf(manager.activeNotifications.single { it.tag.endsWith("ev2") }.notification.contentIntent).savedIntent
         val botLink = GoatDeepLink.parse(botIntent.data.toString()) as GoatDeepLink.Detail
@@ -175,7 +175,7 @@ class PhoneAlertDeliveryTest {
         poster.onFrame("org::mac", frame.replace("t1", "raw::id"), NotificationPrivacyMode.SAFE_GENERIC)
         val intent = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
         val link = GoatDeepLink.parse(intent.data.toString()) as GoatDeepLink.Detail
-        assertEquals(HostScopedThreadId("org::mac", "raw::id"), HostScopedThreadId.parse(link.route.threadRef!!.threadId))
+        assertEquals(si.goat.mobile.navigation.GoatThreadRef("org::mac", "raw::id"), link.route.threadRef)
     }
 
     @Test fun fullHeadingUsesShortStatusAndNeverFillsAnAbsentPreview() {

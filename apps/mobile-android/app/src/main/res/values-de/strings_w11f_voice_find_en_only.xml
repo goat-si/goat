@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_voice_start_dictation">Diktat starten</string>
+    <string name="w11f_voice_open_mic_settings">Mikrofoneinstellungen öffnen</string>
+    <string name="w11f_voice_retry_dictation">Diktat wiederholen</string>
+    <string name="w11f_voice_preparing_voice_input">Spracheingabe wird vorbereitet</string>
+    <string name="w11f_voice_err_draft_unavailable">Dieser Entwurf ist nicht mehr verfügbar.</string>
+    <string name="w11f_voice_err_already_active">Eine andere Sprachaufnahme ist bereits aktiv.</string>
+    <string name="w11f_voice_err_not_available">Sprachtranskription ist nicht verfügbar.</string>
+    <string name="w11f_voice_err_mic_required">Für die Spracheingabe ist Mikrofonzugriff erforderlich.</string>
+    <string name="w11f_voice_err_busy">Die Sprachtranskription wird noch abgeschlossen. Versuche es gleich erneut.</string>
+    <string name="w11f_voice_err_unsupported_locale">Sprachtranskription ist für diese Sprache nicht verfügbar.</string>
+    <string name="w11f_voice_err_prepare_failed">Sprachtranskription konnte nicht vorbereitet werden.</string>
+    <string name="w11f_voice_err_start_failed">Sprachaufnahme konnte nicht gestartet werden.</string>
+    <string name="w11f_voice_err_finish_failed">Sprachaufnahme konnte nicht beendet werden.</string>
+    <string name="w11f_voice_err_stale">Der Entwurf wurde während der Spracheingabe geändert. Das Transkript wurde nicht eingefügt.</string>
+    <string name="w11f_voice_err_no_speech">Es wurde keine Sprache erkannt.</string>
+    <string name="w11f_voice_err_transcribe_failed">Diese Aufnahme konnte nicht transkribiert werden.</string>
+    <string name="w11f_voice_err_background">Die Spracheingabe wurde gestoppt, als die App in den Hintergrund wechselte.</string>
+    <string name="w11f_voice_err_interrupted">Die Sprachaufnahme wurde unterbrochen.</string>
+</resources>

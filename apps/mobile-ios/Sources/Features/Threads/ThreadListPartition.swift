@@ -309,8 +309,28 @@ public enum ThreadListPartition {
             case .working: working.append(thread)
             }
         }
+        // RN `sortByRankThenPrompt` (`packages/goat2-client/src/shared/threadSort.ts:49-61`,
+        // `apps/mobile/src/features/threads/threadListV2.ts:843-847`):
+        // lowest rank first (0 requests -> 1 working/waiting -> 2 unread/woke/held), then newest
+        // user prompt (`lastPromptAt ?? updatedAt`) descending — NEVER pinned-first or `updatedAt` churn —
+        // then deterministic key ascending (preserving input offset when neither thread has a timestamp).
         let orderedPriority = priority.enumerated()
-            .sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }
+            .sorted { lhs, rhs in
+                if lhs.element.0 != rhs.element.0 {
+                    return lhs.element.0 < rhs.element.0
+                }
+                let lhsAt = lhs.element.1.lastPromptAt ?? lhs.element.1.updatedAt
+                let rhsAt = rhs.element.1.lastPromptAt ?? rhs.element.1.updatedAt
+                if lhsAt != nil || rhsAt != nil {
+                    let lSec = lhsAt?.timeIntervalSince1970 ?? 0
+                    let rSec = rhsAt?.timeIntervalSince1970 ?? 0
+                    if lSec != rSec { return lSec > rSec }
+                    let lKey = "\(lhs.element.1.machineID):\(HostScopedThreadID.rawThreadID(from: lhs.element.1.id))"
+                    let rKey = "\(rhs.element.1.machineID):\(HostScopedThreadID.rawThreadID(from: rhs.element.1.id))"
+                    if lKey != rKey { return lKey.localizedCompare(rKey) == .orderedAscending }
+                }
+                return lhs.offset < rhs.offset
+            }
             .map(\.element.1)
         let orderedSnoozed = snoozed.enumerated().sorted { lhs, rhs in
             let left = lifecycle.lifecycle(for: lhs.element.id).snoozedUntil ?? .distantFuture

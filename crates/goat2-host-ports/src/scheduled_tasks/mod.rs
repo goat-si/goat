@@ -10,17 +10,20 @@
 
 pub mod app_events;
 mod contract_views;
+mod convert;
 pub mod edit;
 pub mod gateway_sync;
 #[cfg(test)]
 mod gateway_sync_tests;
 pub mod guards;
+mod mcp_event;
 pub mod pending_rotations;
 pub mod quiet_endings;
 pub mod run_log;
 pub mod semantic_filter;
 pub mod service;
 pub mod store;
+mod thread_event;
 pub mod time;
 pub mod timing;
 pub mod webhook_dry_run;
@@ -36,8 +39,10 @@ use goat2_contracts::{ModelSelection, RuntimeMode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use mcp_event::*;
 pub use service::ScheduledTaskService;
 pub use store::{RunSettlement, ScheduleStore};
+pub use thread_event::*;
 pub use time::{compute_next_run_ms, format_rfc3339_ms, parse_time_of_day};
 pub use timing::{
     STAGGER_WINDOW_MS, StoredActiveHours, StoredTiming, compute_next_run_for,
@@ -225,6 +230,21 @@ pub enum StoredSchedule {
         #[serde(default)]
         same_conversation: bool,
     },
+    /// Fires on each matching event an external MCP server publishes on this host's
+    /// `goat://mcp/events` bus (consumed by `goat2-host-scheduler`'s `mcp_event_trigger`).
+    McpEvent {
+        server: String,
+        event_kind: StoredMcpEventKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<StoredMcpEventFilter>,
+    },
+    /// Fires on a lifecycle event of a thread in the routine's own project (opt-in; consumed by
+    /// `goat2-host-scheduler`'s `thread_event_trigger`). Filters see the safe_generic payload.
+    ThreadEvent {
+        event_kind: StoredThreadEventKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<StoredThreadEventFilter>,
+    },
 }
 
 impl StoredSchedule {
@@ -253,6 +273,20 @@ impl StoredSchedule {
 
     pub fn is_webhook(&self) -> bool {
         matches!(self, Self::Webhook { .. })
+    }
+
+    pub fn is_mcp_event(&self) -> bool {
+        matches!(self, Self::McpEvent { .. })
+    }
+
+    pub fn is_thread_event(&self) -> bool {
+        matches!(self, Self::ThreadEvent { .. })
+    }
+
+    /// Fired by an outside event (webhook delivery, app event, MCP event or thread event), never by
+    /// a timer: no `next_run_at_ms`, no catch-up and no timed failure-backoff retry.
+    pub fn is_event_triggered(&self) -> bool {
+        self.is_webhook() || self.is_app_event() || self.is_mcp_event() || self.is_thread_event()
     }
 
     pub fn webhook_signature(&self) -> Option<&StoredWebhookSignature> {
@@ -351,6 +385,34 @@ impl StoredSchedule {
                 })
             }
             s @ Self::AppEvent { .. } => app_events::validate_stored(s),
+            Self::McpEvent {
+                server,
+                event_kind,
+                filter,
+            } => {
+                let server = server.trim().to_owned();
+                if !is_valid_mcp_event_server_name(&server) {
+                    return Err(invalid(format!(
+                        "mcp_event schedule server must be 1-{MAX_MCP_EVENT_SERVER_BYTES} bytes of ASCII letters, digits, '.', '_', '-' or ':' (no '..')"
+                    )));
+                }
+                let filter = match filter {
+                    Some(filter) => filter.validate_and_normalize()?,
+                    None => None,
+                };
+                Ok(Self::McpEvent {
+                    server,
+                    event_kind,
+                    filter,
+                })
+            }
+            Self::ThreadEvent { event_kind, filter } => Ok(Self::ThreadEvent {
+                event_kind,
+                filter: match filter {
+                    Some(filter) => filter.validate_and_normalize()?,
+                    None => None,
+                },
+            }),
         }
     }
 }
@@ -760,205 +822,6 @@ pub fn digest_webhook_secret(secret: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-impl From<goat2_contracts::ScheduledTaskNotificationPolicy> for StoredNotificationPolicy {
-    fn from(value: goat2_contracts::ScheduledTaskNotificationPolicy) -> Self {
-        match value {
-            goat2_contracts::ScheduledTaskNotificationPolicy::AllRuns => Self::AllRuns,
-            goat2_contracts::ScheduledTaskNotificationPolicy::FailedRunsOnly => {
-                Self::FailedRunsOnly
-            }
-            goat2_contracts::ScheduledTaskNotificationPolicy::ImportantUpdates => {
-                Self::ImportantUpdates
-            }
-        }
-    }
-}
-
-impl From<StoredNotificationPolicy> for goat2_contracts::ScheduledTaskNotificationPolicy {
-    fn from(value: StoredNotificationPolicy) -> Self {
-        match value {
-            StoredNotificationPolicy::AllRuns => Self::AllRuns,
-            StoredNotificationPolicy::FailedRunsOnly => Self::FailedRunsOnly,
-            StoredNotificationPolicy::ImportantUpdates => Self::ImportantUpdates,
-        }
-    }
-}
-
-impl From<LastRunStatus> for goat2_contracts::ScheduledTaskLastRunStatus {
-    fn from(value: LastRunStatus) -> Self {
-        match value {
-            LastRunStatus::Never => Self::Never,
-            LastRunStatus::Running => Self::Running,
-            LastRunStatus::Succeeded => Self::Succeeded,
-            LastRunStatus::Failed => Self::Failed,
-        }
-    }
-}
-
-impl From<goat2_contracts::ScheduledTaskSchedule> for StoredSchedule {
-    fn from(value: goat2_contracts::ScheduledTaskSchedule) -> Self {
-        match value {
-            goat2_contracts::ScheduledTaskSchedule::Interval { every_ms } => {
-                Self::Interval { every_ms }
-            }
-            goat2_contracts::ScheduledTaskSchedule::FixedTime {
-                time_of_day,
-                weekdays,
-            } => Self::FixedTime {
-                time_of_day,
-                weekdays,
-            },
-            goat2_contracts::ScheduledTaskSchedule::Webhook {
-                signature,
-                max_delivery_age_minutes,
-                dedupe,
-                filters,
-                allow_checks_without_pull_request,
-                capture_mode,
-            } => Self::Webhook {
-                signature: signature.map(|s| StoredWebhookSignature {
-                    header: s.header,
-                    prefix: s.prefix,
-                    encoding: s.encoding,
-                    required: s.required,
-                    secret_set: s.secret_set || s.secret.as_deref().is_some_and(|v| !v.is_empty()),
-                    secret_ref: s.secret_ref,
-                    scheme: s.scheme.map(|scheme| {
-                        match scheme {
-                            goat2_contracts::ScheduledTaskWebhookScheme::Hmac => "hmac",
-                            goat2_contracts::ScheduledTaskWebhookScheme::Github => "github",
-                            goat2_contracts::ScheduledTaskWebhookScheme::Slack => "slack",
-                            goat2_contracts::ScheduledTaskWebhookScheme::StandardWebhooks => {
-                                "standard_webhooks"
-                            }
-                        }
-                        .to_owned()
-                    }),
-                }),
-                max_delivery_age_minutes,
-                dedupe: dedupe.map(|d| StoredWebhookDedupe {
-                    replay_key: d.replay_key,
-                    coalesce_key: d.coalesce_key,
-                    coalesce_window_seconds: d.coalesce_window_seconds,
-                }),
-                filters: filters.map(|list| {
-                    list.into_iter()
-                        .map(|f| StoredWebhookFilter {
-                            path: f.path,
-                            op: match f.op {
-                                goat2_contracts::ScheduledTaskWebhookFilterOp::Equals => {
-                                    StoredWebhookFilterOp::Equals
-                                }
-                                goat2_contracts::ScheduledTaskWebhookFilterOp::NotEquals => {
-                                    StoredWebhookFilterOp::NotEquals
-                                }
-                                goat2_contracts::ScheduledTaskWebhookFilterOp::StartsWith => {
-                                    StoredWebhookFilterOp::StartsWith
-                                }
-                                goat2_contracts::ScheduledTaskWebhookFilterOp::In => {
-                                    StoredWebhookFilterOp::In
-                                }
-                                goat2_contracts::ScheduledTaskWebhookFilterOp::Exists => {
-                                    StoredWebhookFilterOp::Exists
-                                }
-                            },
-                            value: f.value,
-                        })
-                        .collect()
-                }),
-                allow_checks_without_pull_request,
-                capture_mode,
-            },
-            s @ goat2_contracts::ScheduledTaskSchedule::AppEvent { .. } => {
-                app_events::stored_from_contract(s)
-            }
-        }
-    }
-}
-
-impl From<StoredSchedule> for goat2_contracts::ScheduledTaskSchedule {
-    fn from(value: StoredSchedule) -> Self {
-        match value {
-            StoredSchedule::Interval { every_ms } => Self::Interval { every_ms },
-            StoredSchedule::FixedTime {
-                time_of_day,
-                weekdays,
-            } => Self::FixedTime {
-                time_of_day,
-                weekdays,
-            },
-            StoredSchedule::Webhook {
-                signature,
-                max_delivery_age_minutes,
-                dedupe,
-                filters,
-                allow_checks_without_pull_request,
-                capture_mode: _,
-            } => Self::Webhook {
-                // `scheme`, `secret` and `captureMode` are write-only on the wire (older decoders
-                // deny unknown fields); the view carries `webhookAuth` and `captureMode`.
-                signature: signature.map(|s| goat2_contracts::ScheduledTaskWebhookSignature {
-                    header: s.header,
-                    prefix: s.prefix,
-                    encoding: s.encoding,
-                    required: s.required,
-                    secret_set: s.secret_set,
-                    secret_ref: s.secret_ref,
-                    scheme: None,
-                    secret: None,
-                }),
-                max_delivery_age_minutes,
-                dedupe: dedupe.map(|d| goat2_contracts::ScheduledTaskWebhookDedupe {
-                    replay_key: d.replay_key,
-                    coalesce_key: d.coalesce_key,
-                    coalesce_window_seconds: d.coalesce_window_seconds,
-                }),
-                filters: filters.map(|list| {
-                    list.into_iter()
-                        .map(|f| goat2_contracts::ScheduledTaskWebhookFilter {
-                            path: f.path,
-                            op: match f.op {
-                                StoredWebhookFilterOp::Equals => {
-                                    goat2_contracts::ScheduledTaskWebhookFilterOp::Equals
-                                }
-                                StoredWebhookFilterOp::NotEquals => {
-                                    goat2_contracts::ScheduledTaskWebhookFilterOp::NotEquals
-                                }
-                                StoredWebhookFilterOp::StartsWith => {
-                                    goat2_contracts::ScheduledTaskWebhookFilterOp::StartsWith
-                                }
-                                StoredWebhookFilterOp::In => {
-                                    goat2_contracts::ScheduledTaskWebhookFilterOp::In
-                                }
-                                StoredWebhookFilterOp::Exists => {
-                                    goat2_contracts::ScheduledTaskWebhookFilterOp::Exists
-                                }
-                            },
-                            value: f.value,
-                        })
-                        .collect()
-                }),
-                allow_checks_without_pull_request,
-                capture_mode: None,
-            },
-            s @ StoredSchedule::AppEvent { .. } => app_events::contract_from_stored(s),
-        }
-    }
-}
-
-impl From<LastRunRecord> for goat2_contracts::ScheduledTaskLastRun {
-    fn from(value: LastRunRecord) -> Self {
-        Self {
-            firing_id: value.firing_id,
-            run_id: value.run_id,
-            thread_id: value.thread_id,
-            status: value.status,
-            dispatch_status: value.dispatch_status,
-            requested_at: value.requested_at,
-            dispatched_at: value.dispatched_at,
-            completed_at: value.completed_at,
-            error: value.error,
-            notification_suppressed: value.notification_suppressed,
-        }
-    }
-}
+#[cfg(test)]
+#[path = "mcp_event_tests.rs"]
+mod mcp_event_tests;

@@ -57,11 +57,14 @@ impl Parser<'_> {
         if starts("goat-thread://v1/") {
             let id_start = at + "goat-thread://v1/".len();
             let mut end = id_start;
-            while end < self.b.len()
-                && !self.b[end].is_ascii_whitespace()
-                && !matches!(self.b[end], b'(' | b')' | b'<' | b'>' | b'[' | b']')
-            {
-                end += 1;
+            for (off, ch) in self.t[id_start..].char_indices() {
+                if ch.is_whitespace()
+                    || matches!(ch, '(' | ')' | '<' | '>' | '[' | ']')
+                    || is_bare_url_cjk_stop(ch)
+                {
+                    break;
+                }
+                end = id_start + off + ch.len_utf8();
             }
             while end > id_start
                 && matches!(
@@ -70,9 +73,6 @@ impl Parser<'_> {
                 )
             {
                 end -= 1;
-            }
-            while !self.t.is_char_boundary(end) {
-                end += 1;
             }
             if end == id_start {
                 return false;
@@ -108,11 +108,11 @@ impl Parser<'_> {
             return false;
         }
         let mut end = d;
-        while end < b.len() && !b[end].is_ascii_whitespace() && b[end] != b'<' {
-            end += 1;
-        }
-        while !self.t.is_char_boundary(end) {
-            end += 1;
+        for (off, ch) in self.t[d..].char_indices() {
+            if ch.is_whitespace() || ch == '<' || is_bare_url_cjk_stop(ch) {
+                break;
+            }
+            end = d + off + ch.len_utf8();
         }
         let mut opens = self.t[at..end].bytes().filter(|&c| c == b'(').count();
         let mut closes = self.t[at..end].bytes().filter(|&c| c == b')').count();
@@ -159,6 +159,23 @@ impl Parser<'_> {
         self.push_autolink(text, href, at, end);
         true
     }
+}
+
+/// Hangul/CJK Unicode blocks where bare URL autolinking terminates (e.g.
+/// `https://goat.si/docs에서` links only `https://goat.si/docs`). Explicit `<...>` and
+/// `[...](...)` links are unaffected.
+fn is_bare_url_cjk_stop(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x11FF // Hangul Jamo
+            | 0x3000..=0x30FF // CJK Symbols/Punctuation, Hiragana, Katakana
+            | 0x3130..=0x318F // Hangul Compatibility Jamo
+            | 0x4E00..=0x9FFF // CJK Unified Ideographs
+            | 0xA960..=0xA97F // Hangul Jamo Extended-A
+            | 0xAC00..=0xD7AF // Hangul Syllables
+            | 0xD7B0..=0xD7FF // Hangul Jamo Extended-B
+            | 0xFF00..=0xFFEF // Halfwidth and Fullwidth Forms
+    )
 }
 
 fn is_uri_autolink(s: &str) -> bool {

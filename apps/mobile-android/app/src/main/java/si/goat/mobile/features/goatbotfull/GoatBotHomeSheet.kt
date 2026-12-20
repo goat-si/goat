@@ -83,12 +83,31 @@ import si.goat.mobile.ui.theme.GoatTokens
  *    member hex accent color (main bot stays neutral ink).
  * 3. Custom emoji or member initial picture with WCAG luminance-aware ink.
  */
+internal fun goatBotFaceEntry(
+    botId: String?,
+    botName: String,
+    isMember: Boolean,
+    avatar: String = "",
+    avatarColor: String? = null,
+    avatarImageUrl: String? = null,
+    avatarCrop: String? = null,
+): BotRosterEntry = BotRosterEntry(
+    id = botId?.trim()?.takeIf { it.isNotEmpty() } ?: botName,
+    name = botName,
+    isMain = !isMember,
+    avatar = avatar,
+    avatarColor = avatarColor,
+    avatarImageUrl = avatarImageUrl,
+    avatarCrop = avatarCrop,
+)
+
 @Composable
 internal fun GoatBotFaceMark(
     size: Dp,
     botName: String,
     isMember: Boolean,
     modifier: Modifier = Modifier,
+    botId: String? = null,
     avatar: String = "",
     avatarColor: String? = null,
     avatarImageUrl: String? = null,
@@ -148,10 +167,10 @@ internal fun GoatBotFaceMark(
         )
         return
     }
-    val entry = BotRosterEntry(
-        id = botName,
-        name = botName,
-        isMain = !isMember,
+    val entry = goatBotFaceEntry(
+        botId = botId,
+        botName = botName,
+        isMember = isMember,
         avatar = avatar,
         avatarColor = avatarColor,
         avatarImageUrl = avatarImageUrl,
@@ -280,6 +299,7 @@ internal fun GoatBotHomeSheet(
                             size = 64.dp,
                             botName = botName,
                             isMember = isMember,
+                            botId = snapshot?.botId,
                             avatar = snapshot?.avatar.orEmpty(),
                             avatarColor = snapshot?.avatarColor,
                             avatarImageUrl = snapshot?.avatarImageUrl,

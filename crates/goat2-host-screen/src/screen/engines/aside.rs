@@ -37,8 +37,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Longest one readiness check may take, start of `aside mcp` included (PRD performance budget).
+/// Longest one warm readiness check may take (PRD performance budget).
 pub const DIAGNOSIS_BUDGET: Duration = Duration::from_secs(2);
+/// Longest a cold-start readiness check (spawning `aside mcp` + handshake + first probe) may take.
+pub const COLD_DIAGNOSIS_BUDGET: Duration = Duration::from_secs(6);
 /// How long a not-ready answer is kept before the next tab checks again.
 pub const RECHECK_AFTER: Duration = Duration::from_secs(30);
 
@@ -47,6 +49,9 @@ const READY_PROBE: &str = "console.log('ASIDE_READY')";
 /// Start of the line a script prints its result on; each call adds its own random suffix, so
 /// page output mixed into the tool text cannot forge a result.
 const RESULT_MARK: &str = "GOAT_RESULT_";
+/// Strict UTF-8 JSON byte budget inside the evaluated JS helper, leaving ~4 KiB headroom below
+/// external REPL stdout ceilings (32 KiB) so output is never truncated mid-JSON.
+const MAX_RESULT_JSON_BYTES: usize = 28 * 1024;
 const TAB_ID_PREFIX: &str = "aside-";
 const READ_PAGE_DEFAULT_CHARS: usize = 20_000;
 const READ_PAGE_MAX_CHARS: usize = 200_000;
@@ -162,7 +167,8 @@ enum Ran {
 pub struct AsideEngine {
     device: String,
     launcher: Arc<dyn AsideLauncher>,
-    budget: Duration,
+    warm_budget: Duration,
+    cold_budget: Duration,
     session: tokio::sync::Mutex<Option<Session>>,
     epochs: AtomicU64,
     checked: Mutex<Option<Checked>>,
@@ -181,7 +187,7 @@ impl std::fmt::Debug for AsideEngine {
 
 impl AsideEngine {
     pub fn new(device: impl Into<String>, launcher: Arc<dyn AsideLauncher>) -> Self {
-        Self::with_budget(device, launcher, DIAGNOSIS_BUDGET)
+        Self::with_budgets(device, launcher, DIAGNOSIS_BUDGET, COLD_DIAGNOSIS_BUDGET)
     }
 
     pub fn with_budget(
@@ -189,10 +195,20 @@ impl AsideEngine {
         launcher: Arc<dyn AsideLauncher>,
         budget: Duration,
     ) -> Self {
+        Self::with_budgets(device, launcher, budget, budget)
+    }
+
+    pub fn with_budgets(
+        device: impl Into<String>,
+        launcher: Arc<dyn AsideLauncher>,
+        warm_budget: Duration,
+        cold_budget: Duration,
+    ) -> Self {
         Self {
             device: device.into(),
             launcher,
-            budget,
+            warm_budget,
+            cold_budget,
             session: tokio::sync::Mutex::new(None),
             epochs: AtomicU64::new(0),
             checked: Mutex::new(None),
@@ -234,7 +250,8 @@ impl AsideEngine {
         self.tabs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Readiness, from a recent check or a new one.
+    /// Readiness, from a recent check or a new one. Cold starts (no live `aside mcp` session yet)
+    /// use `cold_budget`; warm checks and lock contention stay bounded by `warm_budget`.
     pub async fn diagnose(&self) -> EngineDiagnosis {
         if let Some(checked) = self.checked().as_ref()
             && (checked.diagnosis.state == EngineDiagnosisState::Ready
@@ -242,10 +259,19 @@ impl AsideEngine {
         {
             return checked.diagnosis.clone();
         }
-        let deadline = Instant::now() + self.budget;
-        let state = match tokio::time::timeout_at(deadline, self.session.lock()).await {
+        let started = Instant::now();
+        let lock_deadline = started + self.warm_budget;
+        let state = match tokio::time::timeout_at(lock_deadline, self.session.lock()).await {
             Err(_) => (EngineDiagnosisState::Busy, NEXT_BUSY),
-            Ok(mut slot) => self.probe(&mut slot, deadline).await,
+            Ok(mut slot) => {
+                let cold = slot.is_none();
+                let (budget, busy_next) = if cold {
+                    (self.cold_budget, NEXT_BUSY_COLD)
+                } else {
+                    (self.warm_budget, NEXT_BUSY)
+                };
+                self.probe(&mut slot, started + budget, busy_next).await
+            }
         };
         self.remember(state.0, state.1)
     }
@@ -254,6 +280,7 @@ impl AsideEngine {
         &self,
         slot: &mut Option<Session>,
         deadline: Instant,
+        busy_next: &'static str,
     ) -> (EngineDiagnosisState, &'static str) {
         if let Err(error) = self.ensure_session(slot, deadline).await {
             *slot = None;
@@ -261,7 +288,7 @@ impl AsideEngine {
                 SessionError::NotInstalled => (EngineDiagnosisState::NotInstalled, NEXT_INSTALL),
                 SessionError::NoReplTool => (EngineDiagnosisState::NotInstalled, NEXT_UPDATE),
                 SessionError::Launch => (EngineDiagnosisState::NotRunning, NEXT_OPEN),
-                SessionError::Mcp(McpError::Timeout) => (EngineDiagnosisState::Busy, NEXT_BUSY),
+                SessionError::Mcp(McpError::Timeout) => (EngineDiagnosisState::Busy, busy_next),
                 SessionError::Mcp(McpError::Rpc(text)) => classify(&text),
                 SessionError::Mcp(_) => (EngineDiagnosisState::NotRunning, NEXT_OPEN),
             };
@@ -276,7 +303,7 @@ impl AsideEngine {
             }
             Ok(out) => classify(&out.text),
             Err(McpError::Rpc(text)) => classify(&text),
-            Err(McpError::Timeout) => (EngineDiagnosisState::Busy, NEXT_BUSY),
+            Err(McpError::Timeout) => (EngineDiagnosisState::Busy, busy_next),
             Err(McpError::NotSent | McpError::Closed | McpError::Protocol(_)) => {
                 *slot = None;
                 (EngineDiagnosisState::NotRunning, NEXT_OPEN)
@@ -358,8 +385,77 @@ impl AsideEngine {
         let ran_in = session.epoch;
         let mark = format!("{RESULT_MARK}{} ", uuid::Uuid::new_v4().simple());
         let code = format!(
-            "await (async () => {{\nconst __goatTabs = (globalThis.__goatTabs ??= new Map());\nconst __goatMark = {mark};\nconst out = async (t, extra = {{}}) => console.log(__goatMark + JSON.stringify({{ url: t.url(), title: await t.title(), ...extra }}));\n{body}\n}})();",
+            concat!(
+                "await (async () => {{\n",
+                "const __goatTabs = (globalThis.__goatTabs ??= new Map());\n",
+                "const __goatMark = {mark};\n",
+                "const __goatMaxBytes = {max_bytes};\n",
+                "const __goatEnc = typeof TextEncoder === 'function' ? new TextEncoder() : null;\n",
+                "const __goatBytes = (s) => {{\n",
+                "  if (__goatEnc) return __goatEnc.encode(s).length;\n",
+                "  let n = 0;\n",
+                "  for (let i = 0; i < s.length; i++) {{\n",
+                "    const c = s.charCodeAt(i);\n",
+                "    if (c < 0x80) n += 1;\n",
+                "    else if (c < 0x800) n += 2;\n",
+                "    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {{ n += 4; i++; }}\n",
+                "    else n += 3;\n",
+                "  }}\n",
+                "  return n;\n",
+                "}};\n",
+                "const __goatSlice = (s, n) => {{\n",
+                "  if (n <= 0) return '';\n",
+                "  if (n >= s.length) return s;\n",
+                "  const c = s.charCodeAt(n - 1);\n",
+                "  if (c >= 0xd800 && c <= 0xdbff) n -= 1;\n",
+                "  return s.slice(0, n);\n",
+                "}};\n",
+                "const __goatFitStr = (obj, key, cap) => {{\n",
+                "  const orig = obj[key];\n",
+                "  if (typeof orig !== 'string') return;\n",
+                "  let hi = Math.min(orig.length, cap ?? orig.length);\n",
+                "  obj[key] = __goatSlice(orig, hi);\n",
+                "  if (__goatBytes(JSON.stringify(obj)) <= __goatMaxBytes) return;\n",
+                "  let lo = 0;\n",
+                "  while (lo < hi) {{\n",
+                "    const mid = (lo + hi + 1) >> 1;\n",
+                "    obj[key] = __goatSlice(orig, mid);\n",
+                "    if (__goatBytes(JSON.stringify(obj)) <= __goatMaxBytes) lo = mid;\n",
+                "    else hi = mid - 1;\n",
+                "  }}\n",
+                "  obj[key] = __goatSlice(orig, lo);\n",
+                "}};\n",
+                "const out = async (t, extra = {{}}) => {{\n",
+                "  const p = {{ url: String(t.url() ?? ''), title: String((await t.title()) ?? ''), ...extra }};\n",
+                "  let raw = JSON.stringify(p);\n",
+                "  if (__goatBytes(raw) > __goatMaxBytes) {{\n",
+                "    p.truncated = true;\n",
+                "    if (__goatBytes(JSON.stringify(p)) > __goatMaxBytes) __goatFitStr(p, 'text', __goatMaxBytes);\n",
+                "    for (const k of Object.keys(p)) {{\n",
+                "      if (k === 'url' || k === 'title' || k === 'text') continue;\n",
+                "      if (__goatBytes(JSON.stringify(p)) <= __goatMaxBytes) break;\n",
+                "      if (typeof p[k] === 'string') __goatFitStr(p, k, __goatMaxBytes);\n",
+                "    }}\n",
+                "    if (__goatBytes(JSON.stringify(p)) > __goatMaxBytes) __goatFitStr(p, 'title', {max_title});\n",
+                "    if (__goatBytes(JSON.stringify(p)) > __goatMaxBytes) __goatFitStr(p, 'url', {max_url});\n",
+                "    raw = JSON.stringify(p);\n",
+                "    if (__goatBytes(raw) > __goatMaxBytes) {{\n",
+                "      const fb = {{ url: '', title: '', truncated: true }};\n",
+                "      if (typeof p.url === 'string') {{ fb.url = p.url; __goatFitStr(fb, 'url', {max_url}); }}\n",
+                "      if (typeof p.title === 'string') {{ fb.title = p.title; __goatFitStr(fb, 'title', {max_title}); }}\n",
+                "      raw = JSON.stringify(fb);\n",
+                "    }}\n",
+                "  }}\n",
+                "  console.log(__goatMark + raw);\n",
+                "}};\n",
+                "{body}\n",
+                "}})();"
+            ),
             mark = js(&mark),
+            max_bytes = MAX_RESULT_JSON_BYTES,
+            max_title = MAX_PAGE_TITLE_CHARS,
+            max_url = MAX_PAGE_URL_CHARS,
+            body = body,
         );
         match session
             .client
@@ -451,11 +547,15 @@ impl AsideEngine {
                     ScreenTabHistoryDirection::Forward => "goForward",
                 };
                 (
-                    format!("const moved = await tab.{step}();\nawait out(tab, {{ moved: moved !== null }});"),
+                    format!(
+                        "const moved = await tab.{step}();\nawait out(tab, {{ moved: moved !== null }});"
+                    ),
                     true,
                 )
             }
-            ScreenTabRequest::Reload { .. } => ("await tab.reload();\nawait out(tab);".to_owned(), true),
+            ScreenTabRequest::Reload { .. } => {
+                ("await tab.reload();\nawait out(tab);".to_owned(), true)
+            }
             ScreenTabRequest::Close { .. } => (
                 format!(
                     "await closeTab(tab);\n__goatTabs.delete({id});\nconsole.log(__goatMark + '{{}}');",
@@ -464,10 +564,22 @@ impl AsideEngine {
                 true,
             ),
             ScreenTabRequest::Status { .. } => ("await out(tab);".to_owned(), false),
-            ScreenTabRequest::ReadPage { .. } => (
-                "const text = await tab.evaluate(() => (document.body ? document.body.innerText : ''));\nawait out(tab, { text });".to_owned(),
-                false,
-            ),
+            ScreenTabRequest::ReadPage {
+                offset, max_chars, ..
+            } => {
+                let start = offset.unwrap_or(0) as usize;
+                let limit = max_chars
+                    .map_or(READ_PAGE_DEFAULT_CHARS, |m| m as usize)
+                    .min(READ_PAGE_MAX_CHARS);
+                // Extract raw text in page context, then slice by code point in REPL scope so
+                // hostile page JS cannot tamper with Array.from / String prototypes.
+                (
+                    format!(
+                        "const __goatRaw = await tab.evaluate(() => (document.body ? document.body.innerText : ''));\nconst __goatChars = Array.from(String(__goatRaw ?? ''));\nconst __goatTotal = __goatChars.length;\nconst __goatStart = Math.min({start}, __goatTotal);\nconst text = __goatChars.slice(__goatStart, __goatStart + {limit}).join('');\nawait out(tab, {{ text, totalChars: __goatTotal, offset: __goatStart }});"
+                    ),
+                    false,
+                )
+            }
             _ => return refused(ScreenTabRefusalReason::UnsupportedOp),
         };
         let body = format!(
@@ -488,11 +600,20 @@ impl AsideEngine {
                 {
                     return refused(ScreenTabRefusalReason::NoHistoryEntry);
                 }
+                let pre_redaction_text_chars = value
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(|s| s.chars().count());
                 redact_page_fields(&mut value);
                 let value = match &request {
                     ScreenTabRequest::ReadPage {
                         max_chars, offset, ..
-                    } => read_page_value(value, *offset, *max_chars),
+                    } => read_page_value_with_pre_redaction_chars(
+                        value,
+                        *offset,
+                        *max_chars,
+                        pre_redaction_text_chars,
+                    ),
                     _ => value,
                 };
                 ok(None, value)
@@ -578,6 +699,8 @@ const NEXT_SIGN_IN: &str =
     "Sign in to Aside (Settings > Account > Devices, or run aside login) on this machine";
 const NEXT_BUSY: &str =
     "Aside did not answer within 2 seconds; GOAT checks it again on a later tab";
+const NEXT_BUSY_COLD: &str =
+    "Aside did not start or answer within 6 seconds; GOAT checks it again on a later tab";
 
 /// Reads the Aside CLI's own messages ("Sign in first: run 'aside login'", "Aside isn't running on
 /// this machine", "Start Aside Browser to use the local host"). Anything else reads as not running.
@@ -625,31 +748,58 @@ fn parse_result(text: &str, mark: &str) -> Option<Value> {
 }
 
 /// read_page's text window: `offset` and `max_chars` count characters.
-pub(super) fn read_page_value(
+pub(super) fn read_page_value(value: Value, offset: Option<u32>, max_chars: Option<u32>) -> Value {
+    read_page_value_with_pre_redaction_chars(value, offset, max_chars, None)
+}
+
+fn read_page_value_with_pre_redaction_chars(
     mut value: Value,
     offset: Option<u32>,
     max_chars: Option<u32>,
+    pre_redaction_text_chars: Option<usize>,
 ) -> Value {
     let text = value
         .get("text")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let total = text.chars().count();
-    let start = (offset.unwrap_or(0) as usize).min(total);
+    let js_truncated = value.get("truncated") == Some(&Value::Bool(true));
     let limit = max_chars
         .map_or(READ_PAGE_DEFAULT_CHARS, |m| m as usize)
         .min(READ_PAGE_MAX_CHARS);
-    let window: String = text.chars().skip(start).take(limit).collect();
-    let end = start + window.chars().count();
+    let (start, total, window, end) = match (
+        value.get("totalChars").and_then(Value::as_u64),
+        value.get("offset").and_then(Value::as_u64),
+    ) {
+        (Some(js_total), Some(js_offset)) => {
+            let total = js_total as usize;
+            let start = (js_offset as usize).min(total);
+            let window: String = text.chars().take(limit).collect();
+            let returned_chars = pre_redaction_text_chars
+                .map(|n| n.min(limit))
+                .unwrap_or_else(|| window.chars().count());
+            let end = start.saturating_add(returned_chars).min(total);
+            (start, total, window, end)
+        }
+        _ => {
+            let total = text.chars().count();
+            let start = (offset.unwrap_or(0) as usize).min(total);
+            let window: String = text.chars().skip(start).take(limit).collect();
+            let end = start + window.chars().count();
+            (start, total, window, end)
+        }
+    };
+    let truncated = js_truncated || end < total;
     if let Some(obj) = value.as_object_mut() {
         obj.insert("text".into(), Value::String(window));
         obj.insert("format".into(), json!("text"));
         obj.insert("offset".into(), json!(start));
         obj.insert("totalChars".into(), json!(total));
-        obj.insert("truncated".into(), json!(end < total));
+        obj.insert("truncated".into(), json!(truncated));
         if end < total {
             obj.insert("nextOffset".into(), json!(end));
+        } else {
+            obj.remove("nextOffset");
         }
     }
     value

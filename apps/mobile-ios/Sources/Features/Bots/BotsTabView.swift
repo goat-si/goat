@@ -119,24 +119,8 @@ public struct BotsTabView: View {
             BotsPairCard(onScan: routes.addEnvironmentAvailable() ? { routes.openAddEnvironment() } : nil)
         case .roster(let strip):
             let machines = workspace.snapshot?.machines ?? []
-            let liveBots = workspace.snapshot?.bots ?? []
-            let effectiveBots = liveBots.isEmpty
-                ? viewModel.cachedOfflineBots(for: machines)
-                : liveBots
-            if effectiveBots.isEmpty, strip == nil, machines.onlineCount > 0 {
-                // Show a crisp loading skeleton while async multi-host `list_bots` hydration completes.
-                BotsPendingSkeleton(
-                    bodyState: BotsPendingBody(
-                        facePlaceholders: BotRosterSections.defaultPinnedBots,
-                        rowPlaceholders: 0,
-                        showsMorePlaceholder: false,
-                        syncingLine: BotsBodyState.syncingLine,
-                        recovery: nil
-                    ),
-                    showRecovery: false,
-                    onRecover: nil
-                )
-            } else if !effectiveBots.isEmpty {
+            let effectiveBots = resolvedEffectiveBots(machines: machines)
+            if !effectiveBots.isEmpty {
                 let projection = viewModel.rosterProjection(for: effectiveBots)
                 let machineNamesByID = Dictionary(
                     machines.map { ($0.id, $0.name) },
@@ -160,6 +144,24 @@ public struct BotsTabView: View {
                         onToggleMore: { viewModel.toggleShowAll() }
                     )
                 }
+            } else if strip == nil {
+                VStack(spacing: 12) {
+                    Text("No bots available yet.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                    Button("Refresh") {
+                        Task { await workspace.refresh() }
+                    }
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .background(palette.groupedCard.color, in: Capsule())
+                    .buttonStyle(.plain)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 36)
+                .padding(.horizontal, 20)
             }
             if let strip {
                 BotsConnectionCard(strip: strip, onRecover: recoveryAction(strip.recovery))
@@ -177,11 +179,19 @@ public struct BotsTabView: View {
         }
     }
 
+    private func resolvedEffectiveBots(machines: [MachineSummary]) -> [BotRosterItem] {
+        let liveBots = workspace.snapshot?.bots ?? []
+        return liveBots.isEmpty
+            ? viewModel.cachedOfflineBots(for: machines)
+            : liveBots
+    }
+
     var bodyState: BotsBodyState {
         let snapshot = workspace.snapshot
         let machines = snapshot?.machines ?? []
         let online = machines.onlineCount
         let active = snapshot?.activeMachine
+        let effectiveBots = resolvedEffectiveBots(machines: machines)
         let phase: BotsBodyInput.Phase
         let hasSnapshot: Bool
         switch workspace.loadState {
@@ -206,7 +216,9 @@ public struct BotsTabView: View {
                 onlineCount: online,
                 activeMachineName: active?.name,
                 activeMachineOnline: active?.status.countsAsOnline == true,
-                retryPossible: true
+                retryPossible: true,
+                botsCount: effectiveBots.count,
+                isBotsSyncing: snapshot?.isBotsSyncing ?? false
             )
         )
     }

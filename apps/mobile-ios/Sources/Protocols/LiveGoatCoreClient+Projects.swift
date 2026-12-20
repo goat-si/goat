@@ -216,26 +216,11 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
         remoteURL: String,
         destinationPath: String
     ) async throws -> String {
-        let core = try requireClient()
-        let envID = try core.requireExplicitEnvironmentID(environmentID)
-        var params: [String: Any] = [
-            "remoteUrl": remoteURL,
-            "destinationPath": destinationPath,
-        ]
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedTitle.isEmpty {
-            params["title"] = trimmedTitle
-        }
-        let raw = try await core.performCanonicalRPC(
-            environmentID: envID,
-            method: "clone_project",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
-            clientRequestID: UUID().uuidString
+        _ = (environmentID, projectID, title, remoteURL, destinationPath)
+        // `clone_project` is `LocalUiOnly` on paired phone sockets (`phone_policy.rs:829`).
+        throw GoatCoreError.rpcFailure(
+            message: "Cloning repositories is only available from GOAT on desktop or web."
         )
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let started = (root?["projectCloneStarted"] as? [String: Any]) ?? root
-        let snapshot = started?["snapshot"] as? [String: Any]
-        return (snapshot?["projectId"] as? String) ?? (started?["projectId"] as? String) ?? projectID
     }
 
     func lookupRepository(environmentID: String, providerID: String, query: String) async throws -> AddProjectRepositoryRef {

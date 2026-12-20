@@ -2188,6 +2188,23 @@ jobs:
           fi
           node "${guard_args[@]}"
 
+      - name: Release manifest preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          preflight_args=(
+            scripts/release/release-manifest-preflight.ts
+            --dir release
+            --version "$VERSION"
+            --channel "$CHANNEL"
+            --tag "$TAG"
+            --sha "$SHA"
+          )
+          if [ "$CHANNEL" = "stable" ] && [ "${STAGE:-stable}" = "rc" ]; then
+            preflight_args+=(--stage rc)
+          fi
+          node "${preflight_args[@]}"
+
       - name: Publish release and sync feeds
         id: publish
         shell: bash

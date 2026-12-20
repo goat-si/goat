@@ -8,10 +8,12 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::Instant;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::pen_transport_ffi::{PenCloseEvent, PenListenerError, PenPathKind, PenSocketListener};
-use crate::supervisor_ffi::FfiSupervisorCommand;
+use crate::supervisor_ffi::{
+    FfiSupervisorCommand, FfiSupervisorEvictionReason, FfiSupervisorFreezeReason,
+};
 
 use super::pipeline::MegazordInner;
 
@@ -22,8 +24,8 @@ pub(crate) struct InternalPenSocketBridge {
     environment_id: String,
     attachment_epoch: AtomicU64,
     base_now_ms: u64,
-    started_at: Instant,
-    last_ts_ms: AtomicU64,
+    started_wall_ms: u64,
+    last_observed_now_ms: AtomicU64,
 }
 
 impl InternalPenSocketBridge {
@@ -32,22 +34,46 @@ impl InternalPenSocketBridge {
         environment_id: String,
         initial_now_ms: u64,
     ) -> Self {
+        Self::with_wall_clock(inner, environment_id, initial_now_ms, Self::system_now_ms())
+    }
+
+    fn with_wall_clock(
+        inner: Weak<MegazordInner>,
+        environment_id: String,
+        initial_now_ms: u64,
+        started_wall_ms: u64,
+    ) -> Self {
         Self {
             inner,
             environment_id,
             attachment_epoch: AtomicU64::new(0),
             base_now_ms: initial_now_ms,
-            started_at: Instant::now(),
-            last_ts_ms: AtomicU64::new(initial_now_ms),
+            started_wall_ms,
+            last_observed_now_ms: AtomicU64::new(initial_now_ms),
         }
     }
 
-    /// Monotonic elapsed timestamp anchored to `base_now_ms` so supervisor idle/keepalive timers
-    /// and OPT-7 48ms coalescing windows advance in real elapsed milliseconds without regressing.
+    fn system_now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(0)
+    }
+
+    /// Wall-clock timestamp monotonically clamped via `fetch_max` + `last_observed_now_ms` so
+    /// timestamps advance across OS sleep (unlike `Instant` which pauses on iOS/macOS sleep) while
+    /// never regressing on backward NTP adjustments.
     fn current_ts_ms(&self) -> u64 {
-        let elapsed = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.current_ts_ms_at(Self::system_now_ms())
+    }
+
+    fn current_ts_ms_at(&self, wall_now_ms: u64) -> u64 {
+        let elapsed = wall_now_ms.saturating_sub(self.started_wall_ms);
         let candidate = self.base_now_ms.saturating_add(elapsed);
-        let prev = self.last_ts_ms.fetch_max(candidate, Ordering::Relaxed);
+        let prev = self
+            .last_observed_now_ms
+            .fetch_max(candidate, Ordering::Relaxed);
         candidate.max(prev)
     }
 }
@@ -168,10 +194,30 @@ fn execute_close_socket_command(
     );
 }
 
+/// True for stale background close/freeze directives that must be discarded whenever a newer
+/// lifecycle transition has already superseded the quiesce epoch.
+///
+/// Mirrors `ConnectionGovernor`'s `is_stale_background_command`: preserves non-background freeze
+/// reasons (`HiddenTab`, `BackgroundSurface`) so a hidden tab or background surface never loses
+/// its freeze directive across a rapid quiesce/resume cycle.
+pub(crate) fn is_stale_quiesce_command(cmd: &FfiSupervisorCommand) -> bool {
+    matches!(
+        cmd,
+        FfiSupervisorCommand::CloseSocket {
+            reason: FfiSupervisorEvictionReason::Background,
+            ..
+        } | FfiSupervisorCommand::FreezeSubscriptions {
+            reason: FfiSupervisorFreezeReason::AppBackground
+                | FfiSupervisorFreezeReason::AppResigning,
+        }
+    )
+}
+
 /// During background quiesce: pump and execute all `CloseSocket` directives immediately on Pen
 /// while the lifecycle `epoch` remains current. If a newer lifecycle transition (such as a
-/// re-entrant `resume_writes`) advances `lifecycle_epoch` before or during command drain, NEVER
-/// discard non-`CloseSocket` commands — defer all remaining commands for `pump_supervisor_commands`.
+/// re-entrant `resume_writes`) advances `lifecycle_epoch` before or during command drain, discard
+/// stale `CloseSocket { reason: Background }` and `FreezeSubscriptions` commands while deferring
+/// all remaining non-stale commands for `pump_supervisor_commands`.
 pub(crate) fn pump_quiesce_close_commands_internal(
     inner: &MegazordInner,
     epoch: u64,
@@ -196,7 +242,9 @@ pub(crate) fn pump_quiesce_close_commands_internal(
             .load(std::sync::atomic::Ordering::SeqCst)
             == epoch;
         if !epoch_current {
-            if let Ok(mut guard) = inner.lock_runtime() {
+            if !is_stale_quiesce_command(&cmd)
+                && let Ok(mut guard) = inner.lock_runtime()
+            {
                 guard.push_deferred_supervisor_command(cmd);
             }
             continue;
@@ -211,7 +259,16 @@ pub(crate) fn pump_quiesce_close_commands_internal(
             }
             FfiSupervisorCommand::FreezeSubscriptions { .. }
             | FfiSupervisorCommand::UnfreezeSubscriptions => {
-                if let Ok(mut guard) = inner.lock_runtime() {
+                if is_stale_quiesce_command(&cmd) {
+                    // Serialize under `self.lifecycle` -> `self.runtime` checked against `epoch`
+                    // so a racing `resume_writes_internal` purge can NEVER be followed by a late
+                    // stale `FreezeSubscriptions { AppBackground | AppResigning }` push.
+                    let _ = inner.apply_if_epoch_current(epoch, false, || {
+                        let mut guard = inner.lock_runtime()?;
+                        guard.push_deferred_supervisor_command(cmd);
+                        Ok(())
+                    });
+                } else if let Ok(mut guard) = inner.lock_runtime() {
                     guard.push_deferred_supervisor_command(cmd);
                 }
             }
@@ -340,5 +397,253 @@ mod tests {
             })
             .count();
         assert_eq!(close_events, 1, "duplicate close must be deduplicated");
+    }
+
+    #[test]
+    fn r_p1_10_pump_quiesce_discards_stale_background_close_and_freeze_when_epoch_changes() {
+        use crate::supervisor_ffi::{
+            FfiSupervisorConnectionKind, FfiSupervisorDrainState, FfiSupervisorEvictionReason,
+            FfiSupervisorHostInput, FfiSupervisorHostRole, FfiSupervisorLifecyclePhase,
+            FfiSupervisorPeerReachability, FfiSupervisorRoutePreference,
+        };
+
+        struct BumpEpochOnWake {
+            inner: Weak<MegazordInner>,
+        }
+        impl super::super::types::NativeClientWakeListener for BumpEpochOnWake {
+            fn on_native_changes_available(
+                &self,
+                _signal: super::super::types::FfiNativeWakeSignal,
+            ) -> Result<(), super::super::types::FfiNativeListenerError> {
+                if let Some(inner) = self.inner.upgrade() {
+                    inner.lifecycle_epoch.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conv_path = dir.path().join("quiesce_race.sqlite");
+        let inner = MegazordInner::new(default_native_client_config(
+            conv_path.to_string_lossy().into_owned(),
+        ))
+        .expect("inner");
+
+        let make_host = |id: &str| FfiSupervisorHostInput {
+            environment_id: id.into(),
+            display_name: format!("Host {id}"),
+            role: FfiSupervisorHostRole::Linked,
+            connection_kind: FfiSupervisorConnectionKind::Pen,
+            is_hub: id == "env-trigger",
+            enabled: true,
+            reachability: FfiSupervisorPeerReachability::Reachable,
+            server_version: Some("0.2.0".into()),
+            drain_state: FfiSupervisorDrainState::Active,
+            route_preference: FfiSupervisorRoutePreference::Auto,
+            direct_addresses: vec![],
+            last_seen_ms: Some(1_000),
+        };
+        let _ = inner
+            .supervisor
+            .upsert_host(make_host("env-trigger"))
+            .expect("upsert trigger");
+        let _ = inner
+            .supervisor
+            .upsert_host(make_host("env-qrace"))
+            .expect("upsert qrace");
+        inner
+            .supervisor
+            .set_home_host(Some("env-trigger".into()))
+            .expect("home");
+
+        let trig_ids = inner
+            .supervisor
+            .request_connect("env-trigger".into(), vec![], 1_000)
+            .expect("dial trigger");
+        let _ = inner
+            .supervisor
+            .on_socket_connected("env-trigger".into(), trig_ids[0].clone(), Some(10), 1_050)
+            .expect("conn trigger");
+        let _ = inner
+            .supervisor
+            .request_connect("env-qrace".into(), vec![], 1_100)
+            .expect("dial qrace");
+        let _ = inner.supervisor.take_commands().expect("clear setup dials");
+
+        let _sub = inner
+            .subscribe_wake_internal(Arc::new(BumpEpochOnWake {
+                inner: Arc::downgrade(&inner),
+            }))
+            .expect("subscribe wake");
+
+        // 1. First command: CloseSocket(Replaced, env-trigger) runs while epoch_current == true,
+        //    fires deliver_wake -> bumps lifecycle_epoch mid-loop.
+        inner
+            .supervisor
+            .request_disconnect("env-trigger".into())
+            .expect("disc trigger");
+        // 2. Subsequent commands: FreezeSubscriptions(AppBackground) + CloseSocket(Background)
+        //    observe `!epoch_current` and MUST be discarded, NOT deferred.
+        inner
+            .supervisor
+            .set_lifecycle_phase(FfiSupervisorLifecyclePhase::Background, 2_000)
+            .expect("bg");
+
+        let epoch = inner.lifecycle_epoch.load(Ordering::SeqCst);
+        pump_quiesce_close_commands_internal(&inner, epoch, 2_000).expect("pump quiesce");
+        assert_ne!(
+            inner.lifecycle_epoch.load(Ordering::SeqCst),
+            epoch,
+            "wake callback must have bumped lifecycle_epoch mid-loop"
+        );
+
+        let deferred = {
+            let guard = inner.lock_runtime().expect("runtime");
+            guard
+                .deferred_supervisor_commands
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            !deferred.iter().any(|c| matches!(
+                c,
+                FfiSupervisorCommand::CloseSocket {
+                    reason: FfiSupervisorEvictionReason::Background,
+                    ..
+                }
+            )),
+            "stale Background CloseSocket must be discarded when !epoch_current, not deferred: {deferred:?}"
+        );
+        assert!(
+            !deferred
+                .iter()
+                .any(|c| matches!(c, FfiSupervisorCommand::FreezeSubscriptions { .. })),
+            "stale FreezeSubscriptions must be discarded when !epoch_current, not deferred: {deferred:?}"
+        );
+
+        // 3. Non-stale commands (e.g. UnfreezeSubscriptions) MUST still be deferred when `!epoch_current`.
+        //    Re-arm wake by draining runtime changes, queue CloseSocket(Replaced) + UnfreezeSubscriptions.
+        let _ = inner.drain_changes_internal(0).expect("rearm wake");
+        inner
+            .supervisor
+            .set_lifecycle_phase(FfiSupervisorLifecyclePhase::Active, 3_000)
+            .expect("active");
+        let _ = inner.supervisor.take_commands().expect("clear active");
+        let t2 = inner
+            .supervisor
+            .request_connect("env-trigger".into(), vec![], 3_100)
+            .expect("dial trigger 2");
+        let _ = inner
+            .supervisor
+            .on_socket_connected("env-trigger".into(), t2[0].clone(), Some(10), 3_150)
+            .expect("conn trigger 2");
+        inner.supervisor.set_tab_visible(false).expect("hide tab");
+        let _ = inner.supervisor.take_commands().expect("clear hide");
+
+        // Queue CloseSocket(Replaced) (bumps epoch mid-loop) followed by UnfreezeSubscriptions!
+        inner
+            .supervisor
+            .request_disconnect("env-trigger".into())
+            .expect("disc trigger 2");
+        inner.supervisor.set_tab_visible(true).expect("show tab");
+
+        let epoch2 = inner.lifecycle_epoch.load(Ordering::SeqCst);
+        pump_quiesce_close_commands_internal(&inner, epoch2, 3_200).expect("pump quiesce 2");
+        assert_ne!(inner.lifecycle_epoch.load(Ordering::SeqCst), epoch2);
+
+        let deferred2 = {
+            let guard = inner.lock_runtime().expect("runtime");
+            guard
+                .deferred_supervisor_commands
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            deferred2
+                .iter()
+                .any(|c| matches!(c, FfiSupervisorCommand::UnfreezeSubscriptions)),
+            "non-stale UnfreezeSubscriptions must still be deferred when !epoch_current: {deferred2:?}"
+        );
+
+        // 4. Non-background FreezeSubscriptions (HiddenTab) MUST also survive `!epoch_current`
+        //    so a hidden tab never loses its freeze directive across a quiesce/resume race.
+        let _ = inner.drain_changes_internal(0).expect("rearm wake 2");
+        {
+            let mut guard = inner.lock_runtime().expect("runtime");
+            guard.deferred_supervisor_commands.clear();
+        }
+        let t3 = inner
+            .supervisor
+            .request_connect("env-trigger".into(), vec![], 4_000)
+            .expect("dial trigger 3");
+        let _ = inner
+            .supervisor
+            .on_socket_connected("env-trigger".into(), t3[0].clone(), Some(10), 4_050)
+            .expect("conn trigger 3");
+        let _ = inner.supervisor.take_commands().expect("clear dial 3");
+        inner
+            .supervisor
+            .request_disconnect("env-trigger".into())
+            .expect("disc trigger 3");
+        inner.supervisor.set_tab_visible(false).expect("hide tab 2");
+
+        let epoch3 = inner.lifecycle_epoch.load(Ordering::SeqCst);
+        pump_quiesce_close_commands_internal(&inner, epoch3, 4_100).expect("pump quiesce 3");
+        assert_ne!(inner.lifecycle_epoch.load(Ordering::SeqCst), epoch3);
+
+        let deferred3 = {
+            let guard = inner.lock_runtime().expect("runtime");
+            guard
+                .deferred_supervisor_commands
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            deferred3.iter().any(|c| matches!(
+                c,
+                FfiSupervisorCommand::FreezeSubscriptions {
+                    reason: FfiSupervisorFreezeReason::HiddenTab
+                }
+            )),
+            "HiddenTab FreezeSubscriptions must be preserved when !epoch_current: {deferred3:?}"
+        );
+    }
+
+    #[test]
+    fn r_p1_11_bridge_wall_clock_advances_across_sleep_and_clamps_ntp_backward_jumps() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conv_path = dir.path().join("clock_drift.sqlite");
+        let inner = MegazordInner::new(default_native_client_config(
+            conv_path.to_string_lossy().into_owned(),
+        ))
+        .expect("inner");
+
+        let start_wall = 1_797_770_000_000u64;
+        let bridge = InternalPenSocketBridge::with_wall_clock(
+            Arc::downgrade(&inner),
+            "env-clock".into(),
+            start_wall,
+            start_wall,
+        );
+
+        // Initial timestamp matches start_wall.
+        assert_eq!(bridge.current_ts_ms_at(start_wall), start_wall);
+
+        // OS sleep of 10 minutes: wall clock jumps +600_000ms -> bridge timestamp advances +600_000ms.
+        let after_sleep = start_wall + 600_000;
+        assert_eq!(bridge.current_ts_ms_at(after_sleep), after_sleep);
+
+        // NTP backward clock jump (-300_000ms or even < start_wall): strictly monotonic via fetch_max!
+        assert_eq!(bridge.current_ts_ms_at(after_sleep - 300_000), after_sleep);
+        assert_eq!(bridge.current_ts_ms_at(start_wall - 10_000), after_sleep);
+
+        // Subsequent forward wall-clock tick advances normally past the high-water mark.
+        assert_eq!(
+            bridge.current_ts_ms_at(after_sleep + 5_000),
+            after_sleep + 5_000
+        );
     }
 }

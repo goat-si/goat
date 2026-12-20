@@ -60,6 +60,7 @@ class LiveGoatCoreClient private constructor(
     ClientPresenceClient,
     OAuthCallbackClient,
     LiveViewHostRpc,
+    ThreadExtendedActionsClient,
     GitHostCalls by surfaces,
     NotesHostCalls by surfaces,
     MediaHostCalls by surfaces,
@@ -225,10 +226,85 @@ class LiveGoatCoreClient private constructor(
         }
     }
     private val botAvatarCache = LiveBotAvatarCache()
+    private val optimisticAttachmentLock = Any()
+    private val optimisticAttachmentCache = LinkedHashMap<String, HostMediaPayload>(16, 0.75f, true)
+    private var optimisticAttachmentTotalBytes: Long = 0L
+    private val attachmentThreadByEnvKey = ConcurrentHashMap<String, String>()
+
+    private fun recordLocalAttachmentThread(envId: String, threadId: String, attachmentId: String) {
+        val env = envId.trim()
+        val tid = HostScopedThreadId.parse(threadId, env).threadId.trim()
+        val aid = attachmentId.trim()
+        if (env.isNotEmpty() && tid.isNotEmpty() && aid.isNotEmpty()) {
+            attachmentThreadByEnvKey["$env::$aid"] = tid
+        }
+    }
+
+    private fun cacheLocalOptimisticAttachment(
+        envId: String,
+        threadId: String,
+        attachmentId: String,
+        name: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ) {
+        recordLocalAttachmentThread(envId, threadId, attachmentId)
+        if (bytes.isEmpty() || bytes.size.toLong() > 16L * 1024L * 1024L) return
+        val key = "${envId.trim()}::${attachmentId.trim()}"
+        val payload = HostMediaPayload(
+            name = name.ifBlank { attachmentId },
+            mimeType = mimeType.ifBlank { "application/octet-stream" },
+            bytes = bytes.copyOf(),
+            sourceUrl = "local://optimistic/$attachmentId",
+        )
+        synchronized(optimisticAttachmentLock) {
+            optimisticAttachmentCache.remove(key)?.let { prev -> optimisticAttachmentTotalBytes -= prev.bytes.size.toLong() }
+            optimisticAttachmentCache[key] = payload
+            optimisticAttachmentTotalBytes += payload.bytes.size.toLong()
+            val iter = optimisticAttachmentCache.entries.iterator()
+            while (iter.hasNext() && (optimisticAttachmentCache.size > 24 || optimisticAttachmentTotalBytes > 32L * 1024L * 1024L)) {
+                val eldest = iter.next()
+                if (eldest.key == key) break
+                optimisticAttachmentTotalBytes -= eldest.value.bytes.size.toLong()
+                iter.remove()
+            }
+        }
+    }
+
+    private fun aliasOptimisticAttachmentForLogicalEnv(
+        logicalEnvId: String,
+        transportEnvId: String,
+        rawThreadId: String,
+        attachmentId: String,
+    ) {
+        recordLocalAttachmentThread(logicalEnvId, rawThreadId, attachmentId)
+        if (logicalEnvId == transportEnvId) return
+        val srcKey = "${transportEnvId.trim()}::${attachmentId.trim()}"
+        val dstKey = "${logicalEnvId.trim()}::${attachmentId.trim()}"
+        synchronized(optimisticAttachmentLock) {
+            val payload = optimisticAttachmentCache[srcKey] ?: return
+            optimisticAttachmentCache[dstKey] = payload
+        }
+    }
+
+    private fun lookupLocalOptimisticAttachment(envId: String, attachmentId: String): HostMediaPayload? {
+        val cleanId = attachmentId.trim()
+        val directKey = "${envId.trim()}::$cleanId"
+        val transportEnv = runtime.resolveRouteTarget(envId)?.transportEnvironmentId
+        synchronized(optimisticAttachmentLock) {
+            optimisticAttachmentCache[directKey]?.let { return it }
+            if (!transportEnv.isNullOrBlank() && transportEnv != envId) {
+                optimisticAttachmentCache["${transportEnv.trim()}::$cleanId"]?.let { return it }
+            }
+        }
+        return null
+    }
+
     private val attachmentUploaderFactory: ((String) -> LiveAttachmentUpload)? =
         (openAttachmentStream ?: applicationContext?.let { ctx -> ctx.contentResolver::openInputStream })
             ?.let { streamOpener ->
                 runtime.attachmentUploader(streamOpener, penHttp) { envId, tid, attId, name, mime, bytes ->
+                    cacheLocalOptimisticAttachment(envId, tid, attId, name, mime, bytes)
                     surfaces.richContent.cacheOptimisticAttachment(envId, tid, attId, name, mime, bytes)
                 }
             }
@@ -315,6 +391,7 @@ class LiveGoatCoreClient private constructor(
         allHostsProvider = { pairingController.allHosts() },
         clockMs = clockMs,
         uploader = attachmentUploaderFactory,
+        onAttachmentBoundToLogicalEnv = ::aliasOptimisticAttachmentForLogicalEnv,
         answerAttachmentError = {
             applicationContext?.getString(si.goat.mobile.R.string.a8_composer_answer_files_unsupported)
                 ?: "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread."
@@ -329,6 +406,9 @@ class LiveGoatCoreClient private constructor(
         sendFireAndForget = { envId, frame -> runtime.sendFireAndForgetFrame(envId, frame) },
         terminalsStore = terminalsStore,
         terminalState = runtime.frames.terminalState,
+        runtime = runtime,
+        subscribeTopicWithId = { scopeId, envId, topic, params -> runtime.subscribeOnHostWithId(scopeId, envId, topic, params) },
+        unsubscribeTopic = { envId, subId -> runtime.unsubscribeOnHost(envId, subId) },
     )
 
     private val liveSettingsSuite = LiveSettingsSuiteService(
@@ -383,7 +463,16 @@ class LiveGoatCoreClient private constructor(
         surfaces.richContent = LiveRichContentHost(runtime, penHttp)
         surfaces.terminals = terminalsStore
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
-        runtime.frames.onRecordAttachmentThread = surfaces.richContent::recordAttachmentThread
+        runtime.frames.onRecordAttachmentThread = { envId, tid, attId ->
+            recordLocalAttachmentThread(envId, tid, attId)
+            surfaces.richContent.recordAttachmentThread(envId, tid, attId)
+        }
+        runtime.frames.onAttentionFrame = alertPoster?.let { poster ->
+            { env, raw -> poster.onAttention(env, raw, _preferences.value.notificationPrivacy) }
+        }
+        runtime.frames.onPushTargetAvailable = applicationContext?.let { ctx ->
+            { env -> GoatPushMessageHandler.syncTokenForClient(ctx, this, environmentId = env) }
+        }
         surfaces.cloudAndNewTask = LiveCloudAndNewTaskCalls(
             runtime = runtime,
             actions = actions,
@@ -415,6 +504,8 @@ class LiveGoatCoreClient private constructor(
                 runtime.activeEnvironmentId = hosts.first().environmentId
             }
             runtime.rebuildHostList()
+            // Re-hydrate Frame-0 hot-shell cards with real paired host labels if live cards have not arrived yet.
+            runtime.paintHotShellFromCache()
             // Dial every paired machine, each with the identity it knows (iOS dials all offline machines).
             // First wave (active host + up to 3 peers) dials immediately; larger fleets stagger in waves
             // so 21+ paired machines never burst Pen socket handshakes simultaneously.
@@ -724,7 +815,9 @@ class LiveGoatCoreClient private constructor(
         val scoped = runtime.resolveScopedThreadId(threadId)
         bridge.retryOutboxEntry(outboxId, clockMs())
         runtime.refreshOutboxSnapshots()
-        val attached = runtime.resolveAttachedSocket(scoped.environmentId.ifBlank { null })
+        val route = runtime.resolveRouteTarget(scoped.environmentId.ifBlank { null })
+        val transportEnv = route?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null }
+        val attached = runtime.resolveAttachedSocket(transportEnv)
             ?: return CoreActionResult.QueuedOffline(outboxId, "Queued for retry once host reconnects.")
         return runtime.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = outboxId)
     }
@@ -736,9 +829,72 @@ class LiveGoatCoreClient private constructor(
         val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
         if (runtime.isConnected(envId)) {
             val params = JSONObject().apply { put("threadId", scoped.threadId); put("inputId", outboxId) }
-            runtime.performCanonicalRpc(envId, METHOD_CANCEL_QUEUED, params, UUID.randomUUID().toString())
+            runtime.performRoutedRpc(envId, METHOD_CANCEL_QUEUED, params, UUID.randomUUID().toString())
         }
         return CoreActionResult.Accepted
+    }
+
+    // ---- S2-04 / S2-09: ThreadExtendedActionsClient ----
+
+    override suspend fun clearThreadSession(threadId: String): CoreActionResult =
+        actions.clearThreadSession(threadId)
+
+    override suspend fun createSideChat(threadId: String, prompt: String?): Pair<CoreActionResult, String?> =
+        actions.createSideChat(threadId, prompt)
+
+    override suspend fun rewindThreadBranch(
+        threadId: String,
+        targetRunId: String,
+        newText: String?,
+    ): CoreActionResult = actions.rewindThreadBranch(threadId, targetRunId, newText)
+
+    override suspend fun switchThreadBranch(threadId: String, targetRunId: String): CoreActionResult =
+        actions.switchThreadBranch(threadId, targetRunId)
+
+    override suspend fun preCompactForkThread(threadId: String): Pair<CoreActionResult, String?> =
+        actions.preCompactForkThread(threadId)
+
+    override suspend fun sendChatApproval(
+        threadId: String,
+        text: String,
+        binding: ChatApprovalBinding,
+    ): CoreActionResult = actions.sendChatApproval(threadId, text, binding)
+
+    override suspend fun stopStalledWork(
+        workerThreadId: String,
+        runId: String,
+        lastActivityAt: String,
+    ): CoreActionResult = actions.stopStalledWork(workerThreadId, runId, lastActivityAt)
+
+    override suspend fun waitOnStalledWork(
+        workerThreadId: String,
+        runId: String,
+        lastActivityAt: String,
+    ): CoreActionResult = actions.waitOnStalledWork(workerThreadId, runId, lastActivityAt)
+
+    override suspend fun editQueuedInput(threadId: String, inputId: String, text: String): CoreActionResult =
+        actions.editQueuedInput(threadId, inputId, text)
+
+    override suspend fun reorderQueuedInputs(threadId: String, inputIds: List<String>): CoreActionResult =
+        actions.reorderQueuedInputs(threadId, inputIds)
+
+    override suspend fun promoteQueuedToSteer(threadId: String, inputId: String): CoreActionResult =
+        actions.promoteQueuedToSteer(threadId, inputId)
+
+    // ---- S1-03 / P1-20: Incoming share handoff merging native ACTION_SEND inbox ----
+
+    override suspend fun loadPendingIncomingShares(
+        ingestNative: Boolean,
+    ): CoreValueResult<List<si.goat.mobile.features.cloudprojects.IncomingShareDraft>> {
+        val nativeShares = si.goat.mobile.features.cloudprojects.IncomingShareIntentInbox.pending()
+        val base = (surfaces.cloudAndNewTask.loadPendingIncomingShares(ingestNative) as? CoreValueResult.Success)?.value.orEmpty()
+        val merged = (nativeShares + base).distinctBy { it.id }
+        return CoreValueResult.Success(merged)
+    }
+
+    override suspend fun consumeIncomingShare(id: String): CoreActionResult {
+        si.goat.mobile.features.cloudprojects.IncomingShareIntentInbox.consume(id)
+        return surfaces.cloudAndNewTask.consumeIncomingShare(id)
     }
 
     override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult =
@@ -790,8 +946,15 @@ class LiveGoatCoreClient private constructor(
     override suspend fun loadThreadImage(environmentId: String, threadId: String?, source: String): HostCallResult<HostMediaPayload> =
         richContent.loadThreadImage(environmentId, threadId, source)
 
-    override suspend fun loadThreadAttachment(environmentId: String, threadId: String?, attachmentId: String): HostCallResult<HostMediaPayload> =
-        richContent.loadThreadAttachment(environmentId, threadId, attachmentId)
+    override suspend fun loadThreadAttachment(environmentId: String, threadId: String?, attachmentId: String): HostCallResult<HostMediaPayload> {
+        lookupLocalOptimisticAttachment(environmentId, attachmentId)?.let { return HostCallResult.Success(it) }
+        val resolvedThread = threadId?.takeIf { it.isNotBlank() }
+            ?: attachmentThreadByEnvKey["${environmentId.trim()}::${attachmentId.trim()}"]
+            ?: runtime.resolveRouteTarget(environmentId)?.transportEnvironmentId?.let {
+                attachmentThreadByEnvKey["${it.trim()}::${attachmentId.trim()}"]
+            }
+        return richContent.loadThreadAttachment(environmentId, resolvedThread, attachmentId)
+    }
 
     override fun heldThreadRefs(): List<HeldThreadRef> =
         richContent.heldThreadRefs()
@@ -953,6 +1116,15 @@ class LiveGoatCoreClient private constructor(
 
     override fun registerLiveViewControlListener(threadId: String, listener: (JSONObject) -> Unit): AutoCloseable =
         runtime.frames.registerLiveViewControlListener(threadId, listener)
+
+    override fun registerBoardUpdateListener(listener: (JSONObject) -> Unit): AutoCloseable =
+        runtime.frames.registerBoardUpdateListener(listener)
+
+    override fun registerBrowserTabOwnerListener(listener: (String, JSONObject) -> Unit): AutoCloseable =
+        runtime.frames.registerBrowserTabOwnerListener(listener)
+
+    override fun registerComputerUseStateListener(listener: (String, JSONObject) -> Unit): AutoCloseable =
+        runtime.frames.registerComputerUseStateListener(listener)
 
     override suspend fun performDeviceHttpGet(environmentId: String?, path: String): CoreValueResult<String> {
         val envId = runtime.resolveAttachedSocket(environmentId)?.environmentId

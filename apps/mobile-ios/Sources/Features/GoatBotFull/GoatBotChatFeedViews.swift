@@ -247,8 +247,8 @@ struct GoatBotMarkdownBlocksView: View {
                             listRow(marker: "\(item.number).", text: item.text, indentLevel: item.indentLevel)
                         }
                     }
-                case .table, .horizontalRule:
-                    // Same bounded table and rule as the thread feed; the bot reply uses the one markdown parser.
+                case .table, .details, .mathBlock, .horizontalRule:
+                    // Same bounded table, details, math, and rule as the thread feed; the bot reply uses the one markdown parser.
                     ThreadMarkdownRendererView(blocks: [block])
                 }
             }

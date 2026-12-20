@@ -91,20 +91,33 @@ fn block_storms_are_linear() {
 fn short_rows_are_not_padded() {
     let doc = format!(
         "|{}\n|{}\n{}",
-        " a |".repeat(1000),
-        " - |".repeat(1000),
-        "x\n".repeat(1000)
+        " a |".repeat(32),
+        " - |".repeat(32),
+        "x\n".repeat(60)
     );
     let blocks = parse(&doc);
     let NodeKind::Table { header, rows, .. } = &blocks[0].nodes[0].kind else {
         panic!()
     };
-    assert_eq!(header.len(), 1000);
-    assert_eq!(rows.len(), 1000);
+    assert_eq!(header.len(), 32);
+    assert_eq!(rows.len(), 60);
     assert!(
         rows.iter().all(|r| r.len() == 1),
         "rows keep their own cells"
     );
+
+    // Oversized 1000x1000 table degrades safely to a paragraph in linear time.
+    let huge = format!(
+        "|{}\n|{}\n{}",
+        " a |".repeat(1000),
+        " - |".repeat(1000),
+        "x\n".repeat(1000)
+    );
+    let huge_blocks = parse(&huge);
+    assert!(matches!(
+        huge_blocks[0].nodes[0].kind,
+        NodeKind::Paragraph { .. }
+    ));
 }
 
 /// One open block of 200 KB pushed a byte at a time and drained every `drain_every` bytes (a frame).

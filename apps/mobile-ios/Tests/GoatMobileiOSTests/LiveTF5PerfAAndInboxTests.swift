@@ -1186,7 +1186,7 @@ final class LiveTF5PerfAAndInboxTests: XCTestCase {
             .detail(.goatBot(botId: "ops", rosterEnvironmentId: "env-mbp"))
         )
         // Incomplete bot links fall back safely to the Bots tab.
-        XCTAssertEqual(GoatDeepLink.parse(URL(string: "goat2://bot/env-studio")!), .tab(.bots))
+        XCTAssertEqual(GoatDeepLink.parse(URL(string: "goat2://bots/env-studio")!), .tab(.bots))
         XCTAssertEqual(GoatDeepLink.parse(URL(string: "goat2://bot//researcher")!), .tab(.bots))
 
         // Notification userInfo carrying botId preserves both botId and environmentId.

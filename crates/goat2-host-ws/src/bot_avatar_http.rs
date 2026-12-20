@@ -62,14 +62,45 @@ pub fn router(
     })
 }
 
+/// Paired-phone Pen 2 read-only router (`GET /api/bots/avatars/{filename}`).
+/// Mounted behind `require_paired_phone` + `orchestration:read`.
+pub fn phone_read_router(host: Arc<dyn WsHost>, data_dir: PathBuf) -> Router {
+    Router::new()
+        .route(
+            "/api/bots/avatars/{filename}",
+            get(handle_get).options(handle_preflight),
+        )
+        .with_state(BotAvatarHttpState {
+            host: Some(host),
+            data_dir,
+            ui_token: None,
+            http_guard: None,
+        })
+}
+
+/// Paired-phone Pen 2 mutating router (`POST /api/bots/avatars`, `POST /api/bots/avatars/from-media`).
+/// Mounted behind `require_paired_phone` + `orchestration:operate`.
+pub fn phone_write_router(host: Arc<dyn WsHost>, data_dir: PathBuf) -> Router {
+    Router::new()
+        .route(
+            "/api/bots/avatars",
+            post(handle_upload).options(handle_preflight),
+        )
+        .route(
+            "/api/bots/avatars/from-media",
+            post(handle_from_media).options(handle_preflight),
+        )
+        .with_state(BotAvatarHttpState {
+            host: Some(host),
+            data_dir,
+            ui_token: None,
+            http_guard: None,
+        })
+}
+
 /// Paired-phone Pen 2 router (`/api/bots/avatars/*`).
 pub fn phone_router(host: Arc<dyn WsHost>, data_dir: PathBuf) -> Router {
-    build_routes(BotAvatarHttpState {
-        host: Some(host),
-        data_dir,
-        ui_token: None,
-        http_guard: None,
-    })
+    phone_read_router(host.clone(), data_dir.clone()).merge(phone_write_router(host, data_dir))
 }
 
 /// Peer read-only router (`GET /api/bots/avatars/{filename}`) mounted behind `PeerCapability::ReadCards`.

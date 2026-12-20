@@ -168,7 +168,51 @@ internal fun buildComposerPopoverState(
             suggestions = suggestions,
             computerUseUnavailableReason = computerUseUnavailableReason,
         )
+        SuggestionTrigger.SKILL -> buildSimpleTriggerPopoverState(
+            trigger = activeTrigger,
+            suggestions = suggestions,
+            sectionTitle = "Skills",
+            icon = ComposerPopoverIcon.SKILL,
+            emptyFallback = "No matching skills.",
+        )
+        SuggestionTrigger.PULL_REQUEST -> buildSimpleTriggerPopoverState(
+            trigger = activeTrigger,
+            suggestions = suggestions,
+            sectionTitle = "Pull requests",
+            icon = ComposerPopoverIcon.THREAD,
+            emptyFallback = "No matching pull requests.",
+        )
     }
+}
+
+private fun buildSimpleTriggerPopoverState(
+    trigger: ActiveTriggerQuery,
+    suggestions: List<ComposerSuggestion>,
+    sectionTitle: String,
+    icon: ComposerPopoverIcon,
+    emptyFallback: String,
+): ComposerPopoverState {
+    val rows = suggestions
+        .filter { it.trigger == trigger.trigger }
+        .filter { item ->
+            trigger.query.isEmpty() ||
+                item.title.lowercase(Locale.ROOT).contains(trigger.query) ||
+                item.subtitle.lowercase(Locale.ROOT).contains(trigger.query)
+        }
+        .map { item ->
+            ComposerPopoverRow(
+                id = item.id,
+                title = item.title,
+                description = item.subtitle,
+                insertText = item.insertText,
+                icon = icon,
+            )
+        }
+    return ComposerPopoverState(
+        trigger = trigger,
+        sections = if (rows.isEmpty()) emptyList() else listOf(ComposerPopoverSection(sectionTitle, rows)),
+        emptyMessage = if (rows.isEmpty()) emptyFallback else null,
+    )
 }
 
 private fun buildSlashPopoverState(
@@ -387,7 +431,12 @@ internal fun ThreadComposerPopover(
     ) {
         if (state.sections.isEmpty()) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                val fallbackHeader = if (state.trigger.trigger == SuggestionTrigger.SLASH) "Commands" else "Mentions"
+                val fallbackHeader = when (state.trigger.trigger) {
+                    SuggestionTrigger.SLASH -> "Commands"
+                    SuggestionTrigger.SKILL -> "Skills"
+                    SuggestionTrigger.PULL_REQUEST -> "Pull requests"
+                    SuggestionTrigger.MENTION -> "Mentions"
+                }
                 PopoverSectionHeader(
                     title = fallbackHeader,
                     showDismiss = true,

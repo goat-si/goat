@@ -543,7 +543,7 @@ public struct PullRequestFilterMenuChipLabel: View {
                 .goatTabularDigits()
             if showsTrailingChevron {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(iconColor)
             }
         }

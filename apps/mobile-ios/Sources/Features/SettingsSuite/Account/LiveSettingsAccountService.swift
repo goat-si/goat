@@ -46,7 +46,7 @@ final class LiveSettingsAccountService: SettingsAccountServing {
             return (response.status, object ?? [:])
         }
         guard (200..<300).contains(response.status), let object else {
-            throw GoatCoreError.rpcFailure(message: "Account request failed (\(response.status)).")
+            throw GoatCoreError.rpcFailure(message: Self.accountErrorMessage(status: response.status, path: path, body: object))
         }
         if path == "status" {
             if sessions[id] != socket { devices[id] = nil }
@@ -161,5 +161,37 @@ final class LiveSettingsAccountService: SettingsAccountServing {
         let (_, result) = try await request(machineID, "devices/revoke", body: body, expectedSocket: socket)
         guard result["revoked"] as? Bool == true else { throw GoatCoreError.rpcFailure(message: "Could not revoke device.") }
         devices[machineID]?.ids.remove(deviceID)
+    }
+
+    static func accountErrorMessage(status: Int, path: String, body: [String: Any]?) -> String {
+        func nonEmpty(_ raw: String?) -> String? {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }
+
+        let nestedError = body?["error"] as? [String: Any]
+        let errorCode = nonEmpty(body?["error"] as? String) ?? nonEmpty(nestedError?["code"] as? String)
+        let serverMessage = nonEmpty(nestedError?["message"] as? String) ?? nonEmpty(body?["message"] as? String)
+
+        if errorCode == "REMOTE_SELF_LOCKOUT_BLOCKED" {
+            switch path {
+            case "logout":
+                return "Sign out must be done directly on your GOAT desktop app. Paired phones cannot sign out a remote computer to prevent self-lockout."
+            case "unbind":
+                return "Unbinding must be done directly on your GOAT desktop app. Paired phones cannot unbind a remote computer to prevent self-lockout."
+            default:
+                return serverMessage
+                    ?? "This account change must be done directly on your GOAT desktop app to prevent remote self-lockout."
+            }
+        }
+        if let serverMessage {
+            return serverMessage
+        }
+        if let errorCode {
+            return errorCode
+        }
+        return "Account request failed (\(status))."
     }
 }

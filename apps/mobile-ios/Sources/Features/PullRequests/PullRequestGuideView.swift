@@ -163,7 +163,8 @@ public struct PullRequestGuideTabContentView: View {
             }
 
             if let intro = guide.stops.first?.summary, !intro.isEmpty {
-                Text(intro).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).fixedSize(horizontal: false, vertical: true)
+                ThreadMarkdownRendererView(markdown: intro, isMutedProse: false, insideBorderedSurface: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             VStack(alignment: .leading, spacing: 0) {
@@ -273,7 +274,8 @@ public struct PullRequestGuideStopContentView: View {
                 PullRequestGuideNoticeCard(notice: notice, onRefresh: onRefreshGuide, onGenerate: onGenerateGuide)
                 Text(stop.title).font(.system(size: 22, weight: .semibold)).foregroundStyle(palette.foreground.color).fixedSize(horizontal: false, vertical: true)
                 if !stop.summary.isEmpty {
-                    Text(stop.summary).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).fixedSize(horizontal: false, vertical: true)
+                    ThreadMarkdownRendererView(markdown: stop.summary, isMutedProse: false, insideBorderedSurface: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let attention = stop.attention { attentionCard(attention) }
                 if isStale {

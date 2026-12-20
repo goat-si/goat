@@ -297,6 +297,9 @@ impl From<ChatAttachmentInput> for ChatAttachment {
             mime_type: v.mime_type,
             size_bytes: v.size_bytes,
             blob: v.blob,
+            duration_ms: None,
+            width: None,
+            height: None,
         }
     }
 }

@@ -207,51 +207,74 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             val cachedLimits = synchronized(lock) { limitGroupsByEnv[envId].orEmpty() }
             val configured = synchronized(lock) { configuredWidgetProvidersByEnv[envId].orEmpty() }
             val ledger = fetchedLedgers[envId] ?: synchronized(lock) { usageLedgerByEnv[envId] }
-            val bucket = ledger?.let { selectLedgerBucket(it, window) }
-            val totals = bucket?.optJSONObject("totals")
-            val byProvider = parseProviderSlices(bucket?.optJSONArray("byProvider"))
-            val byModel = parseModelSummaries(bucket?.optJSONArray("byModel"))
-            val byDay = parseDailyBuckets(bucket?.optJSONArray("byDay"))
-            val byHour = parseHourlyBuckets(bucket?.optJSONArray("byHour"))
-            val totalEvents = totals?.optLong("eventCount", 0L) ?: 0L
-            val unpricedEvents = totals?.optLong("unpricedEventCount", 0L) ?: 0L
-            val unpricedShare = if (totalEvents > 0L) unpricedEvents.toDouble() / totalEvents.toDouble() else 0.0
-            val derivedConfigured = LinkedHashSet<UsageProviderKind>().apply {
-                addAll(configured)
-                byProvider.forEach { add(it.provider) }
-                cachedLimits.forEach { add(it.provider) }
-            }
             environments.add(
-                UsageEnvironmentSummary(
+                parseLedgerToEnvironmentSummary(
                     environmentId = envId,
                     label = host.label.ifBlank { envId },
-                    localNodeId = host.nodeId,
+                    // P1-15: Host MachineRef.nodeId is host.environmentId (UUID), NOT Pen transport host.nodeId.
+                    localNodeId = host.environmentId,
                     connected = connected,
-                    enabled = true,
-                    hasSummary = ledger != null || cachedLimits.isNotEmpty() || connected,
-                    progress = UsageEnvironmentProgress(
-                        kind = if (ledger != null || cachedLimits.isNotEmpty()) UsageEnvProgressKind.READY else UsageEnvProgressKind.LOADING,
-                    ),
-                    totalTokens = totals?.optLong("totalTokens", 0L) ?: 0L,
-                    costUsd = totals?.optDouble("effectiveCostUsd", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
-                    cachedInputTokens = totals?.optLong("cacheReadTokens", 0L) ?: 0L,
-                    uncachedInputTokens = totals?.optLong("inputTokens", 0L) ?: 0L,
-                    cacheWriteTokens = totals?.optLong("cacheWriteTokens", 0L) ?: 0L,
-                    outputTokens = totals?.optLong("outputTokens", 0L) ?: 0L,
-                    reasoningTokens = totals?.optLong("reasoningTokens", 0L) ?: 0L,
-                    sessions = bucket?.optJSONArray("bySession")?.length() ?: 0,
-                    recordCount = totalEvents.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                    unpricedShare = unpricedShare,
-                    daily = byDay,
-                    hourly = byHour,
-                    providers = byProvider,
-                    models = byModel,
-                    limitGroups = cachedLimits,
-                    configuredWidgetProviders = derivedConfigured,
+                    ledger = ledger,
+                    window = window,
+                    cachedLimits = cachedLimits,
+                    configured = configured,
                 ),
             )
         }
         return UsageSnapshotData(window = window, environments = environments)
+    }
+
+    internal fun parseLedgerToEnvironmentSummary(
+        environmentId: String,
+        label: String,
+        localNodeId: String,
+        connected: Boolean,
+        ledger: JSONObject?,
+        window: UsageWindowRequest,
+        cachedLimits: List<UsageLimitGroup> = emptyList(),
+        configured: Set<UsageProviderKind> = emptySet(),
+    ): UsageEnvironmentSummary {
+        val bucket = ledger?.let { selectLedgerBucket(it, window) }
+        val totals = bucket?.optJSONObject("totals")
+        val byProvider = parseProviderSlices(bucket?.optJSONArray("byProvider"))
+        val byModel = parseModelSummaries(bucket?.optJSONArray("byModel"))
+        val byDay = parseDailyBuckets(bucket?.optJSONArray("byDay"))
+        val byHour = parseHourlyBuckets(bucket?.optJSONArray("byHour"))
+        val totalEvents = totals?.optLong("eventCount", 0L) ?: 0L
+        val unpricedEvents = totals?.optLong("unpricedEventCount", 0L) ?: 0L
+        val unpricedShare = if (totalEvents > 0L) unpricedEvents.toDouble() / totalEvents.toDouble() else 0.0
+        val derivedConfigured = LinkedHashSet<UsageProviderKind>().apply {
+            addAll(configured)
+            byProvider.forEach { add(it.provider) }
+            cachedLimits.forEach { add(it.provider) }
+        }
+        return UsageEnvironmentSummary(
+            environmentId = environmentId,
+            label = label.ifBlank { environmentId },
+            localNodeId = localNodeId,
+            connected = connected,
+            enabled = true,
+            hasSummary = ledger != null || cachedLimits.isNotEmpty() || connected,
+            progress = UsageEnvironmentProgress(
+                kind = if (ledger != null || cachedLimits.isNotEmpty()) UsageEnvProgressKind.READY else UsageEnvProgressKind.LOADING,
+            ),
+            totalTokens = totals?.optLong("totalTokens", 0L) ?: 0L,
+            costUsd = totals?.optDouble("effectiveCostUsd", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            cachedInputTokens = totals?.optLong("cacheReadTokens", 0L) ?: 0L,
+            uncachedInputTokens = totals?.optLong("inputTokens", 0L) ?: 0L,
+            cacheWriteTokens = totals?.optLong("cacheWriteTokens", 0L) ?: 0L,
+            outputTokens = totals?.optLong("outputTokens", 0L) ?: 0L,
+            reasoningTokens = totals?.optLong("reasoningTokens", 0L) ?: 0L,
+            sessions = bucket?.optJSONArray("bySession")?.length() ?: 0,
+            recordCount = totalEvents.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            unpricedShare = unpricedShare,
+            daily = byDay,
+            hourly = byHour,
+            providers = byProvider,
+            models = byModel,
+            limitGroups = cachedLimits,
+            configuredWidgetProviders = derivedConfigured,
+        )
     }
 
     private fun parseLimitGroup(
@@ -339,6 +362,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             spanDays <= 1 -> "today"
             spanDays <= 8 -> "week7d"
             spanDays <= 35 -> "month30d"
+            spanDays <= 92 -> "quarter90d"
             else -> "all"
         }
         return ledger.optJSONObject(key)

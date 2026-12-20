@@ -5,6 +5,7 @@
 
 mod backoff;
 mod dispatch;
+mod dispatch_uploads;
 mod engine;
 mod mutations;
 mod snapshot;
@@ -24,6 +25,10 @@ pub const MAX_OUTBOX_ENTRIES: usize = 1_024;
 
 /// Maximum acknowledged `client_request_id` entries retained in the idempotency dedup ledger.
 pub const MAX_ACKED_REQUEST_LEDGER: usize = 4_096;
+
+/// Default lease timeout for `InFlight` outbox entries (40 seconds) before automatic reaping
+/// inside [`OutboxDeliveryEngine::take_ready_for_dispatch`].
+pub const DEFAULT_IN_FLIGHT_TIMEOUT_MS: u64 = 40_000;
 
 /// Canonical user-facing fallback error for exhausted attachment upload retries (matches RN / iOS).
 pub const UPLOAD_RETRY_EXHAUSTED_MESSAGE: &str =

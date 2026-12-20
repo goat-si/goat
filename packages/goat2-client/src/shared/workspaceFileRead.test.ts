@@ -6,7 +6,74 @@ import {
   joinWorkspaceDirectoryPath,
   readFilePreviewResponse,
   stripWorkspaceDirectoryPrefix,
+  trimTrailingSlashes,
 } from "./workspaceFileRead.ts";
+import { seededTextCases } from "./linearTextTestUtils.ts";
+
+const ORIGINAL_TRAILING_BACKSLASHES = /\\+$/;
+const ORIGINAL_TRAILING_SLASHES = /\/+$/;
+const ORIGINAL_TRAILING_PATH_SEPARATORS = /[\\/]+$/;
+const ORIGINAL_LEADING_PATH_SEPARATORS = /^[/\\]+/;
+const ORIGINAL_TRAILING_CHILD_SEPARATORS = /[/\\]+$/;
+
+function originalTrimTrailingSlashes(path: string): string {
+  if (/^\/+$/.test(path)) return "/";
+  if (/^[A-Za-z]:[\\/]+$/.test(path)) {
+    return path.replace(ORIGINAL_TRAILING_BACKSLASHES, "\\").replace(ORIGINAL_TRAILING_SLASHES, "/");
+  }
+  return path.replace(ORIGINAL_TRAILING_PATH_SEPARATORS, "");
+}
+
+function originalJoinWorkspaceDirectoryPath(baseDir: string, childDir: string): string {
+  const cleanBase = originalTrimTrailingSlashes(baseDir.trim());
+  const cleanChild = childDir
+    .replace(ORIGINAL_LEADING_PATH_SEPARATORS, "")
+    .replace(ORIGINAL_TRAILING_CHILD_SEPARATORS, "");
+  if (cleanBase.length === 0) return cleanChild;
+  if (cleanChild.length === 0) return cleanBase;
+  const separator = cleanBase.includes("\\") && !cleanBase.includes("/") ? "\\" : "/";
+  const normalizedChild =
+    separator === "\\" ? cleanChild.replaceAll("/", "\\") : cleanChild.replaceAll("\\", "/");
+  return cleanBase.endsWith(separator)
+    ? `${cleanBase}${normalizedChild}`
+    : `${cleanBase}${separator}${normalizedChild}`;
+}
+
+describe("linear workspace path trims", () => {
+  it("matches every original trim and join on fixed and seeded inputs", () => {
+    const fixed = [
+      "",
+      "/",
+      "////",
+      "C:\\",
+      "C://",
+      "C:/\\",
+      "C:\\/",
+      "C:\\//",
+      "C:/\\//\\",
+      "/repo///",
+      "\\\\server\\share\\",
+      "문서/🌐///",
+    ];
+    const random = seededTextCases(0x5678ef01, ["C", ":", "a", "/", "\\", " ", "é", "🌐"]);
+    for (const base of [...fixed, ...random]) {
+      expect(trimTrailingSlashes(base), JSON.stringify(base)).toBe(originalTrimTrailingSlashes(base));
+      for (const child of fixed) {
+        expect(joinWorkspaceDirectoryPath(base, child), `${JSON.stringify(base)} + ${JSON.stringify(child)}`).toBe(
+          originalJoinWorkspaceDirectoryPath(base, child),
+        );
+      }
+    }
+  });
+
+  it("bounds path trimming on 65,000-character hostile inputs", () => {
+    for (const hostile of ["/".repeat(65_000), "C:" + "\\".repeat(64_998), "/".repeat(65_000) + "\u0001"]) {
+      const meter = { steps: 0 };
+      trimTrailingSlashes(hostile, meter);
+      expect(meter.steps).toBeLessThanOrEqual(hostile.length * 2 + 2);
+    }
+  });
+});
 
 describe("formatWorkspaceFileReadError", () => {
   it("never echoes a raw snake_case tag or ProjectReadFileError generic fallback string", () => {

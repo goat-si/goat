@@ -15,8 +15,8 @@
       "openWorldHint": true
     },
     "summary": "Schedule a recurring task",
-    "description": "Create persistent recurring timer or webhook work in the host scheduler; runs continue without holding an active turn. Reconcile retries with schedule.list or pass clientRequestId.",
-    "guide": "Create a recurring task in the caller's project (or projectId). Triggers:\n- interval: {type:'interval', everyMs >= 60000}.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday, local time).\n- webhook: runs per request to /v1/hooks/<id>/<token> here (the owner's app shows the URL). No signature: the URL token authenticates. signature.scheme hmac (default), github, slack or standard_webhooks; secret via signature.secretRef (goat_handoff_create). captureMode:true stores the next request without a run. Not with host.\n\nRuns post here by default (bindToCurrentThread:false: a fresh thread per run). freshSession:true: one thread, a new session each run. With host, a full peer creates the task on that machine (a worker member: not_authorized): projectId (a project there) is required, bindToCurrentThread cannot be true, and each run is a fresh thread in that project's folder with its default model at this thread's runtime mode. An older GOAT 2 answers remote_outdated, untouched; a lost answer is unknown_outcome: read schedule.list with host before retrying.",
+    "description": "Create persistent timer, webhook or event-triggered work in the host scheduler; runs continue without an active turn. Reconcile retries with schedule.list or pass clientRequestId.",
+    "guide": "Create a recurring task in the caller's project (or projectId). Triggers:\n- interval: {type:'interval', everyMs >= 60000}.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday, local time).\n- webhook: runs per request to /v1/hooks/<id>/<token> here (the owner's app shows the URL). No signature: the URL token authenticates. signature.scheme hmac (default), github, slack or standard_webhooks; secret via signature.secretRef (goat_handoff_create). captureMode:true stores the next request without a run. Not with host.\n- mcp_event {server, eventKind, filter?:{method?, uriPrefix?, payload?}}: host MCP events.\n- thread_event {eventKind, filter?:{payload?}}: opt-in; project thread/PR events (ids & states).\n\nRuns post here by default (bindToCurrentThread:false: a fresh thread per run). freshSession:true: one thread, a new session each run. With host, a full peer creates the task on that machine (a worker member: not_authorized): projectId (a project there) is required, bindToCurrentThread cannot be true, and each run is a fresh thread in that project's folder with its default model at this thread's runtime mode. An older GOAT 2 answers remote_outdated, untouched; a lost answer is unknown_outcome: read schedule.list with host before retrying.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -25,7 +25,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "description": "Project to use. Default: caller thread's project."
+          "description": "Default: this thread's project."
         },
         "prompt": {
           "type": "string",
@@ -39,7 +39,7 @@
           "properties": {
             "type": {
               "type": "string",
-              "enum": ["interval", "fixed_time", "webhook"]
+              "enum": ["interval", "fixed_time", "webhook", "mcp_event", "thread_event"]
             },
             "everyMs": {
               "type": "integer",
@@ -148,6 +148,16 @@
             "deliveryMode": { "enum": ["run", "post", null] },
             "captureMode": {
               "type": ["boolean", "null"]
+            },
+            "server": {
+              "type": "string"
+            },
+            "eventKind": {
+              "type": "string",
+              "description": "See schedule.update."
+            },
+            "filter": {
+              "type": "object"
             }
           },
           "required": ["type"],
@@ -156,31 +166,31 @@
         "notificationPolicy": {
           "type": "string",
           "enum": ["all_runs", "failed_runs_only", "important_updates"],
-          "description": "all_runs (default), failed_runs_only, or important_updates (bound threads only)."
+          "description": "important_updates needs a bound thread."
         },
         "title": {
           "type": "string",
           "minLength": 1,
           "maxLength": 200,
-          "description": "Short human-readable task title."
+          "description": "Short task title."
         },
         "enabled": {
           "type": "boolean",
-          "description": "Whether the task starts enabled (default true)."
+          "description": "Default true."
         },
         "bindToCurrentThread": {
           "type": "boolean",
-          "description": "Post runs into the calling thread (default true in same project; false starts a fresh thread per run)."
+          "description": "False starts a fresh thread per run."
         },
         "freshSession": {
           "type": "boolean",
-          "description": "Runs share one thread, each starting a fresh session."
+          "description": "One thread, fresh session each run."
         },
         "clientRequestId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "description": "Optional idempotency key for safe retries."
+          "description": "Idempotency key."
         },
         "gateScript": {
           "type": "string",
@@ -192,7 +202,7 @@
           "type": "integer",
           "minimum": 100,
           "maximum": 120000,
-          "description": "gateScript timeout ms (default 15000)."
+          "description": "Default 15000."
         }
       },
       "required": ["prompt", "schedule"],
@@ -340,7 +350,7 @@
     },
     "summary": "Update a scheduled task",
     "description": "Update a scheduled task, pause it with enabled=false, or change its schedule, prompt, or thread binding. Omitted top-level fields stay unchanged. Retry with the same clientRequestId.",
-    "guide": "Pass scheduledTaskId from schedule.list. Omit top-level fields to keep stored values. Set enabled=false to pause without deleting. Set bindToCurrentThread=true to bind to this thread, or false to unbind (when unbinding an important_updates task, explicitly set notificationPolicy to all_runs or failed_runs_only). Updating prompt, schedule, binding, or re-enabling requires caller runtime mode >= the task's effective runtime mode. freshSession:true keeps runs in one thread, each later run in a new provider session. A webhook schedule keeps its stored signature scheme and secret unless signature changes; changing the scheme needs the secret again (signature.secretRef). Webhook schedules cannot be changed with host. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer of the mesh changes a task on that machine in any project (a worker member is refused, not_authorized); changing what or when it runs is refused (not_allowed) when the task runs above this thread's runtime mode, and bindToCurrentThread cannot be true. A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
+    "guide": "Pass scheduledTaskId from schedule.list. Omit top-level fields to keep stored values. Set enabled=false to pause without deleting. Set bindToCurrentThread=true to bind to this thread, or false to unbind (when unbinding an important_updates task, explicitly set notificationPolicy to all_runs or failed_runs_only). Updating prompt, schedule, binding, or re-enabling requires caller runtime mode >= the task's effective runtime mode. freshSession:true keeps runs in one thread, each later run in a new provider session. A webhook schedule keeps its stored signature scheme and secret unless signature changes; changing the scheme needs the secret again (signature.secretRef). Webhook schedules cannot be changed with host. mcp_event and thread_event: filter:null clears the filter and omitting filter keeps it. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer of the mesh changes a task on that machine in any project (a worker member is refused, not_authorized); changing what or when it runs is refused (not_allowed) when the task runs above this thread's runtime mode, and bindToCurrentThread cannot be true. A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -366,7 +376,7 @@
           "properties": {
             "type": {
               "type": "string",
-              "enum": ["interval", "fixed_time", "webhook"]
+              "enum": ["interval", "fixed_time", "webhook", "mcp_event", "thread_event"]
             },
             "everyMs": {
               "type": "integer",
@@ -482,6 +492,31 @@
             "deliveryMode": { "enum": ["run", "post", null] },
             "captureMode": {
               "type": ["boolean", "null"]
+            },
+            "server": {
+              "type": "string"
+            },
+            "eventKind": {
+              "type": "string",
+              "enum": [
+                "tools_list_changed",
+                "resources_updated",
+                "resources_list_changed",
+                "prompts_list_changed",
+                "server_state_changed",
+                "tool_approval_blocked",
+                "notification",
+                "thread.completed",
+                "thread.needs_input",
+                "thread.failed",
+                "approval.requested",
+                "pr.updated"
+              ],
+              "description": "Required for mcp_event (MCP kinds) and thread_event (thread, approval and pr kinds)."
+            },
+            "filter": {
+              "type": ["object", "null"],
+              "description": "{method?, uriPrefix?, payload?: [{path, op, value?}]} (thread_event: payload only)."
             }
           },
           "required": ["type"],
@@ -652,7 +687,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "description": "Optional idempotency key for safe retries."
+          "description": "Idempotency key."
         }
       },
       "required": ["taskId"],
