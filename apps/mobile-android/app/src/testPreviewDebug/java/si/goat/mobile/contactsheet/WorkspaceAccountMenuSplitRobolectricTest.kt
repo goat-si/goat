@@ -13,7 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
+import si.goat.mobile.app.MainActivity
 
 /**
  * Pass-13 N14-305 in the running app at a split-view width: the account menu opened over an open detail stays

@@ -37,26 +37,26 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.ui.components.GoatAccountAvatarButton
-import si.goat.mobile.ui.components.GoatCapsuleDock
-import si.goat.mobile.ui.components.GoatChip
-import si.goat.mobile.ui.components.GoatComposerAttachButton
-import si.goat.mobile.ui.components.GoatComposerCapsule
-import si.goat.mobile.ui.components.GoatComposerFieldText
-import si.goat.mobile.ui.components.GoatComposerSendButton
-import si.goat.mobile.ui.components.GoatEmptyState
-import si.goat.mobile.ui.components.GoatErrorState
-import si.goat.mobile.ui.components.GoatFilterPill
-import si.goat.mobile.ui.components.GoatFloatingDockLayout
-import si.goat.mobile.ui.components.GoatHeaderCircleButton
-import si.goat.mobile.ui.components.GoatHeaderTitle
-import si.goat.mobile.ui.components.GoatSegmentedControl
-import si.goat.mobile.ui.components.GoatStateCard
-import si.goat.mobile.ui.components.GoatSwitch
-import si.goat.mobile.ui.components.GoatSwitchRow
-import si.goat.mobile.ui.components.GoatTabHeader
-import si.goat.mobile.ui.components.GoatTextField
-import si.goat.mobile.ui.theme.GoatLayout
+import si.goat.mobile.designsystem.components.GoatAccountAvatarButton
+import si.goat.mobile.designsystem.components.GoatCapsuleDock
+import si.goat.mobile.designsystem.components.GoatChip
+import si.goat.mobile.designsystem.components.GoatComposerAttachButton
+import si.goat.mobile.designsystem.components.GoatComposerCapsule
+import si.goat.mobile.designsystem.components.GoatComposerFieldText
+import si.goat.mobile.designsystem.components.GoatComposerSendButton
+import si.goat.mobile.designsystem.components.GoatEmptyState
+import si.goat.mobile.designsystem.components.GoatErrorState
+import si.goat.mobile.designsystem.components.GoatFilterPill
+import si.goat.mobile.designsystem.components.GoatFloatingDockLayout
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.components.GoatHeaderTitle
+import si.goat.mobile.designsystem.components.GoatSegmentedControl
+import si.goat.mobile.designsystem.components.GoatStateCard
+import si.goat.mobile.designsystem.components.GoatSwitch
+import si.goat.mobile.designsystem.components.GoatSwitchRow
+import si.goat.mobile.designsystem.components.GoatTabHeader
+import si.goat.mobile.designsystem.components.GoatTextField
+import si.goat.mobile.designsystem.theme.GoatLayout
 
 /**
  * Layout under constraint and the newer shared pieces: equal-slot controls keep 48dp at narrow

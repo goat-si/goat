@@ -477,7 +477,7 @@ struct SettingsProjectOverviewModelTests {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/SettingsSuite/ProjectOverview", isDirectory: true)
+            .appendingPathComponent("Sources/Features/Settings/ProjectOverview", isDirectory: true)
         let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" }
         #expect(!files.isEmpty)

@@ -320,7 +320,7 @@ final class LiveTF5PerfAAndInboxTests: XCTestCase {
     // MARK: - 1. Cold Start Cutover Sentinel & Zero DispatchQueue.main.sync (Cat 1 P0)
 
     func testProtectedDataGateHasZeroMainSyncAndNotificationCacheTracksUnlockAndRelock() throws {
-        let sourceURL = sourcesRoot().appendingPathComponent("Cutover/ProtectedDataGate.swift")
+        let sourceURL = sourcesRoot().appendingPathComponent("App/ProtectedDataGate.swift")
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
         let executableLines = source.components(separatedBy: .newlines).filter { line in
             let trimmed = line.trimmingCharacters(in: .whitespaces)

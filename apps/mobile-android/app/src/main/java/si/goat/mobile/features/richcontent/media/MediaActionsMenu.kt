@@ -38,10 +38,10 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.RichContentSharing
-import si.goat.mobile.ui.components.GoatMenu
-import si.goat.mobile.ui.components.GoatMenuAction
-import si.goat.mobile.ui.theme.GoatLayout
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.components.GoatMenu
+import si.goat.mobile.designsystem.components.GoatMenuAction
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private fun mediaActionIcon(id: MediaActionId): ImageVector = when (id) {
     MediaActionId.COPY_FULL_PATH,

@@ -1,0 +1,334 @@
+package si.goat.mobile.core.push
+
+import android.app.NotificationManager
+import android.content.Context
+import java.security.MessageDigest
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import si.goat.mobile.BuildConfig
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.NativeClientBridge
+import si.goat.mobile.core.rpc.PhonePushTargetRecord
+
+/**
+ * Push registration state exposed to UI and [PhoneAlertPoster]. Never holds the raw FCM token.
+ */
+data class PushRegistrationState(
+    val registered: Boolean = false,
+    val registeredEnvironments: Set<String> = emptySet(),
+    val tokenFingerprint: String? = null,
+    val badgeCount: Int = 0,
+)
+
+/**
+ * Synchronizes Android notification badge counts with live host `needsYouCount` and inline
+ * notification action completions (`PAR-14`).
+ */
+object NotificationBadgeSynchronizer {
+    private const val PREFS_NAME = "goat_notification_badge_state"
+    private const val KEY_BADGE_COUNT = "badge_count"
+    const val MAX_BADGE_COUNT: Int = 999
+
+    @Synchronized
+    fun sync(context: Context, rawCount: Int): Int {
+        val clamped = rawCount.coerceIn(0, MAX_BADGE_COUNT)
+        val appCtx = context.applicationContext
+        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_BADGE_COUNT, clamped)
+            .apply()
+        if (clamped == 0) {
+            runCatching {
+                val manager = appCtx.getSystemService(NotificationManager::class.java)
+                manager?.activeNotifications?.forEach { active ->
+                    if (active.notification.extras.getBoolean("goat.badge_summary", false)) {
+                        manager.cancel(active.tag, active.id)
+                    }
+                }
+            }
+        }
+        return clamped
+    }
+
+    @Synchronized
+    fun decrement(context: Context): Int {
+        val next = (currentCount(context) - 1).coerceAtLeast(0)
+        return sync(context, next)
+    }
+
+    fun currentCount(context: Context): Int =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_BADGE_COUNT, 0)
+            .coerceIn(0, MAX_BADGE_COUNT)
+
+    internal fun resetForTests(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+    }
+}
+
+/**
+ * Optional client seam for active-thread presence reporting (`set_client_presence.activeThreadIds`)
+ * so leaving a thread clears its active status and re-enables alerts for it.
+ */
+interface ClientPresenceClient {
+    fun setActiveThreadPresence(environmentId: String, rawThreadId: String)
+
+    fun clearActiveThreadPresence(environmentId: String? = null, rawThreadId: String? = null)
+}
+
+/**
+ * Optional client seam for FCM push registration/unregistration on [LiveGoatCoreClient] and
+ * [CutoverGatedGoatCoreClient].
+ */
+interface PushRegistrationClient {
+    val pushRegistrationState: StateFlow<PushRegistrationState>
+
+    suspend fun registerFcmPushToken(
+        token: String,
+        environmentId: String? = null,
+    ): CoreActionResult
+
+    suspend fun unregisterFcmPushToken(
+        environmentId: String? = null,
+    ): CoreActionResult
+}
+
+internal interface LivePushGateway {
+    suspend fun register(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        platform: String,
+        pushToken: String,
+        environment: String,
+        entitlement: String,
+    ): Boolean
+
+    suspend fun unregister(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        entitlement: String,
+    ): Boolean
+}
+
+/**
+ * Canonical Pen push gateway backed by Rust `PenPairingService` (`PUT /v1/push/devices/{deviceId}`
+ * and `DELETE /v1/push/devices/{deviceId}` with Ed25519 request proofs and relay origin policy).
+ */
+internal class PenRelayPushGateway(
+    private val bridge: NativeClientBridge,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : LivePushGateway {
+    override suspend fun register(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        platform: String,
+        pushToken: String,
+        environment: String,
+        entitlement: String,
+    ): Boolean = withContext(ioDispatcher) {
+        bridge.registerPushDevice(
+            noiseKeyB64 = noiseKeyB64,
+            baseUrl = baseUrl,
+            accountId = accountId,
+            deviceId = deviceId,
+            platform = platform,
+            pushToken = pushToken,
+            environment = environment,
+            entitlement = entitlement,
+        )
+    }
+
+    override suspend fun unregister(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        entitlement: String,
+    ): Boolean = withContext(ioDispatcher) {
+        bridge.unregisterPushDevice(
+            noiseKeyB64 = noiseKeyB64,
+            baseUrl = baseUrl,
+            accountId = accountId,
+            deviceId = deviceId,
+            entitlement = entitlement,
+        )
+        true
+    }
+}
+
+internal class LiveFcmPushController(
+    private val gateway: LivePushGateway,
+    private val connectedEnvironments: () -> List<String>,
+    private val pushTargetForEnvironment: (String) -> PhonePushTargetRecord?,
+    private val noiseKeyForEnvironment: (String) -> String?,
+    private val deviceIdForEnvironment: (String) -> String,
+    private val entitlementProvider: () -> String,
+    private val onStateChanged: (PushRegistrationState) -> Unit,
+    private val pushEnvironment: String = if (BuildConfig.DEBUG) "sandbox" else "production",
+) : PushRegistrationClient {
+
+    private data class RegisteredTarget(
+        val baseUrl: String,
+        val accountId: String,
+        val deviceId: String,
+    )
+
+    private val lock = Any()
+    private val registeredTargetsByEnv = LinkedHashMap<String, RegisteredTarget>()
+    private val _state = MutableStateFlow(PushRegistrationState())
+    override val pushRegistrationState: StateFlow<PushRegistrationState> = _state.asStateFlow()
+
+    override suspend fun registerFcmPushToken(
+        token: String,
+        environmentId: String?,
+    ): CoreActionResult {
+        val cleanToken = token.trim()
+        if (cleanToken.isEmpty() || cleanToken.length > 512 || cleanToken.any { it.isISOControl() || it.isWhitespace() }) {
+            return CoreActionResult.Rejected("Invalid FCM push token.")
+        }
+        val targets = resolveTargets(environmentId)
+        if (targets.isEmpty()) {
+            return CoreActionResult.Unavailable("No paired host is connected.")
+        }
+        val fingerprint = sha256Hex("android\n$cleanToken\n$pushEnvironment")
+        val entitlement = entitlementProvider()
+        val newlyRegistered = LinkedHashSet<String>(_state.value.registeredEnvironments)
+        var anyPushTargetAdvertised = false
+        var anySuccess = false
+        for (envId in targets) {
+            val pushTarget = pushTargetForEnvironment(envId) ?: continue
+            anyPushTargetAdvertised = true
+            val noiseKey = noiseKeyForEnvironment(envId)?.takeIf { it.isNotBlank() } ?: continue
+            val deviceId = deviceIdForEnvironment(envId).ifBlank { "android-phone" }
+            val effectiveEntitlement = entitlement.ifBlank { pushTarget.entitlement.orEmpty() }
+            val ok = runCatching {
+                gateway.register(
+                    noiseKeyB64 = noiseKey,
+                    baseUrl = pushTarget.baseUrl,
+                    accountId = pushTarget.accountId,
+                    deviceId = deviceId,
+                    platform = "android",
+                    pushToken = cleanToken,
+                    environment = pushEnvironment,
+                    entitlement = effectiveEntitlement,
+                )
+            }.getOrDefault(false)
+            if (ok) {
+                newlyRegistered.add(envId)
+                synchronized(lock) {
+                    registeredTargetsByEnv[envId] = RegisteredTarget(
+                        baseUrl = pushTarget.baseUrl,
+                        accountId = pushTarget.accountId,
+                        deviceId = deviceId,
+                    )
+                }
+                anySuccess = true
+            }
+        }
+        if (!anyPushTargetAdvertised) {
+            return CoreActionResult.Unavailable("Connected host has not advertised a push relay target.")
+        }
+        if (!anySuccess) {
+            return CoreActionResult.Unavailable("Could not register push notifications with the push relay.")
+        }
+        _state.update {
+            it.copy(
+                registered = newlyRegistered.isNotEmpty(),
+                registeredEnvironments = newlyRegistered.toSet(),
+                tokenFingerprint = fingerprint,
+            )
+        }
+        onStateChanged(_state.value)
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun unregisterFcmPushToken(
+        environmentId: String?,
+    ): CoreActionResult {
+        val currentEnvs = _state.value.registeredEnvironments
+        val targets = when {
+            !environmentId.isNullOrBlank() -> listOf(environmentId.trim())
+            currentEnvs.isNotEmpty() -> currentEnvs.toList()
+            else -> connectedEnvironments()
+        }
+        val entitlement = entitlementProvider()
+        for (envId in targets) {
+            val saved = synchronized(lock) { registeredTargetsByEnv.remove(envId) }
+            val target = saved ?: pushTargetForEnvironment(envId)?.let {
+                RegisteredTarget(it.baseUrl, it.accountId, deviceIdForEnvironment(envId).ifBlank { "android-phone" })
+            } ?: continue
+            val noiseKey = noiseKeyForEnvironment(envId)?.takeIf { it.isNotBlank() } ?: continue
+            runCatching {
+                gateway.unregister(
+                    noiseKeyB64 = noiseKey,
+                    baseUrl = target.baseUrl,
+                    accountId = target.accountId,
+                    deviceId = target.deviceId,
+                    entitlement = entitlement,
+                )
+            }
+        }
+        _state.update { current ->
+            val remaining = if (!environmentId.isNullOrBlank()) {
+                current.registeredEnvironments - environmentId.trim()
+            } else {
+                emptySet()
+            }
+            PushRegistrationState(
+                registered = remaining.isNotEmpty(),
+                registeredEnvironments = remaining,
+                tokenFingerprint = if (remaining.isEmpty()) null else current.tokenFingerprint,
+            )
+        }
+        onStateChanged(_state.value)
+        return CoreActionResult.Accepted
+    }
+
+    fun syncBadgeCount(count: Int) {
+        val clamped = count.coerceIn(0, NotificationBadgeSynchronizer.MAX_BADGE_COUNT)
+        if (_state.value.badgeCount == clamped) return
+        _state.update { it.copy(badgeCount = clamped) }
+        onStateChanged(_state.value)
+    }
+
+    fun clearEnvironment(environmentId: String) {
+        synchronized(lock) { registeredTargetsByEnv.remove(environmentId) }
+        _state.update { current ->
+            if (environmentId !in current.registeredEnvironments) return@update current
+            val remaining = current.registeredEnvironments - environmentId
+            PushRegistrationState(
+                registered = remaining.isNotEmpty(),
+                registeredEnvironments = remaining,
+                tokenFingerprint = if (remaining.isEmpty()) null else current.tokenFingerprint,
+            )
+        }
+    }
+
+    private fun resolveTargets(environmentId: String?): List<String> {
+        val connected = connectedEnvironments()
+        if (environmentId.isNullOrBlank()) return connected
+        val trimmed = environmentId.trim()
+        return if (trimmed in connected) listOf(trimmed) else emptyList()
+    }
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+}

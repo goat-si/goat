@@ -23,7 +23,7 @@
         tools:node="remove" />
 
     <application
-        android:name=".GoatNativeApplication"
+        android:name=".app.GoatNativeApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
@@ -46,7 +46,7 @@
         </provider>
 
         <activity
-            android:name=".MainActivity"
+            android:name=".app.MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
@@ -75,14 +75,26 @@
             <intent-filter>
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
                 <data android:mimeType="image/*" />
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
 
+        <!-- PAR-14: Inline RemoteInput direct reply & Quick-Approve/Deny notification action receiver. -->
+        <receiver
+            android:name=".core.push.NotificationReplyActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="si.goat.mobile.action.NOTIFICATION_DIRECT_REPLY" />
+                <action android:name="si.goat.mobile.action.NOTIFICATION_QUICK_APPROVE" />
+                <action android:name="si.goat.mobile.action.NOTIFICATION_QUICK_DENY" />
+            </intent-filter>
+        </receiver>
+
         <!-- FCM messaging event receiver (`P0-16` / `S4-01`): handles token refresh, push doorbell alerts, and silent dismisses. -->
         <service
-            android:name=".core.GoatFcmMessagingService"
+            android:name=".core.push.GoatFcmMessagingService"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />

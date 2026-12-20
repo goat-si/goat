@@ -203,12 +203,12 @@ final class LiveTF5Hi18nImageCacheTests: XCTestCase {
     func testSixMigratedViewsEliminateSyncBodyImageDecodingAndRootViewWiresLocaleAndTrimMemory() throws {
         let root = Self.mobileIOSRoot()
         let migratedRelativePaths = [
-            "Sources/Features/MediaStudio/MediaStudioTileViews.swift",
-            "Sources/Features/Thread/ThreadMessageAttachmentsView.swift",
-            "Sources/Features/Thread/ThreadMarkdownImageView.swift",
-            "Sources/Features/Bots/BotFaceAvatarView.swift",
-            "Sources/Features/MediaViewer/ImageLightboxView.swift",
-            "Sources/Features/PullRequests/PullRequestsSharedComponents.swift",
+            "Sources/Features/Media/Studio/MediaStudioTileViews.swift",
+            "Sources/Features/Threads/Detail/ThreadMessageAttachmentsView.swift",
+            "Sources/Features/Threads/Detail/ThreadMarkdownImageView.swift",
+            "Sources/Features/Bots/Tab/BotFaceAvatarView.swift",
+            "Sources/Features/Media/Viewer/ImageLightboxView.swift",
+            "Sources/Features/PRs/PullRequestsSharedComponents.swift",
         ]
         for relativePath in migratedRelativePaths {
             let source = try String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)

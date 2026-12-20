@@ -76,7 +76,7 @@ private val BULLET = MARKDOWN_BULLET
 private val ORDERED = MARKDOWN_ORDERED
 private val QUOTE = Regex("""^ {0,3}>[ ]?(.*)$""")
 private val TABLE_DIVIDER = MARKDOWN_TABLE_DIVIDER
-private val DISPLAY_MATH_START = Regex("""^ {0,3}\$\$(.*)$""")
+internal val DISPLAY_MATH_START = Regex("""^ {0,3}\$\$(.*)$""")
 private val BLANK_LINE_BETWEEN = Regex("""\n[ \t]*\n""")
 
 private data class ParsedRichBlocks(
@@ -85,23 +85,100 @@ private data class ParsedRichBlocks(
 )
 
 /**
- * Splits [markdown] into blocks, spending one per-message [genUiBudget] in document order across
- * top-level blocks, `::artifact-template` splits, and `<details>` folds (stopping fold budget
- * counting past [MAX_GENUI_FOLD_DEPTH] so a fold at depth >= 8 keeps what remained and everything
- * after it gets zero, matching RN `splitAssistantMarkdownBlocks`). An unclosed fence runs to the
- * end, as RN draws a streaming fence.
+ * Splits [markdown] into blocks, delegating to Rust `parseRichMarkdownWithOptions` (`LANE-RS-7`)
+ * when the native UniFFI library is available and preserving exact per-message [genUiBudget]
+ * accounting across top-level blocks, `::artifact-template` splits, and `<details>` folds.
+ * Falls back cleanly to the linear-time pure-JVM parser when native `.so` is absent in JVM tests.
  */
 fun parseRichBlocks(
     markdown: String,
     streaming: Boolean = false,
     genUiBudget: GenUiBudget = GENUI_MESSAGE_BUDGET,
-): List<RichBlock> = parseRichBlocksInternal(
-    markdown = markdown,
-    baseOffset = 0,
-    detailsDepth = 0,
-    streaming = streaming,
-    genUiBudget = genUiBudget,
-).blocks
+): List<RichBlock> {
+    if (markdown.isEmpty()) return emptyList()
+    if (!markdown.contains("::artifact-template")) {
+        val budgetedOffsets = collectBudgetedGenUiOffsets(markdown, streaming, genUiBudget)
+        RustRichMarkdownBridge.parseRichBlocksOrNull(
+            markdown = markdown,
+            baseOffset = 0,
+            budgetedGenUiOffsets = budgetedOffsets,
+        )?.let { return it }
+    }
+    return parseRichBlocksInternal(
+        markdown = markdown,
+        baseOffset = 0,
+        detailsDepth = 0,
+        streaming = streaming,
+        genUiBudget = genUiBudget,
+    ).blocks
+}
+
+internal fun collectBudgetedGenUiOffsets(
+    markdown: String,
+    streaming: Boolean,
+    genUiBudget: GenUiBudget,
+): Set<Int> {
+    if (!markdown.contains("genui", ignoreCase = true) &&
+        !markdown.contains("interactive-card", ignoreCase = true)
+    ) {
+        return emptySet()
+    }
+    val offsets = HashSet<Int>()
+    collectBudgetedGenUiOffsetsRecursive(
+        markdown = markdown,
+        baseOffset = 0,
+        detailsDepth = 0,
+        streaming = streaming,
+        budget = genUiBudget,
+        out = offsets,
+    )
+    return offsets
+}
+
+private fun collectBudgetedGenUiOffsetsRecursive(
+    markdown: String,
+    baseOffset: Int,
+    detailsDepth: Int,
+    streaming: Boolean,
+    budget: GenUiBudget,
+    out: MutableSet<Int>,
+): GenUiBudget {
+    val detailSegments = if (detailsDepth < MAX_DETAILS_NESTING_DEPTH) {
+        splitMarkdownDetails(markdown)
+    } else {
+        listOf(MarkdownDetailsSegment.Markdown(markdown, 0))
+    }
+    var remaining = budget
+    for (segment in detailSegments) {
+        when (segment) {
+            is MarkdownDetailsSegment.Details -> {
+                val after = collectBudgetedGenUiOffsetsRecursive(
+                    markdown = segment.body,
+                    baseOffset = baseOffset + segment.bodyOffset,
+                    detailsDepth = detailsDepth + 1,
+                    streaming = streaming,
+                    budget = remaining,
+                    out = out,
+                )
+                remaining = if (detailsDepth >= MAX_GENUI_FOLD_DEPTH) NO_GENUI_BUDGET else after
+            }
+            is MarkdownDetailsSegment.Markdown -> {
+                val liveSegments = splitLiveVisualBlocks(
+                    markdown = segment.markdown,
+                    streaming = streaming,
+                    budget = remaining,
+                )
+                for (live in liveSegments) {
+                    if (live is LiveVisualBlockSegment.GenUi) {
+                        out += baseOffset + segment.sourceOffset + live.sourceOffset
+                    }
+                }
+                remaining = budgetAfterLiveSegments(remaining, liveSegments)
+            }
+        }
+    }
+    return remaining
+}
 
 private fun parseRichBlocksInternal(
     markdown: String,
@@ -164,7 +241,22 @@ private fun parseRichBlocksInternal(
                                 .filterIsInstance<LiveVisualBlockSegment.GenUi>()
                                 .mapTo(HashSet()) { segOffset + it.sourceOffset }
                             remaining = budgetAfterLiveSegments(remaining, liveSegments)
-                            parseLeafBlocks(tplSegment.markdown, segOffset, blocks, budgetedGenUiOffsets)
+                            val rustBlocks = RustRichMarkdownBridge.parseRichBlocksOrNull(
+                                markdown = tplSegment.markdown,
+                                baseOffset = segOffset,
+                                budgetedGenUiOffsets = budgetedGenUiOffsets,
+                                options = RustRichMarkdownOptions(
+                                    maskFrontmatter = segOffset == 0 && detailsDepth == 0,
+                                    enableDetails = false,
+                                    enableMath = true,
+                                    enableGithubAlerts = true,
+                                ),
+                            )
+                            if (rustBlocks != null) {
+                                blocks.addAll(rustBlocks)
+                            } else {
+                                parseLeafBlocks(tplSegment.markdown, segOffset, blocks, budgetedGenUiOffsets)
+                            }
                         }
                     }
                 }
@@ -375,7 +467,7 @@ private fun matchDisplayMathBlock(lines: List<Pair<String, Int>>, startIndex: In
     return null
 }
 
-private fun isEscapedClosingDollars(trimmedEnd: String): Boolean {
+internal fun isEscapedClosingDollars(trimmedEnd: String): Boolean {
     val dollarStart = trimmedEnd.length - 2
     var backslashes = 0
     var idx = dollarStart - 1
@@ -471,21 +563,24 @@ private fun countPrecedingBackslashes(text: String, index: Int): Int {
     return count
 }
 
-private fun hasMatchingBackticks(text: String, start: Int, tickCount: Int): Boolean {
-    var i = start
+internal fun findClosingBackticks(text: String, startAfterOpen: Int, ticks: Int): Int {
+    var i = startAfterOpen
     val n = text.length
     while (i < n) {
         if (text[i] == '`') {
             var run = 0
             while (i + run < n && text[i + run] == '`') run++
-            if (run == tickCount) return true
+            if (run == ticks) return i
             i += run
         } else {
             i++
         }
     }
-    return false
+    return -1
 }
+
+private fun hasMatchingBackticks(text: String, start: Int, tickCount: Int): Boolean =
+    findClosingBackticks(text, start, tickCount) >= 0
 
 private fun isEscapedTrailingPipe(text: String): Boolean {
     if (!text.endsWith('|')) return false

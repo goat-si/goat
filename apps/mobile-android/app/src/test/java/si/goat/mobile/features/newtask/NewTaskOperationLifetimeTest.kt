@@ -10,7 +10,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.features.threads.newtask.BranchCheckout
+import si.goat.mobile.features.threads.newtask.NewTaskDraftController
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.NewTaskStartOutcome
 
 /** Review finding 3 & P2-7: a checkout and a held send run in the controller's scope, reject double taps, and record their results. */
 @OptIn(ExperimentalCoroutinesApi::class)

@@ -15,34 +15,34 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.CutoverMigrationState
-import si.goat.mobile.core.BotRunStatus
-import si.goat.mobile.core.BotScheduleOutcome
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.InboxItemKind
-import si.goat.mobile.core.InboxQueueItem
-import si.goat.mobile.core.InboxQueueKind
-import si.goat.mobile.core.InboxQueueSnapshot
-import si.goat.mobile.core.InboxUnreachableMachine
-import si.goat.mobile.core.LibrarySectionId
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
-import si.goat.mobile.ui.features.inbox.InboxBiometricOutcome
-import si.goat.mobile.ui.features.inbox.InboxCountKind
-import si.goat.mobile.ui.features.inbox.InboxQueueState
-import si.goat.mobile.ui.features.inbox.InboxViewModel
-import si.goat.mobile.ui.features.inbox.requiresBiometricProtection
-import si.goat.mobile.ui.features.library.LibraryViewModel
-import si.goat.mobile.ui.features.threads.ThreadsCatalogEmptyInput
-import si.goat.mobile.ui.features.threads.ThreadsEmptyActionKind
-import si.goat.mobile.ui.features.threads.ThreadsViewModel
-import si.goat.mobile.ui.features.threads.deriveThreadsEmptyState
-import si.goat.mobile.ui.features.threads.toThreadsCatalogEmptyInput
-import si.goat.mobile.ui.theme.GoatTokens
-import si.goat.mobile.ui.workspace.WorkspaceTab
-import si.goat.mobile.ui.workspace.workspaceNavigableLibrarySections
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.core.models.BotRunStatus
+import si.goat.mobile.core.models.BotScheduleOutcome
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.InboxItemKind
+import si.goat.mobile.features.inbox.InboxQueueItem
+import si.goat.mobile.features.inbox.InboxQueueKind
+import si.goat.mobile.features.inbox.InboxQueueSnapshot
+import si.goat.mobile.features.inbox.InboxUnreachableMachine
+import si.goat.mobile.core.models.LibrarySectionId
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
+import si.goat.mobile.features.inbox.InboxBiometricOutcome
+import si.goat.mobile.features.inbox.InboxCountKind
+import si.goat.mobile.features.inbox.InboxQueueState
+import si.goat.mobile.features.inbox.InboxViewModel
+import si.goat.mobile.features.inbox.requiresBiometricProtection
+import si.goat.mobile.features.library.memory.LibraryViewModel
+import si.goat.mobile.features.threads.list.ThreadsCatalogEmptyInput
+import si.goat.mobile.features.threads.list.ThreadsEmptyActionKind
+import si.goat.mobile.features.threads.list.ThreadsViewModel
+import si.goat.mobile.features.threads.list.deriveThreadsEmptyState
+import si.goat.mobile.features.threads.list.toThreadsCatalogEmptyInput
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.workspaceNavigableLibrarySections
 import si.goat.mobile.navigation.GoatRouteName
 import java.io.File
 
@@ -59,7 +59,7 @@ class Wave7CCoreTabsQualityTest {
 
     @Test
     fun p0_4_workspaceHeaderHasNoDuplicatePairingTriggers() {
-        val shell = source("ui/workspace/WorkspaceShell.kt")
+        val shell = source("navigation/WorkspaceShell.kt")
         assertTrue("Bots uses its own new-bot header action", shell.contains("BotsTabHeaderTrailing"))
         val headerCalls = Regex("""WorkspaceTabHeader\s*\([\s\S]*?\n\s*\)""").findAll(shell).toList()
         assertTrue("expected WorkspaceTabHeader usages in WorkspaceShell.kt", headerCalls.isNotEmpty())
@@ -208,9 +208,9 @@ class Wave7CCoreTabsQualityTest {
                 vm.uiState.value.feedbackMessage.orEmpty().contains("Unable to verify live decision state"),
             )
 
-            val vmSrc = source("ui/features/inbox/InboxViewModel.kt")
-            val uiStateSrc = source("ui/features/inbox/InboxUiState.kt")
-            val inboxScreenSrc = source("ui/features/inbox/InboxScreen.kt")
+            val vmSrc = source("features/inbox/InboxViewModel.kt")
+            val uiStateSrc = source("features/inbox/InboxUiState.kt")
+            val inboxScreenSrc = source("features/inbox/InboxScreen.kt")
             assertTrue("P0-5: InboxUiState must expose inFlightItemIds", uiStateSrc.contains("inFlightItemIds"))
             assertTrue("P0-5: InboxViewModel must maintain inFlightItemIds", vmSrc.contains("inFlightItemIds"))
             assertTrue("P0-5: InboxViewModel must default to FailClosedInboxBiometricAuthorizer", vmSrc.contains("FailClosedInboxBiometricAuthorizer"))
@@ -392,9 +392,9 @@ class Wave7CCoreTabsQualityTest {
             threadsVm.refresh()
             assertNotNull(threadsVm.uiState.value.feedbackMessage)
 
-            val inboxScreen = source("ui/features/inbox/InboxScreen.kt")
-            val threadsScreen = source("ui/features/threads/ThreadsScreen.kt")
-            val threadsEmptyBody = source("ui/features/threads/ThreadsEmptyBody.kt")
+            val inboxScreen = source("features/inbox/InboxScreen.kt")
+            val threadsScreen = source("features/threads/list/ThreadsScreen.kt")
+            val threadsEmptyBody = source("features/threads/list/ThreadsEmptyBody.kt")
             assertTrue(
                 "P0-6: InboxScreen must guard empty state on unreachable machines and loading",
                 inboxScreen.contains("queue.unreachable.isEmpty()") && inboxScreen.contains("GoatInboxUnreachable("),
@@ -469,9 +469,9 @@ class Wave7CCoreTabsQualityTest {
             libraryVm.setPreviewDemoActive(true)
             assertTrue(libraryVm.uiState.value.isPreviewDemoActive)
 
-            val shell = source("ui/workspace/WorkspaceTabViewModelsHolder.kt")
-            val libraryComponents = source("ui/components/GoatLibraryComponents.kt")
-            val libraryDestination = source("ui/features/library/LibraryDestination.kt")
+            val shell = source("navigation/WorkspaceTabViewModelsHolder.kt")
+            val libraryComponents = source("designsystem/components/GoatLibraryComponents.kt")
+            val libraryDestination = source("features/library/memory/LibraryDestination.kt")
             assertTrue(
                 "P0-7: WorkspaceShell must retain each tab state above overlay/tab branches",
                 shell.contains("WorkspaceTabViewModels") &&

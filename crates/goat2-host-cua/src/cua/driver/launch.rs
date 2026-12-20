@@ -73,6 +73,8 @@ impl McpSessionFlags {
                 | "wait_for_window_settle"
                 | "read_structured_text"
                 | "list_menubar_shortcuts"
+                | "list_notifications"
+                | "wait_notification"
         ) {
             return true;
         }

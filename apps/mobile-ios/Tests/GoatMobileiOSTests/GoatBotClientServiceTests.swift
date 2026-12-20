@@ -37,7 +37,7 @@ final class GoatBotClientServiceTests: XCTestCase {
     func testEmptyMachinePillIsHiddenNotDisabled() throws {
         let file = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Bots/BotsTabView.swift")
+            .appendingPathComponent("Sources/Features/Bots/Tab/BotsTabView.swift")
         let source = try String(contentsOf: file, encoding: .utf8)
         XCTAssertTrue(source.contains("if machines.isEmpty && !routes.addEnvironmentAvailable() {\n                Spacer(minLength: 0)\n            } else {"))
         XCTAssertFalse(source.contains(".disabled(machines.isEmpty"))

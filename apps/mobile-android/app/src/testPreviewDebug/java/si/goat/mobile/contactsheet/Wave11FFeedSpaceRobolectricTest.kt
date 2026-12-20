@@ -11,8 +11,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.features.wave11f.Wave11FShowcase
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.features.liveview.overlay.Wave11FShowcase
 
 /**
  * N5-201 / parity pass 12: the Wave 11F surfaces take no rows from the thread feed beyond RN's in-flow automation strip

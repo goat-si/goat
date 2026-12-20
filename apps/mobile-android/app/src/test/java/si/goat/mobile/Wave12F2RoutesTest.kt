@@ -15,60 +15,60 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.settingssuite.DEFAULT_SCHEDULE_DRAFT
-import si.goat.mobile.features.settingssuite.EnvironmentCapabilities
-import si.goat.mobile.features.settingssuite.EnvironmentDetailSummary
-import si.goat.mobile.features.settingssuite.EnvironmentProviderAdvisory
-import si.goat.mobile.features.settingssuite.EnvironmentProviderInfo
-import si.goat.mobile.features.settingssuite.EnvironmentProviderUpdateState
-import si.goat.mobile.features.settingssuite.MobileHubDisabledReason
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.ScheduleMode
-import si.goat.mobile.features.settingssuite.ScheduledTaskContextFields
-import si.goat.mobile.features.settingssuite.ScheduledTaskControlIds
-import si.goat.mobile.features.settingssuite.ScheduledTaskModelSelection
-import si.goat.mobile.features.settingssuite.ScheduledTaskRecord
-import si.goat.mobile.features.settingssuite.ScheduledTaskRoutes
-import si.goat.mobile.features.settingssuite.ScheduledTaskRuntimeMode
-import si.goat.mobile.features.settingssuite.ScheduledTaskSchedule
-import si.goat.mobile.features.settingssuite.ScheduledTaskThreadMode
-import si.goat.mobile.features.settingssuite.ScheduledTaskWorkspace
-import si.goat.mobile.features.settingssuite.ScheduledTaskWorkspaceStrategy
-import si.goat.mobile.features.settingssuite.SettingsActionEffect
-import si.goat.mobile.features.settingssuite.SettingsEnvironmentDetailViewModel
-import si.goat.mobile.features.settingssuite.SettingsScheduledTaskEditorViewModel
-import si.goat.mobile.features.settingssuite.SettingsSuiteRoutes
-import si.goat.mobile.features.settingssuite.SettingsTarget
-import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
-import si.goat.mobile.features.settingssuite.WORKTREE_CLEANUP_OFF
-import si.goat.mobile.features.settingssuite.WebhookFilterDraft
-import si.goat.mobile.features.settingssuite.WebhookFilterOp
-import si.goat.mobile.features.settingssuite.WebhookFilterValue
-import si.goat.mobile.features.settingssuite.WebhookSignatureConfig
-import si.goat.mobile.features.settingssuite.canUpdateEnvironmentProvider
-import si.goat.mobile.features.settingssuite.createScheduledTaskDraft
-import si.goat.mobile.features.settingssuite.editScheduledTaskDraft
-import si.goat.mobile.features.settingssuite.evaluateMobileHubCandidate
-import si.goat.mobile.features.settingssuite.hasScheduledTaskDraftChanges
-import si.goat.mobile.features.settingssuite.hubConfirmDialogCopy
-import si.goat.mobile.features.settingssuite.hubDisabledReasonCopy
-import si.goat.mobile.features.settingssuite.isSleepProneMachine
-import si.goat.mobile.features.settingssuite.offersImportantUpdates
-import si.goat.mobile.features.settingssuite.parseWorktreeCleanupNumber
-import si.goat.mobile.features.settingssuite.registerSettingsSuite
-import si.goat.mobile.features.settingssuite.repeatLabel
-import si.goat.mobile.features.settingssuite.scheduleDraftForTask
-import si.goat.mobile.features.settingssuite.scheduleFromDraft
-import si.goat.mobile.features.settingssuite.scheduledTaskContextFields
-import si.goat.mobile.features.settingssuite.sessionPermissionsUnavailableMessage
-import si.goat.mobile.features.settingssuite.supportsEnvironmentUpdate
-import si.goat.mobile.features.settingssuite.target
-import si.goat.mobile.features.settingssuite.validateScheduledTaskSave
-import si.goat.mobile.features.settingssuite.withProject
-import si.goat.mobile.features.settingssuite.withThreadMode
+import si.goat.mobile.features.settings.scheduledtasks.DEFAULT_SCHEDULE_DRAFT
+import si.goat.mobile.features.settings.machines.EnvironmentCapabilities
+import si.goat.mobile.features.settings.machines.EnvironmentDetailSummary
+import si.goat.mobile.features.settings.machines.EnvironmentProviderAdvisory
+import si.goat.mobile.features.settings.machines.EnvironmentProviderInfo
+import si.goat.mobile.features.settings.machines.EnvironmentProviderUpdateState
+import si.goat.mobile.features.settings.machines.MobileHubDisabledReason
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.scheduledtasks.ScheduleMode
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskContextFields
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskControlIds
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskModelSelection
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRoutes
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRuntimeMode
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskThreadMode
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskWorkspace
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskWorkspaceStrategy
+import si.goat.mobile.features.settings.pages.SettingsActionEffect
+import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailViewModel
+import si.goat.mobile.features.settings.scheduledtasks.SettingsScheduledTaskEditorViewModel
+import si.goat.mobile.features.settings.SettingsSuiteRoutes
+import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService
+import si.goat.mobile.features.settings.machines.WORKTREE_CLEANUP_OFF
+import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterDraft
+import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterOp
+import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterValue
+import si.goat.mobile.features.settings.scheduledtasks.WebhookSignatureConfig
+import si.goat.mobile.features.settings.machines.canUpdateEnvironmentProvider
+import si.goat.mobile.features.settings.scheduledtasks.createScheduledTaskDraft
+import si.goat.mobile.features.settings.scheduledtasks.editScheduledTaskDraft
+import si.goat.mobile.features.settings.machines.evaluateMobileHubCandidate
+import si.goat.mobile.features.settings.scheduledtasks.hasScheduledTaskDraftChanges
+import si.goat.mobile.features.settings.machines.hubConfirmDialogCopy
+import si.goat.mobile.features.settings.machines.hubDisabledReasonCopy
+import si.goat.mobile.features.settings.machines.isSleepProneMachine
+import si.goat.mobile.features.settings.scheduledtasks.offersImportantUpdates
+import si.goat.mobile.features.settings.machines.parseWorktreeCleanupNumber
+import si.goat.mobile.features.settings.registerSettingsSuite
+import si.goat.mobile.features.settings.scheduledtasks.repeatLabel
+import si.goat.mobile.features.settings.scheduledtasks.scheduleDraftForTask
+import si.goat.mobile.features.settings.scheduledtasks.scheduleFromDraft
+import si.goat.mobile.features.settings.scheduledtasks.scheduledTaskContextFields
+import si.goat.mobile.features.settings.machines.sessionPermissionsUnavailableMessage
+import si.goat.mobile.features.settings.machines.supportsEnvironmentUpdate
+import si.goat.mobile.features.settings.target
+import si.goat.mobile.features.settings.scheduledtasks.validateScheduledTaskSave
+import si.goat.mobile.features.settings.scheduledtasks.withProject
+import si.goat.mobile.features.settings.scheduledtasks.withThreadMode
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -459,9 +459,9 @@ class Wave12F2RoutesTest {
         )
 
         // URL token rotation remains a v1 operation. GOAT 2 rotates the signing secret instead.
-        val fixture = si.goat.mobile.features.settingssuite.SettingsSuiteFixtures.snapshot()
+        val fixture = si.goat.mobile.preview.SettingsSuiteFixtures.snapshot()
         val service = PreviewSettingsSuiteService(fixture.copy(environments = fixture.environments.map {
-            it.copy(kind = si.goat.mobile.features.settingssuite.SettingsEnvironmentKind.V1)
+            it.copy(kind = si.goat.mobile.features.settings.SettingsEnvironmentKind.V1)
         }))
         val vm = SettingsScheduledTaskEditorViewModel(service)
         vm.openEdit("missing-task-id")

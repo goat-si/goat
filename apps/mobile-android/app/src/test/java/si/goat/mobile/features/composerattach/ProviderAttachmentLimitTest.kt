@@ -6,10 +6,13 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.ui.features.thread.ThreadViewModel
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.detail.ThreadViewModel
+import si.goat.mobile.features.threads.attach.ComposerAttachText
+import si.goat.mobile.features.threads.attach.PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE
+import si.goat.mobile.features.threads.attach.providerAttachmentLimitError
 
 /** Pins RN's send-time check `getProviderAttachmentLimitError` (packages/contracts/src/chatAttachment.ts:208-225). */
 class ProviderAttachmentLimitTest {

@@ -26,24 +26,31 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestFilterOptionKind
-import si.goat.mobile.features.pullrequests.data.PullRequestInvolvement
-import si.goat.mobile.features.pullrequests.data.PullRequestListFilters
-import si.goat.mobile.features.pullrequests.data.PullRequestListInput
-import si.goat.mobile.features.pullrequests.data.PullRequestListProjectError
-import si.goat.mobile.features.pullrequests.data.PullRequestListResult
-import si.goat.mobile.features.pullrequests.data.PullRequestProviderSummary
-import si.goat.mobile.features.pullrequests.data.PullRequestRoutes
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestFilterOptionKind
+import si.goat.mobile.features.prs.data.PullRequestInvolvement
+import si.goat.mobile.features.prs.data.PullRequestListFilters
+import si.goat.mobile.features.prs.data.PullRequestListInput
+import si.goat.mobile.features.prs.data.PullRequestListProjectError
+import si.goat.mobile.features.prs.data.PullRequestListResult
+import si.goat.mobile.features.prs.data.PullRequestProviderSummary
+import si.goat.mobile.features.prs.data.PullRequestRoutes
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.prs.list.DEFAULT_PR_LIST_CONTROLS
+import si.goat.mobile.features.prs.list.InMemoryPullRequestListPreferencesStore
+import si.goat.mobile.features.prs.list.PullRequestFilterSearchScreen
+import si.goat.mobile.features.prs.list.PullRequestListPreferences
+import si.goat.mobile.features.prs.list.PullRequestSavedView
+import si.goat.mobile.features.prs.list.PullRequestsScreen
+import si.goat.mobile.features.prs.list.registerPullRequestListDestinations
 
 /**
  * Headless Light/Dark renders of every screen and state in the `list` slice.

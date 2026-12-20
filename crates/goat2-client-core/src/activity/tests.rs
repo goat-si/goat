@@ -644,3 +644,181 @@ fn enqueue_tagged_delta_enforces_utf16_contiguity_for_duplicates_overlaps_and_ga
     assert!(dup_after_replace.flushed.is_none());
     assert!(c5.flush_due_tagged(500).is_empty());
 }
+
+fn reference_summary(
+    store: &ActivityInboxStore,
+    owned_agents_only: bool,
+    now_ms: u64,
+) -> crate::activity::ActivitySummary {
+    use crate::activity::{ActivitySummary, ActivityTabBadges};
+    let items = store.list_items(
+        &ActivityFilter {
+            tab: ActivityTab::All,
+            owned_agents_only,
+            include_snoozed: true,
+            include_settled: true,
+            include_archived: false,
+            environment_id: None,
+        },
+        now_ms,
+    );
+    let mut by_tab: Vec<ActivityTabBadges> = ActivityTab::CONCRETE_TABS
+        .iter()
+        .map(|&tab| ActivityTabBadges::empty(tab))
+        .collect();
+    let mut total = ActivityTabBadges::empty(ActivityTab::All);
+    for item in items {
+        for badge in
+            std::iter::once(&mut total).chain(by_tab.iter_mut().filter(|b| b.tab == item.tab))
+        {
+            match item.bucket {
+                ActivityBucket::NeedsYou => {
+                    badge.needs_you_count += 1;
+                    badge.total_unread_count += 1;
+                }
+                ActivityBucket::Running => badge.running_count += 1,
+                ActivityBucket::UnreadDone => {
+                    badge.unread_done_count += 1;
+                    badge.total_unread_count += 1;
+                }
+                ActivityBucket::Snoozed => badge.snoozed_count += 1,
+                ActivityBucket::Settled => {}
+            }
+        }
+    }
+    ActivitySummary {
+        needs_you_count: total.needs_you_count,
+        running_count: total.running_count,
+        unread_done_count: total.unread_done_count,
+        snoozed_count: total.snoozed_count,
+        total_unread_count: total.total_unread_count,
+        by_tab,
+    }
+}
+
+#[test]
+fn get_item_and_incremental_summary_match_full_scan_across_all_transitions_without_scanning() {
+    let mut store = ActivityInboxStore::new();
+    let check_summary = |s: &ActivityInboxStore, now_ms: u64| {
+        for owned in [false, true] {
+            assert_eq!(
+                s.summary(owned, now_ms),
+                reference_summary(s, owned, now_ms),
+                "incremental summary drifted (owned={owned}, now_ms={now_ms})"
+            );
+        }
+    };
+
+    // 1. Seed 500 unsnoozed items across all tabs, buckets, archived & owned combinations.
+    for i in 0..500u64 {
+        let tab = match i % 3 {
+            0 => ActivityTab::Threads,
+            1 => ActivityTab::Bots,
+            _ => ActivityTab::Approvals,
+        };
+        let mut input = base_item("env-1", &format!("item-{i}"), tab);
+        input.last_activity_at_ms = 1_000 + i;
+        input.owned_by_current_user = i % 2 == 0;
+        input.is_archived = i % 11 == 0;
+        input.is_running = i % 5 == 0;
+        input.has_pending_user_input = i % 7 == 0;
+        input.is_settled = i % 13 == 0;
+        store.upsert_item(input, 2_000).unwrap();
+    }
+
+    // Pure O(1) summary: ZERO items scanned across 500 upserts when no snoozed items exist!
+    assert_eq!(
+        store.summary_items_scanned(),
+        0,
+        "unsnoozed burst must scan 0 items in summary()"
+    );
+    assert_eq!(
+        store.list_items_calls(),
+        0,
+        "upserts must never call list_items()"
+    );
+
+    // Direct O(log N) get_item matches list_items projection byte-for-byte.
+    let key_42 = ActivityItemKey::new("env-1", "item-42");
+    let direct = store.get_item(&key_42, 2_000).expect("item-42 exists");
+    let listed = store
+        .list_items(
+            &ActivityFilter {
+                tab: ActivityTab::All,
+                owned_agents_only: false,
+                include_snoozed: true,
+                include_settled: true,
+                include_archived: true,
+                environment_id: Some("env-1".into()),
+            },
+            2_000,
+        )
+        .into_iter()
+        .find(|it| it.key == key_42)
+        .expect("listed item-42");
+    assert_eq!(direct, listed);
+    assert!(
+        store
+            .get_item(&ActivityItemKey::new("env-1", "missing"), 2_000)
+            .is_none()
+    );
+
+    check_summary(&store, 2_000);
+
+    // 2. Mutate items through snooze, early hand-raise, unsnooze, expiry, mark_read/unread,
+    //    mark_all_read, set_settled, archive toggle, and remove — checking summary equivalence at each step.
+    let k1 = ActivityItemKey::new("env-1", "item-1");
+    let k2 = ActivityItemKey::new("env-1", "item-2");
+    let k3 = ActivityItemKey::new("env-1", "item-3");
+
+    store.snooze_item(&k1, 2_000, 5_000).unwrap();
+    check_summary(&store, 2_500);
+    check_summary(&store, 6_000); // non-monotonic future check where snooze expired!
+    check_summary(&store, 2_500); // non-monotonic back-in-time check!
+
+    // Early hand-raise while snoozed (pending_user_input_at_ms > snoozed_at_ms) must wake into NeedsYou.
+    let mut hand_raise = base_item("env-1", "item-1", ActivityTab::Bots);
+    hand_raise.snoozed_at_ms = Some(2_000);
+    hand_raise.snoozed_until_ms = Some(5_000);
+    hand_raise.has_pending_user_input = true;
+    hand_raise.pending_user_input_at_ms = Some(2_400);
+    hand_raise.last_activity_at_ms = 2_400;
+    store.upsert_item(hand_raise, 2_500).unwrap();
+    check_summary(&store, 2_500);
+
+    // Archive toggle (false -> true -> false) on an unsnoozed item.
+    let mut toggle = base_item("env-1", "item-4", ActivityTab::Bots);
+    toggle.is_archived = true;
+    toggle.last_activity_at_ms = 2_500;
+    store.upsert_item(toggle.clone(), 2_500).unwrap();
+    check_summary(&store, 2_500);
+    toggle.is_archived = false;
+    store.upsert_item(toggle, 2_500).unwrap();
+    check_summary(&store, 2_500);
+
+    store.snooze_item(&k2, 2_000, 3_000).unwrap();
+    check_summary(&store, 2_500);
+
+    // Expire k2 only.
+    let expired = store.process_expired_snoozes(3_500);
+    assert_eq!(expired, vec![k2.clone()]);
+    check_summary(&store, 3_500);
+
+    store.unsnooze_item(&k1, 3_600).unwrap();
+    check_summary(&store, 3_600);
+
+    store.mark_read(&k1, 4_000, 4_000).unwrap();
+    check_summary(&store, 4_000);
+
+    store.mark_unread(&k1, 4_100).unwrap();
+    check_summary(&store, 4_100);
+
+    store.set_settled(&k3, true, 4_200).unwrap();
+    check_summary(&store, 4_200);
+
+    store.mark_all_read(&ActivityFilter::default(), 4_500, 4_500);
+    check_summary(&store, 4_500);
+
+    assert!(store.remove_item(&k1, 4_600));
+    check_summary(&store, 4_600);
+}

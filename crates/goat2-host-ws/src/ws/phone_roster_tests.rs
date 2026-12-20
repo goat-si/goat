@@ -250,3 +250,328 @@ fn model_receipt_is_bound_to_the_grant_owner_bot_and_model_and_drops_settings() 
         assert!(checked_model_reply(reply.clone(), "hub", &wrong.unwrap(), &view, &bot).is_none());
     }
 }
+
+#[test]
+fn hub_relay_policy_enforces_exact_scopes_owner_trust_and_expected_pool_owner() {
+    let read: Vec<String> = vec!["orchestration:read".into()];
+    let operate: Vec<String> = vec!["orchestration:read".into(), "orchestration:operate".into()];
+    let memory_write: Vec<String> = vec!["orchestration:read".into(), "memory:write".into()];
+    let owner_all: Vec<String> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+
+    let tab_remote: ClientFrame = serde_json::from_value(json!({
+        "type": "bot_chat_tab",
+        "reqId": "r-tab",
+        "clientRequestId": "c-tab",
+        "botId": "mapped",
+        "action": { "op": "open" },
+        "machine": { "nodeId": "hub", "name": "Hub" },
+        "expectedPoolOwner": {
+            "nodeId": "hub",
+            "clusterId": "cluster",
+            "generation": "7",
+            "rosterRevision": "4"
+        }
+    }))
+    .unwrap();
+    let tab_no_owner: ClientFrame = serde_json::from_value(json!({
+        "type": "bot_chat_tab",
+        "reqId": "r-tab-2",
+        "clientRequestId": "c-tab-2",
+        "botId": "mapped",
+        "action": { "op": "open" },
+        "machine": { "nodeId": "hub", "name": "Hub" }
+    }))
+    .unwrap();
+    let reset_remote: ClientFrame = serde_json::from_value(json!({
+        "type": "reset_bot_memory",
+        "reqId": "r-reset",
+        "clientRequestId": "c-reset",
+        "botId": "mapped",
+        "machine": { "nodeId": "hub", "name": "Hub" },
+        "expectedPoolOwner": {
+            "nodeId": "hub",
+            "clusterId": "cluster",
+            "generation": "7",
+            "rosterRevision": "4"
+        }
+    }))
+    .unwrap();
+    let reset_no_owner: ClientFrame = serde_json::from_value(json!({
+        "type": "reset_bot_memory",
+        "reqId": "r-reset-2",
+        "clientRequestId": "c-reset-2",
+        "botId": "mapped",
+        "machine": { "nodeId": "hub", "name": "Hub" }
+    }))
+    .unwrap();
+    let clear_remote: ClientFrame = serde_json::from_value(json!({
+        "type": "clear_session",
+        "reqId": "r-clear",
+        "clientRequestId": "c-clear",
+        "threadId": "thr-bot-1",
+        "reason": "bot_session_reset",
+        "machine": { "nodeId": "hub", "name": "Hub" }
+    }))
+    .unwrap();
+    let clear_local: ClientFrame = serde_json::from_value(json!({
+        "type": "clear_session",
+        "reqId": "r-clear-local",
+        "clientRequestId": "c-clear-local",
+        "threadId": "thr-bot-1"
+    }))
+    .unwrap();
+
+    assert!(is_hub_relay_frame(&tab_remote));
+    assert!(is_hub_relay_frame(&tab_no_owner));
+    assert!(is_hub_relay_frame(&reset_remote));
+    assert!(is_hub_relay_frame(&reset_no_owner));
+    assert!(is_hub_relay_frame(&clear_remote));
+    assert!(!is_hub_relay_frame(&clear_local));
+
+    // BotChatTab: Owner + orchestration:read + orchestration:operate + expectedPoolOwner.
+    assert!(hub_relay_admitted(
+        &tab_remote,
+        PhoneTrustLevel::Owner,
+        &operate
+    ));
+    assert!(!hub_relay_admitted(
+        &tab_remote,
+        PhoneTrustLevel::Owner,
+        &read
+    ));
+    assert!(!hub_relay_admitted(
+        &tab_remote,
+        PhoneTrustLevel::Owner,
+        &memory_write
+    ));
+    assert!(!hub_relay_admitted(
+        &tab_remote,
+        PhoneTrustLevel::TemporaryWeb,
+        &owner_all
+    ));
+    assert!(!hub_relay_admitted(
+        &tab_no_owner,
+        PhoneTrustLevel::Owner,
+        &owner_all
+    ));
+
+    // ResetBotMemory: Owner + orchestration:read + memory:write + expectedPoolOwner.
+    assert!(hub_relay_admitted(
+        &reset_remote,
+        PhoneTrustLevel::Owner,
+        &memory_write
+    ));
+    assert!(!hub_relay_admitted(
+        &reset_remote,
+        PhoneTrustLevel::Owner,
+        &operate
+    ));
+    assert!(!hub_relay_admitted(
+        &reset_remote,
+        PhoneTrustLevel::Owner,
+        &read
+    ));
+    assert!(!hub_relay_admitted(
+        &reset_remote,
+        PhoneTrustLevel::TemporaryWeb,
+        &owner_all
+    ));
+    assert!(!hub_relay_admitted(
+        &reset_no_owner,
+        PhoneTrustLevel::Owner,
+        &owner_all
+    ));
+
+    // ClearSession: Owner + orchestration:read + orchestration:operate.
+    assert!(hub_relay_admitted(
+        &clear_remote,
+        PhoneTrustLevel::Owner,
+        &operate
+    ));
+    assert!(!hub_relay_admitted(
+        &clear_remote,
+        PhoneTrustLevel::Owner,
+        &read
+    ));
+    assert!(!hub_relay_admitted(
+        &clear_remote,
+        PhoneTrustLevel::Owner,
+        &memory_write
+    ));
+    assert!(!hub_relay_admitted(
+        &clear_remote,
+        PhoneTrustLevel::TemporaryWeb,
+        &owner_all
+    ));
+}
+
+#[test]
+fn is_hub_bot_thread_enforces_mapped_bot_card_and_fails_closed() {
+    use goat2_contracts::{ThreadCard, ThreadId, ThreadKind};
+    use goat2_mesh::remote::RemoteCards;
+
+    struct CardHost {
+        store: Arc<dyn crate::store::ThreadStore>,
+        cards_tx: tokio::sync::broadcast::Sender<crate::api::CardUpdate>,
+        thread_tx: tokio::sync::broadcast::Sender<crate::api::ThreadLive>,
+        remote_cards: Option<Arc<RemoteCards>>,
+    }
+
+    #[async_trait::async_trait]
+    impl WsHost for CardHost {
+        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+        fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
+            tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
+        }
+        fn watch_project_clones(
+            &self,
+        ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+            tokio::sync::watch::channel(Vec::new()).1
+        }
+        fn watch_projects(
+            &self,
+        ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+            Ok(tokio::sync::watch::channel(Vec::new()).1)
+        }
+        fn ui_token(&self) -> String {
+            "tok".into()
+        }
+        fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
+            self.store.clone()
+        }
+        fn bots(&self) -> Vec<BotProfile> {
+            Vec::new()
+        }
+        fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<crate::api::CardUpdate> {
+            self.cards_tx.subscribe()
+        }
+        fn watch_thread(
+            &self,
+            _id: &ThreadId,
+        ) -> (
+            tokio::sync::broadcast::Receiver<crate::api::ThreadLive>,
+            Vec<crate::api::StreamingItem>,
+        ) {
+            (self.thread_tx.subscribe(), Vec::new())
+        }
+        fn live_streams(&self, _id: &ThreadId, _streams: &[u64]) -> HashSet<u64> {
+            HashSet::new()
+        }
+        fn running_items(&self, _id: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
+            Vec::new()
+        }
+        fn item_is_running(&self, _id: &ThreadId, _item: &Arc<goat2_contracts::TurnItem>) -> bool {
+            false
+        }
+        async fn command(&self, _command: crate::api::Command) -> crate::api::CommandReply {
+            Err(denied())
+        }
+        fn remote_cards(&self) -> Option<Arc<RemoteCards>> {
+            self.remote_cards.clone()
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
+        crate::store::LaneAStore::open_unsynced(tmp.path())
+            .unwrap()
+            .0,
+    );
+    let (cards_tx, _) = tokio::sync::broadcast::channel(4);
+    let (thread_tx, _) = tokio::sync::broadcast::channel(4);
+    let (owner, _) = view();
+
+    // Missing remote_cards fails closed.
+    let no_cards_host = CardHost {
+        store: store.clone(),
+        cards_tx: cards_tx.clone(),
+        thread_tx: thread_tx.clone(),
+        remote_cards: None,
+    };
+    assert!(!is_hub_bot_thread(
+        &no_cards_host,
+        "hub",
+        &ThreadId::new("thr-mapped-bot"),
+        &owner
+    ));
+
+    let remote_cards = RemoteCards::with_default_cap();
+    let mut feed = remote_cards
+        .attach(MachineRef {
+            node_id: "hub".into(),
+            name: "Hub".into(),
+        })
+        .unwrap();
+    const CARD_TEMPLATE: &str =
+        include_str!("../../../goat2-contracts/tests/fixtures/thread_card/example.json");
+    let make_card = |id: &str, kind: ThreadKind, bot_id: Option<&str>| {
+        let mut c: ThreadCard = serde_json::from_str(CARD_TEMPLATE).unwrap();
+        c.id = ThreadId::new(id);
+        c.kind = kind;
+        c.bot_id = bot_id.map(BotId::from);
+        c
+    };
+    feed.apply(|cards| {
+        let mut out = Vec::new();
+        for card in [
+            make_card("thr-mapped-bot", ThreadKind::Bot, Some("mapped")),
+            make_card("thr-unmapped-bot", ThreadKind::Bot, Some("unmapped")),
+            make_card("thr-user", ThreadKind::User, None),
+            make_card("thr-bot-no-id", ThreadKind::Bot, None),
+        ] {
+            out.extend(cards.changed(card));
+        }
+        (out, ())
+    });
+
+    let host = CardHost {
+        store,
+        cards_tx,
+        thread_tx,
+        remote_cards: Some(remote_cards),
+    };
+    assert!(is_hub_bot_thread(
+        &host,
+        "hub",
+        &ThreadId::new("thr-mapped-bot"),
+        &owner
+    ));
+    assert!(!is_hub_bot_thread(
+        &host,
+        "hub",
+        &ThreadId::new("thr-unmapped-bot"),
+        &owner
+    ));
+    assert!(!is_hub_bot_thread(
+        &host,
+        "hub",
+        &ThreadId::new("thr-user"),
+        &owner
+    ));
+    assert!(!is_hub_bot_thread(
+        &host,
+        "hub",
+        &ThreadId::new("thr-bot-no-id"),
+        &owner
+    ));
+    assert!(!is_hub_bot_thread(
+        &host,
+        "other-peer",
+        &ThreadId::new("thr-mapped-bot"),
+        &owner
+    ));
+    assert!(!is_hub_bot_thread(
+        &host,
+        "hub",
+        &ThreadId::new("thr-missing"),
+        &owner
+    ));
+}

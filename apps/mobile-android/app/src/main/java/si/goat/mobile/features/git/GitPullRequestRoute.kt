@@ -1,7 +1,7 @@
 package si.goat.mobile.features.git
 
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef

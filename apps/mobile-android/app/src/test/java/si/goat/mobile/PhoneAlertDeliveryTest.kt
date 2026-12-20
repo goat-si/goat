@@ -13,7 +13,13 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import si.goat.mobile.core.*
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.push.PhoneAlertPoster
+import si.goat.mobile.core.push.PhoneAlertPreferences
+import si.goat.mobile.core.push.postSettingsTest
+import si.goat.mobile.core.push.prepareAlertPermission
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [32], application = android.app.Application::class)

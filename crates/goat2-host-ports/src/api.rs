@@ -2513,6 +2513,16 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// MCP `tasks/list`: list delegated child tasks and launches owned by the calling thread.
+    async fn task_list(&self, caller: &Caller, args: TaskListArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "task.list is not supported here",
+            false,
+        )
+    }
     /// `task.cancel`: cancel a running delegated child task or launched thread.
     async fn task_cancel(&self, caller: &Caller, args: TaskCancelArgs) -> SurfaceResult {
         let _ = (caller, args);

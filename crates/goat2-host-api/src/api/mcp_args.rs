@@ -654,6 +654,16 @@ pub struct TaskReadArgs {
     pub host: Option<String>,
 }
 
+/// MCP `tasks/list`: lists delegated child and launched tasks owned by the calling thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskListArgs {
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
 /// `task.cancel` / `goat_task_cancel`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

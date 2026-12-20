@@ -589,13 +589,6 @@ pub async fn create_worktree_cancellable(
                 format!("core.hooksPath={}", dir.to_string_lossy()),
             ]);
         }
-        args.extend(["worktree".into(), "add".into()]);
-        if lock_on_add {
-            args.extend(["--lock".into(), "--reason".into(), lock_reason.clone()]);
-        }
-        if let Some(branch) = new_branch.filter(|_| creates_branch) {
-            args.extend(["-b".into(), branch.to_string()]);
-        }
         let start = match (existing, new_branch) {
             (Some(ExistingBranch::Added), Some(branch)) => branch.to_string(),
             (Some(ExistingBranch::Added), None) => {
@@ -608,6 +601,29 @@ pub async fn create_worktree_cancellable(
             }
             _ => input.ref_name.clone(),
         };
+        let cow_plan = if move_after_add.is_none() {
+            super::cow_seed::plan_cow_seed(
+                git,
+                cwd,
+                &start,
+                is_managed_bare,
+                pinned_hooks_dir.is_some(),
+            )
+            .await
+            .ok()
+        } else {
+            None
+        };
+        args.extend(["worktree".into(), "add".into()]);
+        if cow_plan.is_some() {
+            args.push("--no-checkout".into());
+        }
+        if lock_on_add {
+            args.extend(["--lock".into(), "--reason".into(), lock_reason.clone()]);
+        }
+        if let Some(branch) = new_branch.filter(|_| creates_branch) {
+            args.extend(["-b".into(), branch.to_string()]);
+        }
         args.extend(["--".into(), path_str.clone(), start]);
         let mut env = vec![("GIT_PROGRESS_DELAY".to_string(), "0".to_string())];
         if input.skip_setup_hook {
@@ -672,6 +688,20 @@ pub async fn create_worktree_cancellable(
                         },
                     )
                     .await;
+            }
+            if let Some(plan) = &cow_plan {
+                super::cow_seed::execute_cow_seed_or_fallback(
+                    git,
+                    plan,
+                    &path,
+                    &super::cow_seed::OsCowCloner,
+                    super::cow_seed::CowFallbackCheckoutConfig {
+                        workers: &workers,
+                        env: &env,
+                        on_line: Some(log),
+                    },
+                )
+                .await?;
             }
             if let Some((tip, base)) = &move_after_add {
                 // The checkout holds the branch now, so nothing else can check it out. Its tip must

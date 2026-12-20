@@ -328,11 +328,11 @@ final class Wave3AHomeTabsParityTests: XCTestCase {
             .deletingLastPathComponent()
             .appendingPathComponent("Sources")
 
-        let tabHeader = try String(contentsOf: sourcesRoot.appendingPathComponent("Features/Workspace/WorkspaceTabHeader.swift"), encoding: .utf8)
+        let tabHeader = try String(contentsOf: sourcesRoot.appendingPathComponent("Navigation/WorkspaceTabHeader.swift"), encoding: .utf8)
         XCTAssertTrue(tabHeader.contains("GoatWordmarkView("), "Threads header uses GOAT horns+peak wordmark")
         XCTAssertTrue(tabHeader.contains("GoatBrandChannelPill("), "Threads header supports DEV channel pill")
 
-        let threadRow = try String(contentsOf: sourcesRoot.appendingPathComponent("Features/Threads/ThreadRowView.swift"), encoding: .utf8)
+        let threadRow = try String(contentsOf: sourcesRoot.appendingPathComponent("Features/Threads/List/ThreadRowView.swift"), encoding: .utf8)
         XCTAssertTrue(threadRow.contains("\"folder.fill\""), "Thread row origin line shows leading folder icon")
         XCTAssertTrue(threadRow.contains("ThreadRowActionResolver.layoutMenu("), "Context menu uses RN More submenu layout")
         XCTAssertTrue(threadRow.contains("ThreadRowEmphasis.shouldRecede("), "Working/Waiting rows apply RN 0.55 receded emphasis")
@@ -340,7 +340,7 @@ final class Wave3AHomeTabsParityTests: XCTestCase {
         let inboxRows = try String(contentsOf: sourcesRoot.appendingPathComponent("Features/Inbox/InboxRowBodies.swift"), encoding: .utf8)
         XCTAssertTrue(inboxRows.contains("InboxWrappingFlowLayout"), "Approval pills wrap cleanly instead of clipping in a single HStack")
 
-        let botsComponents = try String(contentsOf: sourcesRoot.appendingPathComponent("Features/Bots/BotsComponents.swift"), encoding: .utf8)
+        let botsComponents = try String(contentsOf: sourcesRoot.appendingPathComponent("Features/Bots/Tab/BotsComponents.swift"), encoding: .utf8)
         XCTAssertTrue(botsComponents.contains("RNWorkspaceSurfaces.rnGroupedCard(for: palette)"), "Bots status/show-more pills match RN grouped-card capsule chrome")
     }
 }

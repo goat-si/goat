@@ -18,20 +18,63 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NoteDocumentItem
-import si.goat.mobile.core.NoteOutboxRow
-import si.goat.mobile.core.NoteOutboxState
-import si.goat.mobile.core.NoteSentEdit
-import si.goat.mobile.core.NoteStatus
-import si.goat.mobile.core.NoteWriteOutcome
-import si.goat.mobile.core.NoteWriteRequest
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
 
 interface NotesOutboxStorage {
     suspend fun load(): List<NoteOutboxRow>
     suspend fun save(row: NoteOutboxRow)
     suspend fun remove(row: NoteOutboxRow)
+
+    suspend fun enqueue(existingRows: List<NoteOutboxRow>, edit: NoteEdit): NoteOutboxRow {
+        val merged = enqueueNote(existingRows, edit)
+        val canonical = validateNotePath(edit.path)
+            ?: throw IllegalArgumentException("Invalid note path: ${edit.path}")
+        val key = noteOutboxKey(edit.environmentId, canonical)
+        val next = merged.first { noteOutboxKey(it.environmentId, it.path) == key }
+        save(next)
+        return next
+    }
+
+    suspend fun markInFlight(row: NoteOutboxRow): NoteOutboxRow {
+        val marked = markNoteInFlight(row)
+        save(marked)
+        return marked
+    }
+
+    suspend fun ack(row: NoteOutboxRow, sentVersion: Long, revision: String): NoteOutboxRow? {
+        val next = acknowledgeNote(row, sentVersion, revision)
+        if (next != null) save(next) else remove(row)
+        return next
+    }
+
+    suspend fun markConflict(row: NoteOutboxRow, current: NoteDocumentItem): NoteOutboxRow {
+        val conflicted = conflictNote(row, current)
+        save(conflicted)
+        return conflicted
+    }
+
+    suspend fun resolveConflict(row: NoteOutboxRow, choice: NoteConflictChoice): NoteOutboxRow? {
+        val next = resolveNote(row, choice)
+        if (next != null) save(next) else remove(row)
+        return next
+    }
+
+    suspend fun clearInFlight(row: NoteOutboxRow): NoteOutboxRow? {
+        val cleared = row.copy(inFlight = null)
+        save(cleared)
+        return cleared
+    }
+
+    suspend fun revokeEnvironment(
+        environmentId: String,
+        reason: NoteRevocationReason,
+        nowMs: Long,
+    ): NoteRevokedEnvironmentTombstone = throw UnsupportedOperationException("Environment revocation requires NotesStoreHandle")
+
+    suspend fun reinstateEnvironment(environmentId: String): NoteRevokedEnvironmentTombstone? = null
+
+    suspend fun isEnvironmentRevoked(environmentId: String): Boolean = false
 }
 
 data class NoteEdit(
@@ -201,9 +244,8 @@ class NotesOutboxController(
         }
     }
 
-    private suspend fun replaceLocked(before: NoteOutboxRow, after: NoteOutboxRow?) {
-        if (after != null) storage.save(after) else storage.remove(before)
-        val key = noteOutboxKey(before.environmentId, before.path)
+    private fun applyRowUpdateLocked(environmentId: String, path: String, after: NoteOutboxRow?) {
+        val key = noteOutboxKey(environmentId, path)
         val filtered = _rows.value.filterNot { noteOutboxKey(it.environmentId, it.path) == key }
         _rows.value = if (after != null) filtered + after else filtered
     }
@@ -213,32 +255,33 @@ class NotesOutboxController(
         return _rows.value.find { noteOutboxKey(it.environmentId, it.path) == key }
     }
 
-    /** Enqueues an edit and returns the baseRevision the outbox will send it on. */
+    /** Enqueues an edit through Rust `NotesStoreHandle` and returns the baseRevision the outbox will send it on. */
     suspend fun enqueue(edit: NoteEdit, continues: NoteSavedSnapshot? = null): String? {
         restore()
         return writeMutex.withLock {
-            val key = noteOutboxKey(edit.environmentId, edit.path)
+            val canonical = validateNotePath(edit.path)
+                ?: throw IllegalArgumentException("Invalid note path: ${edit.path}")
+            val canonicalEdit = edit.copy(path = canonical)
+            val key = noteOutboxKey(canonicalEdit.environmentId, canonical)
             val previous = acknowledged[key]
             val hasExistingRow = _rows.value.any { noteOutboxKey(it.environmentId, it.path) == key }
             val rebased = if (
                 continues != null &&
                 previous != null &&
                 !hasExistingRow &&
-                previous.base == edit.baseRevision &&
+                previous.base == canonicalEdit.baseRevision &&
                 previous.note.body == continues.body &&
                 previous.note.status == continues.status
             ) {
-                edit.copy(baseRevision = previous.note.revision)
+                canonicalEdit.copy(baseRevision = previous.note.revision)
             } else {
-                edit
+                canonicalEdit
             }
-            val merged = enqueueNote(_rows.value, rebased)
-            val next = merged.first { noteOutboxKey(it.environmentId, it.path) == key }
-            storage.save(next)
+            val next = storage.enqueue(_rows.value, rebased)
             acknowledged.remove(key)
-            _rows.value = merged
-            if (edit.environmentId in flushingEnvs) {
-                changedDuringFlush.add(edit.environmentId)
+            applyRowUpdateLocked(canonicalEdit.environmentId, canonical, next)
+            if (canonicalEdit.environmentId in flushingEnvs) {
+                changedDuringFlush.add(canonicalEdit.environmentId)
             }
             next.baseRevision
         }
@@ -249,7 +292,8 @@ class NotesOutboxController(
         return writeMutex.withLock {
             val row = findLocked(environmentId, path) ?: return@withLock false
             if (row.inFlight != null || row.localUpdatedAt != version) return@withLock false
-            replaceLocked(row, null)
+            storage.remove(row)
+            applyRowUpdateLocked(row.environmentId, row.path, null)
             true
         }
     }
@@ -258,10 +302,42 @@ class NotesOutboxController(
         restore()
         writeMutex.withLock {
             val row = findLocked(environmentId, path) ?: return@withLock
-            replaceLocked(row, resolveNote(row, choice))
+            if (row.state != NoteOutboxState.CONFLICT) return@withLock
+            if (choice == NoteConflictChoice.MINE && row.current == null) return@withLock
+            val next = storage.resolveConflict(row, choice)
+            applyRowUpdateLocked(row.environmentId, row.path, next)
             if (choice == NoteConflictChoice.MINE && environmentId in flushingEnvs) {
                 changedDuringFlush.add(environmentId)
             }
+        }
+    }
+
+    suspend fun revokeEnvironment(
+        environmentId: String,
+        reason: NoteRevocationReason,
+        nowMs: Long = System.currentTimeMillis(),
+    ): NoteRevokedEnvironmentTombstone {
+        restore()
+        return writeMutex.withLock {
+            val tombstone = storage.revokeEnvironment(environmentId, reason, nowMs)
+            _rows.value = _rows.value.filterNot { it.environmentId == environmentId }
+            acknowledged.keys.removeAll { it.startsWith("$environmentId\u0000") }
+            _errors.value = _errors.value - environmentId
+            tombstone
+        }
+    }
+
+    suspend fun reinstateEnvironment(environmentId: String): NoteRevokedEnvironmentTombstone? {
+        restore()
+        return writeMutex.withLock {
+            storage.reinstateEnvironment(environmentId)
+        }
+    }
+
+    suspend fun isEnvironmentRevoked(environmentId: String): Boolean {
+        restore()
+        return writeMutex.withLock {
+            storage.isEnvironmentRevoked(environmentId)
         }
     }
 
@@ -360,31 +436,37 @@ class NotesOutboxController(
         canSend: () -> Boolean,
     ) {
         restore()
+        if (writeMutex.withLock { storage.isEnvironmentRevoked(environmentId) }) return
         _errors.value = _errors.value - environmentId
         writeMutex.withLock {
             val stale = _rows.value.filter { it.environmentId == environmentId && it.inFlight != null }
             for (row in stale) {
-                replaceLocked(row, row.copy(inFlight = null))
+                val cleared = storage.clearInFlight(row)
+                applyRowUpdateLocked(row.environmentId, row.path, cleared)
             }
         }
         val attempted = mutableSetOf<String>()
         while (canSend()) {
             val sent = writeMutex.withLock {
+                if (storage.isEnvironmentRevoked(environmentId)) return@withLock null
                 val candidate = _rows.value.firstOrNull {
                     it.environmentId == environmentId &&
                         it.state == NoteOutboxState.PENDING &&
                         it.inFlight == null &&
                         it.path !in attempted
                 } ?: return@withLock null
-                val marked = markNoteInFlight(candidate)
-                replaceLocked(candidate, marked)
+                val marked = storage.markInFlight(candidate)
+                applyRowUpdateLocked(candidate.environmentId, candidate.path, marked)
                 marked
             }
             if (sent == null || !canSend()) {
                 if (sent != null) {
                     writeMutex.withLock {
                         val row = findLocked(environmentId, sent.path)
-                        if (row != null) replaceLocked(row, row.copy(inFlight = null))
+                        if (row != null) {
+                            val cleared = storage.clearInFlight(row)
+                            applyRowUpdateLocked(row.environmentId, row.path, cleared)
+                        }
                     }
                 }
                 break
@@ -395,7 +477,12 @@ class NotesOutboxController(
                 withContext(NonCancellable) {
                     writeMutex.withLock {
                         val row = findLocked(environmentId, sent.path)
-                        if (row != null) runCatching { replaceLocked(row, row.copy(inFlight = null)) }
+                        if (row != null) {
+                            runCatching {
+                                val cleared = storage.clearInFlight(row)
+                                applyRowUpdateLocked(row.environmentId, row.path, cleared)
+                            }
+                        }
                     }
                 }
                 throw ce
@@ -411,7 +498,7 @@ class NotesOutboxController(
                 when (delivery) {
                     is NoteDelivery.Saved -> {
                         val next = if (sentEdit != null) {
-                            acknowledgeNote(row, sentEdit.localUpdatedAt, delivery.note.revision)
+                            storage.ack(row, sentEdit.localUpdatedAt, delivery.note.revision)
                         } else {
                             row
                         }
@@ -424,12 +511,16 @@ class NotesOutboxController(
                                 acknowledged.remove(oldest)
                             }
                         }
-                        replaceLocked(row, next)
+                        applyRowUpdateLocked(row.environmentId, row.path, next)
                     }
-                    is NoteDelivery.Conflict -> replaceLocked(row, conflictNote(row, delivery.current))
+                    is NoteDelivery.Conflict -> {
+                        val conflicted = storage.markConflict(row, delivery.current)
+                        applyRowUpdateLocked(row.environmentId, row.path, conflicted)
+                    }
                     is NoteDelivery.Retry -> {
                         _errors.value = _errors.value + (environmentId to delivery.message)
-                        replaceLocked(row, row.copy(inFlight = null))
+                        val cleared = storage.clearInFlight(row)
+                        applyRowUpdateLocked(row.environmentId, row.path, cleared)
                     }
                 }
             }
@@ -446,25 +537,89 @@ object NotesOutboxRegistry {
     private val lock = Any()
     private val controllers = WeakHashMap<GoatCoreClient, NotesOutboxController>()
 
+    private fun <T> unwrapResult(result: CoreValueResult<T>): T = when (result) {
+        is CoreValueResult.Success -> result.value
+        is CoreValueResult.Failure -> throw IllegalStateException(result.message)
+    }
+
     fun controllerFor(coreClient: GoatCoreClient): NotesOutboxController = synchronized(lock) {
         controllers.getOrPut(coreClient) {
             NotesOutboxController(
                 storage = object : NotesOutboxStorage {
                     override suspend fun load(): List<NoteOutboxRow> =
-                        when (val result = coreClient.loadNoteOutbox()) {
-                            is CoreValueResult.Success -> result.value
-                            is CoreValueResult.Failure -> throw IllegalStateException(result.message)
-                        }
+                        unwrapResult(coreClient.listNoteOutboxRows(null))
 
                     override suspend fun save(row: NoteOutboxRow) {
-                        val result = coreClient.saveNoteOutboxRow(row)
-                        if (result is CoreValueResult.Failure) throw IllegalStateException(result.message)
+                        unwrapResult(coreClient.saveNoteOutboxRow(row))
                     }
 
                     override suspend fun remove(row: NoteOutboxRow) {
-                        val result = coreClient.removeNoteOutboxRow(row.environmentId, row.path)
-                        if (result is CoreValueResult.Failure) throw IllegalStateException(result.message)
+                        unwrapResult(coreClient.removeNoteOutboxRow(row.environmentId, row.path))
                     }
+
+                    override suspend fun enqueue(
+                        existingRows: List<NoteOutboxRow>,
+                        edit: NoteEdit,
+                    ): NoteOutboxRow = unwrapResult(
+                        coreClient.enqueueNoteOutboxRow(
+                            environmentId = edit.environmentId,
+                            path = edit.path,
+                            body = edit.body,
+                            status = edit.status,
+                            baseRevision = edit.baseRevision,
+                            nowMs = edit.localUpdatedAt,
+                        ),
+                    )
+
+                    override suspend fun markInFlight(row: NoteOutboxRow): NoteOutboxRow =
+                        unwrapResult(coreClient.markNoteOutboxInFlight(row.environmentId, row.path))
+
+                    override suspend fun ack(
+                        row: NoteOutboxRow,
+                        sentVersion: Long,
+                        revision: String,
+                    ): NoteOutboxRow? = unwrapResult(
+                        coreClient.ackNoteOutboxRow(row.environmentId, row.path, sentVersion, revision),
+                    )
+
+                    override suspend fun markConflict(
+                        row: NoteOutboxRow,
+                        current: NoteDocumentItem,
+                    ): NoteOutboxRow = unwrapResult(
+                        coreClient.markNoteOutboxConflict(row.environmentId, row.path, current),
+                    )
+
+                    override suspend fun resolveConflict(
+                        row: NoteOutboxRow,
+                        choice: NoteConflictChoice,
+                    ): NoteOutboxRow? = unwrapResult(
+                        coreClient.resolveNoteOutboxConflict(
+                            environmentId = row.environmentId,
+                            path = row.path,
+                            keepMine = choice == NoteConflictChoice.MINE,
+                            newBaseRevision = if (choice == NoteConflictChoice.MINE) row.current?.revision else null,
+                        ),
+                    )
+
+                    override suspend fun clearInFlight(row: NoteOutboxRow): NoteOutboxRow? =
+                        unwrapResult(coreClient.clearNoteOutboxInFlight(row.environmentId, row.path))
+
+                    override suspend fun revokeEnvironment(
+                        environmentId: String,
+                        reason: NoteRevocationReason,
+                        nowMs: Long,
+                    ): NoteRevokedEnvironmentTombstone = unwrapResult(
+                        coreClient.revokeNotesEnvironment(environmentId, reason, nowMs),
+                    )
+
+                    override suspend fun reinstateEnvironment(
+                        environmentId: String,
+                    ): NoteRevokedEnvironmentTombstone? = unwrapResult(
+                        coreClient.reinstateNotesEnvironment(environmentId),
+                    )
+
+                    override suspend fun isEnvironmentRevoked(environmentId: String): Boolean =
+                        unwrapResult(coreClient.isNotesEnvironmentRevoked(environmentId))
                 },
             )
         }

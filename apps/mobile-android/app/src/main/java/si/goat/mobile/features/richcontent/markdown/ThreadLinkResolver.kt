@@ -1,8 +1,8 @@
 package si.goat.mobile.features.richcontent.markdown
 
-import si.goat.mobile.core.HeldThreadRef
-import si.goat.mobile.features.threadboard.decodeRemoteMachineThreadId
-import si.goat.mobile.features.threadboard.encodeRemoteMachineThreadId
+import si.goat.mobile.core.media.HeldThreadRef
+import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
+import si.goat.mobile.features.threads.board.encodeRemoteMachineThreadId
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException

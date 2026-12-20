@@ -55,6 +55,8 @@ mod shell_store_methods;
 pub mod supervisor_ffi;
 pub mod thread_session_ffi;
 mod types;
+pub mod wire_rich_ffi;
+pub use wire_rich_ffi::*;
 pub mod workspace_ffi;
 pub mod zstd_bridge;
 pub use zstd_bridge::{client_ws_zstd_offer, decode_client_ws_zstd};
@@ -76,6 +78,16 @@ pub use cache::{
     ConversationCacheConfig, ConversationCacheError, ConversationCacheStats,
     DEFAULT_DRAIN_BUDGET_MS, MAX_CACHE_READERS, MAX_DRAIN_BUDGET_MS,
     default_conversation_cache_config,
+};
+pub use domains_parity_ffi::bot_session::{
+    BotSessionStoreHandle, FfiBotSessionEnvelope, FfiBotSessionError,
+};
+pub use domains_parity_ffi::live_voice::*;
+pub use domains_parity_ffi::usage_queue::UsageAndQueueOpsHandle;
+pub use domains_parity_ffi::{
+    ArtifactStoreHandle, FfiArtifactCacheLimits, FfiArtifactEnvelope, FfiArtifactError,
+    FfiArtifactExportSpec, FfiArtifactWireFrame, artifact_default_cache_limits,
+    artifact_resolve_export_spec, artifact_validate_wire_frame,
 };
 pub use dpop_signer_ffi::{
     DpopSignerBridge, DpopSignerBridgeAdapter, FfiDpopPublicJwk, FfiDpopSignerError,

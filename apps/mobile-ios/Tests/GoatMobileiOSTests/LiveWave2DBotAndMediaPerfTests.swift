@@ -1048,12 +1048,12 @@ final class LiveWave2DBotAndMediaPerfTests: XCTestCase {
             .appendingPathComponent("Sources/Features")
 
         let filesToAudit = [
-            "FilesBrowser/FileScreen.swift",
-            "Thread/SentAttachmentDestination.swift",
-            "Thread/PhotoAttachmentPickerView.swift",
-            "MediaStudio/MediaStudioViewer.swift",
-            "MediaStudio/MediaStudioPromptCapsule.swift",
-            "RemoteBrowser/RemoteBrowserThreadFloat.swift",
+            "DevTools/Files/FileScreen.swift",
+            "Threads/Detail/SentAttachmentDestination.swift",
+            "Threads/Detail/PhotoAttachmentPickerView.swift",
+            "Media/Studio/MediaStudioViewer.swift",
+            "Media/Studio/MediaStudioPromptCapsule.swift",
+            "LiveView/RemoteBrowser/RemoteBrowserThreadFloat.swift",
         ]
 
         for relative in filesToAudit {
@@ -1064,14 +1064,14 @@ final class LiveWave2DBotAndMediaPerfTests: XCTestCase {
         }
 
         let posterSource = try String(
-            contentsOf: sourcesRoot.appendingPathComponent("FilesBrowser/FileVideoPoster.swift"),
+            contentsOf: sourcesRoot.appendingPathComponent("DevTools/Files/FileVideoPoster.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(posterSource.contains("maximumSize"), "FileVideoPoster must set AVAssetImageGenerator.maximumSize")
 
         // C-Gate R1 P0 #1: iOS Swift 6 actor deinit safety guard.
         let sentModelSource = try String(
-            contentsOf: sourcesRoot.appendingPathComponent("Thread/SentAttachmentImageModel.swift"),
+            contentsOf: sourcesRoot.appendingPathComponent("Threads/Detail/SentAttachmentImageModel.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(

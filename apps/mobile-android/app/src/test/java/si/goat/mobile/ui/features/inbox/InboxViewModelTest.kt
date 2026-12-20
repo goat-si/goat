@@ -8,8 +8,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.InboxBucket
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.models.InboxBucket
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
+import si.goat.mobile.features.inbox.InboxBiometricOutcome
+import si.goat.mobile.features.inbox.InboxViewModel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class InboxViewModelTest {

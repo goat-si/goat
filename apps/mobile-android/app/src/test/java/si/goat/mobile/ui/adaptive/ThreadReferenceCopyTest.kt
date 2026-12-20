@@ -3,6 +3,11 @@ package si.goat.mobile.ui.adaptive
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.features.adaptive.ThreadCopyTarget
+import si.goat.mobile.features.adaptive.resolveThreadCopyTarget
+import si.goat.mobile.features.adaptive.threadChipClipHtml
+import si.goat.mobile.features.adaptive.threadChipFragment
+import si.goat.mobile.features.adaptive.threadChipReference
 
 /**
  * RN threadChipCopyTarget and resolveThreadReferenceCopyTarget (packages/client-runtime/src/threadReference.ts:23-74)

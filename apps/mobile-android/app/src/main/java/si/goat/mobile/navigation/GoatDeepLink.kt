@@ -3,7 +3,6 @@ package si.goat.mobile.navigation
 import java.net.URLDecoder
 import java.util.concurrent.atomic.AtomicInteger
 import si.goat.mobile.BuildConfig
-import si.goat.mobile.ui.workspace.WorkspaceTab
 
 /**
  * What an app link opens, resolved the way RN's linking config does (App.tsx:231-257, lib/appLinking.ts).

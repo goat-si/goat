@@ -3,7 +3,7 @@ package si.goat.mobile.features.richcontent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
-import si.goat.mobile.core.GoatRichContentHost
+import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.features.richcontent.markdown.CodexArtifactTemplate
 import si.goat.mobile.features.richcontent.markdown.ThreadLinkPlacement
 

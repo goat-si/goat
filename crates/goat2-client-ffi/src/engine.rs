@@ -162,6 +162,12 @@ impl ClientCoreEngine {
         self.read(read)
     }
 
+    /// Fast lock-free check used by `MegazordInner` to skip cloning raw frames when no legacy
+    /// routed subscriptions exist.
+    pub(crate) fn has_routes(&self) -> bool {
+        self.route_count.load(Ordering::Relaxed) > 0
+    }
+
     /// Run `change` on the core under its lock, then send the wake-up it owes with no lock held.
     fn mutate<R>(&self, change: impl FnOnce(&mut ClientCore) -> R) -> Result<R, ClientCoreError> {
         self.mutate_state(|state| change(&mut state.core))

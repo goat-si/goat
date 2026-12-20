@@ -48,8 +48,8 @@ import si.goat.mobile.features.richcontent.genui.GenUiListStyle
 import si.goat.mobile.features.richcontent.genui.GenUiNode
 import si.goat.mobile.features.richcontent.genui.GenUiTextStyle
 import si.goat.mobile.features.richcontent.genui.GenUiTone
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 @Composable
 internal fun HeadingNodeView(node: GenUiNode.Heading, textOverride: String?, modifier: Modifier) {

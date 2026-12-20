@@ -60,7 +60,7 @@ final class BlindSpot1ImeThemeMarkdownTests: XCTestCase {
         XCTAssertFalse(ComposerIMESyncEngine.shouldHidePlaceholder(viewText: "", bindingText: "", hasMarkedText: false))
 
         // Verify ComposerTextEditor.swift no longer early-returns before syncing text/placeholder.
-        let source = try readSource("Features/Thread/ComposerTextEditor.swift")
+        let source = try readSource("Features/Threads/Detail/ComposerTextEditor.swift")
         XCTAssertTrue(source.contains("ComposerIMESyncEngine"))
         XCTAssertFalse(
             source.contains("func textViewDidChange(_ textView: UITextView) {\n            guard textView.markedTextRange == nil else { return }"),
@@ -116,7 +116,7 @@ final class BlindSpot1ImeThemeMarkdownTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(ThreadReviewCommentSheetLayout.defaultFraction, 0.75)
         XCTAssertTrue(ThreadReviewCommentSheetLayout.supportsLargeDetent)
 
-        let source = try readSource("Features/Review/ThreadReviewCommentSheet.swift")
+        let source = try readSource("Features/DevTools/Diff/ThreadReviewCommentSheet.swift")
         XCTAssertTrue(source.contains("ScrollView"), "ThreadReviewCommentSheet must wrap composer body in a ScrollView")
         XCTAssertTrue(source.contains(".scrollDismissesKeyboard(.interactively)"), "Sheet must support interactive keyboard dismissal")
         XCTAssertTrue(source.contains(".safeAreaInset(edge: .bottom"), "Submit bottom bar must be pinned via safeAreaInset so keyboard never traps it")
@@ -281,13 +281,13 @@ final class BlindSpot1ImeThemeMarkdownTests: XCTestCase {
         let auditedFiles = [
             "DesignSystem/GoatBrandGlyph.swift",
             "Features/Usage/UsageChartViews.swift",
-            "Features/Review/ThreadReviewCommentSheet.swift",
-            "Features/Library/NoteDetailView.swift",
-            "Features/PullRequests/PullRequestActivityContentView.swift",
-            "Features/PullRequests/PullRequestIdentityHeaderView.swift",
-            "Features/PullRequests/PullRequestOverviewContentView.swift",
-            "Features/PullRequests/PullRequestsListFiltersView.swift",
-            "Features/PullRequests/PullRequestFilesSheetView.swift",
+            "Features/DevTools/Diff/ThreadReviewCommentSheet.swift",
+            "Features/Notes/NoteDetailView.swift",
+            "Features/PRs/PullRequestActivityContentView.swift",
+            "Features/PRs/PullRequestIdentityHeaderView.swift",
+            "Features/PRs/PullRequestOverviewContentView.swift",
+            "Features/PRs/PullRequestsListFiltersView.swift",
+            "Features/PRs/PullRequestFilesSheetView.swift",
         ]
         let sub12Regex = try NSRegularExpression(pattern: #"\.font\(\.system\(size:\s*(?:[0-9]|1[01])\b|\.font\(\.caption2\)"#)
         for file in auditedFiles {
@@ -371,7 +371,7 @@ final class BlindSpot1ImeThemeMarkdownTests: XCTestCase {
             XCTAssertEqual(visible.map(\.id), ["att_1"], "Role \(role) must render non-inline attachments")
         }
 
-        let source = try readSource("Features/Thread/ThreadMessageComponents.swift")
+        let source = try readSource("Features/Threads/Detail/ThreadMessageComponents.swift")
         XCTAssertFalse(
             source.contains("if message.role == .system {\n                messageBodyContent(isMutedProse: true, insideBorderedSurface: false)\n                    .threadMessageAttachments(message.attachments, threadRef: activeThreadRef)\n            } else {\n                messageBodyContent(isMutedProse: false, insideBorderedSurface: false)\n            }"),
             "flatCanvasBody must attach .threadMessageAttachments for assistant and tool messages too"
@@ -380,16 +380,16 @@ final class BlindSpot1ImeThemeMarkdownTests: XCTestCase {
 
     func testP003NotesAndPRViewsUseKoreanSafeMarkdownNotLocalizedStringKey() throws {
         // Notes must render Markdown via ThreadMarkdownRendererView, not plain Text(viewModel.body)
-        let noteSource = try readSource("Features/Library/NoteDetailView.swift")
+        let noteSource = try readSource("Features/Notes/NoteDetailView.swift")
         XCTAssertTrue(noteSource.contains("ThreadMarkdownRendererView"), "NoteDetailView must render markdown")
         XCTAssertFalse(noteSource.contains("Text(viewModel.body)"), "NoteDetailView must not render raw plain text")
 
         // PR views must NOT pass untrusted markdown through LocalizedStringKey or Foundation AttributedString(markdown:)
         let prFiles = [
-            "Features/PullRequests/PullRequestActivityContentView.swift",
-            "Features/PullRequests/PullRequestOverviewContentView.swift",
-            "Features/PullRequests/PullRequestReviewRouteScreens.swift",
-            "Features/PullRequests/PullRequestGuideView.swift",
+            "Features/PRs/PullRequestActivityContentView.swift",
+            "Features/PRs/PullRequestOverviewContentView.swift",
+            "Features/PRs/PullRequestReviewRouteScreens.swift",
+            "Features/PRs/PullRequestGuideView.swift",
         ]
         for file in prFiles {
             let content = try readSource(file)
@@ -509,11 +509,11 @@ final class BlindSpot1ImeThemeMarkdownTests: XCTestCase {
         }
 
         // Source verification: PR status & label badges must not use raw failing 0.14 opacity washes
-        let identitySource = try readSource("Features/PullRequests/PullRequestIdentityHeaderView.swift")
+        let identitySource = try readSource("Features/PRs/PullRequestIdentityHeaderView.swift")
         XCTAssertFalse(identitySource.contains(".background(tint.opacity(0.14))"))
         XCTAssertTrue(identitySource.contains("prStatusBadgeColors"))
 
-        let sharedSource = try readSource("Features/PullRequests/PullRequestsSharedComponents.swift")
+        let sharedSource = try readSource("Features/PRs/PullRequestsSharedComponents.swift")
         XCTAssertFalse(sharedSource.contains(".background(dotColor.opacity(0.14))"))
         XCTAssertTrue(sharedSource.contains("prLabelBadgeBackground"))
     }
@@ -573,7 +573,7 @@ final class BlindSpot1ImeThemeMarkdownTests: XCTestCase {
         )
         XCTAssertEqual(mountAction, .setText("Fix failing checks"))
 
-        let source = try readSource("Features/Thread/ComposerTextEditor.swift")
+        let source = try readSource("Features/Threads/Detail/ComposerTextEditor.swift")
         XCTAssertTrue(source.contains("view.text = text"), "makeUIView must initialize view.text from binding")
     }
 

@@ -6,12 +6,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.NewTaskFleetStartResult
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.NewTaskUploadedAttachment
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.NewTaskFleetStartResult
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskUploadedAttachment
+import si.goat.mobile.features.threads.newtask.NewTaskDraftController
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.NewTaskStartOutcome
 
 /** Review pass 5, R5-02 and R5-04: what a fleet start sends, and its idempotency key across retries. */
 class NewTaskFleetRetryTest {

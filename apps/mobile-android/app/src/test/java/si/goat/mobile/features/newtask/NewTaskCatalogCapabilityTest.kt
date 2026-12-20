@@ -9,16 +9,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.CutoverMigrationState
+import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.FakeNativeClientBridge
-import si.goat.mobile.core.CutoverGatedGoatCoreClient
-import si.goat.mobile.core.LiveGoatCoreClient
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 
 /**
- * N18-201: [si.goat.mobile.core.GoatCoreClient.supportsNewTaskCatalog] is a plain capability property:
+ * N18-201: [si.goat.mobile.core.models.GoatCoreClient.supportsNewTaskCatalog] is a plain capability property:
  * true on PreviewGoatCoreClient, false on LiveGoatCoreClient and UnboundGoatCoreClient, and forwarded
  * by CutoverGatedGoatCoreClient without creating a client or touching a store while gated.
  */

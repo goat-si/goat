@@ -57,18 +57,17 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
-import si.goat.mobile.core.HostConnectionSummary
-import si.goat.mobile.core.NoteThreadLink
-import si.goat.mobile.core.ThreadSummary
-import si.goat.mobile.features.domainkit.DomainButton
-import si.goat.mobile.features.domainkit.DomainButtonTone
+import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.designsystem.components.DomainButton
+import si.goat.mobile.designsystem.components.DomainButtonTone
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /** Native Compose markdown reader matching RN `NoteMarkdown` (`NoteRouteScreen.tsx:669-705`). */
 @Composable

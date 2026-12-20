@@ -103,6 +103,15 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/v1/bots/{bot_id}/messages", Wire::NoStore),
     ("/api/device/state", Wire::NoStore),
     ("/api/device/physical-ios/devices", Wire::NoStore),
+    ("/api/device/physical-ios/{udid}/screenshot", Wire::NoStore),
+    (
+        "/api/device-hub/vendor/serve-sim/api/screenshot",
+        Wire::NoStore,
+    ),
+    (
+        "/api/device-hub/vendor/serve-emu/api/screenshot",
+        Wire::NoStore,
+    ),
     ("/api/device/physical-ios/agent-token", Wire::NoStore),
     ("/api/device/physical-ios/input-ticket", Wire::NoStore),
     ("/api/account/status", Wire::NoStore),

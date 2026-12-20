@@ -64,21 +64,21 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadDetailSnapshot
-import si.goat.mobile.core.ThreadFeedActivity
-import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.core.ThreadFeedItemKind
-import si.goat.mobile.core.ThreadFeedLifecycle
-import si.goat.mobile.core.ThreadFeedMessage
-import si.goat.mobile.core.ThreadFeedRun
-import si.goat.mobile.core.ThreadFeedRunStatus
-import si.goat.mobile.core.ThreadFeedSource
-import si.goat.mobile.core.ThreadFeedSourceEntry
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.ThreadFeedLifecycle
+import si.goat.mobile.features.threads.ThreadFeedMessage
+import si.goat.mobile.features.threads.ThreadFeedRun
+import si.goat.mobile.features.threads.ThreadFeedRunStatus
+import si.goat.mobile.features.threads.ThreadFeedSource
+import si.goat.mobile.features.threads.ThreadFeedSourceEntry
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.richcontent.code.HighlightedCodeBlock
 import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
@@ -91,7 +91,23 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.threads.detail.MAX_THREAD_HISTORY_ITEMS
+import si.goat.mobile.features.threads.detail.ThreadDetailScreen
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.detail.ThreadFeedActions
+import si.goat.mobile.features.threads.detail.ThreadFeedController
+import si.goat.mobile.features.threads.detail.ThreadFeedDisclosure
+import si.goat.mobile.features.threads.detail.ThreadFeedLoadState
+import si.goat.mobile.features.threads.detail.ThreadFeedPresenter
+import si.goat.mobile.features.threads.detail.ThreadFeedRow
+import si.goat.mobile.features.threads.detail.ThreadViewModel
+import si.goat.mobile.features.threads.detail.ThreadWorkGlyph
+import si.goat.mobile.features.threads.detail.ThreadWorkLabelLine
+import si.goat.mobile.features.threads.detail.ThreadWorkingRow
+import si.goat.mobile.features.threads.detail.onThreadFeedListComposeForTests
+import si.goat.mobile.features.threads.detail.onWorkLabelLineComposeForTests
+import si.goat.mobile.features.threads.detail.runWorkingTicker
 
 /**
  * Focused regression & performance verification suite for lane Android-Perf-E (Thread 120Hz).
@@ -705,7 +721,7 @@ class ThreadPerfE120HzTest {
         val group = rows.filterIsInstance<ThreadFeedRow.WorkGroup>().single()
         assertEquals("Analyzing 120Hz frame pacing", group.thoughtPreview)
 
-        val presenterSrc = mainSource("ui/features/thread/ThreadFeedPresenter.kt")
+        val presenterSrc = mainSource("features/threads/detail/ThreadFeedPresenter.kt")
         val appendGroupBody = presenterSrc.substringAfter("private fun appendGroup(")
         assertFalse(
             "ThreadFeedPresenter.appendGroup must not allocate Regex(...) per call",
@@ -713,14 +729,14 @@ class ThreadPerfE120HzTest {
         )
 
         // 2. Shimmer & rotate live in draw/graphicsLayer phase (zero Modifier.rotate or TextStyle.copy(brush = ...)).
-        val workLogViewsSrc = mainSource("ui/features/thread/ThreadWorkLogViews.kt")
+        val workLogViewsSrc = mainSource("features/threads/detail/ThreadWorkLogViews.kt")
         assertFalse(workLogViewsSrc.contains(".rotate("))
         assertFalse(workLogViewsSrc.contains("base.copy(brush ="))
         assertTrue(workLogViewsSrc.contains("drawWithContent"))
         assertTrue(workLogViewsSrc.contains("graphicsLayer"))
         assertTrue(workLogViewsSrc.contains("repeatOnLifecycle(Lifecycle.State.STARTED)"))
 
-        val workLogComponentsSrc = mainSource("ui/features/thread/ThreadWorkLogComponents.kt")
+        val workLogComponentsSrc = mainSource("features/threads/detail/ThreadWorkLogComponents.kt")
         assertFalse(workLogComponentsSrc.contains(".rotate("))
         assertTrue(workLogComponentsSrc.contains("graphicsLayer"))
 

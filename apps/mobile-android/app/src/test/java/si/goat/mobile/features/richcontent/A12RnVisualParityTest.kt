@@ -38,12 +38,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
-import si.goat.mobile.core.ArtifactKeyValueStore
-import si.goat.mobile.core.ArtifactListRead
-import si.goat.mobile.core.ArtifactVersionRecord
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.HostMediaPayload
+import si.goat.mobile.core.media.ArtifactKeyValueStore
+import si.goat.mobile.core.media.ArtifactListRead
+import si.goat.mobile.core.media.ArtifactVersionRecord
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.HostMediaPayload
 import si.goat.mobile.features.artifacts.ArtifactVersionStrip
 import si.goat.mobile.features.artifacts.ArtifactViewerBottomBar
 import si.goat.mobile.features.artifacts.ArtifactsBrowser
@@ -60,7 +60,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import java.time.Duration
 
 /**

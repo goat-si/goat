@@ -2,7 +2,22 @@ package si.goat.mobile.ui.features.thread
 
 import org.junit.Assert.*
 import org.junit.Test
-import si.goat.mobile.core.*
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.DiffPayload
+import si.goat.mobile.features.threads.ThreadFeedAnswerPhase
+import si.goat.mobile.features.threads.ThreadFeedCheckpoint
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadFeedMessage
+import si.goat.mobile.features.threads.ThreadFeedSource
+import si.goat.mobile.features.threads.ThreadFeedSourceEntry
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.ToolCallPayload
+import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.detail.ThreadFeedDisclosure
+import si.goat.mobile.features.threads.detail.ThreadFeedPresenter
+import si.goat.mobile.features.threads.detail.ThreadFeedRow
+import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
 
 class ThreadFeedSourceResolverTest {
     @Test fun mergingLatestMessageKeepsRunPhaseAndCheckpoint() {

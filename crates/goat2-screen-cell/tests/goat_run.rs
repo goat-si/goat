@@ -1583,3 +1583,654 @@ fn goat_kv_exact_utf8_limits_and_notify_wire_preserve_unicode() {
     assert_eq!(out["status"], "completed", "{out}");
     assert!(out.get("notificationsTruncated").is_none(), "{out}");
 }
+
+#[test]
+fn goat_with_budget_is_frozen_and_validates_options_strictly() {
+    let mut p = Process::new();
+    p.code_cell(
+        "budget-frozen-validate",
+        r#"
+        const frozenTop = Object.isFrozen(goat.withBudget)
+          && Object.isFrozen(goat.BudgetExceeded)
+          && Object.isFrozen(goat.BudgetExceeded.prototype);
+        let frozenScoped = false;
+        let stashed;
+        const emptyResult = await goat.withBudget({}, async (scoped) => {
+          frozenScoped = Object.isFrozen(scoped) && Object.isFrozen(scoped.call) && Object.isFrozen(scoped.withBudget);
+          stashed = scoped;
+          return 'ok';
+        });
+        let closedErr = null;
+        try {
+          await stashed.call('thread.list', {});
+        } catch (e) {
+          closedErr = { code: e.code, reason: e.reason, nothingSent: e.nothingSent };
+        }
+        let closedNotifyErr = null;
+        try {
+          stashed.notify('after-exit');
+        } catch (e) {
+          closedNotifyErr = { code: e.code, reason: e.reason, nothingSent: e.nothingSent };
+        }
+        const badCases = [
+          [null, async () => 1],
+          [[], async () => 1],
+          [{ extra: 1 }, async () => 1],
+          [{ maxCalls: 0 }, async () => 1],
+          [{ maxCalls: -2 }, async () => 1],
+          [{ maxCalls: 1.5 }, async () => 1],
+          [{ maxCalls: NaN }, async () => 1],
+          [{ maxCalls: Infinity }, async () => 1],
+          [{ maxCalls: undefined }, async () => 1],
+          [{ maxWallMs: '100' }, async () => 1],
+          [{ maxBytes: 0 }, async () => 1],
+          [{ maxCalls: 2 }, 'not-a-fn'],
+        ];
+        const badCodes = [];
+        for (const [opts, fn] of badCases) {
+          try {
+            await goat.withBudget(opts, fn);
+            badCodes.push('unexpected');
+          } catch (e) {
+            badCodes.push(e.code);
+          }
+        }
+        return { frozenTop, frozenScoped, emptyResult, closedErr, closedNotifyErr, badCodes };
+        "#,
+        false,
+        json!({}),
+    );
+    let out = p.next();
+    assert_eq!(out["t"], "result", "{out}");
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"]["frozenTop"], true, "{out}");
+    assert_eq!(out["value"]["frozenScoped"], true, "{out}");
+    assert_eq!(out["value"]["emptyResult"], "ok", "{out}");
+    assert_eq!(
+        out["value"]["closedErr"],
+        json!({"code": "invalid_argument", "reason": "budget_scope_closed", "nothingSent": true}),
+        "{out}"
+    );
+    assert_eq!(
+        out["value"]["closedNotifyErr"],
+        json!({"code": "invalid_argument", "reason": "budget_scope_closed", "nothingSent": true}),
+        "{out}"
+    );
+    let bad_codes = out["value"]["badCodes"].as_array().unwrap();
+    assert_eq!(bad_codes.len(), 12);
+    for (idx, code) in bad_codes.iter().enumerate() {
+        assert_eq!(code, "invalid_argument", "bad case {idx}: {out}");
+    }
+}
+
+#[test]
+fn goat_with_budget_refuses_to_raise_parent_or_outer_host_ceilings() {
+    let mut p = Process::new();
+    p.code_cell(
+        "budget-no-raise",
+        r#"
+        const results = [];
+        let ran = 0;
+        // Host limits lowered to callsPerCell=5, cellWallMs=2000, returnBytes=4096.
+        for (const opts of [
+          { maxCalls: 6 },
+          { maxWallMs: 2001 },
+          { maxBytes: 4097 },
+        ]) {
+          try {
+            await goat.withBudget(opts, async () => { ran++; });
+            results.push({ ok: true });
+          } catch (e) {
+            results.push({
+              ok: false,
+              code: e.code,
+              reason: e.reason,
+              nothingSent: e.nothingSent,
+              effectStarted: e.effectStarted,
+            });
+          }
+        }
+        // Equal to host ceiling is allowed; raising inside nested scope is refused.
+        const nested = await goat.withBudget({ maxCalls: 5, maxWallMs: 2000, maxBytes: 4096 }, async () => {
+          const innerErrs = [];
+          await goat.withBudget({ maxCalls: 3, maxWallMs: 1000, maxBytes: 1024 }, async () => {
+            for (const opts of [
+              { maxCalls: 4 },
+              { maxWallMs: 1001 },
+              { maxBytes: 1025 },
+            ]) {
+              try {
+                await goat.withBudget(opts, async () => { ran++; });
+                innerErrs.push('unexpected');
+              } catch (e) {
+                innerErrs.push(e.code + ':' + e.reason);
+              }
+            }
+            // Equal to parent ceiling is allowed.
+            const eq = await goat.withBudget({ maxCalls: 3, maxWallMs: 1000, maxBytes: 1024 }, async () => 'eq-ok');
+            innerErrs.push(eq);
+          });
+          return innerErrs;
+        });
+        return { ran, results, nested };
+        "#,
+        false,
+        json!({ "callsPerCell": 5, "cellWallMs": 2000, "returnBytes": 4096 }),
+    );
+    let out = p.next();
+    assert_eq!(out["t"], "result", "zero host calls should be sent: {out}");
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"]["ran"], 0, "{out}");
+    for item in out["value"]["results"].as_array().unwrap() {
+        assert_eq!(
+            item,
+            &json!({
+                "ok": false,
+                "code": "invalid_argument",
+                "reason": "budget_exceeds_parent",
+                "nothingSent": true,
+                "effectStarted": false,
+            }),
+            "{out}"
+        );
+    }
+    assert_eq!(
+        out["value"]["nested"],
+        json!([
+            "invalid_argument:budget_exceeds_parent",
+            "invalid_argument:budget_exceeds_parent",
+            "invalid_argument:budget_exceeds_parent",
+            "eq-ok"
+        ]),
+        "{out}"
+    );
+}
+
+#[test]
+fn goat_with_budget_enforces_calls_nested_lowering_and_atomic_parallel() {
+    let mut p = Process::new();
+    p.code_cell(
+        "budget-calls",
+        r#"
+        const trace = {};
+        await goat.withBudget({ maxCalls: 4 }, async () => {
+          // Local validation rejection must NOT consume call budget.
+          try { await goat.call('thread.wait', {}); } catch (_) {}
+          trace.first = await goat.call('a.one', {});
+          // Nested lower scope caps calls at 2; both calls also charge outer scope (total 3).
+          trace.inner = await goat.withBudget({ maxCalls: 2 }, async () => {
+            const x = await goat.call('a.two', {});
+            const y = await goat.call('a.three', {});
+            let exceeded;
+            try {
+              await goat.call('a.four', {});
+            } catch (e) {
+              exceeded = {
+                isBudget: e instanceof goat.BudgetExceeded,
+                isError: e instanceof Error,
+                name: e.name,
+                code: e.code,
+                resource: e.resource,
+                limit: e.limit,
+                used: e.used,
+                effectStarted: e.effectStarted,
+                nothingSent: e.nothingSent,
+              };
+            }
+            return { x, y, exceeded };
+          });
+          // Outer has 3 of 4 calls used; parallel batch of 2 must fail atomically with 0 frames sent.
+          try {
+            await goat.parallel([['a.p1', {}], ['a.p2', {}]]);
+          } catch (e) {
+            trace.parallelErr = {
+              code: e.code,
+              resource: e.resource,
+              limit: e.limit,
+              used: e.used,
+              nothingSent: e.nothingSent,
+            };
+          }
+          // Remaining 1 call in outer still succeeds.
+          trace.last = await goat.call('a.four_ok', {});
+        });
+        // Outside withBudget, calls continue cleanly (cell not poisoned).
+        trace.after = await goat.call('a.after', {});
+        return trace;
+        "#,
+        false,
+        json!({}),
+    );
+
+    for (expected_path, reply_val) in [
+        ("a.one", json!(1)),
+        ("a.two", json!(2)),
+        ("a.three", json!(3)),
+        ("a.four_ok", json!(4)),
+        ("a.after", json!(5)),
+    ] {
+        let call = p.next();
+        assert_eq!(call["t"], "call", "{call}");
+        assert_eq!(call["path"], expected_path, "{call}");
+        p.reply_ok("budget-calls", call["callId"].as_u64().unwrap(), reply_val);
+    }
+
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert!(out.get("poisoned").is_none(), "{out}");
+    assert_eq!(out["value"]["first"], 1, "{out}");
+    assert_eq!(out["value"]["inner"]["x"], 2, "{out}");
+    assert_eq!(out["value"]["inner"]["y"], 3, "{out}");
+    assert_eq!(
+        out["value"]["inner"]["exceeded"],
+        json!({
+            "isBudget": true,
+            "isError": true,
+            "name": "BudgetExceeded",
+            "code": "budget_exceeded",
+            "resource": "calls",
+            "limit": 2,
+            "used": 3,
+            "effectStarted": false,
+            "nothingSent": true,
+        }),
+        "{out}"
+    );
+    assert_eq!(
+        out["value"]["parallelErr"],
+        json!({
+            "code": "budget_exceeded",
+            "resource": "calls",
+            "limit": 4,
+            "used": 5,
+            "nothingSent": true,
+        }),
+        "{out}"
+    );
+    assert_eq!(out["value"]["last"], 4, "{out}");
+    assert_eq!(out["value"]["after"], 5, "{out}");
+}
+
+#[test]
+fn goat_with_budget_enforces_bytes_and_drains_parallel_without_poisoning() {
+    let mut p = Process::new();
+    p.code_cell(
+        "budget-bytes",
+        r#"
+        let seqErr;
+        try {
+          await goat.withBudget({ maxBytes: 40 }, async () => {
+            await goat.call('b.one', {});
+            await goat.call('b.two', {});
+          });
+        } catch (e) {
+          seqErr = {
+            isBudget: e instanceof goat.BudgetExceeded,
+            code: e.code,
+            resource: e.resource,
+            limit: e.limit,
+            usedGtLimit: e.used > e.limit,
+            effectStarted: e.effectStarted,
+          };
+        }
+        // Parallel batch exceeding maxBytes must still drain all in-flight calls so catching never poisons.
+        let parErr;
+        try {
+          await goat.withBudget({ maxBytes: 30 }, async () => {
+            await goat.parallel([['b.p1', {}], ['b.p2', {}]]);
+          });
+        } catch (e) {
+          parErr = {
+            code: e.code,
+            resource: e.resource,
+            limit: e.limit,
+            usedGtLimit: e.used > e.limit,
+          };
+        }
+        return { seqErr, parErr };
+        "#,
+        false,
+        json!({}),
+    );
+
+    let c1 = p.next();
+    assert_eq!(c1["path"], "b.one", "{c1}");
+    p.reply_ok(
+        "budget-bytes",
+        c1["callId"].as_u64().unwrap(),
+        json!({"s": "0123456789"}),
+    );
+    let c2 = p.next();
+    assert_eq!(c2["path"], "b.two", "{c2}");
+    p.reply_ok(
+        "budget-bytes",
+        c2["callId"].as_u64().unwrap(),
+        json!({"s": "abcdefghijklmnopqrstuvwxyz0123456789"}),
+    );
+
+    let p1 = p.next();
+    let p2 = p.next();
+    assert_eq!(p1["path"], "b.p1", "{p1}");
+    assert_eq!(p2["path"], "b.p2", "{p2}");
+    p.reply_ok(
+        "budget-bytes",
+        p1["callId"].as_u64().unwrap(),
+        json!({"big": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
+    );
+    p.reply_ok(
+        "budget-bytes",
+        p2["callId"].as_u64().unwrap(),
+        json!({"ok": true}),
+    );
+
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert!(out.get("poisoned").is_none(), "{out}");
+    assert_eq!(
+        out["value"]["seqErr"],
+        json!({
+            "isBudget": true,
+            "code": "budget_exceeded",
+            "resource": "bytes",
+            "limit": 40,
+            "usedGtLimit": true,
+            "effectStarted": true,
+        }),
+        "{out}"
+    );
+    assert_eq!(
+        out["value"]["parErr"],
+        json!({
+            "code": "budget_exceeded",
+            "resource": "bytes",
+            "limit": 30,
+            "usedGtLimit": true,
+        }),
+        "{out}"
+    );
+
+    // Follow-up cell on the same runtime proves the runtime was NOT poisoned.
+    p.code_cell("budget-bytes-followup", "return 42;", false, json!({}));
+    let out2 = p.next();
+    assert_eq!(out2["status"], "completed", "{out2}");
+    assert_eq!(out2["value"], 42, "{out2}");
+}
+
+#[test]
+fn goat_with_budget_enforces_wall_ms_and_tightens_wire_deadline() {
+    let mut p = Process::new();
+    p.code_cell(
+        "budget-wall",
+        r#"
+        let preDispatchErr;
+        try {
+          await goat.withBudget({ maxWallMs: 15 }, async () => {
+            // discipline-allow: test-fixed-sleep testing in-cell maxWallMs budget expiration using cell sleep clock
+            await sleep(40);
+            await goat.call('never.sent', {});
+          });
+        } catch (e) {
+          preDispatchErr = {
+            isBudget: e instanceof goat.BudgetExceeded,
+            code: e.code,
+            resource: e.resource,
+            limit: e.limit,
+            usedGteLimit: e.used >= e.limit,
+            effectStarted: e.effectStarted,
+            nothingSent: e.nothingSent,
+          };
+        }
+        let postFnErr;
+        try {
+          await goat.withBudget({ maxWallMs: 15 }, async () => {
+            // discipline-allow: test-fixed-sleep testing in-cell maxWallMs budget expiration using cell sleep clock
+            await sleep(40);
+            return 'late';
+          });
+        } catch (e) {
+          postFnErr = {
+            code: e.code,
+            resource: e.resource,
+            limit: e.limit,
+            usedGteLimit: e.used >= e.limit,
+          };
+        }
+        // Tightened wire deadlineMs check.
+        const val = await goat.withBudget({ maxWallMs: 250 }, async () => {
+          return await goat.call('wall.ok', {});
+        });
+        return { preDispatchErr, postFnErr, val };
+        "#,
+        false,
+        json!({ "cellWallMs": 5000 }),
+    );
+
+    // Must NOT see 'never.sent' — first and only call frame is 'wall.ok'.
+    let call = p.next();
+    assert_eq!(call["t"], "call", "{call}");
+    assert_eq!(call["path"], "wall.ok", "{call}");
+    let wire_deadline = call["deadlineMs"].as_u64().unwrap();
+    // Wire deadline was clamped far below the 5000ms cell deadline.
+    assert!(
+        wire_deadline <= deadline(1500),
+        "expected clamped wire deadlineMs <= now+1500, got {wire_deadline}"
+    );
+    p.reply_ok("budget-wall", call["callId"].as_u64().unwrap(), json!("ok"));
+
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert!(out.get("poisoned").is_none(), "{out}");
+    assert_eq!(
+        out["value"]["preDispatchErr"],
+        json!({
+            "isBudget": true,
+            "code": "budget_exceeded",
+            "resource": "wall_ms",
+            "limit": 15,
+            "usedGteLimit": true,
+            "effectStarted": false,
+            "nothingSent": true,
+        }),
+        "{out}"
+    );
+    assert_eq!(
+        out["value"]["postFnErr"],
+        json!({
+            "code": "budget_exceeded",
+            "resource": "wall_ms",
+            "limit": 15,
+            "usedGteLimit": true,
+        }),
+        "{out}"
+    );
+    assert_eq!(out["value"]["val"], "ok", "{out}");
+}
+
+#[test]
+fn goat_with_budget_concurrent_scopes_isolate_via_scoped_handle_and_fail_closed_ambient() {
+    let mut p = Process::new();
+    p.code_cell(
+        "budget-concurrent",
+        r#"
+        let ambientErr;
+        const [r1, r2] = await Promise.all([
+          goat.withBudget({ maxCalls: 1 }, async (g) => {
+            const first = await g.call('c.one', {});
+            let secondErr;
+            try {
+              await g.call('c.one_over', {});
+            } catch (e) {
+              secondErr = e.code + ':' + e.resource;
+            }
+            return { first, secondErr };
+          }),
+          goat.withBudget({ maxCalls: 2 }, async (g) => {
+            const a = await g.call('c.two_a', {});
+            try {
+              await goat.call('c.ambient_conflict', {});
+            } catch (e) {
+              ambientErr = e.code + ':' + e.reason;
+            }
+            const b = await g.call('c.two_b', {});
+            return { a, b };
+          }),
+        ]);
+        return { r1, r2, ambientErr };
+        "#,
+        false,
+        json!({}),
+    );
+
+    // Receive both initial concurrent calls before replying so BOTH scopes are genuinely live at once.
+    let first_two = [p.next(), p.next()];
+    let mut c_one_id = None;
+    let mut c_two_a_id = None;
+    for call in &first_two {
+        assert_eq!(call["t"], "call", "{call}");
+        match call["path"].as_str().unwrap() {
+            "c.one" => c_one_id = Some(call["callId"].as_u64().unwrap()),
+            "c.two_a" => c_two_a_id = Some(call["callId"].as_u64().unwrap()),
+            other => panic!("unexpected concurrent path: {other}"),
+        }
+    }
+    // Reply to c.two_a FIRST while c.one is still in flight (so branch 1 is still active!).
+    // Branch 2's ambient goat.call('c.ambient_conflict') must fail closed with ambiguous_concurrent_budget_scope,
+    // then branch 2 dispatches c.two_b via its scoped handle `g`.
+    p.reply_ok("budget-concurrent", c_two_a_id.unwrap(), json!("c.two_a"));
+
+    let c3 = p.next();
+    assert_eq!(c3["t"], "call", "{c3}");
+    assert_eq!(c3["path"], "c.two_b", "{c3}");
+
+    // Now finish both in-flight calls; branch 1 hits BudgetExceeded on c.one_over without sending any frame.
+    p.reply_ok("budget-concurrent", c_one_id.unwrap(), json!("c.one"));
+    p.reply_ok(
+        "budget-concurrent",
+        c3["callId"].as_u64().unwrap(),
+        json!("c.two_b"),
+    );
+
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert!(out.get("poisoned").is_none(), "{out}");
+    assert_eq!(
+        out["value"]["r1"],
+        json!({"first": "c.one", "secondErr": "budget_exceeded:calls"}),
+        "{out}"
+    );
+    assert_eq!(
+        out["value"]["r2"],
+        json!({"a": "c.two_a", "b": "c.two_b"}),
+        "{out}"
+    );
+    assert_eq!(
+        out["value"]["ambientErr"], "invalid_argument:ambiguous_concurrent_budget_scope",
+        "{out}"
+    );
+}
+
+#[test]
+fn goat_with_budget_microtask_await_cannot_escape_enclosing_scope_or_raise_ceiling() {
+    let mut p = Process::new();
+    p.code_cell(
+        "budget-microtask-regression",
+        r#"
+        let escapeErr;
+        let escapedRan = 0;
+        await goat.withBudget({ maxCalls: 1, maxWallMs: 500, maxBytes: 256 }, async () => {
+          await Promise.resolve();
+          try {
+            await goat.withBudget({ maxCalls: 50 }, async (escaped) => {
+              escapedRan++;
+              await escaped.call('never.sent', {});
+            });
+          } catch (e) {
+            escapeErr = e.code + ':' + e.reason;
+          }
+        });
+
+        let nestedChargeErr;
+        const nestedVals = [];
+        await goat.withBudget({ maxCalls: 2 }, async () => {
+          await Promise.resolve();
+          await goat.withBudget({ maxCalls: 1 }, async () => {
+            nestedVals.push(await goat.call('m.one', {}));
+          });
+          nestedVals.push(await goat.call('m.two', {}));
+          try {
+            await goat.call('m.three_over', {});
+          } catch (e) {
+            nestedChargeErr = e.code + ':' + e.resource + ':' + e.limit + ':' + e.used;
+          }
+        });
+
+        let concurrentAmbientErr;
+        const [p1, p2] = await Promise.all([
+          goat.withBudget({ maxCalls: 1 }, async (g1) => {
+            await Promise.resolve();
+            try {
+              await goat.withBudget({ maxCalls: 50 }, async () => 'escaped');
+            } catch (e) {
+              concurrentAmbientErr = e.code + ':' + e.reason;
+            }
+            return await g1.call('m.par1', {});
+          }),
+          goat.withBudget({ maxCalls: 2 }, async (g2) => {
+            return await g2.call('m.par2', {});
+          }),
+        ]);
+        return { escapeErr, escapedRan, nestedVals, nestedChargeErr, concurrentAmbientErr, p1, p2 };
+        "#,
+        false,
+        json!({}),
+    );
+
+    let c1 = p.next();
+    assert_eq!(c1["path"], "m.one", "{c1}");
+    p.reply_ok(
+        "budget-microtask-regression",
+        c1["callId"].as_u64().unwrap(),
+        json!(1),
+    );
+    let c2 = p.next();
+    assert_eq!(c2["path"], "m.two", "{c2}");
+    p.reply_ok(
+        "budget-microtask-regression",
+        c2["callId"].as_u64().unwrap(),
+        json!(2),
+    );
+
+    // Concurrent Promise.all dispatches m.par2 synchronously and m.par1 after microtask.
+    let mut par_calls = std::collections::BTreeMap::new();
+    for _ in 0..2 {
+        let call = p.next();
+        assert_eq!(call["t"], "call", "{call}");
+        let path = call["path"].as_str().unwrap().to_owned();
+        par_calls.insert(path, call["callId"].as_u64().unwrap());
+    }
+    assert!(par_calls.contains_key("m.par1"), "{par_calls:?}");
+    assert!(par_calls.contains_key("m.par2"), "{par_calls:?}");
+    for (path, cid) in par_calls {
+        p.reply_ok("budget-microtask-regression", cid, json!(path));
+    }
+
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert!(out.get("poisoned").is_none(), "{out}");
+    assert_eq!(
+        out["value"]["escapeErr"], "invalid_argument:budget_exceeds_parent",
+        "{out}"
+    );
+    assert_eq!(out["value"]["escapedRan"], 0, "{out}");
+    assert_eq!(out["value"]["nestedVals"], json!([1, 2]), "{out}");
+    assert_eq!(
+        out["value"]["nestedChargeErr"], "budget_exceeded:calls:2:3",
+        "{out}"
+    );
+    assert_eq!(
+        out["value"]["concurrentAmbientErr"], "invalid_argument:ambiguous_concurrent_budget_scope",
+        "{out}"
+    );
+    assert_eq!(out["value"]["p1"], "m.par1", "{out}");
+    assert_eq!(out["value"]["p2"], "m.par2", "{out}");
+}

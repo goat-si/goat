@@ -1,0 +1,356 @@
+import Foundation
+import SwiftUI
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
+
+/// Canonical Rust FFI route enum mirroring `goat2_client_rich::detector::RichFenceRoute`.
+public enum RichRustFenceRoute: String, Sendable, Equatable, Hashable {
+    case chart, mermaid, diff, math, code
+    case liveHtml = "live-html"
+    case genUi = "gen-ui"
+}
+
+/// Decoded result of `rich_route_fence_json`.
+public struct RichRustFenceRouteResult: Sendable, Equatable, Hashable {
+    public let route: RichRustFenceRoute
+    public let kindRaw: String
+    public let language: String?
+    public let meta: RichFenceMetadata
+    public let compact: Bool
+
+    public init(route: RichRustFenceRoute, kindRaw: String, language: String?, meta: RichFenceMetadata, compact: Bool) {
+        self.route = route; self.kindRaw = kindRaw; self.language = language; self.meta = meta; self.compact = compact
+    }
+}
+
+/// Decoded result of `rich_build_live_html_document_json`.
+public struct RichRustLiveHtmlDocument: Sendable, Equatable {
+    public let html: String
+    public let csp: String
+    public let isolatedBridgeScript: String?
+}
+
+/// Thin Swift facade over all 6 pure `wire_rich_ffi.rs` UniFFI functions.
+public enum RustRichContentBridge {
+    private static let schemaVersion = 1
+
+    private struct FfiError: Decodable { let code: String; let message: String; let incomplete: Bool? }
+    private struct FfiEnvelope<T: Decodable>: Decodable { let schemaVersion: Int; let ok: Bool; let data: T?; let error: FfiError? }
+    private struct FfiFenceMeta: Decodable { let displayMode: String?; let compact: Bool?; let title: String? }
+    private struct FfiSegment: Decodable {
+        let type: String; let id: String; let text: String?; let kind: String?; let languageTag: String?
+        let meta: FfiFenceMeta?; let rawContent: String?; let isClosed: Bool?; let startLine: Int?; let endLine: Int?; let sourceByteOffset: Int?
+    }
+    private struct FfiSegmentsData: Decodable { let segments: [FfiSegment]; let endsInsideOpenFence: Bool }
+    private struct FfiRouteFenceData: Decodable { let route: String; let kind: String; let language: String?; let meta: FfiFenceMeta }
+    private struct FfiLiveHtmlData: Decodable { let html: String; let csp: String; let isolatedBridgeScript: String? }
+    private struct FfiNavDecisionData: Decodable { let action: String; let url: String? }
+    private struct FfiChartSeries: Decodable {
+        let name: String; let values: [Double?]; let color: String?; let colorIndex: Int; let valuePrefix: String?; let valueSuffix: String?
+    }
+    private struct FfiChartSpec: Decodable {
+        let chartType: String; let orientation: String; let title: String?; let subtitle: String?; let footer: String?
+        let unit: String?; let xLabel: String?; let yLabel: String?; let showValues: Bool; let showLegend: Bool
+        let labels: [String]; let series: [FfiChartSeries]
+    }
+    private struct FfiChartParseData: Decodable { let spec: FfiChartSpec; let repaired: Bool }
+
+    // MARK: - Live UniFFI Entrypoints
+
+    #if canImport(GoatClientCore)
+    static func extractSegments(from markdown: String) -> (segments: [RichDocumentSegment], endsInsideOpenFence: Bool)? {
+        decodeSegmentsEnvelope(GoatClientCore.richExtractSegmentsJson(markdown: markdown), sourceMarkdown: markdown)
+    }
+
+    static func splitGenUiSegments(from markdown: String, streaming: Bool, budget: GenUiBudget) -> [GenUiFenceSegment]? {
+        decodeGenUiSegmentsEnvelope(GoatClientCore.richExtractSegmentsJson(markdown: markdown), sourceMarkdown: markdown, streaming: streaming, budget: budget)
+    }
+
+    static func routeFence(info: String?, isClosed: Bool, mathEnabled: Bool = true, genuiBudgeted: Bool = true) -> RichRustFenceRouteResult? {
+        decodeRouteFenceEnvelope(GoatClientCore.richRouteFenceJson(info: info, isClosed: isClosed, mathEnabled: mathEnabled, genuiBudgeted: genuiBudgeted))
+    }
+
+    static func validateGenUiCard(_ raw: String, streaming: Bool) -> Result<GenUiCardSpec, GenUiParseFailure> {
+        decodeGenUiEnvelope(GoatClientCore.richValidateGenuiCardJson(raw: raw, streaming: streaming))
+    }
+
+    static func buildLiveHtmlDocument(
+        fragment: String, mode: LiveHtmlRenderMode, palette: GoatColorPalette, colorScheme: ColorScheme,
+        bridgeSecret: String, fontScale: CGFloat, fullscreen: Bool, compact: Bool = false, isFinal: Bool, includeIsolatedBridgeScript: Bool
+    ) -> RichRustLiveHtmlDocument? {
+        guard let optionsJSON = encodeLiveHtmlOptions(
+            mode: mode, palette: palette, colorScheme: colorScheme, bridgeSecret: bridgeSecret, fontScale: fontScale,
+            fullscreen: fullscreen, compact: compact, isFinal: isFinal, includeIsolatedBridgeScript: includeIsolatedBridgeScript
+        ) else { return nil }
+        return decodeLiveHtmlDocumentEnvelope(GoatClientCore.richBuildLiveHtmlDocumentJson(fragment: fragment, optionsJson: optionsJSON))
+    }
+
+    static func buildIsolatedBridgeScript(bridgeSecret: String) -> String? {
+        guard let optionsJSON = encodeJSONObject([
+            "schemaVersion": schemaVersion,
+            "mode": "live-html",
+            "bridgeNonce": bridgeSecret,
+            "includeIsolatedBridgeScript": true,
+        ]) else { return nil }
+        return decodeLiveHtmlDocumentEnvelope(
+            GoatClientCore.richBuildLiveHtmlDocumentJson(fragment: "", optionsJson: optionsJSON)
+        )?.isolatedBridgeScript
+    }
+
+    static func navigationDecision(
+        for url: URL, isMainFrame: Bool, isUserLinkActivated: Bool, mode: LiveHtmlRenderMode, sourceURL: URL?, allowedFrameDomains: [String]
+    ) -> LiveHtmlNavigationDecision {
+        guard let inputJSON = encodeNavigationDecisionInput(
+            url: url, isMainFrame: isMainFrame, isUserLinkActivated: isUserLinkActivated,
+            mode: mode, sourceURL: sourceURL, allowedFrameDomains: allowedFrameDomains
+        ) else { return .block }
+        return decodeNavigationDecisionEnvelope(GoatClientCore.richNavigationDecisionJson(inputJson: inputJSON))
+    }
+
+    static func parseChartJson(_ raw: String, streaming: Bool) -> GoatChartParseResult {
+        let formatHint = extractChartFormatHint(from: raw)
+        return decodeChartEnvelope(
+            GoatClientCore.richParseChartJson(raw: raw, streaming: streaming),
+            rawJSON: raw,
+            formatHint: formatHint
+        )
+    }
+    #endif
+
+    static func extractChartFormatHint(from raw: String) -> String? {
+        guard let data = raw.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let meta = obj["meta"] as? [String: Any]
+        guard let str = (obj["format"] ?? meta?["format"]) as? String else { return nil }
+        let collapsed = str.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        return collapsed.isEmpty ? nil : String(collapsed.prefix(GoatChartParser.maxLabelChars))
+    }
+
+    // MARK: - Envelope Encoders & Decoders
+
+    static func rustRenderModeString(_ mode: LiveHtmlRenderMode) -> String {
+        switch mode {
+        case .liveHtml: return "live-html"
+        case .htmlRender: return "html-render"
+        case .svg: return "svg"
+        case .mcpApp: return "mcp-app"
+        }
+    }
+
+    static func decodeSegmentsEnvelope(_ json: String, sourceMarkdown: String) -> (segments: [RichDocumentSegment], endsInsideOpenFence: Bool)? {
+        guard let payload = decodeOkEnvelope(FfiSegmentsData.self, from: json) else { return nil }
+        let normalizedLines = sourceMarkdown.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var output: [RichDocumentSegment] = [], markdownBuffer: [String] = [], segmentIndex = 0
+
+        func flushMarkdown() {
+            guard !markdownBuffer.isEmpty else { return }
+            let joined = markdownBuffer.joined(separator: "\n")
+            markdownBuffer.removeAll(keepingCapacity: true)
+            if !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                output.append(.markdown(id: "md-\(segmentIndex)", text: joined))
+                segmentIndex += 1
+            }
+        }
+
+        for segment in payload.segments {
+            if segment.type == "markdown", let text = segment.text {
+                markdownBuffer.append(text)
+            } else if segment.type == "richBlock",
+                      let kindRaw = segment.kind, let languageTag = segment.languageTag, let rawContent = segment.rawContent,
+                      let isClosed = segment.isClosed, let startLine = segment.startLine, let endLine = segment.endLine {
+                if let swiftKind = RichBlockKind(rawValue: kindRaw) {
+                    flushMarkdown()
+                    let clampedStart = max(0, startLine), clampedEnd = max(clampedStart, endLine)
+                    let meta = RichFenceMetadata(displayMode: segment.meta?.displayMode == "wide" ? .wide : .inline, title: segment.meta?.title)
+                    output.append(.richBlock(RichDetectedBlock(
+                        id: "rich-\(segmentIndex)-\(swiftKind.rawValue)", kind: swiftKind, languageTag: languageTag,
+                        meta: meta, rawContent: rawContent, isClosed: isClosed, lineRange: clampedStart...clampedEnd
+                    )))
+                    segmentIndex += 1
+                } else if startLine >= 0, endLine >= startLine, endLine < normalizedLines.count {
+                    markdownBuffer.append(normalizedLines[startLine...endLine].joined(separator: "\n"))
+                } else {
+                    markdownBuffer.append(GenUiFence.fencedCodeBlock(language: languageTag, code: rawContent))
+                }
+            }
+        }
+        flushMarkdown()
+        return (output, payload.endsInsideOpenFence)
+    }
+
+    static func decodeGenUiSegmentsEnvelope(
+        _ json: String, sourceMarkdown: String, streaming: Bool, budget: GenUiBudget
+    ) -> [GenUiFenceSegment]? {
+        guard let payload = decodeOkEnvelope(FfiSegmentsData.self, from: json) else { return nil }
+        let utf8 = sourceMarkdown.utf8
+        let nsSource = sourceMarkdown as NSString
+
+        func utf16Offset(forUTF8ByteOffset byteOffset: Int) -> Int {
+            let index = utf8.index(utf8.startIndex, offsetBy: max(0, min(byteOffset, utf8.count)))
+            return sourceMarkdown[..<index].utf16.count
+        }
+        func lineStartUTF16Offset(_ lineIndex: Int) -> Int {
+            guard lineIndex > 0 else { return 0 }
+            var currentLine = 0, cursor = 0
+            while currentLine < lineIndex, cursor < nsSource.length {
+                let found = nsSource.range(of: "\n", range: NSRange(location: cursor, length: nsSource.length - cursor))
+                if found.location == NSNotFound { return nsSource.length }
+                cursor = found.location + 1; currentLine += 1
+            }
+            return cursor
+        }
+
+        var segments: [GenUiFenceSegment] = [], markdownStart = 0, cards = 0, usedBytes = 0
+        for seg in payload.segments where seg.type == "richBlock" && seg.kind == "gen-ui" {
+            guard let rawContent = seg.rawContent, let languageTag = seg.languageTag,
+                  let isClosed = seg.isClosed, let startLine = seg.startLine, let endLine = seg.endLine else { continue }
+            let fenceStart = seg.sourceByteOffset.map(utf16Offset) ?? lineStartUTF16Offset(startLine)
+            let fenceEnd = isClosed ? lineStartUTF16Offset(endLine + 1) : nsSource.length
+            let safeStart = max(markdownStart, min(fenceStart, nsSource.length))
+            let safeEnd = max(safeStart, min(fenceEnd, nsSource.length))
+            let bodySize = rawContent.utf8.count
+            if cards >= budget.cards || usedBytes + bodySize > budget.bytes { continue }
+            if safeStart > markdownStart {
+                segments.append(.markdown(nsSource.substring(with: NSRange(location: markdownStart, length: safeStart - markdownStart)), sourceOffset: markdownStart))
+            }
+            cards += 1; usedBytes += bodySize
+            segments.append(.genui(
+                code: rawContent, language: GenUiValidator.asciiLowercased(languageTag),
+                title: seg.meta?.title, closed: isClosed, isFinal: isClosed || !streaming, sourceOffset: safeStart
+            ))
+            markdownStart = safeEnd
+        }
+        if segments.isEmpty { return [.markdown(sourceMarkdown, sourceOffset: 0)] }
+        if markdownStart < nsSource.length { segments.append(.markdown(nsSource.substring(from: markdownStart), sourceOffset: markdownStart)) }
+        return segments
+    }
+
+    static func decodeRouteFenceEnvelope(_ json: String) -> RichRustFenceRouteResult? {
+        guard let data = decodeOkEnvelope(FfiRouteFenceData.self, from: json),
+              let route = RichRustFenceRoute(rawValue: data.route) else { return nil }
+        let meta = RichFenceMetadata(displayMode: data.meta.displayMode == "wide" ? .wide : .inline, title: data.meta.title)
+        return RichRustFenceRouteResult(route: route, kindRaw: data.kind, language: data.language, meta: meta, compact: data.meta.compact ?? false)
+    }
+
+    static func decodeGenUiEnvelope(_ json: String) -> Result<GenUiCardSpec, GenUiParseFailure> {
+        guard let data = json.data(using: .utf8),
+              let envelope = try? JSONDecoder().decode(FfiEnvelope<GenUiCardSpec>.self, from: data),
+              envelope.schemaVersion == schemaVersion else {
+            return .failure(GenUiParseFailure(code: "ffi_decode_error", message: "invalid Rust GenUI FFI envelope"))
+        }
+        if envelope.ok, let spec = envelope.data { return .success(spec) }
+        if let err = envelope.error {
+            return .failure(GenUiParseFailure(code: err.code, message: err.message, incomplete: err.incomplete ?? false))
+        }
+        return .failure(GenUiParseFailure(code: "ffi_decode_error", message: "missing Rust GenUI validation result"))
+    }
+
+    static func encodeLiveHtmlOptions(
+        mode: LiveHtmlRenderMode, palette: GoatColorPalette, colorScheme: ColorScheme, bridgeSecret: String,
+        fontScale: CGFloat, fullscreen: Bool, compact: Bool, isFinal: Bool, includeIsolatedBridgeScript: Bool
+    ) -> String? {
+        let clampedScale = Float(min(1.35, max(0.85, fontScale.isFinite ? fontScale : 1.0)))
+        let tokens = Dictionary(
+            LiveHtmlThemeTokens.cssVariables(for: palette, colorScheme: colorScheme, fontScale: fontScale),
+            uniquingKeysWith: { _, new in new }
+        )
+        return encodeJSONObject([
+            "schemaVersion": schemaVersion, "mode": rustRenderModeString(mode),
+            "theme": ["mode": colorScheme == .dark ? "dark" : "light", "fontScale": clampedScale, "tokens": tokens],
+            "bridgeNonce": bridgeSecret, "fullscreen": fullscreen, "compact": compact, "isFinal": isFinal,
+            "includeIsolatedBridgeScript": includeIsolatedBridgeScript,
+        ])
+    }
+
+    static func decodeLiveHtmlDocumentEnvelope(_ json: String) -> RichRustLiveHtmlDocument? {
+        decodeOkEnvelope(FfiLiveHtmlData.self, from: json).map { RichRustLiveHtmlDocument(html: $0.html, csp: $0.csp, isolatedBridgeScript: $0.isolatedBridgeScript) }
+    }
+
+    static func augmentLiveHtmlDocument(
+        _ rustHtml: String, mode: LiveHtmlRenderMode, colorScheme: ColorScheme, fullscreen: Bool, isFinal: Bool, includeChartRuntime: Bool
+    ) -> String {
+        guard mode != .svg, let headClose = rustHtml.range(of: "</head>", options: .caseInsensitive) else { return rustHtml }
+        let extraCSS = "<style id=\"goat-kit-ios\">\(LiveHtmlDocumentBuilder.buildKitCSS(fullscreen: fullscreen))</style>"
+        let bridgeTag = "<script>\(LiveHtmlDocumentBuilder.buildGoatBridgeScript(colorScheme: colorScheme))</script>"
+        let chartTag = (isFinal && includeChartRuntime) ? "<script id=\"goat-viz-chart-runtime\">\(LiveHtmlDocumentBuilder.offlineChartRuntimeScript)</script>" : ""
+        var augmented = rustHtml
+        augmented.insert(contentsOf: "\(extraCSS)\(bridgeTag)\(chartTag)", at: headClose.lowerBound)
+        return augmented
+    }
+
+    static func encodeNavigationDecisionInput(
+        url: URL, isMainFrame: Bool, isUserLinkActivated: Bool, mode: LiveHtmlRenderMode, sourceURL: URL?, allowedFrameDomains: [String]
+    ) -> String? {
+        var payload: [String: Any] = [
+            "schemaVersion": schemaVersion, "url": url.absoluteString, "isMainFrame": isMainFrame,
+            "isUserLinkActivated": isUserLinkActivated, "mode": rustRenderModeString(mode), "allowedFrameDomains": allowedFrameDomains,
+        ]
+        if let sourceURL { payload["sourceUrl"] = sourceURL.absoluteString }
+        return encodeJSONObject(payload)
+    }
+
+    static func decodeNavigationDecisionEnvelope(_ json: String) -> LiveHtmlNavigationDecision {
+        guard let data = decodeOkEnvelope(FfiNavDecisionData.self, from: json) else { return .block }
+        switch data.action {
+        case "allow": return .allow
+        case "open_external":
+            if let raw = data.url, !raw.isEmpty, let parsed = URL(string: raw) { return .openExternal(parsed) }
+            return .block
+        default: return .block
+        }
+    }
+
+    static func decodeChartEnvelope(_ json: String, rawJSON: String, formatHint: String? = nil) -> GoatChartParseResult {
+        guard let data = json.data(using: .utf8),
+              let envelope = try? JSONDecoder().decode(FfiEnvelope<FfiChartParseData>.self, from: data),
+              envelope.schemaVersion == schemaVersion else {
+            return .fallback(reason: "Invalid chart-json FFI envelope", rawJSON: rawJSON)
+        }
+        guard envelope.ok, let result = envelope.data else {
+            return .fallback(reason: envelope.error?.message ?? "Invalid chart-json syntax", rawJSON: rawJSON)
+        }
+        guard let kind = mapChartKind(type: result.spec.chartType, orientation: result.spec.orientation) else {
+            return .fallback(reason: "Unsupported chart kind \(result.spec.chartType)", rawJSON: rawJSON)
+        }
+        let series = result.spec.series.enumerated().map { idx, entry in
+            GoatChartSeries(
+                id: "series-\(idx)", name: entry.name, values: entry.values, hexColor: entry.color,
+                colorIndex: entry.colorIndex, valuePrefix: entry.valuePrefix, valueSuffix: entry.valueSuffix
+            )
+        }
+        let spec = GoatChartSpec(
+            kind: kind, title: result.spec.title, subtitle: result.spec.subtitle, footer: result.spec.footer,
+            unit: result.spec.unit, format: formatHint, xLabel: result.spec.xLabel, yLabel: result.spec.yLabel,
+            showValues: result.spec.showValues, showLegend: result.spec.showLegend, labels: result.spec.labels, series: series
+        )
+        return .success(spec, repaired: result.repaired)
+    }
+
+    private static func mapChartKind(type: String, orientation: String) -> GoatChartKind? {
+        switch type {
+        case "bar": return orientation == "horizontal" ? .horizontalBar : .bar
+        case "grouped-bar": return .groupedBar
+        case "stacked-bar": return .stackedBar
+        case "line", "scatter": return .line
+        case "area": return .area
+        case "donut": return .donut
+        case "pie": return .pie
+        default: return nil
+        }
+    }
+
+    private static func decodeOkEnvelope<T: Decodable>(_ type: T.Type, from json: String) -> T? {
+        guard let data = json.data(using: .utf8),
+              let envelope = try? JSONDecoder().decode(FfiEnvelope<T>.self, from: data),
+              envelope.schemaVersion == schemaVersion, envelope.ok else { return nil }
+        return envelope.data
+    }
+
+    private static func encodeJSONObject(_ object: [String: Any]) -> String? {
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text
+    }
+}

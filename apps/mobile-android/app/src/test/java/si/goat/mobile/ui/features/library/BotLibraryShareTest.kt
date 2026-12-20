@@ -11,7 +11,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.BotLibraryContent
+import si.goat.mobile.features.bots.BotLibraryContent
+import si.goat.mobile.features.library.memory.shareBotLibraryFile
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

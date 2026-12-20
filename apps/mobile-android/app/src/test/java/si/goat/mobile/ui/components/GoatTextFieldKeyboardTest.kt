@@ -6,6 +6,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
+import si.goat.mobile.designsystem.components.goatTextFieldKeyboardOptions
 
 class GoatTextFieldKeyboardTest {
 

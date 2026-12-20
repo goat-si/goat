@@ -15,7 +15,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
 import si.goat.mobile.BuildConfig
-import si.goat.mobile.MainActivity
+import si.goat.mobile.app.MainActivity
 import si.goat.mobile.R
 import java.time.ZoneId
 

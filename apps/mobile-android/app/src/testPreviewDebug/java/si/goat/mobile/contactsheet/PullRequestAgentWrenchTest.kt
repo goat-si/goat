@@ -16,13 +16,13 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestLinkedThread
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.detail.PullRequestActionToolbar
-import si.goat.mobile.features.pullrequests.detail.PullRequestDetailUiState
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestLinkedThread
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.detail.PullRequestActionToolbar
+import si.goat.mobile.features.prs.detail.PullRequestDetailUiState
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /**
  * N7-308: the toolbar's wrench appears only when one of its agent actions can run. With only archived linked threads

@@ -367,6 +367,12 @@ pub(super) async fn connection(
                             p.update_hub_bot_model(&app.host, &tx, &conn_alive, &roster_slots, frame);
                             continue;
                         }
+                        if let Some(ref p) = phone
+                            && phone::roster::is_hub_relay_frame(&frame)
+                        {
+                            p.relay_hub_bot_action(&app.host, &tx, &conn_alive, &roster_slots, conn_id, frame);
+                            continue;
+                        }
                         if let ClientFrame::UpdateBot { req_id, .. } = &frame
                             && let Some(error) = phone::roster::stray_expected_owner(&frame)
                         {

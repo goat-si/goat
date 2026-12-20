@@ -9,7 +9,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.MessageAttachmentRef
+import si.goat.mobile.core.media.MessageAttachmentRef
 import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)

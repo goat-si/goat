@@ -46,12 +46,12 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.DirectDiskRichMediaHost
-import si.goat.mobile.features.media.UnifiedMediaCache
-import si.goat.mobile.features.media.markdownImageCacheKey
+import si.goat.mobile.core.media.DirectDiskRichMediaHost
+import si.goat.mobile.features.media.studio.UnifiedMediaCache
+import si.goat.mobile.features.media.studio.markdownImageCacheKey
 import si.goat.mobile.features.richcontent.LocalRichContentScope
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 import kotlin.math.min
 
 private val MARKDOWN_IMAGE_CORNER_RADIUS = 10.dp

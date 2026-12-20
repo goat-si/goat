@@ -242,7 +242,7 @@ function createMockVerifyRunner(
       return { exitCode: 0, stdout: "v26.12.1\n", stderr: "" };
     }
     if (program.endsWith("/hc") && args[0] === "--version") {
-      return { exitCode: 0, stdout: "herdr-core 0.1.22\n", stderr: "" };
+      return { exitCode: 0, stdout: "herdr-core 0.1.23\n", stderr: "" };
     }
     if ((program.endsWith("/goat2-pen") || program.endsWith("/goat2-pen-rust")) && args[0] === "version") return { exitCode: 0, stdout: `pen ${cfg.version}\n`, stderr: "" };
     if (program === "tar" && args[0] === "-xzf") {

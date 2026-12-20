@@ -18,36 +18,36 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.ComposerSelection
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.HostScopedThreadId
-import si.goat.mobile.core.InboxQueueKind
-import si.goat.mobile.core.InboxResponseCapability
-import si.goat.mobile.core.InlineDecisionState
-import si.goat.mobile.core.LiveGoatCoreClient
-import si.goat.mobile.core.LiveGoatCoreClientFeedParser
-import si.goat.mobile.core.LiveGoatCoreClientProjections
-import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.NativeShellCardRecord
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PhoneAlertPoster
-import si.goat.mobile.core.NotificationPrivacyMode
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.ThreadMoveDirection
-import si.goat.mobile.core.ToolCallStatus
-import si.goat.mobile.core.WorkspaceSnapshot
-import si.goat.mobile.core.ConnectionRouteKind
-import si.goat.mobile.cutover.CutoverPairedMachineRecord
-import si.goat.mobile.cutover.CutoverPairedMachineStore
-import si.goat.mobile.cutover.SecureSecretStore
-import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
-import si.goat.mobile.ui.features.inbox.InboxBiometricOutcome
-import si.goat.mobile.ui.features.inbox.InboxViewModel
-import si.goat.mobile.ui.workspace.threadRefFor
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.inbox.InboxQueueKind
+import si.goat.mobile.features.inbox.InboxResponseCapability
+import si.goat.mobile.features.threads.InlineDecisionState
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeShellCardRecord
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.push.PhoneAlertPoster
+import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.ThreadMoveDirection
+import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.storage.CutoverPairedMachineRecord
+import si.goat.mobile.core.storage.CutoverPairedMachineStore
+import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
+import si.goat.mobile.features.inbox.InboxBiometricOutcome
+import si.goat.mobile.features.inbox.InboxViewModel
+import si.goat.mobile.navigation.threadRefFor
 import java.io.ByteArrayInputStream
 
 /**
@@ -1252,7 +1252,7 @@ class AndroidTF5AWireAndCoreTest {
     @Test
     fun s1_04_threadRefForPreservesEnvironmentIdForNonCachedScopedThread() {
         val ws = WorkspaceSnapshot(
-            connectionState = si.goat.mobile.core.CoreConnectionState.Disconnected,
+            connectionState = si.goat.mobile.core.models.CoreConnectionState.Disconnected,
             activeEnvironmentName = null,
             accountInitial = "G",
             needsYouCount = 0,

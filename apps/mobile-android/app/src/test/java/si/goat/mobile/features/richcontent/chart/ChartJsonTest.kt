@@ -6,7 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.PreviewArtifactFixtures
+import si.goat.mobile.preview.PreviewArtifactFixtures
 
 /**
  * Port of `packages/shared/src/chartJson.test.ts` verifying parsing, normalization,
