@@ -78,6 +78,8 @@
   - `cargo test --locked -p goat2-contracts --test board_contract --test generated`: **11 + 7 passed, 0 failed** (plus earlier `roundtrip`: **49 passed, 0 failed** on identical contract types)
   - `cargo clippy --locked -p goat2-contracts -p goat2-board -p goat2-host-ports -p goat2-host-core -p goat2-host-ws -p goat2-host-bot -p goat2-host-cli -p goat2-host --tests -- -D warnings`: **PASS** (0 warnings)
   - `cargo fmt --all --check`: **PASS**
+  - `pnpm --filter @goat2/web typecheck` & `pnpm -r typecheck` (all 22 TS workspace packages): **PASS**
+  - `pnpm --filter @goat2/web exec vitest run src/host/fakeHost.boards.test.ts`: **2 passed, 0 failed** (covers `FakeBoards` `status` + `wake` handlers)
   - `pnpm check:ratchets`: **PASS** (13,556 files, MCP catalog codegen in sync, unwired seams & perf guards pass)
 
 ### Independent C-Gate Review (Neon x Neon)
@@ -86,5 +88,4 @@
 
 ### NOT RUN
 - `NOT RUN: cargo test --workspace` (scoped to touched crates `goat2-board`, `goat2-contracts`, `goat2-host-cli`, `goat2-host-ws`, `goat2-host`)
-- `NOT RUN: pnpm -r typecheck` / web/desktop/mobile UI suites (only generated `packages/contracts-rs` types changed; verified via `goat2-contracts --test generated` and `pnpm check:ratchets`)
 - `NOT RUN: multi-machine live Pen 2 CLI smoke` (verified via `goat2-host --test remote_board` + `goat2-host-ws` `compat_v1_frame` + `goat2-host-cli` mock-WS contract tests)
