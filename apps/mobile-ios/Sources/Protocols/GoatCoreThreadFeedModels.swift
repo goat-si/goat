@@ -271,7 +271,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     /// RN `canExpand` (`lib/threadActivity.ts:585-589`): failed provider errors never expand.
     public var canExpand: Bool {
         if isSevereProviderError || notifiedChildThreadID != nil { return false }
-        return hasText(callText) || hasText(detail) || hasText(inlineDiff) || questionAnswer != nil
+        return hasText(callText) || hasText(detail) || hasText(inlineDiff) || questionAnswer != nil || (exitCode ?? 0) != 0
     }
 
     /// RN `getCopyText` (`lib/threadActivity.ts:568-577`).

@@ -8,6 +8,45 @@ public enum ComposerMentionSource {
     /// 12B's bare-@ categories that have no native source yet.
     public static let unsupportedCategoryIDs: Set<String> = ["category:skill", "category:app", "category:thread"]
 
+    /// RN `@` capabilities (`Computer`, `Browser`, `Phone`, matching `use-composer-command-menu.ts:771-799`
+    /// and `composerCapabilityItems.ts:62-66`).
+    public static func capabilityCandidates(
+        computerUnavailableReason: String? = nil
+    ) -> [ComposerTriggerCandidate] {
+        let computerUnavailable = computerUnavailableReason != nil
+        return [
+            ComposerTriggerCandidate(
+                id: "capability:computer-use",
+                kind: .capability,
+                title: "Computer",
+                subtitle: computerUnavailableReason ?? "See and use apps on this computer for this turn",
+                symbol: "surface:computer",
+                aliases: ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps"],
+                action: .insert("@computer"),
+                isInactive: computerUnavailable,
+                isInert: computerUnavailable
+            ),
+            ComposerTriggerCandidate(
+                id: "capability:browser",
+                kind: .capability,
+                title: "Browser",
+                subtitle: "Use the built-in browser for this turn",
+                symbol: "surface:browser",
+                aliases: ["browser", "web", "preview"],
+                action: .insert("@browser")
+            ),
+            ComposerTriggerCandidate(
+                id: "capability:phone",
+                kind: .capability,
+                title: "Phone",
+                subtitle: "See and operate a connected device or simulator for this turn",
+                symbol: "surface:phone",
+                aliases: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile"],
+                action: .insert("@phone")
+            ),
+        ]
+    }
+
     public static func fileCandidates(_ matches: [FileSearchMatchItem]) -> [ComposerTriggerCandidate] {
         matches.map { match in
             let parent = (match.path as NSString).deletingLastPathComponent
@@ -160,9 +199,10 @@ struct ComposerMentionMenu: View {
     var body: some View {
         Group {
             if let trigger, trigger.rangeStart != dismissedStart {
+                let allCandidates = ComposerMentionSource.capabilityCandidates() + search.candidates
                 ComposerTriggerMenuView(
                     kind: trigger.kind,
-                    rows: ComposerMentionSource.rows(trigger: trigger, candidates: search.candidates),
+                    rows: ComposerMentionSource.rows(trigger: trigger, candidates: allCandidates),
                     emptyMessage: search.emptyMessage(for: trigger),
                     onSelect: { row in
                         let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.draftText)

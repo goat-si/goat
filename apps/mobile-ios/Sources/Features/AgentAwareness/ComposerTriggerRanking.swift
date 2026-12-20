@@ -143,7 +143,17 @@ public func parseMentionQuery(_ rawQuery: String) -> ParsedComposerMentionQuery 
 }
 
 private func mentionRow(_ candidate: ComposerTriggerCandidate, section: String?, title: String? = nil, action: ComposerTriggerAction? = nil) -> ComposerTriggerRow {
-    ComposerTriggerRow(id: candidate.id, section: section, title: title ?? candidate.title, subtitle: candidate.subtitle, symbol: candidate.symbol, action: action ?? candidate.action)
+    ComposerTriggerRow(
+        id: candidate.id,
+        section: section,
+        title: title ?? candidate.title,
+        subtitle: candidate.subtitle,
+        symbol: candidate.symbol,
+        action: action ?? candidate.action,
+        isInactive: candidate.isInactive,
+        isInert: candidate.isInert,
+        trailingBadge: candidate.trailingBadge
+    )
 }
 private func secondaryWeight(_ kind: ComposerTriggerRowKind) -> Double {
     switch kind { case .capability, .skill: 0.6; case .model: 0.55; default: 0.5 }

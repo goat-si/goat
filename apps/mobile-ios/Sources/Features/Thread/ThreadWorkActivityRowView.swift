@@ -229,10 +229,14 @@ public struct ThreadWorkActivityRowView: View {
                                 .textSelection(.enabled)
                         }
                         if let detail = activity.detail {
-                            Text(detail)
-                                .font(isReasoning ? ThreadWorkLogMetrics.labelFont : ThreadWorkLogMetrics.detailFont)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .textSelection(.enabled)
+                            if isReasoning {
+                                ThreadMarkdownRendererView(markdown: detail, isMutedProse: true)
+                            } else {
+                                Text(detail)
+                                    .font(ThreadWorkLogMetrics.detailFont)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .textSelection(.enabled)
+                            }
                         }
                         if let exitCode = activity.exitCode, exitCode != 0 {
                             Text("exit \(exitCode)")

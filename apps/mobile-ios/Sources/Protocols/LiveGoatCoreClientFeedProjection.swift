@@ -253,12 +253,24 @@ enum LiveGoatCoreClientFeedProjection {
             }
             guard seenEntryIDs.insert(id).inserted else { return }
             let diff = (item["diff"] as? String) ?? (item["patch"] as? String)
+            let statusRaw = ((item["status"] as? String) ?? "").lowercased()
+            let failed = statusRaw == "failed" || (item["isError"] as? Bool) == true
+            let additions = item["additions"] as? Int
+            let deletions = item["deletions"] as? Int
+            let lineCounts: ThreadFeedLineCounts? = {
+                if let additions, let deletions, additions + deletions > 0 {
+                    return ThreadFeedLineCounts(additions: additions, deletions: deletions)
+                }
+                return nil
+            }()
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: .fileChange, lifecycle: .completed, action: .edit,
+                kind: .fileChange, lifecycle: failed ? .failed : .completed, action: .edit,
                 label: hostTitle,
                 changedFiles: files,
-                inlineDiff: diff
+                lineCounts: lineCounts,
+                inlineDiff: diff,
+                indicatesFailure: failed
             )))
 
         case "file_search", "web_search":
@@ -314,19 +326,146 @@ enum LiveGoatCoreClientFeedProjection {
 
         case "dynamic_tool", "tool_call":
             let name = (item["toolName"] as? String) ?? (item["name"] as? String) ?? ""
-            let out = (item["output"] as? String) ?? (item["result"] as? String)
+            let out = Self.projectedTextValue(item["output"]) ?? Self.projectedTextValue(item["result"])
+            let call = Self.projectedTextValue(item["input"]) ?? Self.projectedTextValue(item["arguments"])
+            let statusRaw = ((item["status"] as? String) ?? "").lowercased()
+            let exitCode = item["exitCode"] as? Int
+            let lifecycle = Self.projectedLifecycle(statusRaw: statusRaw, isError: (item["isError"] as? Bool) == true, exitCode: exitCode)
+            let failed = lifecycle == .failed || (item["indicatesFailure"] as? Bool) == true
+            let action = Self.projectedToolAction((item["toolAction"] as? String) ?? (item["action"] as? String))
             guard seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: .dynamicTool, lifecycle: .completed, action: .other,
+                kind: .dynamicTool, lifecycle: lifecycle, action: action,
                 label: hostTitle.isEmpty ? name : hostTitle,
-                callText: (item["input"] as? String),
-                detail: out
+                callText: call,
+                detail: out,
+                exitCode: exitCode,
+                indicatesFailure: failed
+            )))
+
+        case "subagent":
+            guard seenEntryIDs.insert(id).inserted else { return }
+            let subagentID = (item["subagentId"] as? String)?.feedTrimmedNonEmpty ?? id
+            let rawTitle = (item["title"] as? String)?.feedTrimmedNonEmpty
+                ?? (item["prompt"] as? String)?.feedTrimmedNonEmpty
+                ?? "Subagent"
+            let statusRaw = ((item["status"] as? String) ?? "completed").lowercased()
+            let status = Self.projectedSubagentStatus(statusRaw)
+            let lifecycle: ThreadFeedLifecycle = status.isActive ? .inProgress : (status == .failed ? .failed : .completed)
+            let providerID = (item["driver"] as? String)?.feedTrimmedNonEmpty
+                ?? (item["provider"] as? String)?.feedTrimmedNonEmpty
+            let modelSelection = item["modelSelection"] as? [String: Any]
+            let modelName = (item["model"] as? String)?.feedTrimmedNonEmpty
+                ?? (modelSelection?["model"] as? String)?.feedTrimmedNonEmpty
+            let detail = (item["result"] as? String)?.feedTrimmedNonEmpty
+                ?? (item["progress"] as? String)?.feedTrimmedNonEmpty
+            let (startedAt, completedAt) = Self.projectedSubagentTimes(
+                item,
+                isActive: status.isActive,
+                fallbackCreated: createdAt,
+                fallbackUpdated: updatedAt
+            )
+            let subagent = ThreadFeedSubagent(
+                id: subagentID,
+                title: rawTitle,
+                status: status,
+                providerTurnID: (item["providerTurnId"] as? String)?.feedTrimmedNonEmpty,
+                childThreadID: (item["childThreadId"] as? String)?.feedTrimmedNonEmpty,
+                providerID: providerID,
+                modelLabel: modelName,
+                detail: detail,
+                startedAt: startedAt,
+                completedAt: completedAt
+            )
+            entries.append(.activity(ThreadFeedActivity(
+                id: id, createdAt: fallbackDate, runID: runID,
+                kind: .subagent, lifecycle: lifecycle, action: .other,
+                label: rawTitle,
+                detail: detail,
+                indicatesFailure: status == .failed,
+                subagent: subagent
             )))
 
         default:
             break
         }
+    }
+
+    private static func projectedTextValue(_ raw: Any?) -> String? {
+        if let str = raw as? String {
+            return str.feedTrimmedNonEmpty
+        }
+        guard let raw, JSONSerialization.isValidJSONObject(raw),
+              let data = try? JSONSerialization.data(withJSONObject: raw, options: [.sortedKeys]),
+              let encoded = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return encoded.feedTrimmedNonEmpty
+    }
+
+    private static func projectedLifecycle(statusRaw: String, isError: Bool, exitCode: Int?) -> ThreadFeedLifecycle {
+        if isError || (exitCode ?? 0) != 0 || statusRaw == "failed" || statusRaw == "error" {
+            return .failed
+        }
+        switch statusRaw {
+        case "in_progress", "inprogress", "running", "pending", "waiting":
+            return .inProgress
+        case "declined":
+            return .declined
+        case "stopped", "cancelled", "interrupted":
+            return .stopped
+        case "idle":
+            return .idle
+        default:
+            return .completed
+        }
+    }
+
+    private static func projectedToolAction(_ raw: String?) -> ThreadFeedToolAction {
+        switch raw?.lowercased() {
+        case "read": return .read
+        case "list": return .list
+        case "edit": return .edit
+        case "command": return .command
+        case "thread-create", "thread_create": return .threadCreate
+        case "browser": return .browser
+        case "device": return .device
+        case "code-search", "code_search": return .codeSearch
+        case "search": return .search
+        case "update": return .update
+        default: return .other
+        }
+    }
+
+    private static func projectedSubagentStatus(_ raw: String) -> ThreadFeedSubagentStatus {
+        switch raw {
+        case "pending": return .pending
+        case "running", "in_progress", "inprogress": return .running
+        case "waiting": return .waiting
+        case "failed", "error": return .failed
+        case "idle": return .idle
+        case "cancelled": return .cancelled
+        case "interrupted": return .interrupted
+        default: return .completed
+        }
+    }
+
+    private static func projectedSubagentTimes(
+        _ item: [String: Any],
+        isActive: Bool,
+        fallbackCreated: Date?,
+        fallbackUpdated: Date?
+    ) -> (startedAt: Date?, completedAt: Date?) {
+        let started = LiveGoatCoreClientProjections.parseSingleDate(
+            item, keys: ["startedAtMs", "started_at_ms", "startedAt"]
+        ) ?? fallbackCreated
+        let completed: Date? = isActive ? nil : (
+            LiveGoatCoreClientProjections.parseSingleDate(
+                item, keys: ["completedAtMs", "completed_at_ms", "completedAt"]
+            ) ?? fallbackUpdated
+        )
+        return (started, completed)
     }
 }
 

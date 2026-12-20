@@ -42,25 +42,43 @@ public final class ThreadChromeViewModel {
         }
     }
 
-    /// Destinations wired by the shell plus the ones this screen runs itself: Find, Board, and closing terminals,
-    /// which RN runs on the host from the thread screen (`useCloseThreadTerminals.ts`).
+    /// Destinations wired by the shell plus the ones this screen runs itself: Copy thread (local clipboard), Find,
+    /// Board, and closing terminals, which RN runs on the host from the thread screen (`useCloseThreadTerminals.ts`).
     public func available(with destinations: ThreadChromeDestinations) -> Set<ThreadChromeActionKind> {
         var kinds = destinations.available
         // The quick action's RN alerts (choose a feature branch, no open PR) run here.
         kinds.insert(.gitQuickAction)
+        kinds.insert(.copyThread)
         kinds.insert(.findInThread)
         kinds.insert(.closeTerminals)
         if boardService != nil { kinds.insert(.openBoard) }
         return kinds
     }
 
-    /// Runs a menu or bar action. `messages` feeds Find.
+    /// Canonical thread reference markdown chip (`[title](goat-context://v1/thread/thread_<id>)`),
+    /// matching RN `copyThreadShell` (`ThreadHeader.tsx:66-70`) and `ThreadsViewModel.threadReference`.
+    public static func threadReference(threadID: String, title: String) -> String {
+        let collapsed = title
+            .replacingOccurrences(of: #"[\[\]\\\r\n]"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        let label = String(collapsed.prefix(200))
+        return "[\(label.isEmpty ? "thread" : label)](goat-context://v1/thread/thread_\(threadID))"
+    }
+
+    /// Runs a menu or bar action. `messages` feeds Find; `threadTitle` feeds Copy thread when no external handler overrides it.
     public func perform(
         _ action: ThreadChromeAction,
         destinations: ThreadChromeDestinations,
-        messages: [ThreadMessageItem]
+        messages: [ThreadMessageItem],
+        threadTitle: String = ""
     ) {
         switch action {
+        case .copyThread:
+            if !destinations.perform(.copyThread) {
+                ThreadFeedClipboard.copy(Self.threadReference(threadID: threadID, title: threadTitle))
+                GoatHaptics.shared.trigger(.selectionTick)
+            }
         case .findInThread:
             openFind(messages: messages)
         case .openBoard:

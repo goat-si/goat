@@ -444,7 +444,12 @@ public struct ThreadDetailView: View {
             tint: palette.foreground.color,
             showsNewTask: ThreadHeaderLogic.showsNewTask(snapshot: snapshot, layout: layout, available: available),
             onAction: { action in
-                chrome.perform(action, destinations: resolvedDestinations, messages: viewModel.messages)
+                chrome.perform(
+                    action,
+                    destinations: resolvedDestinations,
+                    messages: viewModel.messages,
+                    threadTitle: navigationTitle
+                )
             }
         )
     }
