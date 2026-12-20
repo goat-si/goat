@@ -179,6 +179,7 @@ class SettingsSuiteViewModelHolder : ViewModel() {
                 memoryUndoStore = undoStore,
                 appThemeStore = coreClient.settingsAppThemeStore(),
                 appLocaleStore = localeStore,
+                lockScreenStore = coreClient.settingsLockScreenStore(),
             ) as T
         }
         return ViewModelProvider(store, factory)[SettingsSuiteViewModel::class.java].also { current = it }

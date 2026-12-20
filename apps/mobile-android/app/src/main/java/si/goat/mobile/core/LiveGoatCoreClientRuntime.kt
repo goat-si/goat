@@ -431,6 +431,7 @@ internal class LiveGoatCoreClientRuntime(
 
     fun onHostConnected(attached: AttachedSocket) {
         val id = attached.environmentId
+        reportPresence(attached)
         frames.botRoster.connect(id, attached.socketId, hostLookup(id)?.label ?: id)
         if (!subscribeOnHost("ws:cards:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS, null)) {
             frames.botRoster.fail(id, attached.socketId)

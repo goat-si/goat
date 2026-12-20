@@ -6,13 +6,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * What the Settings view model follows besides the host snapshot: the app's theme preferences and the app locale.
+ * What the Settings view model follows besides the host snapshot: the app's theme preferences, the app locale and the
+ * lock-screen preview preference when its store reports changes (pass-14 N15-303).
  */
 internal fun observeSettingsSources(
     scope: CoroutineScope,
     state: MutableStateFlow<SettingsSuiteUiState>,
     themeStore: SettingsAppThemeStore?,
     localeStore: SettingsAppLocaleStore?,
+    lockScreenStore: SettingsLockScreenPreviewStore,
 ) {
     themeStore?.let { store ->
         scope.launch {
@@ -23,6 +25,9 @@ internal fun observeSettingsSources(
     }
     localeStore?.let { store ->
         scope.launch { store.locale.collect { locale -> state.update { it.copy(appLocale = locale) } } }
+    }
+    lockScreenStore.updates?.let { updates ->
+        scope.launch { updates.collect { mode -> state.update { it.copy(lockScreenPreview = mode) } } }
     }
 }
 

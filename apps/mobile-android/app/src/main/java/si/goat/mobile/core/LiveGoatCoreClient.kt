@@ -36,9 +36,19 @@ class LiveGoatCoreClient(
     private val missingKeyText: (String) -> String = { "Pair $it again." },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     applicationContext: android.content.Context? = null,
+    private val alertContext: android.content.Context? = null,
 ) : GoatCoreClient, GoatLifecycleParticipant, GoatMemoryTrimParticipant, GoatBotRosterClient {
 
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
+    @Volatile private var visible = true
+    private val alertPoster = (alertContext ?: applicationContext)?.let { context ->
+        PhoneAlertPoster(context.applicationContext, foreground = { visible }) { env, id ->
+            _workspace.value.threads.firstOrNull { row ->
+                row.environmentId == env && (row.id == id || row.id == HostScopedThreadId.format(env, id))
+            }?.title
+        }
+    }
+
     private val streamingDeltaFlows = ConcurrentHashMap<String, MutableStateFlow<String>>()
 
     /** Machines restored from the RN app whose migrated key is unusable, with the message to show. */
@@ -77,6 +87,7 @@ class LiveGoatCoreClient(
 
     private val runtime = LiveGoatCoreClientRuntime(
         penChannel = penChannel,
+        onAlertFrame = alertPoster?.let { poster -> { env, raw -> poster.onFrame(env, raw, _preferences.value.notificationPrivacy) } },
         bridge = bridge,
         workspaceFlow = _workspace,
         pairingFlow = _pairingState,
@@ -536,6 +547,7 @@ class LiveGoatCoreClient(
     override fun willResignActive() { runCatching { bridge.willResignActive(clockMs()) } }
 
     override fun didEnterBackground() {
+        visible = false
         runtime.reconnect.setForeground(false)
         runCatching {
             bridge.setActiveSurface(NativeClientSurface.Background, clockMs())
@@ -546,6 +558,7 @@ class LiveGoatCoreClient(
     override fun willEnterForeground() { runCatching { bridge.resumeWrites(clockMs()) } }
 
     override fun didBecomeActive() {
+        visible = true
         runtime.reconnect.setForeground(true)
         runCatching { bridge.resumeWrites(clockMs()); bridge.setActiveSurface(lastForegroundSurface, clockMs()) }
         runtime.retryOfflineHostsImmediately(reason = "foreground")

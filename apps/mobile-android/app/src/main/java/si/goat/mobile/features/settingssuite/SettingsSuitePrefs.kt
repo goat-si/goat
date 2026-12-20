@@ -145,6 +145,13 @@ data class SettingsNotificationPrefs(
     val onlyWhenAway: Boolean = false,
     val finishedTurns: SettingsFinishedTurnAlerts = SettingsFinishedTurnAlerts.OFF,
     val desktopGrace: SettingsDesktopGrace = SettingsDesktopGrace.IMMEDIATE,
+    /**
+     * "Alerts from agents" as the GOAT Bot home computer reports it (else the first connected one). Null while that
+     * computer is not connected or its settings were not read, which hides the section (RN AgentAlertScopeSection).
+     */
+    val agentScope: SettingsAgentAlertScope? = null,
+    /** Whether this phone may change the computer's notification settings (RN canWrite). */
+    val canWriteNotifications: Boolean = false,
 )
 
 enum class SettingsDecisionState { OPEN, ANSWERED, EXPIRED, WITHDRAWN }

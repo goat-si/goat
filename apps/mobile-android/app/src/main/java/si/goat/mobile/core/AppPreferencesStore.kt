@@ -48,11 +48,7 @@ class SharedPreferencesAppPreferencesStore(
                 darkThemeId == AppPreferences.MATERIAL_YOU_THEME_ID,
         )
 
-        val privacy = prefs.getString(KEY_NOTIFICATION_PRIVACY, null)
-            ?.let { raw ->
-                NotificationPrivacyMode.entries.firstOrNull { it.name == raw || it.wireName == raw }
-            }
-            ?: NotificationPrivacyMode.SAFE_GENERIC
+        val privacy = NotificationPrivacyMode.fromStored(prefs.getString(KEY_NOTIFICATION_PRIVACY, null))
 
         return AppPreferences(
             themeMode = mode,

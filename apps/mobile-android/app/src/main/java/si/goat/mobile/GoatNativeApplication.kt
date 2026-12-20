@@ -289,6 +289,7 @@ class GoatNativeApplication : Application() {
                     applicationContext = this,
                     penChannel = channel,
                     bridge = bridgeFactory(),
+                    alertContext = this,
                     secretStore = secretStore,
                     ioDispatcher = ioDispatcher,
                 )
@@ -354,6 +355,7 @@ class GoatNativeApplication : Application() {
                 applicationContext = this,
                 penChannel = channel,
                 bridge = bridge,
+                alertContext = this,
                 secretStore = secretStore,
                 ioDispatcher = Dispatchers.IO,
                 preferencesStore = preferencesStore,

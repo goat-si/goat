@@ -48,29 +48,23 @@ sealed interface PairingState {
 }
 
 /**
- * Lock-screen notification privacy contract. Defaults strictly to [SAFE_GENERIC] so sensitive
- * agent output or prompts never leak onto a locked screen unless the user opts in.
+ * What this device's local alerts show on the lock screen, RN's two-state goatBotLockScreenPreview
+ * (apps/mobile/src/persistence/mobile-preferences.ts, state/preferences.ts lockScreenPreviewOf). [SAFE_GENERIC] shows
+ * only "GOAT" and the kind of update; [FULL] shows thread names and the computer's redacted preview, and only after
+ * the person chose it on this device (Settings > Notifications > Hide message content on lock screen).
  */
-enum class NotificationPrivacyMode(
-    val wireName: String,
-    val title: String,
-    val description: String,
-) {
-    SAFE_GENERIC(
-        wireName = "safe_generic",
-        title = "Safe generic (Recommended)",
-        description = "Lock screen shows only \"GOAT 2 needs your attention\" without prompt or code previews.",
-    ),
-    THREAD_TITLE_ONLY(
-        wireName = "thread_title_only",
-        title = "Thread title only",
-        description = "Shows host and thread title, hiding message bodies and tool commands.",
-    ),
-    FULL_PREVIEW(
-        wireName = "full_preview",
-        title = "Full preview",
-        description = "Shows approval summary and reply snippets on lock-screen notifications.",
-    ),
+enum class NotificationPrivacyMode(val wireName: String) {
+    SAFE_GENERIC("safe_generic"),
+    FULL("full"),
+    ;
+
+    companion object {
+        /**
+         * Fails closed: only a stored "full" is [FULL]. Unset, unknown and the older Android values
+         * ("thread_title_only", "full_preview") read as [SAFE_GENERIC].
+         */
+        fun fromStored(raw: String?): NotificationPrivacyMode = if (raw == FULL.wireName) FULL else SAFE_GENERIC
+    }
 }
 
 enum class AppThemeMode(val label: String) {

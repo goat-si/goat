@@ -28,15 +28,22 @@ class SettingsSuiteViewModel(
     private val appThemeStore: SettingsAppThemeStore? = null,
     /** The app's per-app locale store; when set, Language reads and writes it (N8-205). */
     private val appLocaleStore: SettingsAppLocaleStore? = null,
+    /** This device's lock-screen preview choice, AppPreferences.notificationPrivacy (R13-01). */
+    private val lockScreenStore: SettingsLockScreenPreviewStore = InMemoryLockScreenPreviewStore(),
 ) : ViewModel() {
-    private val state = MutableStateFlow(SettingsSuiteUiState(appLocale = appLocaleStore?.locale?.value))
+    internal val useDeviceAlertPreferences: Boolean = service !is PreviewSettingsSuiteService
+    private val state = MutableStateFlow(
+        SettingsSuiteUiState(appLocale = appLocaleStore?.locale?.value, lockScreenPreview = lockScreenStore.current),
+    )
     val uiState: StateFlow<SettingsSuiteUiState> = state.asStateFlow()
     internal val scheduledList = ScheduledListController(service, viewModelScope)
     private var loadGeneration = 0
     private val writeMutex = Mutex()
+    private val notificationPrivacy =
+        SettingsNotificationPrivacyController(state, service, lockScreenStore, viewModelScope, writeMutex) { ++loadGeneration }
 
     init {
-        observeSettingsSources(viewModelScope, state, appThemeStore, appLocaleStore)
+        observeSettingsSources(viewModelScope, state, appThemeStore, appLocaleStore, lockScreenStore)
     }
 
     fun load(preserveStatus: Boolean = false) {
@@ -260,6 +267,7 @@ class SettingsSuiteViewModel(
     }
 
     fun apply(mutation: SettingsMutation) {
+        if (notificationPrivacy.handle(mutation)) return
         val localeStore = appLocaleStore
         val localeWrite = localeStore?.let { appLocaleWriteFor(mutation) }
         if (localeStore != null && localeWrite != null) {
@@ -372,7 +380,7 @@ class SettingsSuiteViewModel(
                                 ).withReconciledScope()
                             }
                         }
-                        is M4CResult.Failure -> state.update { it.copy(actionErrorMessage = result.error.message) }
+                        is M4CResult.Failure -> state.update { notificationPrivacy.failed(it, mutation, result.error.message) }
                     }
                 }
             } finally {
