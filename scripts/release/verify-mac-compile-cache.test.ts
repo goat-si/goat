@@ -197,7 +197,7 @@ function mockMacVerifyRunner(cacheMode: "valid" | "missing-chunk" | "stray" | "w
       return { exitCode: 0, stdout: "", stderr: "" };
     }
     if (program.endsWith("/node")) return { exitCode: 0, stdout: "v26.12.1\n", stderr: "" };
-    if (program.endsWith("/hc")) return { exitCode: 0, stdout: "hc 0.1.22\n", stderr: "" };
+    if (program.endsWith("/hc")) return { exitCode: 0, stdout: "hc 0.1.23\n", stderr: "" };
     if (program.endsWith("/goat2-pen") || program.endsWith("/goat2-pen-rust")) return { exitCode: 0, stdout: `pen ${NIGHTLY_VERSION}\n`, stderr: "" };
     if (program.endsWith("/goat2-host")) return { exitCode: 0, stdout: JSON.stringify({ version: `goat2-v${NIGHTLY_VERSION}` }), stderr: "" };
     return { exitCode: 0, stdout: "ok\n", stderr: "" };
