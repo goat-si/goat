@@ -173,15 +173,21 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             if let membersObj { envelope["members"] = membersObj }
             if let planResultObj { envelope["plan"] = planResultObj }
             if let summaryObj { envelope["summary"] = summaryObj }
+            if let resolvedReceipts = readObj["resolvedReceipts"] as? [[String: Any]], !resolvedReceipts.isEmpty {
+                envelope["receipts"] = resolvedReceipts
+            }
             let combinedJSON = LiveGoatCoreClientProjections.encodeJSON(envelope)
-            if let projected = try? projector.resetSnapshot(
-                scope: scope,
-                snapshotJSON: combinedJSON,
-                threadID: threadID,
-                fallbackTitle: fallbackTitle
-            ) {
+            do {
+                let projected = try projector.resetSnapshot(
+                    scope: scope,
+                    snapshotJSON: combinedJSON,
+                    threadID: threadID,
+                    fallbackTitle: fallbackTitle
+                )
                 let hw = max(initialHighWater, projected.snapshot.highWaterSeq)
                 return (projected.snapshot.with(highWaterSeq: hw), boardEpoch, scope)
+            } catch {
+                GoatCoreLog.warning("BoardProjectorHandle.resetSnapshot failed for \(discoveredBoardID): \(error)")
             }
         }
 

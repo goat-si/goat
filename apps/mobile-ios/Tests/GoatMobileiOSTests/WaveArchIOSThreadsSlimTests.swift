@@ -10,7 +10,7 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
         let projector = RustFleetProjectorBridge()
 
         let summary = """
-        {"type":"fleet_summary","subId":"sub-1","machines":[
+        {"type":"fleet_summary","subId":"sub-1","alertCount":0,"machines":[
           {"machine":{"nodeId":"mac-a","name":"Mac A"},"state":"online","running":1,"waiting":0,"threads":5,"agents":1,"lastSeenAt":1000},
           {"machine":{"nodeId":"mac-b","name":"Mac B"},"state":"online","running":0,"waiting":0,"threads":2,"agents":0,"lastSeenAt":1000}
         ]}
@@ -22,7 +22,7 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
 
         // Identical machine state with only `lastSeenAt` heartbeat bump MUST be suppressed.
         let heartbeatOnlyDelta = """
-        {"type":"fleet_delta","subId":"sub-1","updated":[
+        {"type":"fleet_delta","subId":"sub-1","alertCount":0,"updated":[
           {"machine":{"nodeId":"mac-a","name":"Mac A"},"state":"online","running":1,"waiting":0,"threads":5,"agents":1,"lastSeenAt":2000}
         ],"removed":[]}
         """
@@ -31,9 +31,17 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
         XCTAssertTrue(suppressedOutcome.suppressed)
         XCTAssertEqual(suppressedOutcome.changedCount, 0)
 
+        // Alert-count-only delta MUST NOT be suppressed (`P2-3`).
+        let alertOnlyDelta = """
+        {"type":"fleet_delta","subId":"sub-1","alertCount":2,"updated":[],"removed":[]}
+        """
+        let alertOutcome = projector.applyFrameJSON(alertOnlyDelta)
+        XCTAssertTrue(alertOutcome.handled)
+        XCTAssertFalse(alertOutcome.suppressed)
+
         // Mixed delta: mac-a unchanged, mac-b changed -> filtered JSON keeps only mac-b.
         let mixedDelta = """
-        {"type":"fleet_delta","subId":"sub-1","updated":[
+        {"type":"fleet_delta","subId":"sub-1","alertCount":2,"updated":[
           {"machine":{"nodeId":"mac-a","name":"Mac A"},"state":"online","running":1,"waiting":0,"threads":5,"agents":1,"lastSeenAt":3000},
           {"machine":{"nodeId":"mac-b","name":"Mac B"},"state":"online","running":2,"waiting":0,"threads":3,"agents":1,"lastSeenAt":3000}
         ],"removed":[]}
@@ -51,13 +59,23 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
             XCTFail("Expected filteredJSON containing only changed machine mac-b")
         }
 
-        let stats = projector.stats()
-        XCTAssertEqual(stats.framesIn, 3)
-        XCTAssertEqual(stats.framesSuppressed, 1)
-        XCTAssertEqual(stats.machinesTracked, 2)
+        // Changing `subId` resets summary tracking so identical machine is not suppressed (`P2-3`).
+        let newSubDelta = """
+        {"type":"fleet_delta","subId":"sub-2","alertCount":2,"updated":[
+          {"machine":{"nodeId":"mac-a","name":"Mac A"},"state":"online","running":1,"waiting":0,"threads":5,"agents":1,"lastSeenAt":4000}
+        ],"removed":[]}
+        """
+        let newSubOutcome = projector.applyFrameJSON(newSubDelta)
+        XCTAssertTrue(newSubOutcome.handled)
+        XCTAssertFalse(newSubOutcome.suppressed)
 
-        // Reset clears tracked state so next delta is no longer suppressed.
-        projector.reset()
+        let stats = projector.stats()
+        XCTAssertEqual(stats.framesIn, 5)
+        XCTAssertEqual(stats.framesSuppressed, 1)
+
+        // Malformed JSON fails closed by resetting tracked state (`fleet_ffi.rs:214-218`).
+        let invalidOutcome = projector.applyFrameJSON("{bad json")
+        XCTAssertFalse(invalidOutcome.handled)
         XCTAssertEqual(projector.stats().machinesTracked, 0)
     }
 
@@ -81,6 +99,7 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
             epoch: "ep-1"
         )
 
+        // Wire-exact `BoardSnapshotJson` matching `goat2_contracts::board` (`P1-2`, `P1-5`).
         let snapshotJSON = """
         {
           "read": {
@@ -92,6 +111,8 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
             "more": false,
             "events": [
               {
+                "boardId": "brd_thr_1",
+                "epoch": "ep-1",
                 "seq": 1,
                 "eventId": "ev_1",
                 "author": {"kind": "member", "memberId": "bmb_1"},
@@ -103,9 +124,12 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
                 "hop": 0,
                 "membershipGeneration": 1,
                 "urgent": false,
+                "provenance": {"kind": "trusted"},
                 "createdAt": "2026-12-20T00:00:00Z"
               },
               {
+                "boardId": "brd_thr_1",
+                "epoch": "ep-1",
                 "seq": 2,
                 "eventId": "ev_2",
                 "author": {"kind": "member", "memberId": "bmb_1"},
@@ -117,10 +141,19 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
                 "hop": 0,
                 "membershipGeneration": 1,
                 "urgent": true,
+                "provenance": {"kind": "trusted"},
                 "createdAt": "2026-12-20T00:01:00Z"
               }
             ]
           },
+          "receipts": [
+            {
+              "eventId": "ev_1",
+              "memberId": "bmb_1",
+              "state": "resolved",
+              "updatedAt": "2026-12-20T00:01:30Z"
+            }
+          ],
           "members": {
             "boardId": "brd_thr_1",
             "members": [
@@ -143,6 +176,7 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
           "plan": {
             "boardId": "brd_thr_1",
             "plan": {
+              "boardId": "brd_thr_1",
               "revision": 1,
               "goal": {"title": "Ship Slim Threads", "line": "Zero files >= 800L"},
               "outcomes": [{"id": "out_1", "text": "Wire BoardProjectorHandle", "channel": "main"}]
@@ -159,17 +193,20 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
         )
         XCTAssertEqual(projected.snapshot.boardID, "brd_thr_1")
         XCTAssertEqual(projected.snapshot.posts.count, 2)
+        XCTAssertEqual(projected.snapshot.posts.first(where: { $0.id == "ev_1" })?.isResolved, true)
         XCTAssertEqual(projected.snapshot.members.first?.alias, "ios-lane")
         XCTAssertEqual(projected.snapshot.goal?.title, "Ship Slim Threads")
         XCTAssertEqual(projected.snapshot.outcomes.count, 1)
         XCTAssertEqual(projected.snapshot.highWaterSeq, 2)
         XCTAssertEqual(try bridge.scopeCount(), 1)
 
-        // Apply live event update & verify monotonic watermark + revision bump.
+        // Apply live event update & verify incremental drain preserves prior posts + members (`P1-1`).
         let updateJSON = """
         {
           "type": "event",
           "event": {
+            "boardId": "brd_thr_1",
+            "epoch": "ep-1",
             "seq": 3,
             "eventId": "ev_3",
             "author": {"kind": "person"},
@@ -181,6 +218,7 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
             "hop": 1,
             "membershipGeneration": 1,
             "urgent": false,
+            "provenance": {"kind": "trusted"},
             "createdAt": "2026-12-20T00:02:00Z"
           }
         }
@@ -194,6 +232,8 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
             fallbackTitle: "Slim Board"
         )
         XCTAssertNotNil(drained)
+        XCTAssertEqual(drained?.snapshot.posts.count, 3)
+        XCTAssertEqual(drained?.snapshot.members.count, 1)
         XCTAssertEqual(drained?.snapshot.highWaterSeq, 3)
 
         // Mark read moves read watermark forward; repeating same seq is idempotent.
@@ -207,38 +247,36 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
 
     // MARK: - 3. ThreadSessionHandle Bridge (`thread_session_ffi`)
 
-    func testThreadSessionBridgeCoalescesDeltasEvictsOnMemoryWarningAndTracksInboxActivity() throws {
+    func testThreadSessionBridgeCoalescesDeltasRefCountsAndTracksInboxActivity() throws {
         let session = RustThreadSessionBridge()
         XCTAssertTrue(try session.openThreadSession(environmentID: "env-1", threadID: "thr-1", nowMs: 1_000))
+        // Overlapping open for same thread increments ref-count without reopening (`P2-1`).
+        XCTAssertFalse(try session.openThreadSession(environmentID: "env-1", threadID: "thr-1", nowMs: 1_005))
+        // First close decrements ref-count while keeping the live session open.
+        XCTAssertFalse(try session.closeThreadSession(environmentID: "env-1", threadID: "thr-1"))
+
         XCTAssertTrue(try session.openThreadSession(environmentID: "env-1", threadID: "thr-2", nowMs: 1_000))
         try session.setActiveSurface(.thread(environmentID: "env-1", threadID: "thr-1"))
 
-        // Enqueue deltas on active thread and flush once due.
+        // Enqueue deltas on active thread (still open after overlapping close) and flush once due.
         let decision1 = try session.enqueueSessionDelta(
-            environmentID: "env-1",
-            threadID: "thr-1",
-            delta: "Hello ",
-            nowMs: 1_000
+            environmentID: "env-1", threadID: "thr-1", delta: "Hello ", nowMs: 1_000
         )
         let decision2 = try session.enqueueSessionDelta(
-            environmentID: "env-1",
-            threadID: "thr-1",
-            delta: "world",
-            nowMs: 1_010
+            environmentID: "env-1", threadID: "thr-1", delta: "world", nowMs: 1_010
         )
         let flushAt = max(decision1.nextFlushAtMs ?? 1_100, decision2.nextFlushAtMs ?? 1_100) + 50
         var packets = try session.flushDueSessionDeltas(nowMs: flushAt)
         if let immediate = decision1.flushed { packets.insert(immediate, at: 0) }
         if let immediate = decision2.flushed { packets.append(immediate) }
-        let combined = packets.flatMap(\.deltas).joined()
-        XCTAssertEqual(combined, "Hello world")
+        XCTAssertEqual(packets.flatMap(\.deltas).joined(), "Hello world")
 
         // Memory warning keeping active surface evicts background thr-2 while keeping active thr-1.
         let report = try session.evictSessionsOnMemoryWarning(keepActiveSurface: true)
         XCTAssertTrue(report.evictedThreadIDs.contains("thr-2"))
         XCTAssertEqual(report.retainedSessionCount, 1)
 
-        // Priority Inbox activity tracking via ThreadSessionHandle.
+        // Priority Inbox activity tracking normalizes empty machineID cleanly (`P2-2`).
         let item = InboxDecisionItem(
             id: "dec-1",
             threadID: "env-1::thr-1",
@@ -246,12 +284,12 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
             title: "Run tests",
             summary: "Approve swift test",
             requiresBiometricApproval: false,
-            machineID: "env-1",
+            machineID: "",
             createdAt: Date(timeIntervalSince1970: 1_700_000_000)
         )
         let summary = session.syncInboxItems([item], nowMs: 1_700_000_100_000)
         XCTAssertEqual(summary.needsYouCount, 1)
-        XCTAssertFalse(session.canSnooze(environmentID: "env-1", itemID: "dec-1"))
+        XCTAssertFalse(session.canSnooze(environmentID: "", itemID: "dec-1"))
 
         let clearedSummary = session.syncInboxItems([], nowMs: 1_700_000_200_000)
         XCTAssertEqual(clearedSummary.needsYouCount, 0)
@@ -261,15 +299,15 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
     // MARK: - 4. History Pagination State & Build 7/8/9 P0 Invariants
 
     func testHistoryPaginationStateAndBuild8PrioritySortInvariants() {
-        // Inherited history pagination state when own log is exhausted and cursor exists.
-        let state = ThreadHistoryPageMerger.computePaginationState(
+        // Inherited history pagination state when own log is exhausted and status is nil (`P1-4`).
+        let stateWithoutStatus = ThreadHistoryPageMerger.computePaginationState(
             oldestSeq: 1,
             inheritedNextCursor: ["threadId": "parent-thr", "before": 42],
-            inheritedStatus: "pending"
+            inheritedStatus: nil
         )
-        XCTAssertTrue(state.hasMore)
-        XCTAssertTrue(state.hasMoreInherited)
-        XCTAssertEqual(state.nextAction, "read_inherited_cursor")
+        XCTAssertTrue(stateWithoutStatus.hasMore)
+        XCTAssertTrue(stateWithoutStatus.hasMoreInherited)
+        XCTAssertEqual(stateWithoutStatus.nextAction, "read_inherited_cursor")
 
         // Build 6/7/8 P0: Priority ordering uses rank (0 -> 1 -> 2), then newest lastPromptAt desc (not pinned-first).
         let olderPinned = ThreadSummary(

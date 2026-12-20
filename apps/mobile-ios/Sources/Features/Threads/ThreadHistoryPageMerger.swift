@@ -377,8 +377,7 @@ extension ThreadHistoryPageMerger {
         #if canImport(GoatClientCore)
         let inheritedJSON: String? = {
             guard inheritedNextCursor != nil || inheritedStatus != nil else { return nil }
-            var obj: [String: Any] = [:]
-            if let inheritedStatus { obj["status"] = inheritedStatus }
+            var obj: [String: Any] = ["status": inheritedStatus ?? "resolved"]
             if let inheritedNextCursor { obj["nextCursor"] = inheritedNextCursor }
             return LiveGoatCoreClientProjections.encodeJSON(obj)
         }()

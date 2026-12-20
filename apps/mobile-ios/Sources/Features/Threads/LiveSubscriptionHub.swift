@@ -34,6 +34,8 @@ public final class RustFleetProjectorBridge: @unchecked Sendable {
     private let lock = NSLock()
     private var hasSummary = false
     private var trackedHashesByNodeID: [String: String] = [:]
+    private var lastSubID: String?
+    private var lastAlertCount: UInt64?
     private var framesIn: UInt64 = 0
     private var framesSuppressed: UInt64 = 0
     private var dirtyEmitted: UInt64 = 0
@@ -56,13 +58,24 @@ public final class RustFleetProjectorBridge: @unchecked Sendable {
             filteredJSON: outcome.filteredJson
         )
         #else
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(frameJSON),
-              let type = root["type"] as? String,
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(frameJSON) else {
+            reset()
+            return .unhandled
+        }
+        guard let type = root["type"] as? String,
               type == "fleet_summary" || type == "fleet_delta" else {
             return .unhandled
         }
         return lock.withLock {
             framesIn &+= 1
+            let incomingSubID = root["subId"] as? String
+            if let incomingSubID, let prevSubID = lastSubID, incomingSubID != prevSubID {
+                hasSummary = false
+                trackedHashesByNodeID.removeAll(keepingCapacity: true)
+                lastAlertCount = nil
+            }
+            if let incomingSubID { lastSubID = incomingSubID }
+            let incomingAlertCount = LiveGoatCoreClientProjections.uint64Value(root["alertCount"])
             if type == "fleet_summary" {
                 let machines = (root["machines"] as? [[String: Any]]) ?? []
                 trackedHashesByNodeID.removeAll(keepingCapacity: true)
@@ -72,6 +85,7 @@ public final class RustFleetProjectorBridge: @unchecked Sendable {
                     }
                 }
                 hasSummary = true
+                lastAlertCount = incomingAlertCount
                 dirtyEmitted &+= UInt64(trackedHashesByNodeID.count)
                 return FleetApplyOutcomeSnapshot(
                     handled: true, suppressed: false,
@@ -98,9 +112,15 @@ public final class RustFleetProjectorBridge: @unchecked Sendable {
                     dirtyEntries.append(entry)
                 }
             }
+            let alertChanged: Bool = {
+                guard let incomingAlertCount else { return false }
+                let changed = lastAlertCount != incomingAlertCount
+                lastAlertCount = incomingAlertCount
+                return changed
+            }()
             let total = UInt32(trackedHashesByNodeID.count)
             let changedCount = UInt32(dirtyEntries.count) + (removedAny ? UInt32(removed.count) : 0)
-            if hasSummary && dirtyEntries.isEmpty && !removedAny {
+            if hasSummary && dirtyEntries.isEmpty && !removedAny && !alertChanged {
                 framesSuppressed &+= 1
                 return FleetApplyOutcomeSnapshot(
                     handled: true, suppressed: true, changedCount: 0, totalMachines: total, filteredJSON: nil
@@ -128,6 +148,8 @@ public final class RustFleetProjectorBridge: @unchecked Sendable {
         lock.withLock {
             hasSummary = false
             trackedHashesByNodeID.removeAll()
+            lastSubID = nil
+            lastAlertCount = nil
         }
         #endif
     }
@@ -238,8 +260,9 @@ final class LiveSubscriptionHub: @unchecked Sendable {
                     let outcome = LiveSubscriptionHub.shared.filterFleetFrame(
                         for: client, environmentID: envID, socketID: socketID, rawJSON: rawJSON
                     )
-                    if outcome.handled && outcome.suppressed { return }
-                    if outcome.handled, let filtered = outcome.filteredJSON {
+                    let hasHomeNodeChange = (frameType == "fleet_delta") && resolvedRoot.keys.contains("homeNodeId")
+                    if outcome.handled && outcome.suppressed && !hasHomeNodeChange { return }
+                    if outcome.handled, let filtered = outcome.filteredJSON, filtered != rawJSON {
                         effectiveJSON = filtered
                         root = LiveGoatCoreClientProjections.parseJSONObject(filtered) ?? resolvedRoot
                     }

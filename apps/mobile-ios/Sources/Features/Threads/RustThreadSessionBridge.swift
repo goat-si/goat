@@ -40,16 +40,13 @@ public struct ThreadActivitySummarySnapshot: Sendable, Equatable {
     public let totalUnreadCount: UInt32
 
     public static let empty = ThreadActivitySummarySnapshot(
-        needsYouCount: 0,
-        runningCount: 0,
-        unreadDoneCount: 0,
-        snoozedCount: 0,
-        totalUnreadCount: 0
+        needsYouCount: 0, runningCount: 0, unreadDoneCount: 0, snoozedCount: 0, totalUnreadCount: 0
     )
 }
 
 /// Thin Swift facade over Rust `ThreadSessionHandle` (`crates/goat2-client-ffi/src/thread_session_ffi/`).
-/// Drives both active-surface thread delta coalescing / memory eviction AND Priority Inbox activity tracking.
+/// Reference-counts open thread sessions across overlapping SwiftUI view-model lifecycles and
+/// serializes Priority Inbox activity synchronization under a single strict lock order (`lock -> handle`).
 public final class RustThreadSessionBridge: @unchecked Sendable {
     public static let shared = RustThreadSessionBridge()
 
@@ -58,16 +55,18 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         let itemID: String
     }
 
-    private let syncLock = NSLock()
-    private var syncedInboxKeys: Set<TrackedKey> = []
-
-    #if canImport(GoatClientCore)
-    private let handle: ThreadSessionHandle
-    #else
     private struct SessionKey: Hashable {
         let environmentID: String
         let threadID: String
     }
+
+    private let lock = NSLock()
+    private var syncedInboxKeys: Set<TrackedKey> = []
+    private var openSessionRefCounts: [SessionKey: Int] = [:]
+
+    #if canImport(GoatClientCore)
+    private let handle: ThreadSessionHandle
+    #else
     private struct BufferedSession {
         var deltas: [String] = []
         var totalBytes: UInt64 = 0
@@ -78,7 +77,6 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         let hasNeedsYou: Bool
         var isUnread: Bool
     }
-    private let lock = NSLock()
     private var activeSurface: ThreadSessionSurface = .workspace
     private var sessions: [SessionKey: BufferedSession] = [:]
     private var activityItems: [TrackedKey: LocalActivityItem] = [:]
@@ -90,6 +88,11 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         #endif
     }
 
+    private static func normalizedEnvironmentID(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "default" : trimmed
+    }
+
     // MARK: - Thread Session Coalescer & Memory Eviction
 
     public func setActiveSurface(_ surface: ThreadSessionSurface) throws {
@@ -98,13 +101,13 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         case .workspace:
             .workspace
         case .thread(let environmentID, let threadID):
-            .thread(environmentId: environmentID, threadId: threadID)
+            .thread(environmentId: Self.normalizedEnvironmentID(environmentID), threadId: threadID)
         case .bot(let environmentID, let botID):
-            .bot(environmentId: environmentID, botId: botID)
+            .bot(environmentId: Self.normalizedEnvironmentID(environmentID), botId: botID)
         case .terminal(let environmentID, let threadID, let sessionID):
-            .terminal(environmentId: environmentID, threadId: threadID, sessionId: sessionID)
+            .terminal(environmentId: Self.normalizedEnvironmentID(environmentID), threadId: threadID, sessionId: sessionID)
         case .review(let environmentID, let threadID):
-            .review(environmentId: environmentID, threadId: threadID)
+            .review(environmentId: Self.normalizedEnvironmentID(environmentID), threadId: threadID)
         case .background:
             .background
         }
@@ -116,26 +119,43 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
 
     @discardableResult
     public func openThreadSession(environmentID: String, threadID: String, nowMs: UInt64) throws -> Bool {
-        #if canImport(GoatClientCore)
-        return try handle.openThreadSession(environmentId: environmentID, threadId: threadID, nowMs: nowMs)
-        #else
-        return lock.withLock {
-            let key = SessionKey(environmentID: environmentID, threadID: threadID)
-            let isNew = sessions[key] == nil
-            if isNew { sessions[key] = BufferedSession() }
-            return isNew
+        let envID = Self.normalizedEnvironmentID(environmentID)
+        let key = SessionKey(environmentID: envID, threadID: threadID)
+        lock.lock()
+        defer { lock.unlock() }
+        let currentRefs = openSessionRefCounts[key] ?? 0
+        if currentRefs > 0 {
+            openSessionRefCounts[key] = currentRefs + 1
+            return false
         }
+        #if canImport(GoatClientCore)
+        let opened = try handle.openThreadSession(environmentId: envID, threadId: threadID, nowMs: nowMs)
+        openSessionRefCounts[key] = 1
+        return opened
+        #else
+        let isNew = sessions[key] == nil
+        if isNew { sessions[key] = BufferedSession() }
+        openSessionRefCounts[key] = 1
+        return isNew
         #endif
     }
 
     @discardableResult
     public func closeThreadSession(environmentID: String, threadID: String) throws -> Bool {
-        #if canImport(GoatClientCore)
-        return try handle.closeThreadSession(environmentId: environmentID, threadId: threadID)
-        #else
-        return lock.withLock {
-            sessions.removeValue(forKey: SessionKey(environmentID: environmentID, threadID: threadID)) != nil
+        let envID = Self.normalizedEnvironmentID(environmentID)
+        let key = SessionKey(environmentID: envID, threadID: threadID)
+        lock.lock()
+        defer { lock.unlock() }
+        let currentRefs = openSessionRefCounts[key] ?? 0
+        if currentRefs > 1 {
+            openSessionRefCounts[key] = currentRefs - 1
+            return false
         }
+        openSessionRefCounts.removeValue(forKey: key)
+        #if canImport(GoatClientCore)
+        return try handle.closeThreadSession(environmentId: envID, threadId: threadID)
+        #else
+        return sessions.removeValue(forKey: key) != nil
         #endif
     }
 
@@ -145,12 +165,10 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         delta: String,
         nowMs: UInt64
     ) throws -> ThreadSessionCoalesceDecision {
+        let envID = Self.normalizedEnvironmentID(environmentID)
         #if canImport(GoatClientCore)
         let decision = try handle.enqueueSessionDelta(
-            environmentId: environmentID,
-            threadId: threadID,
-            delta: delta,
-            nowMs: nowMs
+            environmentId: envID, threadId: threadID, delta: delta, nowMs: nowMs
         )
         return ThreadSessionCoalesceDecision(
             flushed: decision.flushed.map(Self.mapPacket),
@@ -159,12 +177,12 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         )
         #else
         return try lock.withLock {
-            let key = SessionKey(environmentID: environmentID, threadID: threadID)
+            let key = SessionKey(environmentID: envID, threadID: threadID)
             guard var session = sessions[key] else {
                 throw GoatCoreError.rpcFailure(message: "Thread session '\(threadID)' is not open.")
             }
             let windowMs: UInt64 = switch activeSurface {
-            case .thread(let env, let tid) where env == environmentID && tid == threadID: 32
+            case .thread(let env, let tid) where Self.normalizedEnvironmentID(env) == envID && tid == threadID: 32
             case .background: 250
             default: 100
             }
@@ -174,11 +192,8 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
             session.flushAtMs = deadline
             if nowMs >= deadline || session.totalBytes >= 16_384 {
                 let packet = ThreadSessionDeltaPacket(
-                    environmentID: environmentID,
-                    threadID: threadID,
-                    deltas: session.deltas,
-                    totalBytes: session.totalBytes,
-                    coalesceWindowMs: windowMs
+                    environmentID: envID, threadID: threadID,
+                    deltas: session.deltas, totalBytes: session.totalBytes, coalesceWindowMs: windowMs
                 )
                 session.deltas.removeAll(keepingCapacity: true)
                 session.totalBytes = 0
@@ -201,11 +216,8 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
             for (key, var session) in sessions {
                 guard let deadline = session.flushAtMs, nowMs >= deadline, !session.deltas.isEmpty else { continue }
                 packets.append(ThreadSessionDeltaPacket(
-                    environmentID: key.environmentID,
-                    threadID: key.threadID,
-                    deltas: session.deltas,
-                    totalBytes: session.totalBytes,
-                    coalesceWindowMs: 32
+                    environmentID: key.environmentID, threadID: key.threadID,
+                    deltas: session.deltas, totalBytes: session.totalBytes, coalesceWindowMs: 32
                 ))
                 session.deltas.removeAll(keepingCapacity: true)
                 session.totalBytes = 0
@@ -226,36 +238,41 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
     }
 
     public func evictSessionsOnMemoryWarning(keepActiveSurface: Bool) throws -> ThreadSessionMemoryEvictionReport {
+        lock.lock()
+        defer { lock.unlock() }
         #if canImport(GoatClientCore)
         let report = try handle.evictSessionsOnMemoryWarning(keepActiveSurface: keepActiveSurface)
+        let evictedSet = Set(report.evictedThreadIds)
+        for key in Array(openSessionRefCounts.keys) where evictedSet.contains(key.threadID) {
+            openSessionRefCounts.removeValue(forKey: key)
+        }
         return ThreadSessionMemoryEvictionReport(
             evictedThreadIDs: report.evictedThreadIds,
             retainedSessionCount: report.retainedSessionCount,
             freedBufferedBytes: report.freedBufferedBytes
         )
         #else
-        return lock.withLock {
-            var evicted: [String] = []
-            var freed: UInt64 = 0
-            for (key, session) in Array(sessions) {
-                let isActive: Bool = switch activeSurface {
-                case .thread(let env, let tid), .review(let env, let tid), .terminal(let env, let tid, _):
-                    keepActiveSurface && env == key.environmentID && tid == key.threadID
-                default:
-                    false
-                }
-                if !isActive {
-                    evicted.append(key.threadID)
-                    freed &+= session.totalBytes
-                    sessions.removeValue(forKey: key)
-                }
+        var evicted: [String] = []
+        var freed: UInt64 = 0
+        for (key, session) in Array(sessions) {
+            let isActive: Bool = switch activeSurface {
+            case .thread(let env, let tid), .review(let env, let tid), .terminal(let env, let tid, _):
+                keepActiveSurface && Self.normalizedEnvironmentID(env) == key.environmentID && tid == key.threadID
+            default:
+                false
             }
-            return ThreadSessionMemoryEvictionReport(
-                evictedThreadIDs: evicted.sorted(),
-                retainedSessionCount: UInt32(sessions.count),
-                freedBufferedBytes: freed
-            )
+            if !isActive {
+                evicted.append(key.threadID)
+                freed &+= session.totalBytes
+                sessions.removeValue(forKey: key)
+                openSessionRefCounts.removeValue(forKey: key)
+            }
         }
+        return ThreadSessionMemoryEvictionReport(
+            evictedThreadIDs: evicted.sorted(),
+            retainedSessionCount: UInt32(sessions.count),
+            freedBufferedBytes: freed
+        )
         #endif
     }
 
@@ -263,67 +280,63 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
 
     @discardableResult
     public func syncInboxItems(_ items: [InboxDecisionItem], nowMs: UInt64) -> ThreadActivitySummarySnapshot {
-        var nextKeys = Set<TrackedKey>()
-        nextKeys.reserveCapacity(items.count)
-        for item in items {
-            let key = TrackedKey(environmentID: item.machineID, itemID: item.id)
-            nextKeys.insert(key)
-            upsertInboxItem(item, nowMs: nowMs)
-        }
-        let staleKeys = syncLock.withLock { () -> [TrackedKey] in
-            let stale = syncedInboxKeys.subtracting(nextKeys)
+        lock.withLock {
+            var nextKeys = Set<TrackedKey>()
+            nextKeys.reserveCapacity(items.count)
+            for item in items {
+                let envID = Self.normalizedEnvironmentID(item.machineID)
+                let key = TrackedKey(environmentID: envID, itemID: item.id)
+                nextKeys.insert(key)
+                upsertInboxItemLocked(item, environmentID: envID, nowMs: nowMs)
+            }
+            let staleKeys = syncedInboxKeys.subtracting(nextKeys)
             syncedInboxKeys = nextKeys
-            return Array(stale)
+            for stale in staleKeys {
+                removeActivityItemLocked(environmentID: stale.environmentID, itemID: stale.itemID, nowMs: nowMs)
+            }
+            return activitySummaryLocked(ownedAgentsOnly: false, nowMs: nowMs)
         }
-        for stale in staleKeys {
-            removeActivityItem(environmentID: stale.environmentID, itemID: stale.itemID, nowMs: nowMs)
-        }
-        return activitySummary(ownedAgentsOnly: false, nowMs: nowMs)
     }
 
     public func canSnooze(environmentID: String, itemID: String) -> Bool {
+        let envID = Self.normalizedEnvironmentID(environmentID)
         #if canImport(GoatClientCore)
-        let key = FfiActivityItemKey(environmentId: environmentID, itemId: itemID)
+        let key = FfiActivityItemKey(environmentId: envID, itemId: itemID)
         return (try? handle.canSnooze(key: key)) ?? false
         #else
         return lock.withLock {
-            guard let item = activityItems[TrackedKey(environmentID: environmentID, itemID: itemID)] else {
-                return false
-            }
+            guard let item = activityItems[TrackedKey(environmentID: envID, itemID: itemID)] else { return false }
             return !item.hasNeedsYou
         }
         #endif
     }
 
     public func activitySummary(ownedAgentsOnly: Bool, nowMs: UInt64) -> ThreadActivitySummarySnapshot {
+        lock.withLock { activitySummaryLocked(ownedAgentsOnly: ownedAgentsOnly, nowMs: nowMs) }
+    }
+
+    private func activitySummaryLocked(ownedAgentsOnly: Bool, nowMs: UInt64) -> ThreadActivitySummarySnapshot {
         #if canImport(GoatClientCore)
         guard let s = try? handle.activitySummary(ownedAgentsOnly: ownedAgentsOnly, nowMs: nowMs) else {
             return .empty
         }
         return ThreadActivitySummarySnapshot(
-            needsYouCount: s.needsYouCount,
-            runningCount: s.runningCount,
-            unreadDoneCount: s.unreadDoneCount,
-            snoozedCount: s.snoozedCount,
+            needsYouCount: s.needsYouCount, runningCount: s.runningCount,
+            unreadDoneCount: s.unreadDoneCount, snoozedCount: s.snoozedCount,
             totalUnreadCount: s.totalUnreadCount
         )
         #else
         _ = (ownedAgentsOnly, nowMs)
-        return lock.withLock {
-            let needsYou = UInt32(activityItems.values.filter(\.hasNeedsYou).count)
-            let unread = UInt32(activityItems.values.filter(\.isUnread).count)
-            return ThreadActivitySummarySnapshot(
-                needsYouCount: needsYou,
-                runningCount: 0,
-                unreadDoneCount: 0,
-                snoozedCount: 0,
-                totalUnreadCount: unread
-            )
-        }
+        let needsYou = UInt32(activityItems.values.filter(\.hasNeedsYou).count)
+        let unread = UInt32(activityItems.values.filter(\.isUnread).count)
+        return ThreadActivitySummarySnapshot(
+            needsYouCount: needsYou, runningCount: 0, unreadDoneCount: 0,
+            snoozedCount: 0, totalUnreadCount: unread
+        )
         #endif
     }
 
-    private func upsertInboxItem(_ item: InboxDecisionItem, nowMs: UInt64) {
+    private func upsertInboxItemLocked(_ item: InboxDecisionItem, environmentID: String, nowMs: UInt64) {
         let activityMs = item.createdAt.map { UInt64(max(0, ($0.timeIntervalSince1970 * 1000.0).rounded())) } ?? nowMs
         #if canImport(GoatClientCore)
         let kind: FfiActivityItemKind = switch item.kind {
@@ -331,58 +344,40 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         case .decision, .userInput: .decision
         }
         let input = FfiActivityItemInput(
-            key: FfiActivityItemKey(environmentId: item.machineID, itemId: item.id),
-            kind: kind,
-            tab: .approvals,
-            title: item.title,
-            ownedByCurrentUser: true,
+            key: FfiActivityItemKey(environmentId: environmentID, itemId: item.id),
+            kind: kind, tab: .approvals, title: item.title, ownedByCurrentUser: true,
             hasPendingApprovals: item.kind == .approval || item.kind == .handoff || item.kind == .secret,
             hasPendingUserInput: item.kind == .userInput || item.kind == .decision,
             pendingUserInputAtMs: (item.kind == .userInput || item.kind == .decision) ? activityMs : nil,
             hasPendingSubagentRequest: item.routedToParent,
-            pendingGuestMessageCount: 0,
-            hasActionableProposedPlan: false,
-            isRunning: false,
-            isFailed: false,
-            failedAtMs: nil,
-            hasRuntimeError: false,
-            isSettled: false,
-            isArchived: false,
-            isPinned: false,
-            snoozedAtMs: nil,
-            snoozedUntilMs: nil,
-            lastActivityAtMs: activityMs,
-            lastReadAtMs: nil
+            pendingGuestMessageCount: 0, hasActionableProposedPlan: false,
+            isRunning: false, isFailed: false, failedAtMs: nil, hasRuntimeError: false,
+            isSettled: false, isArchived: false, isPinned: false,
+            snoozedAtMs: nil, snoozedUntilMs: nil,
+            lastActivityAtMs: activityMs, lastReadAtMs: nil
         )
         _ = try? handle.upsertActivityItem(input: input, nowMs: nowMs)
         #else
-        lock.withLock {
-            let key = TrackedKey(environmentID: item.machineID, itemID: item.id)
-            activityItems[key] = LocalActivityItem(key: key, hasNeedsYou: true, isUnread: true)
-        }
+        let key = TrackedKey(environmentID: environmentID, itemID: item.id)
+        activityItems[key] = LocalActivityItem(key: key, hasNeedsYou: true, isUnread: true)
         #endif
     }
 
-    private func removeActivityItem(environmentID: String, itemID: String, nowMs: UInt64) {
+    private func removeActivityItemLocked(environmentID: String, itemID: String, nowMs: UInt64) {
         #if canImport(GoatClientCore)
         _ = try? handle.removeActivityItem(
-            key: FfiActivityItemKey(environmentId: environmentID, itemId: itemID),
-            nowMs: nowMs
+            key: FfiActivityItemKey(environmentId: environmentID, itemId: itemID), nowMs: nowMs
         )
         #else
-        _ = lock.withLock {
-            activityItems.removeValue(forKey: TrackedKey(environmentID: environmentID, itemID: itemID))
-        }
+        activityItems.removeValue(forKey: TrackedKey(environmentID: environmentID, itemID: itemID))
         #endif
     }
 
     #if canImport(GoatClientCore)
     private static func mapPacket(_ packet: FfiSessionDeltaPacket) -> ThreadSessionDeltaPacket {
         ThreadSessionDeltaPacket(
-            environmentID: packet.environmentId,
-            threadID: packet.threadId,
-            deltas: packet.deltas,
-            totalBytes: packet.totalBytes,
+            environmentID: packet.environmentId, threadID: packet.threadId,
+            deltas: packet.deltas, totalBytes: packet.totalBytes,
             coalesceWindowMs: packet.coalesceWindowMs
         )
     }
