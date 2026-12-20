@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bot_profile_face">Visage</string>
+    <string name="bot_profile_generate_ai">Générer avec l\'IA</string>
+    <string name="bot_profile_upload">Importer</string>
+    <string name="bot_profile_color">Couleur</string>
+    <string name="bot_profile_neutral">Neutre</string>
+    <string name="bot_profile_model">Modèle</string>
+    <string name="bot_profile_inherit_model">Identique à %1$s</string>
+    <string name="bot_profile_describe">Décrivez le visage du bot</string>
+    <string name="bot_profile_describe_hint">Décrivez un personnage ou un portrait…</string>
+    <string name="bot_profile_style_minimal">Mascotte minimal</string>
+    <string name="bot_profile_style_soft">3D douce</string>
+    <string name="bot_profile_style_pixel">Pixel art</string>
+    <string name="bot_profile_style_ink">Encre</string>
+    <string name="bot_profile_style_watercolor">Aquarelle</string>
+    <string name="bot_profile_generate">Générer</string>
+    <string name="bot_profile_apply">Appliquer comme visage</string>
+    <string name="bot_profile_discard">Ignorer</string>
+    <string name="bot_profile_regenerate">Régénérer</string>
+    <string name="bot_profile_choose_image">Choisir une image</string>
+    <string name="bot_profile_use_face">Utiliser le visage animé</string>
+    <string name="bot_profile_color_zinc">Zinc</string>
+    <string name="bot_profile_color_slate">Ardoise</string>
+    <string name="bot_profile_color_stone">Pierre</string>
+    <string name="bot_profile_color_clay">Argile</string>
+    <string name="bot_profile_color_ember">Braise</string>
+    <string name="bot_profile_color_wheat">Blé</string>
+    <string name="bot_profile_color_moss">Mousse</string>
+    <string name="bot_profile_color_glacier">Glacier</string>
+    <string name="bot_profile_color_goat">Chèvre</string>
+    <string name="bot_profile_color_dusk">Crépuscule</string>
+    <string name="bot_profile_color_heather">Bruyère</string>
+    <string name="bot_profile_image_unavailable">Image non disponible</string>
+    <string name="bot_profile_frame">Cadre</string>
+    <string name="bot_profile_circle">Cercle</string>
+    <string name="bot_profile_rounded">Arrondi</string>
+    <string name="bot_profile_square">Carré</string>
+    <string name="bot_profile_generating">Génération…</string>
+    <string name="bot_profile_uploading">Importation…</string>
+</resources>

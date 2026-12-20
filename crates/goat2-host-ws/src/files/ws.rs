@@ -244,7 +244,7 @@ pub(crate) fn handle(
                         Ok(Ok(file)) => HostFrame::command_ok(
                             req_id,
                             CommandValue {
-                                workspace_file: Some(file),
+                                workspace_file: Some(Box::new(file)),
                                 ..Default::default()
                             },
                         ),
@@ -302,7 +302,7 @@ pub(crate) fn handle(
                         Ok(Ok(url)) => HostFrame::command_ok(
                             req_id,
                             CommandValue {
-                                asset_url: Some(url),
+                                asset_url: Some(Box::new(url)),
                                 ..Default::default()
                             },
                         ),
@@ -430,7 +430,7 @@ pub(crate) fn handle(
                         Ok(Ok(result)) => HostFrame::command_ok(
                             req_id,
                             CommandValue {
-                                workspace_search_contents: Some(result),
+                                workspace_search_contents: Some(Box::new(result)),
                                 ..Default::default()
                             },
                         ),
@@ -470,7 +470,7 @@ pub(crate) fn handle(
                         Ok(Ok(listing)) => HostFrame::command_ok(
                             req_id,
                             CommandValue {
-                                directory_browse: Some(listing),
+                                directory_browse: Some(Box::new(listing)),
                                 ..Default::default()
                             },
                         ),

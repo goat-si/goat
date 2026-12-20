@@ -313,6 +313,7 @@ async fn open_url_and_clipboard_enforce_fail_closed_security_fences() {
     driver.register_url_handler("https://example.com", "com.example.browser");
 
     let adapter = Goat2PhoneAdapter::with_mock(Arc::clone(&driver));
+    adapter.guard_toggles().set_block_sensitive_apps(true); // Tier A is opt-in (blockSensitiveApps).
     let lease = adapter
         .claim_control("mock-sec-1", "test-owner")
         .await

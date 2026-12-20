@@ -319,10 +319,9 @@ fn is_count(text: &str) -> bool {
 }
 
 /// Finder's Edit menu copy of the selected items (live field retro 20261211.1): "Copy 3 Items",
-/// "Copy \"name\"" with straight or curly quotes, and the Korean "“name” 복사하기" or
-/// "항목 3개 복사하기" forms. It writes the clipboard exactly like Copy, so it makes the cell the
-/// owner; lookalikes such as "Copy Style" or "Copy \"x\" as Pathname" stay out. `lower` is trimmed
-/// and lowercased.
+/// "Copy \"name\"" with straight or curly quotes, and the Korean "“name” 복사하기" or "항목 3개 복사하기"
+/// forms. It writes the clipboard exactly like Copy, so it makes the cell the owner; lookalikes
+/// such as "Copy Style" or "Copy \"x\" as Pathname" stay out. `lower` is trimmed and lowercased.
 fn is_item_copy_label(lower: &str) -> bool {
     if let Some(rest) = lower.strip_prefix("copy ") {
         let rest = rest.trim();
@@ -709,7 +708,7 @@ pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
     let mut admission = admit_desktop_input_checks(input);
     if admission.refused.is_none() {
         admission.copies_clipboard = is_copy_action(input.method, input.args, input.element);
-        admission.pastes_cell_clipboard = input.strict != Some(false)
+        admission.pastes_cell_clipboard = input.strict == Some(true)
             && input.clipboard_owned_by_cell
             && (is_paste_menu_item(input.element)
                 || is_paste_action(input.method, input.args, None, None));
@@ -732,7 +731,7 @@ fn admit_desktop_input_checks(input: &GuardInput<'_>) -> Admission {
     let a = input.args;
     let e = input.element;
     let token = input.element_token;
-    let guard = input.strict != Some(false);
+    let guard = input.strict == Some(true);
     if let Some(error) = shortcuts::refusal(m, a, input.bundle_id) {
         return Admission {
             refused: Some(error),

@@ -8,6 +8,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.AppPreferences
+import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.PreviewGoatCoreClient
@@ -149,15 +150,53 @@ class ThemePaletteU140Test {
     }
 
     @Test
+    fun separateLightAndDarkThemeIdsResolvePerAppearanceAndMaterialYouIndependently() {
+        val mixed = AppPreferences(
+            lightThemeId = "grove",
+            darkThemeId = AppPreferences.MATERIAL_YOU_THEME_ID,
+            dynamicColorEnabled = false,
+        )
+        assertEquals("grove", mixed.activeThemeId(darkTheme = false))
+        assertEquals(AppPreferences.MATERIAL_YOU_THEME_ID, mixed.activeThemeId(darkTheme = true))
+        assertFalse(mixed.isMaterialYouActive(darkTheme = false, sdkInt = 34))
+        assertTrue(mixed.isMaterialYouActive(darkTheme = true, sdkInt = 34))
+        assertFalse(mixed.isMaterialYouActive(darkTheme = true, sdkInt = 30))
+
+        val bothCurated = AppPreferences(
+            lightThemeId = "ocean",
+            darkThemeId = "ember",
+            dynamicColorEnabled = false,
+        )
+        assertEquals("ocean", bothCurated.activeThemeId(darkTheme = false))
+        assertEquals("ember", bothCurated.activeThemeId(darkTheme = true))
+        assertFalse(bothCurated.isMaterialYouActive(darkTheme = false, sdkInt = 34))
+        assertFalse(bothCurated.isMaterialYouActive(darkTheme = true, sdkInt = 34))
+
+        val legacyDynamicOnly = AppPreferences(
+            themeId = AppPreferences.DEFAULT_THEME_ID,
+            dynamicColorEnabled = true,
+        )
+        assertTrue(legacyDynamicOnly.isMaterialYouActive(darkTheme = false, sdkInt = 34))
+        assertTrue(legacyDynamicOnly.isMaterialYouActive(darkTheme = true, sdkInt = 34))
+        assertFalse(legacyDynamicOnly.isMaterialYouActive(darkTheme = false, sdkInt = 30))
+
+        val legacyOverriddenLight = legacyDynamicOnly.withThemeIdForAppearance(darkTheme = false, rawThemeId = "grove")
+        assertEquals("grove", legacyOverriddenLight.lightThemeId)
+        assertEquals(AppPreferences.MATERIAL_YOU_THEME_ID, legacyOverriddenLight.darkThemeId)
+        assertFalse(legacyOverriddenLight.isMaterialYouActive(darkTheme = false, sdkInt = 34))
+        assertTrue(legacyOverriddenLight.isMaterialYouActive(darkTheme = true, sdkInt = 34))
+    }
+
+    @Test
     fun mainActivityRoutesCuratedPalettesAndMaterialYouWithoutModifyingUiTheme() {
         val mainActivity = readAndroidMainSource("MainActivity.kt")
         assertTrue(
-            "MainActivity must gate Material You via isMaterialYouActive",
-            mainActivity.contains("preferences.isMaterialYouActive(Build.VERSION.SDK_INT)"),
+            "MainActivity must gate Material You per appearance via isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT)",
+            mainActivity.contains("preferences.isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT)"),
         )
         assertTrue(
-            "MainActivity must resolve palette via GoatThemePalettes.resolve(preferences.themeId)",
-            mainActivity.contains("GoatThemePalettes.resolve(preferences.themeId).id"),
+            "MainActivity must resolve palette per appearance via preferences.activeThemeId(darkTheme)",
+            mainActivity.contains("GoatThemePalettes.resolve(preferences.activeThemeId(darkTheme)).id"),
         )
         assertTrue(
             "MainActivity must preserve GoatNativeTheme(dynamicColor = false) for Stock default",
@@ -190,18 +229,27 @@ class ThemePaletteU140Test {
         assertEquals(6, GoatThemePaletteId.entries.size)
     }
 
+    @Suppress("DEPRECATION")
     private suspend fun assertThemePreferencesContract(client: GoatCoreClient) {
         assertEquals(AppPreferences.DEFAULT_THEME_ID, client.preferences.value.themeId)
         assertFalse(client.preferences.value.dynamicColorEnabled)
 
         curatedIds.forEach { id ->
-            assertEquals(CoreActionResult.Accepted, client.setThemeId(AppPreferences.MATERIAL_YOU_THEME_ID))
+            assertEquals(CoreActionResult.Accepted, client.setDynamicColorEnabled(true))
             assertEquals(AppPreferences.MATERIAL_YOU_THEME_ID, client.preferences.value.themeId)
             assertTrue(client.preferences.value.dynamicColorEnabled)
 
             assertEquals(CoreActionResult.Accepted, client.setThemeId(id))
             assertEquals(id, client.preferences.value.themeId)
-            assertFalse("Curated palette '$id' must clear dynamicColorEnabled", client.preferences.value.dynamicColorEnabled)
+            assertEquals(id, client.preferences.value.lightThemeId)
+            assertEquals(
+                "Legacy setThemeId must preserve the non-active appearance instead of clobbering it",
+                AppPreferences.MATERIAL_YOU_THEME_ID,
+                client.preferences.value.darkThemeId,
+            )
+            assertFalse("Curated palette '$id' must clear global dynamicColorEnabled", client.preferences.value.dynamicColorEnabled)
+            assertFalse(client.preferences.value.isMaterialYouActive(darkTheme = false, sdkInt = 34))
+            assertTrue(client.preferences.value.isMaterialYouActive(darkTheme = true, sdkInt = 34))
         }
 
         // Legacy alias normalization via setThemeId
@@ -217,15 +265,84 @@ class ThemePaletteU140Test {
         assertEquals(CoreActionResult.Accepted, client.setThemeId("ocean"))
         assertEquals(CoreActionResult.Accepted, client.setDynamicColorEnabled(false))
         assertEquals("ocean", client.preferences.value.themeId)
+        assertEquals("ocean", client.preferences.value.lightThemeId)
+        assertEquals(AppPreferences.DEFAULT_THEME_ID, client.preferences.value.darkThemeId)
         assertFalse(client.preferences.value.dynamicColorEnabled)
 
         assertEquals(CoreActionResult.Accepted, client.setDynamicColorEnabled(true))
         assertEquals(AppPreferences.MATERIAL_YOU_THEME_ID, client.preferences.value.themeId)
+        assertEquals(AppPreferences.MATERIAL_YOU_THEME_ID, client.preferences.value.lightThemeId)
+        assertEquals(AppPreferences.MATERIAL_YOU_THEME_ID, client.preferences.value.darkThemeId)
         assertTrue(client.preferences.value.dynamicColorEnabled)
 
         assertEquals(CoreActionResult.Accepted, client.setDynamicColorEnabled(false))
         assertEquals(AppPreferences.DEFAULT_THEME_ID, client.preferences.value.themeId)
+        assertEquals(AppPreferences.DEFAULT_THEME_ID, client.preferences.value.lightThemeId)
+        assertEquals(AppPreferences.DEFAULT_THEME_ID, client.preferences.value.darkThemeId)
         assertFalse(client.preferences.value.dynamicColorEnabled)
+
+        // Independent per-appearance light and dark theme IDs (N6-105)
+        assertEquals(CoreActionResult.Accepted, client.setThemeIdForAppearance(darkTheme = false, themeId = "grove"))
+        assertEquals("grove", client.preferences.value.lightThemeId)
+        assertEquals(AppPreferences.DEFAULT_THEME_ID, client.preferences.value.darkThemeId)
+        assertFalse(client.preferences.value.isMaterialYouActive(darkTheme = false, sdkInt = 34))
+        assertFalse(client.preferences.value.isMaterialYouActive(darkTheme = true, sdkInt = 34))
+
+        assertEquals(
+            CoreActionResult.Accepted,
+            client.setThemeIdForAppearance(darkTheme = true, themeId = AppPreferences.MATERIAL_YOU_THEME_ID),
+        )
+        assertEquals("grove", client.preferences.value.lightThemeId)
+        assertEquals(AppPreferences.MATERIAL_YOU_THEME_ID, client.preferences.value.darkThemeId)
+        assertFalse(client.preferences.value.isMaterialYouActive(darkTheme = false, sdkInt = 34))
+        assertTrue(client.preferences.value.isMaterialYouActive(darkTheme = true, sdkInt = 34))
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun legacySetThemeIdRoutesToActiveAppearanceWithoutClobberingOtherAppearance() = runTest {
+        listOf<GoatCoreClient>(UnboundGoatCoreClient(), PreviewGoatCoreClient()).forEach { client ->
+            assertEquals(CoreActionResult.Accepted, client.setThemeIdForAppearance(darkTheme = false, themeId = "grove"))
+            assertEquals(CoreActionResult.Accepted, client.setThemeIdForAppearance(darkTheme = true, themeId = "ember"))
+
+            // In Light mode, legacy setThemeId updates only lightThemeId and preserves darkThemeId.
+            assertEquals(CoreActionResult.Accepted, client.updateAppTheme(AppThemeMode.LIGHT))
+            assertEquals(CoreActionResult.Accepted, client.setThemeId("ocean"))
+            assertEquals("ocean", client.preferences.value.lightThemeId)
+            assertEquals("ember", client.preferences.value.darkThemeId)
+
+            // In Dark mode, legacy setThemeId updates only darkThemeId and preserves lightThemeId.
+            assertEquals(CoreActionResult.Accepted, client.updateAppTheme(AppThemeMode.DARK))
+            assertEquals(CoreActionResult.Accepted, client.setThemeId(AppPreferences.MATERIAL_YOU_THEME_ID))
+            assertEquals("ocean", client.preferences.value.lightThemeId)
+            assertEquals(AppPreferences.MATERIAL_YOU_THEME_ID, client.preferences.value.darkThemeId)
+            assertFalse(client.preferences.value.isMaterialYouActive(darkTheme = false, sdkInt = 34))
+            assertTrue(client.preferences.value.isMaterialYouActive(darkTheme = true, sdkInt = 34))
+        }
+
+        // In System mode, AppPreferences.withThemeId routes according to systemDarkTheme without clobbering the other appearance.
+        val systemPrefs = AppPreferences(
+            themeMode = AppThemeMode.SYSTEM,
+            lightThemeId = "grove",
+            darkThemeId = "ember",
+        )
+        val updatedSystemLight = systemPrefs.withThemeId("ocean", systemDarkTheme = false)
+        assertEquals("ocean", updatedSystemLight.lightThemeId)
+        assertEquals("ember", updatedSystemLight.darkThemeId)
+        val updatedSystemDark = systemPrefs.withThemeId("iris", systemDarkTheme = true)
+        assertEquals("grove", updatedSystemDark.lightThemeId)
+        assertEquals("iris", updatedSystemDark.darkThemeId)
+
+        val coreClientSource = readAndroidMainSource("core/GoatCoreClient.kt")
+        assertTrue(
+            "GoatCoreClient.setThemeId must be @Deprecated in favor of setThemeIdForAppearance",
+            coreClientSource.contains("ReplaceWith(\"setThemeIdForAppearance(darkTheme, themeId)\")"),
+        )
+        val modelsSource = readAndroidMainSource("core/PairingAndSettingsModels.kt")
+        assertTrue(
+            "AppPreferences.withThemeId must be @Deprecated in favor of withThemeIdForAppearance",
+            modelsSource.contains("ReplaceWith(\"withThemeIdForAppearance(darkTheme, rawThemeId)\")"),
+        )
     }
 
     private fun readAndroidMainSource(relativePath: String): String {

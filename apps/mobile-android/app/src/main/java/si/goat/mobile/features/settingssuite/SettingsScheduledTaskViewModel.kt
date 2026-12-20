@@ -17,61 +17,6 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.settings.M4CResult
 
-data class ScheduledTaskAlertDialog(
-    val title: String,
-    val message: String,
-)
-
-data class SettingsScheduledTaskEditorUiState(
-    val loading: Boolean = false,
-    val loaded: Boolean = false,
-    val loadError: String? = null,
-    val catalog: ScheduledTaskEditorCatalog = ScheduledTaskEditorCatalog(),
-    val environmentId: String? = null,
-    val environmentLabel: String = "",
-    val initialDraft: ScheduledTaskDraft? = null,
-    val draft: ScheduledTaskDraft? = null,
-    val editingTaskId: String? = null,
-    val taskMissing: Boolean = false,
-    val saving: Boolean = false,
-    val acting: Boolean = false,
-    val rotatingWebhook: Boolean = false,
-    val saveCompletions: Int = 0,
-    val deleteCompletions: Int = 0,
-    val statusNotice: String? = null,
-    val alertDialog: ScheduledTaskAlertDialog? = null,
-    val pendingDeleteTitle: String? = null,
-    val pendingRotateConfirm: Boolean = false,
-    val pendingDiscardConfirm: Boolean = false,
-    val branches: List<ScheduledTaskBranchOption> = emptyList(),
-    val branchesLoading: Boolean = false,
-    val branchesError: String? = null,
-    val branchQuery: String = "",
-) {
-    val activeEnvironment: ScheduledTaskEnvironmentCatalog?
-        get() = catalog.environments.firstOrNull { it.environmentId == environmentId }
-
-    val availableProjects: List<ScheduledTaskProjectOption>
-        get() = activeEnvironment?.projects.orEmpty()
-
-    val availableModels: List<ScheduledTaskModelOption>
-        get() = activeEnvironment?.models.orEmpty()
-
-    val environmentUnavailable: Boolean
-        get() = environmentId != null && activeEnvironment == null
-
-    val hasChanges: Boolean
-        get() = initialDraft != null && draft != null && hasScheduledTaskDraftChanges(initialDraft, draft)
-
-    val resolvedBaseBranch: String
-        get() {
-            val current = draft?.baseRef?.trim().orEmpty()
-            if (current.isNotEmpty()) return current
-            val project = availableProjects.firstOrNull { it.id == draft?.projectId }
-            return project?.defaultBranch ?: "main"
-        }
-}
-
 /**
  * Shared editor ViewModel across SettingsScheduledTaskNew, SettingsScheduledTaskEdit,
  * SettingsScheduledTaskBranch, and SettingsScheduledTaskModel (RN useScheduledTaskEditor).
@@ -87,9 +32,10 @@ class SettingsScheduledTaskEditorViewModel(
     private var loadJob: Job? = null
     private var branchRequest = 0
 
-    fun openNew() {
+    fun openNew(environmentIdHint: String? = null) {
         val current = state.value
-        if (current.loaded && current.draft != null && current.draft.task == null && current.editingTaskId == null) {
+        if (current.loaded && current.draft != null && current.draft.task == null && current.editingTaskId == null &&
+            (environmentIdHint == null || environmentIdHint == current.environmentId)) {
             return
         }
         state.update {
@@ -113,7 +59,9 @@ class SettingsScheduledTaskEditorViewModel(
             when (result) {
                 is M4CResult.Success -> {
                     val catalog = result.value
-                    val env = catalog.environments.firstOrNull()
+                    val env = catalog.environments.firstOrNull {
+                        it.manageable && (environmentIdHint == null || it.environmentId == environmentIdHint)
+                    }
                     val draft = env?.let { draftForEnvironment(it) }
                     state.update {
                         it.copy(
@@ -143,17 +91,21 @@ class SettingsScheduledTaskEditorViewModel(
 
     private fun startLoadSession(): Int {
         loadJob?.cancel()
+        state.update { it.copy(rotatingWebhook = false, webhookSecretOnce = null, pendingRotateConfirm = false,
+            secretAlreadyRevealed = false, acting = false, saving = false) }
         branchRequest++
         return ++loadSession
     }
 
     fun openEdit(taskId: String?, environmentIdHint: String? = null) {
         if (taskId.isNullOrBlank()) {
+            startLoadSession()
             state.update { it.copy(loaded = true, loading = false, draft = null, taskMissing = true) }
             return
         }
         val current = state.value
-        if (current.loaded && current.editingTaskId == taskId && current.draft?.task?.id == taskId) {
+        if (current.loaded && current.editingTaskId == taskId && current.draft?.task?.id == taskId &&
+            (environmentIdHint == null || environmentIdHint == current.environmentId)) {
             return
         }
         state.update {
@@ -180,7 +132,7 @@ class SettingsScheduledTaskEditorViewModel(
                     val catalog = result.value
                     val task = catalog.tasks.firstOrNull { candidate ->
                         candidate.id == taskId && (environmentIdHint == null || candidate.environmentId == environmentIdHint)
-                    } ?: catalog.tasks.firstOrNull { it.id == taskId }
+                    }
                     if (task == null) {
                         state.update {
                             it.copy(
@@ -225,10 +177,13 @@ class SettingsScheduledTaskEditorViewModel(
     }
 
     fun updateDraft(transform: (ScheduledTaskDraft) -> ScheduledTaskDraft) {
-        if (state.value.saving) return
+        if (state.value.busy || state.value.webhookReadOnly || !state.value.canManage) return
         state.update { current ->
             val draft = current.draft ?: return@update current
-            current.copy(draft = transform(draft), statusNotice = null)
+            val changed = transform(draft)
+            if (changed.task != draft.task || changed.schedule.mode !in current.scheduleModes ||
+                (current.fixedRunContext && draft.task != null && changed.projectId != draft.projectId)) return@update current
+            current.copy(draft = changed, statusNotice = null)
         }
     }
 
@@ -236,11 +191,12 @@ class SettingsScheduledTaskEditorViewModel(
         val current = state.value
         val draft = current.draft ?: return
         if (current.saving || draft.task != null || targetEnvironmentId == current.environmentId) return
-        val target = current.catalog.environments.firstOrNull { it.environmentId == targetEnvironmentId } ?: return
-        val fresh = draftForEnvironment(target).copy(
+        val target = current.catalog.environments.firstOrNull { it.environmentId == targetEnvironmentId && it.manageable } ?: return
+        val defaults = draftForEnvironment(target)
+        val fresh = defaults.copy(
             title = draft.title,
             prompt = draft.prompt,
-            schedule = draft.schedule,
+            schedule = if (target.goat2Host && draft.schedule.mode == ScheduleMode.WEBHOOK) defaults.schedule else draft.schedule,
             enabled = draft.enabled,
         )
         state.update {
@@ -319,7 +275,7 @@ class SettingsScheduledTaskEditorViewModel(
         val current = state.value
         val env = current.activeEnvironment ?: return
         val draft = current.draft ?: return
-        if (current.saving || current.taskMissing || !env.canOperate) return
+        if (!current.canSave) return
         val projectIds = env.projects.map { it.id }
         val baseRef = current.resolvedBaseBranch
         val validationError = validateScheduledTaskSave(draft, projectIds, baseRef)
@@ -346,9 +302,15 @@ class SettingsScheduledTaskEditorViewModel(
             workspaceStrategy = context.workspaceStrategy,
             runtimeMode = draft.runtimeMode,
         )
+        val session = loadSession
         state.update { it.copy(saving = true, statusNotice = null) }
         viewModelScope.launch {
-            when (val result = service.upsertScheduledTask(env.environmentId, input)) {
+            val baseline = current.initialDraft?.task
+            val result = if (env.goat2Host && baseline != null) {
+                service.updateScheduledTask(env.environmentId, baseline.id, input.delta(baseline))
+            } else service.upsertScheduledTask(env.environmentId, input)
+            if (session != loadSession) return@launch
+            when (result) {
                 is M4CResult.Success -> state.update {
                     it.copy(
                         saving = false,
@@ -372,10 +334,14 @@ class SettingsScheduledTaskEditorViewModel(
         val current = state.value
         val envId = current.environmentId ?: return
         val task = current.draft?.task ?: return
-        if (current.acting || current.saving || current.activeEnvironment?.canOperate != true) return
+        if (current.busy || task.schedule is ScheduledTaskSchedule.Webhook || current.activeEnvironment?.canOperate != true) return
         state.update { it.copy(acting = true, statusNotice = null) }
+        val session = loadSession
         viewModelScope.launch {
-            when (val result = service.runScheduledTaskNow(envId, task.id)) {
+            if (session != loadSession) return@launch
+            val result = service.runScheduledTaskNow(envId, task.id)
+            if (session != loadSession) return@launch
+            when (result) {
                 is M4CResult.Success -> state.update {
                     it.copy(acting = false, statusNotice = "Started ${task.title}.")
                 }
@@ -391,7 +357,7 @@ class SettingsScheduledTaskEditorViewModel(
 
     fun requestDelete() {
         if (!state.value.isCurrentSession()) return
-        if (state.value.draft?.task == null || state.value.saving || state.value.acting) return
+        if (state.value.draft?.task == null || !state.value.canManage || state.value.busy) return
         state.update { it.copy(pendingDeleteTitle = "Delete task?") }
     }
 
@@ -402,9 +368,14 @@ class SettingsScheduledTaskEditorViewModel(
         val current = state.value
         val envId = current.environmentId ?: return
         val task = current.draft?.task ?: return
+        if (!current.canManage || current.busy || current.pendingDeleteTitle == null) return
         state.update { it.copy(pendingDeleteTitle = null, acting = true) }
+        val session = loadSession
         viewModelScope.launch {
-            when (val result = service.deleteScheduledTask(envId, task.id)) {
+            if (session != loadSession) return@launch
+            val result = service.deleteScheduledTask(envId, task.id)
+            if (session != loadSession) return@launch
+            when (result) {
                 is M4CResult.Success -> state.update {
                     it.copy(
                         acting = false,
@@ -424,7 +395,7 @@ class SettingsScheduledTaskEditorViewModel(
         }
     }
 
-    fun requestRotateWebhook() = state.update { it.copy(pendingRotateConfirm = true) }
+    fun requestRotateWebhook() = state.update { it.copy(pendingRotateConfirm = it.canRotateWebhook) }
 
     fun dismissRotateWebhook() = state.update { it.copy(pendingRotateConfirm = false) }
 
@@ -433,9 +404,21 @@ class SettingsScheduledTaskEditorViewModel(
         val current = state.value
         val envId = current.environmentId ?: return
         val task = current.draft?.task ?: return
-        state.update { it.copy(pendingRotateConfirm = false, rotatingWebhook = true) }
+        if (!current.pendingRotateConfirm || !current.canRotateWebhook) {
+            state.update { it.copy(pendingRotateConfirm = false) }
+            return
+        }
+        state.update { it.copy(pendingRotateConfirm = false, rotatingWebhook = true, secretAlreadyRevealed = false) }
+        if (current.fixedRunContext) {
+            rotateSigningSecret(envId, task.id)
+            return
+        }
+        val session = loadSession
         viewModelScope.launch {
-            when (val result = service.rotateScheduledTaskWebhookToken(envId, task.id)) {
+            if (session != loadSession) return@launch
+            val result = service.rotateScheduledTaskWebhookToken(envId, task.id)
+            if (session != loadSession) return@launch
+            when (result) {
                 is M4CResult.Success -> state.update {
                     it.copy(
                         rotatingWebhook = false,
@@ -452,6 +435,43 @@ class SettingsScheduledTaskEditorViewModel(
             }
         }
     }
+
+    /** RN SettingsScheduledTasksRouteScreen.tsx:1180-1198: a GOAT 2 host rotates the signing secret only. */
+    private fun rotateSigningSecret(envId: String, taskId: String) {
+        val session = loadSession
+        viewModelScope.launch {
+            if (session != loadSession) return@launch
+            val result = service.rotateScheduledTaskWebhookSecret(envId, taskId)
+            if (session != loadSession) return@launch
+            when (result) {
+                is M4CResult.Success -> state.update {
+                    it.copy(
+                        rotatingWebhook = false,
+                        webhookSecretOnce = result.value.webhookSecretOnce,
+                        secretAlreadyRevealed = result.value.webhookSecretOnce == null && result.value.secretAlreadyRevealed,
+                    )
+                }
+                is M4CResult.Failure -> state.update {
+                    it.copy(
+                        rotatingWebhook = false,
+                        alertDialog = ScheduledTaskAlertDialog(
+                            "Could not rotate signing secret",
+                            result.error.message,
+                            titleRes = si.goat.mobile.R.string.scheduled_tasks_rotate_signing_secret_failed,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Closing the sheet drops the secret; nothing keeps it. */
+    fun leaveWebhook() {
+        if (state.value.rotatingWebhook) startLoadSession()
+        state.update { it.copy(webhookSecretOnce = null, pendingRotateConfirm = false) }
+    }
+
+    fun dismissWebhookSecret() = state.update { it.copy(webhookSecretOnce = null) }
 
     fun requestBack(onLeave: () -> Unit) {
         val current = state.value
@@ -488,6 +508,8 @@ class SettingsScheduledTaskEditorViewModel(
                 editingTaskId = null,
                 pendingDiscardConfirm = false,
                 statusNotice = null,
+                webhookSecretOnce = null,
+                secretAlreadyRevealed = false,
             )
         }
     }

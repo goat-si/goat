@@ -150,6 +150,8 @@ struct Running {
     child: Child,
     /// The daemon's process tree (Windows job; Unix: the process group it leads).
     tree: goat2_engine_api::spawn_guard::ProcessTree,
+    /// Guard arguments it was started with ([goat2_phone::PhoneGuardToggles::serve_args]).
+    serve_args: Vec<&'static str>,
     endpoint: DaemonWsEndpoint,
     drain: tokio::task::JoinHandle<()>,
     stderr_drain: Option<tokio::task::JoinHandle<()>>,
@@ -224,6 +226,8 @@ pub struct NativeDaemon {
     shared: std::sync::atomic::AtomicBool,
     /// Shared privacy curtain gate unifying `PhysicalIosService` and `Goat2PhoneEngine`.
     privacy_curtain: std::sync::Arc<goat2_phone::PrivacyCurtainGate>,
+    /// The person's Phone Use guard choices; read for `serve` arguments at each start.
+    guard_toggles: std::sync::Arc<goat2_phone::PhoneGuardToggles>,
     /// Bounded `32 KiB` `stderr` ring buffer capturing actionable daemon crash diagnostics.
     stderr_ring: StderrRingBuffer,
     config: DaemonConfig,
@@ -278,6 +282,7 @@ impl NativeDaemon {
             generation: std::sync::atomic::AtomicU64::new(0),
             shared: std::sync::atomic::AtomicBool::new(false),
             privacy_curtain: std::sync::Arc::new(goat2_phone::PrivacyCurtainGate::new()),
+            guard_toggles: std::sync::Arc::default(),
             stderr_ring: StderrRingBuffer::new(),
             run_dir,
             config,
@@ -342,15 +347,21 @@ impl NativeDaemon {
             return Err(unavailable("shutting down"));
         }
         if let Some(r) = st.running.as_mut() {
-            if matches!(r.child.try_wait(), Ok(None)) {
+            let alive = matches!(r.child.try_wait(), Ok(None));
+            if alive && r.serve_args == self.guard_toggles.serve_args() {
                 return Ok(r.endpoint.clone());
             }
-            if let Some(dead) = st.running.take() {
-                end_tree(&dead.child, &dead.tree);
-                dead.drain.abort();
-                if let Some(sd) = dead.stderr_drain {
-                    sd.abort();
+            match st.running.take() {
+                // A guard the daemon reads at start changed: restart it.
+                Some(old) if alive => Self::kill(old).await,
+                Some(dead) => {
+                    end_tree(&dead.child, &dead.tree);
+                    dead.drain.abort();
+                    if let Some(sd) = dead.stderr_drain {
+                        sd.abort();
+                    }
                 }
+                None => {}
             }
             self.remove_runtime_files();
         }
@@ -553,11 +564,13 @@ impl NativeDaemon {
         }
         goat2_engine_api::process::scrub_host_runtime_env(&mut std_cmd);
         let adb_addr = goat2_phone::resolve_adb_server_addr();
+        let serve_args = self.guard_toggles.serve_args();
         std_cmd.args(build_serve_args(
             &self.socket_path,
             &self.token_path,
             dex.as_deref(),
             adb_addr.as_deref(),
+            &serve_args,
         ));
         let mut cmd = tokio::process::Command::from(std_cmd);
         cmd.stdin(Stdio::null())
@@ -595,6 +608,7 @@ impl NativeDaemon {
             Ok(((endpoint, drain), group)) => Ok(Running {
                 child,
                 tree,
+                serve_args,
                 endpoint,
                 drain,
                 stderr_drain,
@@ -775,6 +789,10 @@ impl goat2_phone::SidecarDaemonProvider for NativeDaemon {
     fn privacy_curtain(&self) -> Option<std::sync::Arc<goat2_phone::PrivacyCurtainGate>> {
         Some(NativeDaemon::privacy_curtain(self))
     }
+
+    fn guard_toggles(&self) -> Option<std::sync::Arc<goat2_phone::PhoneGuardToggles>> {
+        Some(std::sync::Arc::clone(&self.guard_toggles))
+    }
 }
 
 impl super::native_backend::NativeRustIosBackend {
@@ -788,6 +806,7 @@ impl super::native_backend::NativeRustIosBackend {
             socket_path: Some(daemon.socket_path().to_path_buf()),
             attach_existing_socket: true,
             data_dir: Some(data_dir),
+            guard_toggles: std::sync::Arc::clone(&daemon.guard_toggles),
             ..config.sidecar
         };
         Self::build(
@@ -800,33 +819,9 @@ impl super::native_backend::NativeRustIosBackend {
     }
 }
 
-/// Builds `agent-iphone serve` CLI arguments, forwarding `--adb-addr` whenever a loopback ADB
-/// server endpoint is configured via `ADB_SERVER_SOCKET` / `ANDROID_ADB_SERVER_PORT` (#5820).
-pub(crate) fn build_serve_args(
-    socket_path: &Path,
-    token_path: &Path,
-    dex: Option<&Path>,
-    adb_addr: Option<&str>,
-) -> Vec<std::ffi::OsString> {
-    let mut args: Vec<std::ffi::OsString> = vec![
-        "serve".into(),
-        "--socket".into(),
-        socket_path.as_os_str().to_os_string(),
-        "--token-file".into(),
-        token_path.as_os_str().to_os_string(),
-        "--ws-port".into(),
-        "0".into(),
-    ];
-    if let Some(dex) = dex {
-        args.push("--dex-path".into());
-        args.push(dex.as_os_str().to_os_string());
-    }
-    if let Some(addr) = adb_addr {
-        args.push("--adb-addr".into());
-        args.push(addr.into());
-    }
-    args
-}
+#[path = "native_daemon_args.rs"]
+mod args;
+pub(crate) use args::build_serve_args;
 
 /// Parses `{"status":"ready","wsAddr":"127.0.0.1:<port>",...}`. The address must be numeric
 /// loopback with a real port: the bearer token is only ever sent there.

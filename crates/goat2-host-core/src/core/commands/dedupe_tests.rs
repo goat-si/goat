@@ -1766,10 +1766,12 @@ fn command_value_stays_small_enough_for_the_debug_command_stack() {
 #[test]
 fn a_cached_save_reply_keeps_no_path_and_a_replay_rebuilds_it() {
     let reply: CommandReply = Ok(CommandValue {
-        workspace_file_written: Some(goat2_contracts::workspace_files::WorkspaceFileWritten {
-            relative_path: "notes/PATH-SENTINEL.md".into(),
-            version: Some("sha256:x".into()),
-        }),
+        workspace_file_written: Some(Box::new(
+            goat2_contracts::workspace_files::WorkspaceFileWritten {
+                relative_path: "notes/PATH-SENTINEL.md".into(),
+                version: Some("sha256:x".into()),
+            },
+        )),
         ..Default::default()
     });
     let cached = without_saved_path(&reply);
@@ -2689,20 +2691,9 @@ async fn df411_update_settings_persists_and_broadcasts_cua_strict_input_guards()
     )
     .unwrap();
     let watch_rx = host.watch_settings();
-    assert!(host.inner.settings.get().cua_strict_input_guards);
-    assert!(watch_rx.borrow().cua_strict_input_guards);
-
-    let disable: Command = serde_json::from_value(serde_json::json!({
-        "type": "update_settings",
-        "reqId": "r-df411-off",
-        "clientRequestId": "cid-df411-off",
-        "cuaStrictInputGuards": false
-    }))
-    .expect("deserialize UpdateSettings with cuaStrictInputGuards: false");
-    host.command(disable).await.expect("disable strict guards");
+    // Opt-in (owner 2026-12-19): strict input guards are off on a fresh host.
     assert!(!host.inner.settings.get().cua_strict_input_guards);
     assert!(!watch_rx.borrow().cua_strict_input_guards);
-
     let enable: Command = serde_json::from_value(serde_json::json!({
         "type": "update_settings",
         "reqId": "r-df411-on",
@@ -2713,6 +2704,16 @@ async fn df411_update_settings_persists_and_broadcasts_cua_strict_input_guards()
     host.command(enable).await.expect("enable strict guards");
     assert!(host.inner.settings.get().cua_strict_input_guards);
     assert!(watch_rx.borrow().cua_strict_input_guards);
+    let disable: Command = serde_json::from_value(serde_json::json!({
+        "type": "update_settings",
+        "reqId": "r-df411-off",
+        "clientRequestId": "cid-df411-off",
+        "cuaStrictInputGuards": false
+    }))
+    .expect("deserialize UpdateSettings with cuaStrictInputGuards: false");
+    host.command(disable).await.expect("disable strict guards");
+    assert!(!host.inner.settings.get().cua_strict_input_guards);
+    assert!(!watch_rx.borrow().cua_strict_input_guards);
 }
 
 #[tokio::test]

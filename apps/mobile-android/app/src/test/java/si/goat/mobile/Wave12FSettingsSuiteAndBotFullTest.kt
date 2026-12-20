@@ -173,6 +173,7 @@ class Wave12FHeadlessEvidenceRenderTest {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
         }
         controller.pause().stop().destroy()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
     }
 
     @Test
@@ -229,7 +230,7 @@ class Wave12FHeadlessEvidenceRenderTest {
         val minute = 60_000L
         return si.goat.mobile.features.goatbotfull.GoatBotFullSnapshot(
             botName = "GOAT Bot",
-            machineName = "Studio Mac",
+            machineName = "Mac Studio (Office)",
             isOnline = true,
             entries = listOf(
                 si.goat.mobile.features.goatbotfull.GoatBotEntry.User(

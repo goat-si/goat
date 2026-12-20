@@ -633,10 +633,8 @@ impl CuaAppEngine {
     }
 }
 
-/// True unless the bound window runs with strict input guards off (then paste needs no owner).
+/// True only while the bound window opted in to strict input guards (else paste needs no owner).
 fn strict_guards_active(inner: &Inner, key: &(ThreadId, String)) -> bool {
-    inner
-        .bound
-        .get(key)
-        .is_none_or(|b| b.strict_input_guards != Some(false))
+    let bound = inner.bound.get(key);
+    bound.is_some_and(|b| b.strict_input_guards == Some(true))
 }

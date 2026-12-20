@@ -1,0 +1,426 @@
+package si.goat.mobile.core
+
+import org.json.JSONObject
+
+/**
+ * Thread log-line parser for `read_page` and live `thread_event` / `thread_event_batch` frames.
+ *
+ * - Produces [ThreadFeedItem] lists **newest-first** (`items[0]` at the bottom of Compose
+ *   `LazyColumn(reverseLayout = true)`, `N13-301`).
+ * - Preserves `runId`, raw epoch timestamps, `run.started` / `run.finished` boundaries,
+ *   `reasoning`, and all tool item types for `'Worked for'` run folds (`N13-303`).
+ * - Applies `request.resolved` identically to BOTH approvals and inline asks (`N13-311`), and
+ *   surfaces `questionId`, `allowCustomAnswer`, and `dismissible` on [InlineAskPayload] (`N13-205`).
+ */
+internal object LiveGoatCoreClientFeedParser {
+
+    fun parseThreadPage(rawJson: String): ParsedThreadPage {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull()
+            ?: return ParsedThreadPage(emptyList(), 0L)
+        val pageObj = root.optJSONObject("page")
+        val hasMore = when {
+            root.has("hasMore") -> root.optBoolean("hasMore", false)
+            pageObj != null && pageObj.has("hasMore") -> pageObj.optBoolean("hasMore", false)
+            else -> false
+        }
+        val array = root.optJSONArray("lines")
+            ?: root.optJSONArray("items")
+            ?: pageObj?.optJSONArray("lines")
+            ?: pageObj?.optJSONArray("items")
+            ?: root.optJSONArray("messages")
+            ?: return ParsedThreadPage(emptyList(), 0L, hasMore = false, oldestSeq = null)
+
+        val hostRequestIdByItemId = LinkedHashMap<String, String>()
+        val coveredInputIds = HashSet<String>()
+        val suppressedInputIds = HashSet<String>()
+        val runStartMsById = LinkedHashMap<String, Long>()
+        val runFinishMsById = LinkedHashMap<String, Long>()
+        val openRunIds = LinkedHashSet<String>()
+        var sawRunLifecycle = false
+
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val tag = obj.optNonNullString("type").lowercase()
+            val tsMs = extractTimestampMs(obj)
+            when {
+                tag == "run.started" -> {
+                    sawRunLifecycle = true
+                    val rid = obj.optNonNullString("runId").trim()
+                    if (rid.isNotEmpty()) {
+                        openRunIds.add(rid)
+                        if (tsMs != null && !runStartMsById.containsKey(rid)) {
+                            runStartMsById[rid] = tsMs
+                        }
+                    }
+                }
+                tag == "run.finished" -> {
+                    sawRunLifecycle = true
+                    val rid = obj.optNonNullString("runId").trim()
+                    if (rid.isNotEmpty()) {
+                        openRunIds.remove(rid)
+                        if (tsMs != null) {
+                            runFinishMsById[rid] = tsMs
+                        }
+                    } else {
+                        openRunIds.clear()
+                    }
+                }
+                tag == "request.opened" -> {
+                    val reqId = obj.optNonNullString("requestId").trim()
+                    val itemId = obj.optNonNullString("itemId").trim()
+                    if (reqId.isNotEmpty() && itemId.isNotEmpty()) hostRequestIdByItemId[itemId] = reqId
+                }
+                tag == "input.cancelled" || tag == "input.dropped" ||
+                    (tag == "input.changed" && obj.optBoolean("cancelled", false)) ||
+                    (tag == "input.delivered" && obj.optNonNullString("outcome").equals("refused", ignoreCase = true)) -> {
+                    val inputId = obj.optNonNullString("inputId").trim()
+                        .ifEmpty { obj.optNonNullString("id").trim() }
+                    if (inputId.isNotEmpty()) suppressedInputIds.add(inputId)
+                }
+                tag == "item.completed" -> {
+                    val nested = obj.optJSONObject("item")
+                    if (nested != null && nested.optNonNullString("type").equals("user_message", ignoreCase = true)) {
+                        nested.optNonNullString("messageId").trim().takeIf { it.isNotEmpty() }?.let { coveredInputIds.add(it) }
+                        nested.optNonNullString("id").trim().takeIf { it.isNotEmpty() }?.let { coveredInputIds.add(it) }
+                    }
+                }
+            }
+        }
+
+        val result = ArrayList<ThreadFeedItem>(array.length())
+        var maxSeq = 0L
+        var minSeq: Long? = null
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val seq = obj.optLong("seq", 0L)
+            if (seq > maxSeq) maxSeq = seq
+            if (seq > 0L && (minSeq == null || seq < minSeq)) minSeq = seq
+            val tag = obj.optNonNullString("type").lowercase()
+            if (tag == "input.accepted") {
+                val inputId = obj.optNonNullString("inputId").trim()
+                    .ifEmpty { obj.optNonNullString("id").trim() }
+                if (inputId.isNotEmpty() && (inputId in coveredInputIds || inputId in suppressedInputIds)) continue
+            }
+            if (tag == "request.resolved") {
+                applyRequestResolution(obj, result)
+                continue
+            }
+            parseLogLine(obj, i, hostRequestIdByItemId, runStartMsById)?.let {
+                insertOrDeduplicateDecisionItem(it, result, prepend = false)
+            }
+        }
+        val runIds = LinkedHashSet<String>().apply {
+            addAll(runStartMsById.keys)
+            addAll(runFinishMsById.keys)
+        }
+        val boundaries = runIds.map { rid ->
+            ThreadRunBoundary(
+                runId = rid,
+                startedAtEpochMs = runStartMsById[rid],
+                finishedAtEpochMs = runFinishMsById[rid],
+            )
+        }
+        // Reverse chronological page into newest-first order for Compose LazyColumn(reverseLayout = true).
+        return ParsedThreadPage(
+            items = result.asReversed(),
+            maxSeq = maxSeq,
+            runBoundaries = boundaries,
+            sawRunLifecycle = sawRunLifecycle,
+            hasOpenRun = openRunIds.isNotEmpty(),
+            hasMore = hasMore,
+            oldestSeq = minSeq,
+        )
+    }
+
+    fun applyRequestResolution(obj: JSONObject, target: MutableList<ThreadFeedItem>) {
+        val reqId = obj.optNonNullString("requestId").trim()
+        if (reqId.isEmpty()) return
+        val outcome = obj.optNonNullString("outcome").lowercase()
+        val answerText = formatResolvedAnswer(obj, outcome)
+        for (j in target.indices) {
+            val existing = target[j]
+            if (existing.approval?.approvalId == reqId) {
+                val decision = when (outcome) {
+                    "accept", "acceptforsession", "acceptalways", "approved" -> InlineDecisionState.APPROVED
+                    "decline", "denied", "expired", "cancelled", "cancel" -> InlineDecisionState.DENIED
+                    else -> existing.approval.decisionState
+                }
+                target[j] = existing.copy(approval = existing.approval.copy(decisionState = decision))
+            }
+            if (existing.ask?.askId == reqId && answerText != null) {
+                target[j] = existing.copy(ask = existing.ask.copy(selectedAnswer = answerText))
+            }
+        }
+    }
+
+    fun formatResolvedAnswer(obj: JSONObject, outcome: String): String? {
+        val answersObj = obj.optJSONObject("answers")
+        if (answersObj != null && answersObj.length() > 0) {
+            val parts = buildList {
+                val keys = answersObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val values = answersObj.optJSONArray(key)
+                    val v = if (values == null) answersObj.optNonNullString(key).trim() else {
+                        (0 until values.length()).map { values.optString(it) }.joinToString(", ")
+                    }
+                    if (v.isNotEmpty()) add(v)
+                }
+            }
+            if (parts.isNotEmpty()) return parts.joinToString(", ")
+        }
+        val text = obj.optNonNullString("text").trim()
+        if (text.isNotEmpty()) return text
+        return when (outcome) {
+            "cancel", "cancelled", "withdrawn", "expired", "dismissed" -> "Dismissed"
+            "answered", "decided" -> "Answered"
+            else -> null
+        }
+    }
+
+    fun insertOrDeduplicateDecisionItem(
+        item: ThreadFeedItem,
+        target: MutableList<ThreadFeedItem>,
+        prepend: Boolean,
+    ) {
+        val apprId = item.approval?.approvalId
+        if (apprId != null) {
+            val idx = target.indexOfFirst { it.approval?.approvalId == apprId }
+            if (idx >= 0) {
+                val existing = target[idx]
+                val nextAppr = item.approval
+                val existingAppr = existing.approval
+                val mergedAppr = InlineApprovalPayload(
+                    approvalId = apprId,
+                    request = nextAppr.request ?: existingAppr?.request,
+                    title = existingAppr?.title?.takeIf { it.isNotBlank() && it != "Approval requested" } ?: nextAppr.title,
+                    command = if ((existingAppr?.command?.length ?: 0) >= nextAppr.command.length) {
+                        existingAppr?.command ?: nextAppr.command
+                    } else {
+                        nextAppr.command
+                    },
+                    riskLabel = existingAppr?.riskLabel ?: nextAppr.riskLabel,
+                    decisionState = if (nextAppr.decisionState != InlineDecisionState.PENDING) {
+                        nextAppr.decisionState
+                    } else {
+                        existingAppr?.decisionState ?: InlineDecisionState.PENDING
+                    },
+                )
+                target[idx] = existing.copy(
+                    body = if (existing.body.length >= item.body.length) existing.body else item.body,
+                    approval = mergedAppr,
+                    runId = existing.runId ?: item.runId,
+                    createdAtEpochMs = existing.createdAtEpochMs ?: item.createdAtEpochMs,
+                )
+                return
+            }
+        }
+        val askId = item.ask?.askId
+        if (askId != null) {
+            val idx = target.indexOfFirst { it.ask?.askId == askId }
+            if (idx >= 0) {
+                val existing = target[idx]
+                val existingAsk = existing.ask
+                val nextAsk = item.ask
+                val mergedAsk = InlineAskPayload(
+                    askId = askId,
+                    questions = nextAsk.questions.ifEmpty { existingAsk?.questions.orEmpty() },
+                    capability = if (existingAsk?.capability == RequestResponseCapability.NOT_RESUMABLE) {
+                        existingAsk.capability
+                    } else nextAsk.capability,
+                    question = if (nextAsk.question.length > (existingAsk?.question?.length ?: 0) &&
+                        nextAsk.question != "Input requested"
+                    ) {
+                        nextAsk.question
+                    } else {
+                        existingAsk?.question ?: nextAsk.question
+                    },
+                    options = if (nextAsk.options.size >= (existingAsk?.options?.size ?: 0)) {
+                        nextAsk.options
+                    } else {
+                        existingAsk?.options.orEmpty()
+                    },
+                    selectedAnswer = nextAsk.selectedAnswer ?: existingAsk?.selectedAnswer,
+                    questionId = nextAsk.questionId.takeIf { it.isNotBlank() && it != askId }
+                        ?: existingAsk?.questionId
+                        ?: askId,
+                    allowCustomAnswer = existingAsk?.allowCustomAnswer ?: nextAsk.allowCustomAnswer,
+                    dismissible = (existingAsk?.dismissible == true) || nextAsk.dismissible,
+                )
+                target[idx] = existing.copy(
+                    body = if (existing.body.length >= item.body.length) existing.body else item.body,
+                    ask = mergedAsk,
+                    runId = existing.runId ?: item.runId,
+                    createdAtEpochMs = existing.createdAtEpochMs ?: item.createdAtEpochMs,
+                )
+                return
+            }
+        }
+        val sameIdIdx = target.indexOfLast { it.id == item.id }
+        if (sameIdIdx >= 0) {
+            target[sameIdIdx] = item
+        } else if (prepend) {
+            target.add(0, item)
+        } else {
+            target.add(item)
+        }
+    }
+
+    fun parseLogLine(
+        obj: JSONObject,
+        index: Int,
+        hostRequestIdByItemId: Map<String, String> = emptyMap(),
+        runStartMsById: Map<String, Long> = emptyMap(),
+    ): ThreadFeedItem? {
+        val lineType = obj.optNonNullString("type").lowercase()
+        if (lineType in IGNORED_LOG_LINE_TYPES || lineType == "run.started" || lineType == "run.finished") {
+            return null
+        }
+        val seq = obj.optLong("seq", 0L)
+        val tsMs = extractTimestampMs(obj)
+        val runId = obj.optNonNullString("runId").trim().ifEmpty { null }
+        val timestampLabel = obj.optNonNullString("timestampLabel").ifBlank {
+            if (tsMs != null && tsMs > 0L) LiveGoatCoreClientProjections.formatRelativeTime(tsMs) else "now"
+        }
+        if (lineType == "item.completed") {
+            val itemObj = obj.optJSONObject("item") ?: return null
+            return LiveGoatCoreClientItemParser.parseCompletedTurnItem(
+                item = itemObj, seq = seq, index = index, timestampLabel = timestampLabel,
+                runId = runId, tsMs = tsMs, hostRequestIdByItemId = hostRequestIdByItemId, runStartMsById = runStartMsById,
+            )
+        }
+        if (lineType == "request.opened") {
+            val reqId = obj.optNonNullString("requestId").ifBlank { if (seq > 0L) "seq-$seq" else "req-$index" }
+            val reqKind = obj.optNonNullString("kind").ifBlank { "approval" }.lowercase()
+            val summary = obj.optNonNullString("summary").trim()
+            val context = obj.optNonNullString("context").trim()
+            val nestedItem = obj.optJSONObject("item")
+            return if (reqKind == "question" || reqKind == "decision") {
+                val q0 = nestedItem?.optJSONArray("questions")?.optJSONObject(0)
+                    ?: obj.optJSONArray("questions")?.optJSONObject(0)
+                val questionId = q0?.optNonNullString("id")?.trim()?.ifEmpty { null } ?: reqId
+                val allowCustom = q0?.optBoolean("allowCustomAnswer", true) ?: true
+                val dismissible = obj.optBoolean("dismissible", nestedItem?.optBoolean("dismissible", false) ?: false)
+                val opts = LiveGoatCoreClientItemParser.extractAskOptions(obj.optJSONArray("options") ?: q0?.optJSONArray("options"))
+                ThreadFeedItem(
+                    id = reqId, kind = ThreadMessageKind.ASK, authorLabel = "Assistant",
+                    body = summary.ifEmpty { context }, timestampLabel = timestampLabel,
+                    ask = InlineAskPayload(
+                        askId = reqId,
+                        question = summary.ifEmpty { context.ifEmpty { q0?.optNonNullString("question").orEmpty().ifBlank { "Input requested" } } },
+                        options = opts, selectedAnswer = null, questionId = questionId,
+                        allowCustomAnswer = allowCustom, dismissible = dismissible,
+                        questions = nestedItem?.questionDetails().orEmpty().ifEmpty { obj.questionDetails() },
+                        capability = if (obj.has("responseCapability")) obj.responseCapability()
+                            else (nestedItem ?: obj).responseCapability(),
+                    ),
+                    runId = runId, createdAtEpochMs = tsMs,
+                )
+            } else {
+                val prompt = nestedItem?.optNonNullString("prompt").orEmpty().trim()
+                ThreadFeedItem(
+                    id = reqId, kind = ThreadMessageKind.APPROVAL, authorLabel = "Assistant",
+                    body = summary.ifEmpty { context }, timestampLabel = timestampLabel,
+                    approval = InlineApprovalPayload(
+                        approvalId = reqId, title = summary.ifEmpty { "Approval requested" },
+                        command = context.ifEmpty { prompt.ifEmpty { summary } },
+                        riskLabel = "Review required", decisionState = InlineDecisionState.PENDING,
+                        request = (nestedItem ?: obj).approvalDetails(reqId, context.ifEmpty { prompt.ifEmpty { summary } }),
+                    ),
+                    runId = runId, createdAtEpochMs = tsMs,
+                )
+            }
+        }
+        return LiveGoatCoreClientItemParser.parseFlatFeedItem(obj, index, timestampLabel, runId, tsMs)
+    }
+
+    /**
+     * Reduces markdown and inline HTML to plain words on one line (`N13-306` + P2 thread preview):
+     * strips code fences, HTML tags (including truncated trailing tags), closed and truncated
+     * markdown links (`[label](url...`), heading/quote/list prefixes, emphasis/code marks, and pipes.
+     */
+    fun plainLine(markdown: String): String {
+        if (markdown.isBlank()) return ""
+        return markdown
+            .replace(CODE_FENCE_REGEX, " ")
+            .replace(HTML_BLOCK_TAG_REGEX, " ")
+            .replace(HTML_TAG_REGEX, "")
+            .replace(UNCLOSED_HTML_TAG_REGEX, "")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace(LINK_IMAGE_REGEX, "$1")
+            .replace(UNCLOSED_LINK_IMAGE_REGEX, "$1")
+            .replace(BLOCK_PREFIX_REGEX, "")
+            .replace(EMPHASIS_CODE_REGEX, "")
+            .replace('|', ' ')
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
+    }
+
+    fun extractTimestampMs(obj: JSONObject): Long? {
+        val rfc = LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("at"))
+        if (rfc != null && rfc > 0L) return rfc
+        val created = obj.optLong("createdAtMs", 0L)
+        if (created > 0L) return created
+        val updated = obj.optLong("updatedAtMs", 0L)
+        return if (updated > 0L) updated else null
+    }
+
+    internal fun formatDurationMs(durationMs: Long): String {
+        if (durationMs <= 0L) return ""
+        if (durationMs < 1_000L) return "${durationMs}ms"
+        val totalSeconds = durationMs / 1_000L
+        if (totalSeconds < 60L) return "${totalSeconds}s"
+        val minutes = totalSeconds / 60L
+        val remSeconds = totalSeconds % 60L
+        return if (remSeconds == 0L) "${minutes}m" else "${minutes}m ${remSeconds}s"
+    }
+
+    /**
+     * RN-parity worklog/fold duration formatter (`packages/goat2-client/src/shared/orchestrationTiming.ts:51`):
+     * milliseconds below 1s, tenths of a second (`1.1s`..`9.9s`, clamping `9_950..9_999ms` to `10s`)
+     * below 10s, whole seconds below 60s, and `Xm Ys` for minutes.
+     */
+    internal fun formatWorkLogDurationMs(durationMs: Long): String {
+        if (durationMs <= 0L) return ""
+        if (durationMs < 1_000L) return "${durationMs}ms"
+        if (durationMs < 10_000L) {
+            val tenths = (durationMs + 50L) / 100L
+            if (tenths >= 100L) return "10s"
+            return "${tenths / 10L}.${tenths % 10L}s"
+        }
+        val totalSeconds = durationMs / 1_000L
+        if (totalSeconds < 60L) return "${totalSeconds}s"
+        val minutes = totalSeconds / 60L
+        val remSeconds = totalSeconds % 60L
+        return if (remSeconds == 0L) "${minutes}m" else "${minutes}m ${remSeconds}s"
+    }
+
+    private fun JSONObject.optNonNullString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
+
+    private val CODE_FENCE_REGEX = Regex("```[^\\n]*\\n?")
+    private val HTML_BLOCK_TAG_REGEX = Regex(
+        "</?(?:div|p|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|blockquote|pre|hr)\\b[^>]*>",
+        RegexOption.IGNORE_CASE,
+    )
+    private val HTML_TAG_REGEX = Regex("</?[a-zA-Z!][^>]*>")
+    private val UNCLOSED_HTML_TAG_REGEX = Regex("</?[a-zA-Z!][^>]*$")
+    private val LINK_IMAGE_REGEX = Regex("!?\\[([^\\]]*)\\]\\([^)]*\\)")
+    private val UNCLOSED_LINK_IMAGE_REGEX = Regex("!?\\[([^\\]]*)\\]\\([^)]*$")
+    private val BLOCK_PREFIX_REGEX = Regex("^[ \\t]{0,3}(?:#{1,6}\\s+|>\\s?|[-*+]\\s+|\\d+[.)]\\s+)", RegexOption.MULTILINE)
+    private val EMPHASIS_CODE_REGEX = Regex("\\*\\*|__|~~|[*`]")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
+    private val IGNORED_LOG_LINE_TYPES = setOf(
+        "thread.created", "thread.changed", "run.accepted",
+        "input.delivered", "input.changed", "input.steering", "input.steer_read",
+        "input.cancelled", "input.dropped",
+        "checkpoint", "goal.updated", "provider.switched", "session.cleared",
+        "branch.switched", "child.started", "child.reported",
+    )
+}

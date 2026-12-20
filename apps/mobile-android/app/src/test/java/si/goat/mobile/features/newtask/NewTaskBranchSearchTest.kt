@@ -1,0 +1,68 @@
+package si.goat.mobile.features.newtask
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.NewTaskBranch
+import si.goat.mobile.core.NewTaskBranchPage
+import si.goat.mobile.core.NewTaskProjectRef
+import si.goat.mobile.core.PreviewGoatCoreClient
+
+/** Review finding 9: the Branch picker searches on the host and pages (NewTaskContextPickerScreens.tsx:377-385, 477-484). */
+@OptIn(ExperimentalCoroutinesApi::class)
+class NewTaskBranchSearchTest {
+    private val store = NewTaskFlowStore()
+    private val ref = NewTaskProjectRef("host-mac-lan", "goat")
+
+    private class PagingClient(base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base {
+        val calls = mutableListOf<Pair<String, String?>>()
+        val held = HashMap<String, CompletableDeferred<Unit>>()
+
+        override suspend fun loadNewTaskBranches(environmentId: String, projectId: String, query: String, cursor: String?): CoreValueResult<NewTaskBranchPage> {
+            calls += query to cursor
+            held[query]?.await()
+            val all = (1..5).map { NewTaskBranch("$query-$it") }
+            return when (cursor) {
+                null -> CoreValueResult.Success(NewTaskBranchPage(all.take(2), nextCursor = "2"))
+                "2" -> CoreValueResult.Success(NewTaskBranchPage(all.subList(2, 4), nextCursor = "4"))
+                else -> CoreValueResult.Success(NewTaskBranchPage(all.drop(4), nextCursor = null))
+            }
+        }
+    }
+
+    @Test
+    fun aSearchAsksTheHostAndLoadMoreFollowsTheCursorToTheEnd() = runTest(UnconfinedTestDispatcher()) {
+        val client = PagingClient()
+        val controller = NewTaskDraftController(client, store, this)
+        controller.searchBranches("r1", ref, "feat")
+        assertEquals(listOf("feat-1", "feat-2"), store.get("r1").branchSearch?.branches?.map { it.name })
+        controller.loadMoreBranches("r1", ref)
+        controller.loadMoreBranches("r1", ref)
+        controller.loadMoreBranches("r1", ref)
+        assertEquals((1..5).map { "feat-$it" }, store.get("r1").branchSearch?.branches?.map { it.name })
+        assertNull(store.get("r1").branchSearch?.nextCursor)
+        assertEquals(listOf("feat" to null, "feat" to "2", "feat" to "4"), client.calls)
+    }
+
+    @Test
+    fun anAnswerForAnOlderQueryIsDropped() = runTest(UnconfinedTestDispatcher()) {
+        val client = PagingClient().apply { held["fe"] = CompletableDeferred() }
+        val controller = NewTaskDraftController(client, store, this)
+        controller.searchBranches("r1", ref, "fe")
+        controller.searchBranches("r1", ref, "fix")
+        client.held.getValue("fe").complete(Unit)
+        assertEquals("fix", store.get("r1").branchSearch?.query)
+        assertEquals(listOf("fix-1", "fix-2"), store.get("r1").branchSearch?.branches?.map { it.name })
+    }
+
+    @Test
+    fun theQueryIsSanitizedLikeANewRefName() {
+        assertEquals("my-branch", branchSearchQuery("  my branch "))
+    }
+}

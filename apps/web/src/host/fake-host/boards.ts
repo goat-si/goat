@@ -1,4 +1,4 @@
-import type { BoardChannel, BoardChannelInput, BoardDeliveryReceipt, BoardErrorBody, BoardEvent, BoardMembership, BoardPlan, BoardSubscription, BoardSummary, BoardUpdate, BoardWsAction, BoardWsActionResult, CommandError } from "@goat2/contracts-rs";
+import type { BoardChannel, BoardChannelInput, BoardDeliveryReceipt, BoardErrorBody, BoardEvent, BoardMembership, BoardPlan, BoardStallStatus, BoardStatusMember, BoardSubscription, BoardSummary, BoardUpdate, BoardWsAction, BoardWsActionResult, CommandError } from "@goat2/contracts-rs";
 
 export const FAKE_BOARD_OWNER_THREAD_ID = "t-copy";
 const BOARD_ID = `brd_${FAKE_BOARD_OWNER_THREAD_ID}`;
@@ -30,6 +30,7 @@ export class FakeBoards {
   private posts = new Map<string, { input: string; event: BoardEvent }>();
   /** The person's resolutions (host store: the owner membership's resolved receipt per event). */
   private resolved = new Map<string, BoardDeliveryReceipt>();
+  private wakeSeq = 0;
   private readonly now: () => string;
   constructor(now: () => string) {
     this.now = now;
@@ -80,6 +81,97 @@ export class FakeBoards {
   watching(boardId: string) { return this.subscribed.has(boardId); }
   private recipient(raw: string) {
     return this.members.find(m => m.active && (raw === m.memberId || raw === "@" + m.alias || (raw === "@owner" && m.origin === "owner")));
+  }
+  private statusResult(boardId: string): Answer<BoardWsActionResult> {
+    const summary = this.summary();
+    const lastPostByMember = new Map<string, number>();
+    for (const event of this.events) {
+      if (event.author.kind === "member") lastPostByMember.set(event.author.memberId, event.seq);
+    }
+    const roster: BoardStatusMember[] = this.members
+      .filter((m) => m.active)
+      .map((m) => {
+        const lastPostSeq = lastPostByMember.get(m.memberId) ?? m.lastPostSeq;
+        const visibleFloor = Math.max(0, m.joinedAtSeq - 1);
+        const unreadCount = Math.max(0, summary.highWater - Math.max(m.lastReadSeq, visibleFloor));
+        return {
+          memberId: m.memberId,
+          threadKey: m.threadKey,
+          isOwner: m.origin === "owner",
+          ...(m.alias ? { alias: m.alias } : {}),
+          ...(m.hostName ? { hostName: m.hostName } : {}),
+          state: m.status ?? "waiting",
+          muted: Boolean(m.muted),
+          readSeq: m.lastReadSeq,
+          ...(lastPostSeq !== undefined ? { lastPostSeq } : {}),
+          unreadCount,
+          active: m.active,
+        };
+      })
+      .sort((a, b) => (a.isOwner === b.isOwner ? a.memberId.localeCompare(b.memberId) : a.isOwner ? -1 : 1));
+
+    const stall = this.diagnoseStall(roster);
+    return { value: { action: "status", result: { boardId, summary, roster, stall } }, updates: [] };
+  }
+  private diagnoseStall(roster: BoardStatusMember[]): BoardStallStatus {
+    if (roster.some((m) => m.active && m.state === "working")) {
+      return { stalled: false, alertsSent: 0, dormant: false };
+    }
+    const owner = roster.find((m) => m.isOwner && m.active);
+    if (owner && !owner.muted) {
+      for (let i = this.events.length - 1; i >= 0; i--) {
+        const ev = this.events[i];
+        if (!ev || ev.seq <= owner.readSeq) break;
+        if (ev.system || (ev.author.kind === "member" && ev.author.memberId === owner.memberId)) continue;
+        const direct = ev.to.includes(owner.memberId);
+        const actionable = ev.kind === "emergency" || ev.kind === "blocked" || ev.urgent || (direct && (ev.kind === "ask" || ev.kind === "done" || ev.kind === "instruction"));
+        if (actionable) {
+          return { stalled: true, class: "owner_unread_actionable", targetMemberId: owner.memberId, ...(owner.alias ? { targetAlias: owner.alias } : {}), eventSeq: ev.seq, eventId: ev.eventId, reason: `owner idle with unread actionable ${ev.kind} #${ev.seq} (read_seq ${owner.readSeq})`, alertsSent: 0, dormant: false };
+        }
+        if (ev.to.length === 0 && !ev.broadcast && (ev.kind === "done" || ev.kind === "blocked" || ev.kind === "ask")) {
+          return { stalled: true, class: "unaddressed_result", targetMemberId: owner.memberId, ...(owner.alias ? { targetAlias: owner.alias } : {}), eventSeq: ev.seq, eventId: ev.eventId, reason: `unaddressed ${ev.kind} #${ev.seq} posted after owner read_seq ${owner.readSeq}`, alertsSent: 0, dormant: false };
+        }
+      }
+    }
+    for (let i = this.events.length - 1; i >= 0; i--) {
+      const ev = this.events[i];
+      if (!ev || ev.system || (ev.kind !== "instruction" && ev.kind !== "ask")) continue;
+      for (const targetId of [...new Set(ev.to)].sort()) {
+        if (ev.author.kind === "member" && ev.author.memberId === targetId) continue;
+        const target = roster.find((m) => m.memberId === targetId && m.active && !m.muted && m.state !== "done");
+        if (!target) continue;
+        const lastPost = target.lastPostSeq ?? 0;
+        if (lastPost < ev.seq) {
+          const label = target.alias ? `@${target.alias}` : target.memberId;
+          return { stalled: true, class: "unanswered_addressed", targetMemberId: target.memberId, ...(target.alias ? { targetAlias: target.alias } : {}), eventSeq: ev.seq, eventId: ev.eventId, reason: `${label} idle with unanswered ${ev.kind} #${ev.seq} (last_post_seq ${lastPost})`, alertsSent: 0, dormant: false };
+        }
+      }
+    }
+    return { stalled: false, alertsSent: 0, dormant: false };
+  }
+  private wakeMember(boardId: string, memberRef?: string, urgent = false): Answer<BoardWsActionResult> {
+    const trimmed = memberRef?.trim() ?? "";
+    const target = trimmed
+      ? this.recipient(trimmed) ?? this.members.find((m) => m.active && (m.threadKey === trimmed || m.alias?.toLowerCase() === trimmed.toLowerCase()))
+      : this.members.find((m) => m.active && m.origin === "owner");
+    if (!target) return this.fail("invalid_input");
+    this.wakeSeq += 1;
+    const requestId = `board-wake:${boardId}:op:fake-${this.wakeSeq}:${target.memberId}`;
+    return {
+      value: {
+        action: "wake",
+        result: {
+          boardId,
+          memberId: target.memberId,
+          threadKey: target.threadKey,
+          urgent,
+          delivered: true,
+          requestId,
+          inputId: `inp_fake_wake_${this.wakeSeq}`,
+        },
+      },
+      updates: [],
+    };
   }
   private channel(input: BoardChannelInput): Answer<BoardWsActionResult> {
     const { op, boardId } = input;
@@ -190,6 +282,8 @@ export class FakeBoards {
         this.members.push(membership);
         return { value: { action: "join_thread", result: { membership, epoch: EPOCH } }, updates: [{ type: "member", membership }] };
       }
+      case "status": return this.statusResult(boardId);
+      case "wake": return this.wakeMember(boardId, action.input.member, Boolean(action.input.urgent));
     }
   }
 }

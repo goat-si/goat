@@ -85,6 +85,71 @@ pub fn extract_embedded_policy_subcode(detail: &serde_json::Value) -> Option<&'s
     None
 }
 
+/// Allowlisted canonical refusal subcode extracted from a `driver_not_sent` receipt's
+/// `detail.driverDiagnostics` (or `detail.driver_diagnostics`) payload (upstream PR `#60`).
+///
+/// Inspects `detail` first, falling back to `reason` (including when `detail == "action_refused"`),
+/// and returns ONLY static canonical tokens so untrusted strings can never cross the boundary.
+pub fn extract_driver_not_sent_code(detail: &serde_json::Value) -> Option<&'static str> {
+    let diag = detail
+        .get("driverDiagnostics")
+        .and_then(serde_json::Value::as_object)
+        .or_else(|| {
+            detail
+                .get("driver_diagnostics")
+                .and_then(serde_json::Value::as_object)
+        })?;
+
+    let detail_token = diag
+        .get("detail")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+
+    if let Some(ref d) = detail_token {
+        match d.as_str() {
+            "input_injector_busy" => return Some("input_injector_busy"),
+            "input_injector_unavailable" => return Some("input_injector_unavailable"),
+            "input_gesture_cancelled" => return Some("input_gesture_cancelled"),
+            "stale_node" => return Some("stale_node"),
+            "target_node_not_found" => return Some("target_node_not_found"),
+            "target_not_visible" => return Some("target_not_visible"),
+            "occluded_by_higher_window" => return Some("occluded_by_higher_window"),
+            "ambiguous_after_ax_reconnect" => return Some("ambiguous_after_ax_reconnect"),
+            _ => {}
+        }
+    }
+
+    if let Some(reason) = diag
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+    {
+        match reason.as_str() {
+            "previous_gesture_still_in_flight" | "input_injector_busy" => {
+                return Some("input_injector_busy");
+            }
+            "input_injector_unavailable" => return Some("input_injector_unavailable"),
+            "gesture_cancelled_before_start" | "input_gesture_cancelled" => {
+                return Some("input_gesture_cancelled");
+            }
+            "target_not_visible" => return Some("target_not_visible"),
+            "occluded_by_higher_window" => return Some("occluded_by_higher_window"),
+            "target_node_not_found" | "node_key_not_found" => {
+                return Some("target_node_not_found");
+            }
+            "recycled_view_identity_mismatch" | "stale_node" => return Some("stale_node"),
+            "ambiguous_after_ax_reconnect" => return Some("ambiguous_after_ax_reconnect"),
+            _ => {}
+        }
+    }
+
+    if detail_token.as_deref() == Some("action_refused") {
+        return Some("driver_not_sent");
+    }
+
+    None
+}
+
 /// Returns `true` when an observation refusal code indicates a transient mid-animation window
 /// transition that wait/observe loops may poll past (never bypassing security checks).
 pub(crate) fn is_transient_transition_observe_code(code: &str) -> bool {
@@ -110,9 +175,11 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "hard_denied_app" => "hard_denied_app",
         "blocked_bundle" => "blocked_bundle",
         "foreground_app_unknown" => "foreground_app_unknown",
+        "foreground_unknown" => "foreground_unknown",
         "app_unresponsive" => "app_unresponsive",
         "foreground_changed" => "foreground_changed",
         "secure_screen_detected" => "secure_screen_detected",
+        "secure_screen_active" => "secure_screen_active",
         "secure_element_blocked" => "secure_element_blocked",
         "operation_id_conflict" => "operation_id_conflict",
         "ambiguous_selector" => "ambiguous_selector",
@@ -134,10 +201,26 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "developer_mode_disabled" => "developer_mode_disabled",
         "developer_mode_required" => "developer_mode_required",
         "device_locked" => "device_locked",
+        "device_lock_state_unknown" => "device_lock_state_unknown",
         "hid_unavailable" => "hid_unavailable",
         "tunnel_unavailable" => "tunnel_unavailable",
         "accessibility_unavailable" => "accessibility_unavailable",
         "screen_capture_unavailable" => "screen_capture_unavailable",
+        "operator_only" => "operator_only",
+        "ax_timeout" => "ax_timeout",
+        "active_call_in_progress" => "active_call_in_progress",
+        "target_obscured_by_ime" => "target_obscured_by_ime",
+        "scroll_not_found" => "scroll_not_found",
+        "scroll_max_swipes_reached" => "scroll_max_swipes_reached",
+        "scroll_at_edge" => "scroll_at_edge",
+        "scroll_keyboard_occludes_surface" => "scroll_keyboard_occludes_surface",
+        "driver_not_sent" => "driver_not_sent",
+        "input_gesture_cancelled" => "input_gesture_cancelled",
+        "target_not_visible" => "target_not_visible",
+        "occluded_by_higher_window" => "occluded_by_higher_window",
+        "stale_node" => "stale_node",
+        "target_node_not_found" => "target_node_not_found",
+        "ambiguous_after_ax_reconnect" => "ambiguous_after_ax_reconnect",
         other => secure_fill_refusal_code(other)
             .or_else(|| sensitive_surface_refusal_code(other))
             .or_else(|| transient_busy_code(other))
@@ -163,8 +246,14 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         "developer_mode_disabled" | "developer_mode_required" => Some(
             "Enable Developer Mode on the iOS device: Settings -> Privacy & Security -> Developer Mode, restart the device and confirm, then retry phone.observe().",
         ),
-        "device_locked" => Some(
-            "The phone is locked; nothing was sent. Ask the person to unlock the device before retrying phone.observe().",
+        "device_locked" | "device_lock_state_unknown" => Some(
+            "The phone is locked or its lock state could not be verified; nothing was sent. Ask the person to unlock the device before retrying phone.observe().",
+        ),
+        "operator_only" => Some(
+            "This phone is in operator-only mode; nothing was sent. Ask the person to allow agent control for this device before retrying.",
+        ),
+        "ax_timeout" => Some(
+            "The phone accessibility query timed out; nothing was sent. Wait briefly and retry phone.observe().",
         ),
         "tunnel_unavailable" => Some(
             "The USB/CoreDevice tunnel is unavailable; nothing was sent. Reconnect the device or reopen it before retrying phone.observe().",
@@ -202,20 +291,59 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         "scroll_not_found" => Some(
             "The target did not appear within the scroll limit. Call phone.observe() to verify screen state or reverse scroll direction.",
         ),
+        "scroll_max_swipes_reached" => Some(
+            "Reached the maximum scroll swipe count without finding the target. Call phone.observe() to inspect the screen or reverse scroll direction.",
+        ),
+        "scroll_at_edge" => Some(
+            "Reached the edge of the scrollable view without finding the target. Call phone.observe() to verify screen state or scroll the opposite way.",
+        ),
+        "scroll_keyboard_occludes_surface" => Some(
+            "The on-screen keyboard covers the scrollable surface; nothing was sent. Dismiss the keyboard, call phone.observe(), and retry scrolling.",
+        ),
         "dex_not_bundled" => Some(
             "Repair the phone sidecar installation to restore the missing observation helper, then retry phone.observe().",
         ),
         "screenshot_consent" => Some(
             "Ask the person to approve screen capture on the device before retrying phone.observe().",
         ),
-        "window_not_ready" | "foreground_app_unknown" | "foreground_changed" => {
+        "window_not_ready"
+        | "foreground_app_unknown"
+        | "foreground_unknown"
+        | "foreground_changed" => {
             Some("Wait for the intended app window to become active, then retry phone.observe().")
         }
         "app_unresponsive" => Some(
             "The foreground app did not answer accessibility queries in time and may be hung; nothing was sent. Report an app hang, or call phone.press('home') to leave it, then phone.observe().",
         ),
-        "secure_screen_detected" | "secure_element_blocked" => Some(
+        "secure_screen_detected" | "secure_screen_active" | "secure_element_blocked" => Some(
             "Ask the person to finish the secure step on the device before calling phone.observe().",
+        ),
+        "active_call_in_progress" | "incoming_call_active" => Some(
+            "A phone call is active or ringing; nothing was sent. Wait until the call ends, then call phone.observe().",
+        ),
+        "target_obscured_by_ime" => Some(
+            "The on-screen keyboard covers the target; nothing was sent. Dismiss the keyboard or scroll the target into view, then call phone.observe() and retry.",
+        ),
+        "paste_permission_prompt_detected" => Some(
+            "A system paste-permission prompt appeared; nothing was sent. Ask the person to allow or dismiss the prompt, then call phone.observe().",
+        ),
+        "driver_not_sent" => Some(
+            "The phone driver refused the command before dispatching input; nothing was sent. Call phone.observe() to verify screen state before retrying.",
+        ),
+        "input_gesture_cancelled" => Some(
+            "The gesture was cancelled before starting; nothing was sent. Call phone.observe() to check screen state and retry.",
+        ),
+        "target_not_visible" => Some(
+            "The target element is not currently visible on screen; nothing was sent. Scroll it into view or call phone.observe() before retrying.",
+        ),
+        "occluded_by_higher_window" => Some(
+            "A higher-layer window, sheet, or overlay covers the target; nothing was sent. Call phone.observe(), dismiss the overlay, and retry.",
+        ),
+        "stale_node" | "target_node_not_found" => Some(
+            "The target element is stale or no longer present; nothing was sent. Call phone.observe() to refresh element refs before retrying.",
+        ),
+        "ambiguous_after_ax_reconnect" => Some(
+            "Accessibility reconnected and the target could not be matched unambiguously; nothing was sent. Call phone.observe() for fresh element refs.",
         ),
         "window_offscreen_transition" => Some(
             "The foreground window was mid-transition or offscreen; nothing was sent. Wait briefly and retry phone.observe().",
@@ -277,5 +405,122 @@ mod tests {
             .expect("developer_mode_disabled recovery guidance");
         assert!(devmode_step.contains("Settings"));
         assert!(devmode_step.contains("Developer Mode"));
+    }
+
+    #[test]
+    fn alpha20_refusal_codes_preserve_policy_code_and_recovery_guidance() {
+        for code in [
+            "operator_only",
+            "ax_timeout",
+            "secure_screen_active",
+            "active_call_in_progress",
+            "target_obscured_by_ime",
+            "driver_not_sent",
+            "input_gesture_cancelled",
+            "target_not_visible",
+            "occluded_by_higher_window",
+            "stale_node",
+            "target_node_not_found",
+            "ambiguous_after_ax_reconnect",
+        ] {
+            assert_eq!(
+                policy_denied_code(code),
+                code,
+                "policy_denied_code must preserve {code}"
+            );
+            assert!(
+                recovery_next_step(code).is_some(),
+                "recovery_next_step must cover {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn extract_driver_not_sent_code_allowlist_and_untrusted_rejection() {
+        use super::extract_driver_not_sent_code;
+        use serde_json::json;
+
+        for (detail, expected) in [
+            (
+                json!({ "driverDiagnostics": { "detail": "input_injector_busy" } }),
+                Some("input_injector_busy"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": " INPUT_INJECTOR_UNAVAILABLE " } }),
+                Some("input_injector_unavailable"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "input_gesture_cancelled" } }),
+                Some("input_gesture_cancelled"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "stale_node" } }),
+                Some("stale_node"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "target_node_not_found" } }),
+                Some("target_node_not_found"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "target_not_visible" } }),
+                Some("target_not_visible"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "occluded_by_higher_window" } }),
+                Some("occluded_by_higher_window"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "ambiguous_after_ax_reconnect" } }),
+                Some("ambiguous_after_ax_reconnect"),
+            ),
+            (
+                json!({ "driver_diagnostics": { "detail": "action_refused", "reason": "previous_gesture_still_in_flight" } }),
+                Some("input_injector_busy"),
+            ),
+            (
+                json!({ "driver_diagnostics": { "reason": "gesture_cancelled_before_start" } }),
+                Some("input_gesture_cancelled"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "action_refused", "reason": "target_not_visible" } }),
+                Some("target_not_visible"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "action_refused", "reason": "occluded_by_higher_window" } }),
+                Some("occluded_by_higher_window"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "action_refused", "reason": "target_node_not_found" } }),
+                Some("target_node_not_found"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "action_refused", "reason": "node_key_not_found" } }),
+                Some("target_node_not_found"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "action_refused", "reason": "recycled_view_identity_mismatch" } }),
+                Some("stale_node"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "action_refused", "reason": "ambiguous_after_ax_reconnect" } }),
+                Some("ambiguous_after_ax_reconnect"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "action_refused" } }),
+                Some("driver_not_sent"),
+            ),
+            (
+                json!({ "driverDiagnostics": { "detail": "untrusted_arbitrary_string", "reason": "secret_value_123" } }),
+                None,
+            ),
+            (json!({ "driverDiagnostics": "not_an_object" }), None),
+            (json!({}), None),
+        ] {
+            assert_eq!(
+                extract_driver_not_sent_code(&detail),
+                expected,
+                "unexpected result for {detail}"
+            );
+        }
     }
 }

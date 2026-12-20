@@ -60,9 +60,11 @@ function skip(level: SigningLevel, message: string): SigningPlan {
 /**
  * The Windows executables built from this repository: the only ones the project certificate may sign. Third-party
  * files in the bundle (hc, Node, cua-driver, ONNX Runtime, conpty, Electron's DLLs) keep their upstream form.
+ * The Pen 2 nodes are goat2-pen.exe (Go) and goat2-pen-rust.exe (Rust, Phase 4a-2); SignPath's windows-binaries
+ * artifact configuration must name every file here (docs/operations/windows-signpath.md).
  */
 export function firstPartyWindowsBinaries(): string[] {
-  return [...rt.GOAT2_CLI_BINARIES.map((name) => `${name}.exe`), rt.serverPenRelPath("windows")];
+  return [...rt.GOAT2_CLI_BINARIES.map((name) => `${name}.exe`), ...rt.serverPenRelPaths("windows")];
 }
 
 /** Copies the first-party executables from binDir into an emptied outDir (the artifact SignPath signs). */

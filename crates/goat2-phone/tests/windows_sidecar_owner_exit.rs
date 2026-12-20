@@ -197,6 +197,7 @@ mod win {
                 dex_path: None,
                 auto_install: false,
                 request_timeout: Duration::from_secs(10),
+                guard_toggles: Default::default(),
             };
             let transport = SidecarTransport::new(cfg);
             let _status = transport

@@ -37,10 +37,8 @@ import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 /**
- * Recessed concentric segmented control (`12.dp` track, `3.dp` inset, `9.dp` active pill).
- *
- * Uses `colors.primary` / `colors.onPrimary` on the active pill so contrast stays >= 4.5:1 across
- * every Light/Dark palette (`PHIL-03` tactile monochrome, `PHIL-05` one control grammar).
+ * Recessed concentric full-capsule segmented control matching RN SettingsUsage--default.png
+ * (`999.dp` capsule track with `1.dp` border, raised neutral inner pill).
  */
 @Composable
 fun <T> UsageSegmentedControl(
@@ -54,42 +52,55 @@ fun <T> UsageSegmentedControl(
 ) {
     if (options.isEmpty()) return
     val colors = GoatTheme.colors
-    val pillShape = RoundedCornerShape(9.dp)
-    val minHeight = if (compact) 40.dp else GoatTokens.MinTouchTarget
+    val capsuleShape = RoundedCornerShape(999.dp)
+    val minHeight = if (compact) 36.dp else 44.dp
     val baseStyle = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
+    val trackColor = if (colors.isDark) colors.screen else colors.groupedCard
+    val activeFill = if (colors.isDark) colors.groupedCard else colors.card
 
-    Row(
-        modifier = modifier
-            .heightIn(min = minHeight)
-            .clip(RoundedCornerShape(12.dp))
-            .background(colors.groupedCard)
-            .padding(3.dp)
-            .selectableGroup(),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        shape = capsuleShape,
+        color = trackColor,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        modifier = modifier.heightIn(min = minHeight),
     ) {
-        for (option in options) {
-            val isSelected = option == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = minHeight - 6.dp)
-                    .clip(pillShape)
-                    .background(if (isSelected) colors.primary else Color.Transparent)
-                    .semantics { contentDescription = accessibilityLabelOf(option) }
-                    .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(option) })
-                    .padding(horizontal = if (compact) 4.dp else 10.dp, vertical = if (compact) 6.dp else 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = labelOf(option),
-                    style = baseStyle.copy(
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        fontFeatureSettings = GoatTokens.TabularFontFeature,
-                    ),
-                    color = if (isSelected) colors.onPrimary else colors.foregroundMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        Row(
+            modifier = Modifier
+                .padding(3.dp)
+                .selectableGroup(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (option in options) {
+                val isSelected = option == selected
+                Surface(
+                    shape = capsuleShape,
+                    color = if (isSelected) activeFill else Color.Transparent,
+                    border = if (isSelected) BorderStroke(0.5.dp, colors.border) else null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = minHeight - 6.dp)
+                        .semantics { contentDescription = accessibilityLabelOf(option) }
+                        .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(option) }),
+                ) {
+                    Box(
+                        modifier = Modifier.padding(
+                            horizontal = if (compact) 6.dp else 12.dp,
+                            vertical = if (compact) 5.dp else 8.dp,
+                        ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = labelOf(option),
+                            style = baseStyle.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                fontFeatureSettings = GoatTokens.TabularFontFeature,
+                            ),
+                            color = if (isSelected) colors.foreground else colors.foregroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }
@@ -147,13 +158,13 @@ fun UsageCenteredMessage(
 ) {
     val colors = GoatTheme.colors
     Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 40.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             text = message,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyLarge,
             color = colors.foregroundMuted,
             textAlign = TextAlign.Center,
         )

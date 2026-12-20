@@ -56,14 +56,14 @@ async fn c2_macos_windowless_bind_by_name_approves_live_bundle_even_if_stale_row
 #[tokio::test]
 async fn df411_attach_settings_syncs_cua_strict_input_guards_live() {
     let engine = Arc::new(CuaAppEngine::new(None, None, Arc::new(Desk::default())));
-    assert!(engine.strict_input_guards());
+    assert!(!engine.strict_input_guards(), "opt-in: off by default");
     let (tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
     engine.attach_settings(rx);
-    assert!(engine.strict_input_guards());
-    tx.send_modify(|s| s.cua_strict_input_guards = false);
     assert!(!engine.strict_input_guards());
     tx.send_modify(|s| s.cua_strict_input_guards = true);
     assert!(engine.strict_input_guards());
+    tx.send_modify(|s| s.cua_strict_input_guards = false);
+    assert!(!engine.strict_input_guards());
 }
 
 #[cfg(unix)]
@@ -140,7 +140,6 @@ async fn bug1_ax_perform_timeout_arms_recycle_without_replaying_and_recovers_wed
     let desk = Arc::new(Desk::default());
     *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
     let engine = CuaAppEngine::new(Some(launch), None, desk);
-
     wait_fake_driver_startup(
         &log,
         engine.call(

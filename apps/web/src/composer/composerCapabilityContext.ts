@@ -17,6 +17,7 @@ import {
   formatCapabilityChipMarkdown,
   type ComposerCapabilitySlug,
 } from "./composerChipNodes.tsx";
+import { DOT_LINE_TERMINATORS, parseFenceOpenerLine } from "@goat2/client/fence-opener";
 
 const CONTEXT_ENVELOPE_OPEN = '<goat_context version="1">';
 const CONTEXT_ENVELOPE_CLOSE = "</goat_context>";
@@ -77,7 +78,6 @@ function splitLineSpans(text: string): LineSpan[] {
   return spans;
 }
 
-const FENCE_OPENER_LINE = /^[ \t>]*(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSER_LINE = /^[ \t>]*(`{3,}|~{3,})[ \t]*$/;
 
 /** Finds closed fenced code blocks (``` or ~~~). Unclosed fences do not swallow later chips. */
@@ -89,12 +89,15 @@ function findClosedFencedCodeRanges(text: string): TextRange[] {
   while (i < lines.length) {
     const line = lines[i];
     if (line === undefined) break;
-    const openMatch = FENCE_OPENER_LINE.exec(line.content);
+    const openMatch = parseFenceOpenerLine(line.content, {
+      indent: "quote-indent",
+      forbiddenInInfo: DOT_LINE_TERMINATORS,
+    });
     if (openMatch) {
-      const fence = openMatch[1];
-      const info = openMatch[2] ?? "";
+      const fence = openMatch.fence;
+      const info = openMatch.info;
       // CommonMark: backtick fence info strings may not contain backticks.
-      if (fence !== undefined && (fence[0] !== "`" || !info.includes("`"))) {
+      if (fence[0] !== "`" || !info.includes("`")) {
         let closeIdx = -1;
         for (let j = i + 1; j < lines.length; j += 1) {
           const closeLine = lines[j];

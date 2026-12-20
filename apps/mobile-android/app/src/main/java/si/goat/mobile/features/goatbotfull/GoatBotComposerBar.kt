@@ -8,23 +8,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -37,8 +34,6 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -57,24 +52,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.UUID
+import si.goat.mobile.core.AttachmentKind
+import si.goat.mobile.core.ComposerAttachment
+import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
+import si.goat.mobile.features.composerattach.isImageMimeOrExtension
+import si.goat.mobile.ui.components.GoatComposerCapsule
+import si.goat.mobile.ui.components.GoatComposerFieldText
+import si.goat.mobile.ui.components.GoatComposerSendButton
 import si.goat.mobile.ui.features.thread.CameraCaptureUriStore
+import si.goat.mobile.ui.features.thread.ComposerCompactModelTrigger
 import si.goat.mobile.ui.features.thread.ComposerModelChip
 import si.goat.mobile.ui.features.thread.ComposerModelPickerSheet
+import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 private const val MAX_ATTACHMENT_PICK_COUNT = 8
-private val COMPOSER_CAPSULE_RADIUS = 27.dp
+
+internal fun goatBotComposerPlaceholder(state: GoatBotFullUiState): String {
+    val hasPendingApproval = state.rows.any { row ->
+        row is GoatBotChatRow.Item &&
+            row.entry is GoatBotEntry.Approval &&
+            row.entry.request.requestId !in state.closedApprovalIds
+    }
+    return if (hasPendingApproval) "Decline with feedback" else "Ask anything"
+}
 
 /**
  * GOAT Bot chat composer matching RN `GoatBotComposer.tsx:310-420` and `GoatBotComposerMenu.tsx:37-61`
@@ -128,10 +135,23 @@ internal fun GoatBotComposerBar(
         }
     }
 
+    val expanded = state.attachments.isNotEmpty() || state.composerText.contains('\n')
+    val selectedModel = snapshot?.selectedModel
+    val availableModels = snapshot?.availableModels.orEmpty()
+    val hasModelPicker = selectedModel != null && availableModels.isNotEmpty()
+    val showPlusButton = state.composerMenuActions.isNotEmpty() ||
+        (!canSend && snapshot?.attachmentsSupported == true)
+    val stopLabel = if (state.isStoppingRun) {
+        "Stopping $botName's current turn"
+    } else {
+        "Stop $botName's current turn"
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = GoatLayout.ComposerScreenInset)
+            .padding(top = 4.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (oversize) {
@@ -152,192 +172,113 @@ internal fun GoatBotComposerBar(
             }
         }
 
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(GoatTokens.BorderWidth, colors.border, RoundedCornerShape(COMPOSER_CAPSULE_RADIUS)),
-            shape = RoundedCornerShape(COMPOSER_CAPSULE_RADIUS),
-            color = colors.card,
-            contentColor = colors.foreground,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (state.attachments.isNotEmpty()) {
+        // Dictation mic stays hidden on Android because RN `native/voiceTranscription.ts` returns null.
+        @Suppress("SimplifyBooleanWithConstants")
+        if (GoatBotVoiceSupport.TRANSCRIBER_AVAILABLE_ANDROID) {
+            // Intentionally unreachable on Android until native transcriber support lands.
+        }
+
+        GoatComposerCapsule(
+            modifier = Modifier.fillMaxWidth(),
+            expanded = expanded,
+            leading = {
+                if (showPlusButton) {
+                    GoatBotComposerPlusMenu(
+                        // Take Photo needs a pending MediaStore row, which Android offers from API 29.
+                        actions = state.composerMenuActions.filter {
+                            it != GoatBotComposerMenuAction.TAKE_PHOTO || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        },
+                        disabled = !canSend,
+                        onAction = { action ->
+                            when (action) {
+                                GoatBotComposerMenuAction.PHOTO_LIBRARY -> runCatching {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                }.onFailure {
+                                    viewModel.reportAttachmentError("Could not open Photo Library.")
+                                }
+                                GoatBotComposerMenuAction.TAKE_PHOTO -> {
+                                    val uri = CameraCaptureUriStore.createPendingCaptureUri(context)
+                                    if (uri == null) {
+                                        viewModel.reportAttachmentError("Camera is unavailable on this device.")
+                                    } else {
+                                        pendingCaptureUri = uri.toString()
+                                        runCatching { cameraLauncher.launch(uri) }.onFailure {
+                                            pendingCaptureUri = null
+                                            CameraCaptureUriStore.deletePendingCaptureUri(context, uri)
+                                            viewModel.reportAttachmentError("Camera is unavailable on this device.")
+                                        }
+                                    }
+                                }
+                                GoatBotComposerMenuAction.CHOOSE_FILES -> runCatching {
+                                    filePickerLauncher.launch(arrayOf("*/*"))
+                                }.onFailure {
+                                    viewModel.reportAttachmentError("Could not open file picker.")
+                                }
+                                GoatBotComposerMenuAction.NEW_ROUTINE -> viewModel.requestNewRoutineDraft()
+                                GoatBotComposerMenuAction.RESET_SESSION -> viewModel.resetSession()
+                                GoatBotComposerMenuAction.RESET_BOT_MEMORY -> viewModel.requestResetBotMemory()
+                            }
+                        },
+                    )
+                } else {
+                    Spacer(Modifier.width(14.dp))
+                }
+            },
+            accessory = if (state.attachments.isEmpty()) {
+                null
+            } else {
+                {
                     GoatBotAttachmentStrip(
                         attachments = state.attachments,
                         onRemove = viewModel::removeAttachment,
                     )
                 }
-
-                val selectedModel = snapshot?.selectedModel
-                val availableModels = snapshot?.availableModels.orEmpty()
-                if (selectedModel != null && availableModels.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+            },
+            field = {
+                GoatComposerFieldText(
+                    value = state.composerText,
+                    onValueChange = viewModel::updateComposer,
+                    placeholder = goatBotComposerPlaceholder(state),
+                    enabled = canSend,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { if (state.canSubmit) viewModel.send() }),
+                )
+            },
+            rail = if (!hasModelPicker) {
+                null
+            } else {
+                {
+                    val modelOption = availableModels.firstOrNull { it.id == selectedModel!!.modelId }
+                    if (expanded) {
                         ComposerModelChip(
-                            selection = selectedModel,
-                            model = availableModels.firstOrNull { it.id == selectedModel.modelId },
+                            selection = selectedModel!!,
+                            model = modelOption,
+                            onClick = viewModel::openModelPicker,
+                        )
+                    } else {
+                        ComposerCompactModelTrigger(
+                            selection = selectedModel!!,
+                            model = modelOption,
+                            enabled = canSend,
                             onClick = viewModel::openModelPicker,
                         )
                     }
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    val showPlusButton = state.composerMenuActions.isNotEmpty() ||
-                        (!canSend && snapshot?.attachmentsSupported == true)
-                    if (showPlusButton) {
-                        GoatBotComposerPlusMenu(
-                            // Take Photo needs a pending MediaStore row, which Android offers from API 29.
-                            actions = state.composerMenuActions.filter {
-                                it != GoatBotComposerMenuAction.TAKE_PHOTO || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-                            },
-                            disabled = !canSend,
-                            onAction = { action ->
-                                when (action) {
-                                    GoatBotComposerMenuAction.PHOTO_LIBRARY -> runCatching {
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                        )
-                                    }.onFailure {
-                                        viewModel.reportAttachmentError("Could not open Photo Library.")
-                                    }
-                                    GoatBotComposerMenuAction.TAKE_PHOTO -> {
-                                        val uri = CameraCaptureUriStore.createPendingCaptureUri(context)
-                                        if (uri == null) {
-                                            viewModel.reportAttachmentError("Camera is unavailable on this device.")
-                                        } else {
-                                            pendingCaptureUri = uri.toString()
-                                            runCatching { cameraLauncher.launch(uri) }.onFailure {
-                                                pendingCaptureUri = null
-                                                CameraCaptureUriStore.deletePendingCaptureUri(context, uri)
-                                                viewModel.reportAttachmentError("Camera is unavailable on this device.")
-                                            }
-                                        }
-                                    }
-                                    GoatBotComposerMenuAction.CHOOSE_FILES -> runCatching {
-                                        filePickerLauncher.launch(arrayOf("*/*"))
-                                    }.onFailure {
-                                        viewModel.reportAttachmentError("Could not open file picker.")
-                                    }
-                                    GoatBotComposerMenuAction.NEW_ROUTINE -> viewModel.requestNewRoutineDraft()
-                                    GoatBotComposerMenuAction.RESET_SESSION -> viewModel.resetSession()
-                                    GoatBotComposerMenuAction.RESET_BOT_MEMORY -> viewModel.requestResetBotMemory()
-                                }
-                            },
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = GoatTokens.MinTouchTarget)
-                            .padding(horizontal = 6.dp, vertical = 12.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (state.composerText.isEmpty()) {
-                            Text(
-                                text = GoatBotComposerRules.placeholder(botName),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.foregroundMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = state.composerText,
-                            onValueChange = viewModel::updateComposer,
-                            enabled = canSend,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground),
-                            cursorBrush = SolidColor(colors.foreground),
-                            maxLines = 6,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { if (state.canSubmit) viewModel.send() }),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    // Dictation mic stays hidden on Android because RN `native/voiceTranscription.ts` returns null.
-                    @Suppress("SimplifyBooleanWithConstants")
-                    if (GoatBotVoiceSupport.TRANSCRIBER_AVAILABLE_ANDROID) {
-                        // Intentionally unreachable on Android until native transcriber support lands.
-                    }
-
-                    if (state.showsStopAction) {
-                        val stopLabel = if (state.isStoppingRun) {
-                            "Stopping $botName's current turn"
-                        } else {
-                            "Stop $botName's current turn"
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(GoatTokens.MinTouchTarget)
-                                .alpha(if (state.isStoppingRun) 0.5f else 1f)
-                                .clickable(
-                                    enabled = !state.isStoppingRun,
-                                    role = Role.Button,
-                                    onClick = viewModel::stopActiveRun,
-                                )
-                                .semantics { contentDescription = stopLabel },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.danger),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Stop,
-                                    contentDescription = null,
-                                    tint = colors.onPrimary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    } else {
-                        val sendEnabled = state.canSubmit && !state.isSending
-                        Box(
-                            modifier = Modifier
-                                .size(GoatTokens.MinTouchTarget)
-                                .alpha(if (sendEnabled) 1f else 0.35f)
-                                .clickable(
-                                    enabled = sendEnabled,
-                                    role = Role.Button,
-                                    onClick = viewModel::send,
-                                )
-                                .semantics { contentDescription = "Send message" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.primary),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowUpward,
-                                    contentDescription = null,
-                                    tint = colors.onPrimary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+            },
+            action = {
+                GoatComposerSendButton(
+                    canSend = state.canSubmit && !state.isSending,
+                    isRunning = state.showsStopAction,
+                    onSend = viewModel::send,
+                    onStop = viewModel::stopActiveRun,
+                    stopPending = state.isStoppingRun,
+                    sendContentDescription = "Send message",
+                    stopContentDescription = stopLabel,
+                )
+            },
+        )
     }
 }
 
@@ -411,55 +352,25 @@ private fun GoatBotAttachmentStrip(
     attachments: List<GoatBotDraftAttachment>,
     onRemove: (String) -> Unit,
 ) {
-    val colors = GoatTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        attachments.forEach { item ->
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.groupedCard,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 10.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = if (item.isImage) Icons.Outlined.Image else Icons.Outlined.Description,
-                        contentDescription = null,
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "${item.name} (${item.sizeLabel})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 160.dp),
-                    )
-                    IconButton(
-                        onClick = { onRemove(item.id) },
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Remove attachment",
-                            tint = colors.foregroundMuted,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
+    val mapped = remember(attachments) {
+        attachments.map { item ->
+            val isImg = item.isImage || isImageMimeOrExtension(item.name, item.mimeType)
+            ComposerAttachment(
+                id = item.id,
+                name = item.name,
+                kind = if (isImg) AttachmentKind.IMAGE else AttachmentKind.FILE,
+                sizeLabel = item.sizeLabel,
+                uriString = item.uriString,
+                mimeType = item.mimeType,
+                sizeBytes = item.sizeBytes,
+            )
         }
+    }
+    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+        ComposerAttachmentStrip(
+            attachments = mapped,
+            onRemove = onRemove,
+        )
     }
 }
 

@@ -3068,6 +3068,7 @@ mod removal_tests {
         )
         .await
         .storage_cleanup_report
+        .map(|report| *report)
         .expect("the first run's report");
         let preview = first.worktree_preview.clone().expect("a first-run preview");
         assert_eq!(preview.planned_count, 2, "{first:?}");

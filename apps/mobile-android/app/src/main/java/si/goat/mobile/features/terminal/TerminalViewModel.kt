@@ -208,6 +208,20 @@ class TerminalViewModel(
         _uiState.update { it.copy(softWrapEnabled = !it.softWrapEnabled) }
     }
 
+    fun toggleBrowseMode() {
+        _uiState.update {
+            val nextBrowse = !it.browseMode
+            it.copy(
+                browseMode = nextBrowse,
+                ctrlModifierActive = if (nextBrowse) false else it.ctrlModifierActive,
+            )
+        }
+    }
+
+    fun exitBrowseMode() {
+        _uiState.update { it.copy(browseMode = false) }
+    }
+
     fun consumeScrollToBottom() {
         _uiState.update { it.copy(pendingScrollToBottomSessionId = null) }
     }

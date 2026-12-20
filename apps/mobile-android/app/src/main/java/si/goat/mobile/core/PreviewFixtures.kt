@@ -112,7 +112,7 @@ internal object PreviewFixtures {
 
     val initialBots: List<BotSummary> = listOf(
         BotSummary(
-            id = "bot-android",
+            id = "bot-android", rosterEnvironmentId = "host-mac-lan",
             name = "Android Release Bot",
             environmentName = "Mac Studio (Office)",
             status = BotRunStatus.RUNNING,
@@ -132,7 +132,7 @@ internal object PreviewFixtures {
             ),
         ),
         BotSummary(
-            id = "bot-triage",
+            id = "bot-triage", rosterEnvironmentId = "host-cc03-ts",
             name = "Inbox Triage Bot",
             environmentName = "cc-03 (Linux Builder)",
             status = BotRunStatus.NEEDS_ATTENTION,
@@ -152,7 +152,7 @@ internal object PreviewFixtures {
             ),
         ),
         BotSummary(
-            id = "bot-docs",
+            id = "bot-docs", rosterEnvironmentId = "host-cloud-pen",
             name = "Shared Fleet Docs Bot",
             environmentName = "Cloud Hub EU",
             status = BotRunStatus.IDLE,
@@ -179,6 +179,9 @@ internal object PreviewFixtures {
             id = "thread-m3b",
             title = "M3-B Android 4-screen interactive MVP",
             projectName = "goat",
+            threadCwd = "/workspace/goat",
+            workspaceRoot = "/workspace/goat",
+            canOpenTerminal = true,
             environmentName = "Mac Studio (Office)",
             updatedRelativeLabel = "2m",
             unreadCount = 2,
@@ -358,13 +361,30 @@ internal object PreviewFixtures {
         "thread-m3b" to ThreadDetailSnapshot(
             threadId = "thread-m3b",
             title = "M3-B Android 4-screen interactive MVP",
+            projectName = "goat",
             environmentName = "Mac Studio (Office)",
             modelLabel = "Claude Sonnet 4",
             isStreaming = true,
             unreadBelowCount = 1,
-            composerSelection = ComposerSelection(),
+            composerSelection = ComposerSelection("claude-sonnet-4", "Claude Sonnet 4", "High", "Code"),
             availableModels = defaultModels,
             suggestions = defaultSuggestions,
+            hasMoreHistory = true,
+            pendingApprovals = listOf(PendingApproval(
+                requestId = "appr-release-1",
+                kind = ProviderRequestKind.COMMAND,
+                detail = "Run unsigned preview release build and 16 KB alignment check.",
+            )),
+            pendingUserInputs = listOf(PendingUserInput(
+                requestId = "ask-privacy-1",
+                dismissible = true,
+                questions = listOf(UserInputQuestion(
+                    id = "privacy",
+                    header = "Notification privacy",
+                    question = "Default lock-screen notification visibility?",
+                    options = listOf(UserInputOption("Safe generic (Recommended)"), UserInputOption("Thread title only")),
+                )),
+            )),
             items = listOf(
                 // Reverse layout: index 0 is newest (bottom of feed).
                 ThreadFeedItem(
@@ -374,31 +394,6 @@ internal object PreviewFixtures {
                     body = "Streaming live verification summary:\n\n- Adaptive navigation thresholds (`<600dp`, `600..839dp`, `>=840dp`) verified.\n- All touch targets enforce `48dp` minimum bounds.\n",
                     timestampLabel = "now",
                     isStreaming = true,
-                ),
-                ThreadFeedItem(
-                    id = "msg-5",
-                    kind = ThreadMessageKind.APPROVAL,
-                    authorLabel = "Approval required",
-                    body = "Run unsigned preview release build and 16 KB alignment check.",
-                    timestampLabel = "1m",
-                    approval = InlineApprovalPayload(
-                        approvalId = "appr-release-1",
-                        title = "Run release APK verification",
-                        command = "./gradlew :app:assemblePreviewRelease --no-daemon",
-                        riskLabel = "Build verification",
-                    ),
-                ),
-                ThreadFeedItem(
-                    id = "msg-4",
-                    kind = ThreadMessageKind.ASK,
-                    authorLabel = "Question",
-                    body = "Confirm lock-screen privacy default for preview builds.",
-                    timestampLabel = "2m",
-                    ask = InlineAskPayload(
-                        askId = "ask-privacy-1",
-                        question = "Default lock-screen notification visibility?",
-                        options = listOf("Safe generic (Recommended)", "Thread title only"),
-                    ),
                 ),
                 ThreadFeedItem(
                     id = "msg-3",

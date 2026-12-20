@@ -1832,6 +1832,7 @@ async fn invariant_1_zero_web_tool_or_assistant_l1_promotion() {
             force: true,
             require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -1879,6 +1880,7 @@ async fn dream_commit_records_one_revertible_run_and_revert_keeps_later_manual_e
             force: true,
             require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -1987,6 +1989,7 @@ async fn invariant_2_bounded_l1_regeneration_and_deduplication() {
             force: true,
             require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2072,6 +2075,7 @@ async fn invariant_3_history_immutability_and_claim_level_diff_gate() {
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2106,6 +2110,7 @@ async fn home_leader_gate_cursor_immutability_200_cap_and_l1_approval_queue() {
     let non_leader_res = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: true,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2154,6 +2159,7 @@ async fn home_leader_gate_cursor_immutability_200_cap_and_l1_approval_queue() {
             force: false,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2172,6 +2178,7 @@ async fn home_leader_gate_cursor_immutability_200_cap_and_l1_approval_queue() {
             force: false,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2247,6 +2254,7 @@ async fn home_leader_gate_cursor_immutability_200_cap_and_l1_approval_queue() {
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2423,6 +2431,7 @@ async fn l1_dream_preserves_handwritten_headings_prose_numbered_lists_and_skips_
             force: true,
             require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2490,6 +2499,7 @@ async fn l1_dream_preserves_handwritten_headings_prose_numbered_lists_and_skips_
             force: true,
             require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2585,6 +2595,7 @@ async fn topic_page_dream_preserves_handwritten_prose_numbered_lists_subheadings
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2731,6 +2742,7 @@ async fn stage_4_concurrent_edit_preserves_episodic_cursor_for_retry() {
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2765,6 +2777,7 @@ async fn stage_4_concurrent_edit_preserves_episodic_cursor_for_retry() {
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2811,6 +2824,7 @@ async fn pending_l1_approval_accumulates_across_runs_and_refuses_stale_base() {
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2834,6 +2848,7 @@ async fn pending_l1_approval_accumulates_across_runs_and_refuses_stale_base() {
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2892,6 +2907,7 @@ async fn pending_l1_approval_accumulates_across_runs_and_refuses_stale_base() {
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2907,6 +2923,7 @@ async fn pending_l1_approval_accumulates_across_runs_and_refuses_stale_base() {
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2944,6 +2961,7 @@ async fn red_first_user_md_four_way_dated_duplicates_are_collapsed_and_new_date_
         force: true,
         require_l1_approval: false,
         episodic_retention: MemoryEpisodicRetention::Never,
+        model_policy: Some(DreamModelPolicy::DeterministicOnly),
         ..TransactionalDreamOptions::default()
     })
     .await
@@ -3016,6 +3034,7 @@ async fn red_first_one_off_colloquial_imperatives_are_blocked_from_l1_promotion(
         force: true,
         require_l1_approval: false,
         episodic_retention: MemoryEpisodicRetention::Never,
+        model_policy: Some(DreamModelPolicy::DeterministicOnly),
         ..TransactionalDreamOptions::default()
     })
     .await
@@ -3071,6 +3090,7 @@ async fn red_first_memory_md_over_2500_chars_demotes_dream_bullets_preserving_hi
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -3197,6 +3217,7 @@ async fn legacy_cycle_respects_require_l1_approval_and_dry_run_never_mutates() {
             force: true,
             require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -3264,7 +3285,7 @@ impl DreamSemanticConsolidator for UnsafeProposalConsolidator {
 }
 
 #[tokio::test]
-async fn model_unpinned_3tier_zero_providers_consent_fallback_and_unsafe_proposal_rejection() {
+async fn model_unpinned_auto_failure_is_terminal_and_semantic_helpers_stay_direct() {
     let (_dir, svc, root) = open_test_service(true);
     fs::create_dir_all(root.join("episodic/2026-12-09")).unwrap();
     fs::write(
@@ -3276,30 +3297,35 @@ async fn model_unpinned_3tier_zero_providers_consent_fallback_and_unsafe_proposa
     )
     .unwrap();
 
-    // 1. Zero providers / offline -> Auto completes cleanly at Tier 0 without error.
+    // Auto with no runner/model is a terminal agentic failure. It must not silently execute the
+    // deterministic plan or advance the episodic cursor.
+    let cursor_before = svc.dream_engine().cursor_store().load().unwrap();
     let res0 = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: true,
             require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::Auto),
             ..TransactionalDreamOptions::default()
         })
         .await
         .unwrap();
-    assert_eq!(res0.report.status, MemoryDreamStatus::Completed);
-    assert_eq!(res0.executed_tier, DreamExecutionTier::Tier0Deterministic);
+    assert_eq!(res0.report.status, MemoryDreamStatus::Failed);
+    assert_eq!(res0.executed_mode, "agentic");
+    assert_eq!(res0.entries_consumed, 0);
+    assert!(res0.file_changes.is_empty());
     assert_eq!(
         res0.fallback_reason.as_deref(),
-        Some("no_authenticated_ready_provider")
+        Some("agentic_runner_unconfigured")
     );
-    let user_md = svc
-        .read_file("USER.md".into(), false)
-        .await
-        .unwrap()
-        .content;
-    assert!(user_md.contains("I prefer concise bullet summaries."));
+    let cursor_after = svc.dream_engine().cursor_store().load().unwrap();
+    assert_eq!(
+        cursor_after.consumed_entry_ids,
+        cursor_before.consumed_entry_ids
+    );
+    assert_eq!(cursor_after.last_dream_at, cursor_before.last_dream_at);
+    assert!(svc.read_file("USER.md".into(), false).await.is_err());
 
-    // 2. Authenticated & isolated provider WITHOUT explicit egress consent -> fail-closed Tier 0!
     let pool = Arc::new(StaticPool {
         candidates: vec![DreamProviderCandidate {
             provider_instance_id: "primary-inst".to_owned(),
@@ -3331,7 +3357,6 @@ async fn model_unpinned_3tier_zero_providers_consent_fallback_and_unsafe_proposa
     svc.dream_engine().set_provider_pool(pool.clone());
 
     let consent_store = svc.dream_engine().model_consent_store();
-    // Connected providers are authorized by default; revoking drops cleanly to Tier 0.
     let resolved_default = resolve_dream_model(
         &DreamModelPolicy::Auto,
         &consent_store.load().unwrap(),
@@ -3361,7 +3386,6 @@ async fn model_unpinned_3tier_zero_providers_consent_fallback_and_unsafe_proposa
         Some("no_authorized_memory_egress_provider")
     );
 
-    // 3. Explicit consent granted -> Auto selects lightweight model (`fast-mini`) on active provider.
     let granted = consent_store.grant_provider_egress("primary-inst").unwrap();
     let resolved_consented = resolve_dream_model(
         &DreamModelPolicy::Auto,
@@ -3379,80 +3403,58 @@ async fn model_unpinned_3tier_zero_providers_consent_fallback_and_unsafe_proposa
         }
     );
 
-    // 4. Model failure falls back uninterrupted to Tier 0 while preserving Tier 0 output.
+    let semantic_candidates = vec![(
+        "USER.md".to_owned(),
+        true,
+        String::new(),
+        "# User Profile\n\n## Current\n- I prefer dark theme in editors.\n".to_owned(),
+        BTreeSet::new(),
+    )];
+
+    // Semantic consolidator behavior remains covered directly; it is not a transaction fallback.
     svc.dream_engine()
         .set_semantic_consolidator(Arc::new(FailingSemanticConsolidator));
-    fs::write(
-        root.join("episodic/2026-12-09/dev2.md"),
-        "# Episodic Log — 2026-12-09 (device: dev2)\n\n\
-         ## 11:00 UTC · thread:t-tier2\n\
-         <!-- e:01JDXT00000000000000000002 src:user observed:2026-12-09 scope:shared -->\n\
-         - I prefer dark theme in editors.\n",
+    let failing_consolidator = svc.dream_engine().semantic_consolidator();
+    let failed_semantic = run_optional_semantic_tier(
+        &DreamModelPolicy::Auto,
+        &granted,
+        pool.as_ref(),
+        failing_consolidator.as_ref(),
+        &semantic_candidates,
+        &[],
     )
-    .unwrap();
-    let res_fail = svc
-        .run_transactional_dream_now(TransactionalDreamOptions {
-            force: true,
-            require_l1_approval: false,
-            episodic_retention: MemoryEpisodicRetention::Never,
-            ..TransactionalDreamOptions::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(res_fail.report.status, MemoryDreamStatus::Completed);
+    .await;
     assert_eq!(
-        res_fail.executed_tier,
+        failed_semantic.executed_tier,
         DreamExecutionTier::Tier0Deterministic
     );
     assert_eq!(
-        res_fail.fallback_reason.as_deref(),
+        failed_semantic.fallback_reason.as_deref(),
         Some("model_failure:quota_exceeded_429")
     );
-    let user_md2 = svc
-        .read_file("USER.md".into(), false)
-        .await
-        .unwrap()
-        .content;
-    assert!(user_md2.contains("I prefer dark theme in editors."));
 
-    // 5. Unsafe proposal is explicitly recorded as `rejected_unsafe_semantic_proposal` & blocked!
     svc.dream_engine()
         .set_semantic_consolidator(Arc::new(UnsafeProposalConsolidator));
-    fs::write(
-        root.join("episodic/2026-12-09/dev3.md"),
-        "# Episodic Log — 2026-12-09 (device: dev3)\n\n\
-         ## 12:00 UTC · thread:t-tier3\n\
-         <!-- e:01JDXT00000000000000000003 src:user observed:2026-12-09 scope:shared -->\n\
-         - I prefer UTC timestamps in logs.\n",
+    let unsafe_consolidator = svc.dream_engine().semantic_consolidator();
+    let unsafe_semantic = run_optional_semantic_tier(
+        &DreamModelPolicy::Auto,
+        &granted,
+        pool.as_ref(),
+        unsafe_consolidator.as_ref(),
+        &semantic_candidates,
+        &[],
     )
-    .unwrap();
-    let res_unsafe = svc
-        .run_transactional_dream_now(TransactionalDreamOptions {
-            force: true,
-            require_l1_approval: false,
-            episodic_retention: MemoryEpisodicRetention::Never,
-            ..TransactionalDreamOptions::default()
-        })
-        .await
-        .unwrap();
+    .await;
+    assert!(unsafe_semantic.accepted_rewrites.is_empty());
     assert!(
-        res_unsafe
-            .report
+        unsafe_semantic
             .conflicts
             .iter()
             .any(|c| c.resolution == "rejected_unsafe_semantic_proposal"),
         "unsafe semantic proposals must be recorded as explicit conflicts: {:?}",
-        res_unsafe.report.conflicts
+        unsafe_semantic.conflicts
     );
-    let user_md3 = svc
-        .read_file("USER.md".into(), false)
-        .await
-        .unwrap()
-        .content;
-    assert!(user_md3.contains("I prefer concise bullet summaries."));
-    assert!(user_md3.contains("I prefer UTC timestamps in logs."));
 
-    // 6. Revoking egress consent immediately drops back to fail-closed Tier 0.
     let revoked = consent_store
         .revoke_provider_egress("primary-inst")
         .unwrap();
@@ -3681,6 +3683,7 @@ async fn bounded_dream_does_not_prune_unconsumed_expired_shards() {
         max_entries_per_run: 5,
         episodic_retention: MemoryEpisodicRetention::Days30,
         require_l1_approval: false,
+        model_policy: Some(DreamModelPolicy::DeterministicOnly),
         ..Default::default()
     };
     let r1 = svc
@@ -4014,6 +4017,7 @@ async fn v3_dream_consolidates_episodic_items_into_taxonomy_folders() {
             force: true,
             require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -4152,6 +4156,7 @@ async fn dreaming_filters_junk_fragments_preserves_korean_fact_keys_and_admits_n
             force: true,
             require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -4227,6 +4232,7 @@ async fn non_hub_transactional_dream_triggers_sync_against_elected_pen_hub() {
             dry_run: false,
             force: true,
             require_l1_approval: false,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -4279,6 +4285,7 @@ async fn user_md_blocks_short_fragments_assistant_narration_midword_pronouns_and
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -4314,6 +4321,7 @@ async fn user_md_blocks_short_fragments_assistant_narration_midword_pronouns_and
             force: true,
             require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -4342,7 +4350,7 @@ async fn user_md_blocks_short_fragments_assistant_narration_midword_pronouns_and
 }
 
 #[tokio::test]
-async fn single_file_topic_page_reaches_tier1_semantic_consolidator_and_surfaces_tier_in_report() {
+async fn single_file_topic_page_reaches_direct_tier1_semantic_consolidator() {
     struct CapturingConsolidator {
         seen_paths: Arc<std::sync::Mutex<Vec<String>>>,
     }
@@ -4383,43 +4391,43 @@ async fn single_file_topic_page_reaches_tier1_semantic_consolidator_and_surfaces
             ..DreamModelDescriptor::default()
         }],
     }));
-    svc.dream_engine().set_provider_pool(pool);
+    svc.dream_engine().set_provider_pool(pool.clone());
     svc.dream_engine()
         .set_semantic_consolidator(Arc::new(CapturingConsolidator {
             seen_paths: Arc::clone(&seen),
         }));
     svc.sync_dream_authorized_providers(&["claudeAgent".to_owned()]);
 
-    let shard = concat!(
-        "# Episodic Log — 2026-12-12 (device: hub-mac)\n\n",
-        "## 10:00 UTC · thread:t-tier1-topic · project:goat2\n",
-        "<!-- e:01JDEFE0000000000000000001 src:user observed:2026-12-12 scope:shared -->\n",
-        "- 빌드 도구: pnpm workspaces 사용.\n",
-    );
-    write_episodic_shard(&svc, "2026-12-12", "hub-mac", shard);
+    let candidates = vec![(
+        "projects/goat2.md".to_owned(),
+        false,
+        String::new(),
+        "# GOAT\n\n## Current\n- 빌드 도구: pnpm workspaces 사용.\n".to_owned(),
+        BTreeSet::new(),
+    )];
+    let consent = svc.dream_engine().model_consent_store().load().unwrap();
+    let consolidator = svc.dream_engine().semantic_consolidator();
+    let outcome = run_optional_semantic_tier(
+        &DreamModelPolicy::Auto,
+        &consent,
+        pool.as_ref(),
+        consolidator.as_ref(),
+        &candidates,
+        &[],
+    )
+    .await;
 
-    let res = svc
-        .run_transactional_dream_now(TransactionalDreamOptions {
-            dry_run: false,
-            force: true,
-            require_l1_approval: true,
-            episodic_retention: MemoryEpisodicRetention::Never,
-            ..TransactionalDreamOptions::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(res.report.status, MemoryDreamStatus::Completed);
-    assert_eq!(res.report.executed_tier.as_deref(), Some("semantic"));
+    assert!(matches!(
+        outcome.executed_tier,
+        DreamExecutionTier::Tier1AutoProvider { .. }
+    ));
     assert_eq!(
-        res.report.resolved_model.as_deref(),
+        outcome.resolved_model.as_deref(),
         Some("claudeAgent/claude-haiku-4-5")
     );
-    assert_eq!(res.report.fallback_reason, None);
+    assert_eq!(outcome.fallback_reason, None);
     let paths = seen.lock().unwrap().clone();
-    assert!(
-        paths.iter().any(|p| p == "projects/goat2.md"),
-        "single-file topic page must be sent to Tier 1 semantic consolidator, saw {paths:?}"
-    );
+    assert_eq!(paths, vec!["projects/goat2.md".to_owned()]);
 }
 
 #[tokio::test]
@@ -4465,6 +4473,7 @@ async fn consecutive_pending_l1_approval_runs_near_2500_cap_preserve_prior_demot
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -4493,6 +4502,7 @@ async fn consecutive_pending_l1_approval_runs_near_2500_cap_preserve_prior_demot
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await

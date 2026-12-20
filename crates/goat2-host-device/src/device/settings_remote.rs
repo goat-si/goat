@@ -9,6 +9,32 @@ use serde_json::{Value, json};
 use super::DeviceService;
 use crate::physical_ios::PhysicalIosError;
 
+impl super::DeviceConfigureInput {
+    /// The configure step a person on another machine sent (`DeviceSettingsRequest::Configure`),
+    /// as the local `POST /api/device/configure` input; `None` for any other step.
+    pub fn from_settings_request(request: &goat2_contracts::DeviceSettingsRequest) -> Option<Self> {
+        let goat2_contracts::DeviceSettingsRequest::Configure {
+            enable_device_support,
+            enable_agent_device_access,
+            onboarding_completed,
+            block_sensitive_apps,
+            phone_secure_screen_curtain,
+            project_agent_access,
+        } = request
+        else {
+            return None;
+        };
+        Some(Self {
+            enabled: *enable_device_support,
+            agent_access_enabled: *enable_agent_device_access,
+            onboarding_completed: *onboarding_completed,
+            block_sensitive_apps: *block_sensitive_apps,
+            phone_secure_screen_curtain: *phone_secure_screen_curtain,
+            project_agent_access: project_agent_access.clone(),
+        })
+    }
+}
+
 /// A failed `physicalIosList` for another machine: the public message, and the recovery id a person
 /// acts on there (sent as `CommandError.details.recovery`). Never the probe's own error text.
 #[derive(Debug, Clone, PartialEq, Eq)]

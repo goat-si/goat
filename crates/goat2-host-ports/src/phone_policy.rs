@@ -174,6 +174,10 @@ pub fn spawn_device_event_watcher(
     devices: &Arc<DeviceService>,
     engine: &Arc<dyn PhoneEngine>,
 ) -> Option<tokio::task::JoinHandle<()>> {
+    // The person's Phone Use guard choices (Settings > Devices) reach the engine and its sidecar.
+    if let Some(sink) = engine.phone_guard_sink() {
+        devices.attach_phone_guard_sink(sink);
+    }
     devices.attach_phone_bridge(Arc::new(DevicePhoneBridge {
         engine: Arc::downgrade(engine),
     }));

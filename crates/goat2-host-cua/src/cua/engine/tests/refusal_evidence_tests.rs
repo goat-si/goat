@@ -75,7 +75,7 @@ async fn unknown_driver_refusal_passes_through_while_tier1_hard_blocks_and_batch
     let desk = Arc::new(Desk::default());
     *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
     let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
-
+    engine.set_strict_input_guards(true);
     wait_fake_driver_startup(
         &log,
         engine.call(
@@ -334,7 +334,6 @@ async fn evidence_pipeline_wires_window_tracker_other_windows_close_guard_confir
     let desk = Arc::new(Desk::default());
     *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
     let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
-
     let mut bind_c = startup_ctx();
     bind_c.cell_id = "cell-ev".into();
     wait_fake_driver_startup(
@@ -347,7 +346,6 @@ async fn evidence_pipeline_wires_window_tracker_other_windows_close_guard_confir
     )
     .await
     .expect("bind");
-
     let mut obs_c = bound_ctx();
     obs_c.cell_id = "cell-ev".into();
     let obs = engine
@@ -721,7 +719,8 @@ async fn engine_wires_strict_input_guards_hold_ms_and_replace_forwarding() {
     .await
     .expect("bind");
 
-    // Strict input guards block paste by default; disabling strict_input_guards allows it.
+    // Strict input guards are opt-in: opted in they block paste; turned off again they allow it.
+    engine.set_strict_input_guards(true);
     let blocked = engine
         .call(
             bound_ctx(),

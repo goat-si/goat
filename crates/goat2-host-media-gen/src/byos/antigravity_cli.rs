@@ -395,6 +395,14 @@ pub(crate) fn parse_agy_structured_error(
                         false,
                     ));
                 }
+                if is_quota_stop_text(&safe_lower) {
+                    return Some((
+                        MediaGenError::QuotaExceeded(format!(
+                            "Antigravity CLI quota exhausted: {safe}"
+                        )),
+                        false,
+                    ));
+                }
                 if status.contains("UNAVAILABLE") || is_transient_capacity_text(&safe_lower) {
                     return Some((
                         MediaGenError::Provider(format!(
@@ -438,6 +446,14 @@ fn is_transient_capacity_text(lower: &str) -> bool {
         || lower.contains("high demand")
 }
 
+/// Quota stops that say so in words without an HTTP 429 or `RESOURCE_EXHAUSTED` status (for
+/// example "third-party quota reached").
+fn is_quota_stop_text(lower: &str) -> bool {
+    lower.contains("quota reached")
+        || lower.contains("quota exceeded")
+        || lower.contains("quota exhausted")
+}
+
 fn classify_agy_response_without_image(response: &str) -> Option<(MediaGenError, bool)> {
     let safe = goat2_secret_redaction::redact_text(response);
     let snippet: String = safe.trim().chars().take(280).collect();
@@ -445,8 +461,7 @@ fn classify_agy_response_without_image(response: &str) -> Option<(MediaGenError,
     if contains_http_status_code(&lower, "429")
         || lower.contains("resource_exhausted")
         || lower.contains("rate limit")
-        || lower.contains("quota exceeded")
-        || lower.contains("quota exhausted")
+        || is_quota_stop_text(&lower)
     {
         return Some((
             MediaGenError::QuotaExceeded(format!("Antigravity CLI quota exceeded: {snippet}")),
@@ -534,4 +549,57 @@ fn classify_agy_error(stderr: &str, stdout: &str) -> (MediaGenError, bool) {
         )),
         false,
     )
+}
+
+#[cfg(test)]
+mod quota_classification_tests {
+    use super::*;
+
+    fn code(result: Option<(MediaGenError, bool)>) -> Option<(&'static str, bool)> {
+        result.map(|(err, retryable)| (err.code(), retryable))
+    }
+
+    #[test]
+    fn structured_quota_reached_without_429_or_resource_exhausted_is_quota_exceeded() {
+        let stderr = r#"AGY_ERROR: {"short_error":"third-party quota reached","status":"FAILED_PRECONDITION"}"#;
+        let (err, retryable) = parse_agy_structured_error(stderr, "").expect("structured error");
+        assert_eq!(err.code(), "quota_exceeded", "{err}");
+        assert!(!retryable);
+        assert!(
+            !err.to_string().contains("429"),
+            "a quota stop without a 429 must not claim one: {err}"
+        );
+    }
+
+    #[test]
+    fn response_text_quota_reached_is_quota_exceeded() {
+        assert_eq!(
+            code(classify_agy_response_without_image(
+                "Image generation stopped: third-party quota reached."
+            )),
+            Some(("quota_exceeded", false))
+        );
+    }
+
+    #[test]
+    fn unrelated_structured_and_response_errors_keep_their_class() {
+        let internal =
+            r#"AGY_ERROR: {"short_error":"internal error in GenerateImage","status":"INTERNAL"}"#;
+        assert_eq!(
+            code(parse_agy_structured_error(internal, "")),
+            Some(("provider_error", false))
+        );
+        let reached_end =
+            r#"AGY_ERROR: {"short_error":"stream reached end of input","status":"INTERNAL"}"#;
+        assert_eq!(
+            code(parse_agy_structured_error(reached_end, "")),
+            Some(("provider_error", false))
+        );
+        assert_eq!(
+            code(classify_agy_response_without_image(
+                "Here is a description of a quota dashboard."
+            )),
+            None
+        );
+    }
 }

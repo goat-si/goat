@@ -51,4 +51,8 @@
     <string name="w11f_board_handoff_details">Übergabedetails</string>
     <string name="w11f_board_open_thread">Thread öffnen</string>
     <string name="w11f_board_back">Zurück</string>
+    <string name="w11f_board_manage_live_work">Laufende Arbeit verwalten</string>
+    <string name="w11f_board_stop">Stopp</string>
+    <string name="w11f_board_force_stop">Stopp erzwingen</string>
+    <string name="w11f_board_dismiss">Ausblenden</string>
 </resources>

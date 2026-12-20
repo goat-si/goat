@@ -9,7 +9,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.InboxBucket
-import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.PreviewGoatCoreClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -49,7 +48,7 @@ class InboxViewModelTest {
             assertEquals(2, client.workspace.value.needsYouCount)
             assertEquals(1, vm.uiState.value.snoozedCount)
 
-            // Approve resolves BOTH inbox item AND inline thread card + decrements badge
+            // Approve resolves BOTH inbox item AND pending thread card + decrements badge
             vm.respondApproval("appr-release-1", approve = true)
             assertEquals(1, vm.uiState.value.needsYouCount)
             assertEquals(1, client.workspace.value.needsYouCount)
@@ -57,15 +56,13 @@ class InboxViewModelTest {
                 "Approved",
                 client.workspace.value.inboxItems.first { it.id == "appr-release-1" }.resolvedLabel,
             )
-            val threadApproval = client.observeThread("thread-m3b").value!!.items
-                .first { it.approval?.approvalId == "appr-release-1" }.approval!!
-            assertEquals(InlineDecisionState.APPROVED, threadApproval.decisionState)
+            assertTrue(client.observeThread("thread-m3b").value!!.pendingApprovals.none { it.requestId == "appr-release-1" })
 
             // Duplicate approval on already-resolved item is cleanly rejected
             vm.respondApproval("appr-release-1", approve = false)
             assertNotNull(vm.uiState.value.feedbackMessage)
 
-            // Question blank answer rejected; valid answer resolves BOTH inbox and thread ask card
+            // Question blank answer rejected; valid answer resolves BOTH inbox and pending thread question
             vm.submitAnswer("ask-privacy-1", explicitAnswer = "   ")
             assertNotNull(vm.uiState.value.feedbackMessage)
             assertEquals(1, vm.uiState.value.needsYouCount)
@@ -75,6 +72,7 @@ class InboxViewModelTest {
             assertEquals(0, vm.uiState.value.needsYouCount)
             assertEquals(0, client.workspace.value.needsYouCount)
             assertFalse(client.workspace.value.threads.first { it.id == "thread-m3b" }.needsAttention)
+            assertTrue(client.observeThread("thread-m3b").value!!.pendingUserInputs.none { it.requestId == "ask-privacy-1" })
 
             // Mark all read clears UNREAD_DONE unread count
             assertTrue(vm.uiState.value.hasUnreadDone)

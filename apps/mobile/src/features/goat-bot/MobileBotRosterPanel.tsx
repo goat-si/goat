@@ -95,18 +95,21 @@ export function MobileBotRoster(props: {
   // until a choice or dismissal.
   const [menuOpen, setMenuOpen] = useState(false);
   const registry = useContext(RegistryContext);
+  const poolOwner = poolRoute?.owner;
   // Every control the roster hands out reads the store when pressed: a refusal that has reached
   // it before React renders it opens, asks or starts nothing.
   const readableNow = () => {
     const now = mount.current;
-    const live = environmentId !== null && isComputerReadable(registry, environmentId);
+    const live =
+      environmentId !== null && isComputerReadable(registry, environmentId, false, now.poolOwner);
     return now.mounted && now.visible && live;
   };
   // A menu cannot be withdrawn: a choice acts only while this roster is mounted and visible, on
   // the computer the menu opened on, and may read it, as the store says now.
   const choiceAllowed = (openedOn: EnvironmentId | null) => {
     const now = mount.current;
-    const live = openedOn !== null && isComputerReadable(registry, openedOn);
+    const live =
+      openedOn !== null && isComputerReadable(registry, openedOn, false, now.poolOwner);
     return now.mounted && now.visible && now.environmentId === openedOn && now.readable && live;
   };
   const menu = (
@@ -183,11 +186,19 @@ export function MobileBotRoster(props: {
     presenting,
     environmentId,
     readable: rosterReadable,
+    poolOwner,
   });
   // oxlint-disable-next-line goat/react-effect-budget -- A create answers later; it must read this mount's committed state.
   useLayoutEffect(() => {
-    mount.current = { mounted: true, visible, presenting, environmentId, readable: rosterReadable };
-  }, [mount, visible, presenting, environmentId, rosterReadable]);
+    mount.current = {
+      mounted: true,
+      visible,
+      presenting,
+      environmentId,
+      readable: rosterReadable,
+      poolOwner,
+    };
+  }, [mount, visible, presenting, environmentId, rosterReadable, poolOwner]);
   // oxlint-disable-next-line goat/react-effect-budget -- An unmounted roster (the Bots / Threads switch) opens nothing when its create answers; a layout effect, so a dev reload's cleanup runs before the record is marked mounted again.
   useLayoutEffect(() => {
     const owner = mount;
@@ -211,7 +222,7 @@ export function MobileBotRoster(props: {
         whereNow(navigation) === tapped &&
         now.environmentId === sentTo &&
         // The store when the answer arrives: a refusal not yet rendered opens nothing.
-        isComputerReadable(registry, sentTo)
+        isComputerReadable(registry, sentTo, false, now.poolOwner)
       )
         onOpenBot({ kind: "member", profile: bot });
     };
@@ -522,7 +533,8 @@ export function MobileBotRoster(props: {
             // Save reads the store when pressed: a refusal not yet rendered sends nothing, and
             // the sheet closes on that render.
             update: (...args: Parameters<typeof manage.update>) =>
-              editing.environmentId !== null && isComputerReadable(registry, editing.environmentId)
+              editing.environmentId !== null &&
+              isComputerReadable(registry, editing.environmentId, false, mount.current.poolOwner)
                 ? manage.update(...args)
                 : Promise.resolve(null),
           }}

@@ -580,3 +580,64 @@ impl MemoryService {
         self.run_blocking(|s| s.build_l1_context_block()).await
     }
 }
+
+impl MemoryService {
+    /// A rejected preflight drops the staged manifest without publishing page
+    /// history or sync operations. After the commit point an I/O failure must
+    /// leave the manifest available for recovery, never run compensating edits.
+    pub(crate) async fn write_mixed_dream(
+        &self,
+        writes: Vec<FamilyWrite>,
+        opts: WriteV2Options,
+        pending: Vec<MemoryPendingL1Approval>,
+        mut staging: crate::dream::DiskStagingSession,
+        finish: impl FnOnce() -> Result<(), MemoryError> + Send + 'static,
+    ) -> Result<Option<(crate::dream::DiskStagingSession, Vec<FamilyWriteOutcome>)>, MemoryError>
+    {
+        let watcher = self.watcher_handle();
+        let out = self
+            .run_blocking(move |store| {
+                for (path, base) in writes
+                    .iter()
+                    .map(|w| (w.req.path.as_str(), &w.base_sha256))
+                    .chain(pending.iter().map(|item| {
+                        (
+                            item.path.as_deref().unwrap_or("MEMORY.md"),
+                            &item.base_sha256,
+                        )
+                    }))
+                {
+                    if current_sha(store, path)? != *base {
+                        return Ok(None);
+                    }
+                }
+                if let Err(err) = store.preflight_edits(writes.iter().map(|w| &w.req), &opts) {
+                    return match err {
+                        MemoryError::Io(_)
+                        | MemoryError::Sqlite(_)
+                        | MemoryError::SymlinkRefused { .. } => Err(err),
+                        _ => Ok(None),
+                    };
+                }
+                staging.mark_committing()?;
+                let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
+                let results = apply_family_writes(store, writes, &opts, |path| {
+                    if let Some(guard) = &mutation {
+                        guard.record_sync_from_disk(path);
+                    }
+                })?
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()?;
+                finish()?;
+                Ok(Some((staging, results)))
+            })
+            .await?;
+        if out.is_some() {
+            self.model_manager.mark_files_stale(1);
+            self.schedule_vector_sync();
+            self.mark_status_dirty();
+            let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        }
+        Ok(out)
+    }
+}

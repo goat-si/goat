@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "BoardMemberId": {
+      "description": "One membership of a thread on a board (`bmb_<uuid>`).",
+      "type": "string"
+    },
+    "BoardMemberStatus": {
+      "enum": [
+        "working",
+        "waiting",
+        "done",
+        "muted"
+      ],
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One roster row in `BoardStatusResult`.",
+  "properties": {
+    "active": {
+      "type": "boolean"
+    },
+    "alias": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hostName": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "isOwner": {
+      "type": "boolean"
+    },
+    "lastPostSeq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "memberId": {
+      "$ref": "#/$defs/BoardMemberId"
+    },
+    "muted": {
+      "type": "boolean"
+    },
+    "readSeq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "state": {
+      "$ref": "#/$defs/BoardMemberStatus"
+    },
+    "threadKey": {
+      "$ref": "#/$defs/ThreadId"
+    },
+    "unreadCount": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "memberId",
+    "threadKey",
+    "isOwner",
+    "state",
+    "muted",
+    "readSeq",
+    "unreadCount",
+    "active"
+  ],
+  "title": "BoardStatusMember",
+  "type": "object"
+}

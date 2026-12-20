@@ -4,7 +4,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, GOAT2_SERVER_HELPERS, cliArchiveStem, desktopPackageFileName,
+  GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SERVER_HELPERS, cliArchiveStem, desktopPackageFileName,
   type CommandResult, type CommandRunner, type CrossArch, type CrossPlatform,
 } from "./release-types.ts";
 import { buildMinimalElfBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
@@ -43,19 +43,22 @@ export function createMockPlatformRunner(params: {
   readonly serverKeyPem?: string;
   readonly nodeVersionStdout?: string;
   readonly penVersionStdout?: string;
+  /** What goat2-pen-rust version prints (default: this release's `pen <version>`). */
+  readonly penRustVersionStdout?: string;
 }): CommandRunner {
   const stem = cliArchiveStem(params.platform, params.arch);
   const desktopStem = desktopPackageFileName(params.channel, params.version, params.shortSha, params.platform, params.arch).replace(/\.tar\.gz$/u, "");
   const linuxExe = params.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop";
   const binArch = params.binaryArchOverride ?? params.arch;
   const expectedBins = params.platform === "windows" ? GOAT2_CLI_BINARIES.map((b) => `${b}.exe`) : [...GOAT2_CLI_BINARIES];
-  const manifestBins = [...expectedBins, params.platform === "windows" ? "goat2-pen.exe" : "goat2-pen"];
+  const manifestBins = [...expectedBins, ...GOAT2_PEN_BINARIES.map((b) => (params.platform === "windows" ? `${b}.exe` : b))];
 
   return async (program, args, options): Promise<CommandResult> => {
     if ((program.endsWith("/node/bin/node") || program.endsWith("node.exe")) && args[0] === "--version") {
       return { exitCode: 0, stdout: params.nodeVersionStdout ?? "v26.12.1\n", stderr: "" };
     }
     if ((program.endsWith("/goat2-pen") || program.endsWith("goat2-pen.exe")) && args[0] === "version") return { exitCode: 0, stdout: params.penVersionStdout ?? `pen ${params.version}\n`, stderr: "" };
+    if ((program.endsWith("/goat2-pen-rust") || program.endsWith("goat2-pen-rust.exe")) && args[0] === "version") return { exitCode: 0, stdout: params.penRustVersionStdout ?? `pen ${params.version}\n`, stderr: "" };
     if (program === "tar" && args[0] === "-tzf") {
       const target = args[1] ?? "";
       if (target.includes("GOAT-2-")) {
@@ -97,7 +100,7 @@ export function createMockPlatformRunner(params: {
           join(appRoot, `${linuxExe}.desktop`),
           `[Desktop Entry]\nType=Application\n${params.desktopExecLine ?? `Exec=${wrapperName} %U`}\n`,
         );
-        for (const b of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, "hc", "libonnxruntime.so"]) {
+        for (const b of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, "hc", "libonnxruntime.so"]) {
           await writeFile(join(appRoot, "resources", "bin", b), elfBytes, { mode: 0o755 });
         }
         await mkdir(join(appRoot, "resources", "herdr-core"), { recursive: true });
@@ -162,7 +165,7 @@ export async function seedWindowsStagedApp(
   await mkdir(join(stagedDir, "resources", "bin"), { recursive: true });
   const peBytes = buildMinimalPeBuffer(arch);
   await stageDesktopAppFixture(stagedDir, "windows", `${appName}.exe`, peBytes);
-  for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES]) {
     await writeFile(join(stagedDir, "resources", "bin", `${bin}.exe`), peBytes);
   }
   for (const cuaBin of ["cua-driver.exe", "cua-cursor-theme.exe", "cua-driver-uia.exe"]) {

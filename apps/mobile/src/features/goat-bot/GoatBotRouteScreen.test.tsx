@@ -53,6 +53,9 @@ vi.mock("react-native", () => ({
   Text: (props: { children?: ReactNode }) => <span>{props.children}</span>,
   View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { isVisible: () => false, dismiss: vi.fn() },
+}));
 vi.mock("react-native-reanimated", () => ({
   default: { View: (props: { children?: ReactNode }) => <div>{props.children}</div> },
   Easing: { bezier: () => "ease", inOut: (fn: unknown) => fn, ease: "ease" },

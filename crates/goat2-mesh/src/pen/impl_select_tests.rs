@@ -144,3 +144,54 @@ fn the_variable_wins_over_the_setting_and_the_setting_over_the_default() {
         ImplSelection::GO
     );
 }
+
+/// Phase 4a-2: a Rust selection reports `blocked` until a healthy Rust daemon runs, and a missing executable first;
+/// Go never reports it, whatever was recorded.
+#[test]
+fn status_reports_a_rust_selection_that_is_not_running() {
+    use goat2_contracts::PenImplBlocked as B;
+    let rust = ResolvedImpl::resolve(None, Some(PenImplChoice::Rust));
+    let env_rust = ResolvedImpl::resolve(Some(OsStr::new("rust")), None);
+    let go = ResolvedImpl::resolve(None, None);
+    for (missing, running, want) in [
+        (false, true, None),
+        (false, false, Some(B::NotRunning)),
+        (true, false, Some(B::BinaryMissing)),
+        (true, true, Some(B::BinaryMissing)),
+    ] {
+        assert_eq!(
+            rust.status_with(missing, running).blocked,
+            want,
+            "{missing} {running}"
+        );
+        assert_eq!(
+            env_rust.status_with(missing, running).blocked,
+            want,
+            "{missing} {running}"
+        );
+        assert_eq!(
+            go.status_with(missing, running).blocked,
+            None,
+            "{missing} {running}"
+        );
+    }
+    let s = rust.status_with(false, false);
+    assert_eq!(
+        (s.active, s.source),
+        (PenImplChoice::Rust, PenImplSource::Setting)
+    );
+    // on the wire: omitted while running, camelCase otherwise
+    let json = |s: &PenImplStatus| serde_json::to_value(s).unwrap();
+    assert_eq!(
+        json(&rust.status_with(false, true)),
+        serde_json::json!({"active": "rust", "source": "setting"})
+    );
+    assert_eq!(
+        json(&rust.status_with(true, false))["blocked"],
+        serde_json::json!("binaryMissing")
+    );
+    assert_eq!(
+        json(&rust.status_with(false, false))["blocked"],
+        serde_json::json!("notRunning")
+    );
+}

@@ -40,15 +40,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import si.goat.mobile.ui.theme.GoatLayout
+import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -85,6 +91,7 @@ fun SettingsDiagnosticsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
+    val haptics = LocalHapticFeedback.current
     LaunchedEffect(viewModel) { viewModel.load() }
 
     Column(
@@ -113,8 +120,8 @@ fun SettingsDiagnosticsScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             item {
                 DiagnosticsSection(title = SettingsDiagnosticsCopy.CRASHES_SECTION) {
@@ -139,7 +146,7 @@ fun SettingsDiagnosticsScreen(
                         )
                         is SettingsDiagnosticsCrashState.Records -> {
                             crash.records.forEachIndexed { index, record ->
-                                if (index > 0) HorizontalDivider(color = colors.divider)
+                                if (index > 0) HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                                 CrashRecordRow(record = record)
                             }
                         }
@@ -158,7 +165,7 @@ fun SettingsDiagnosticsScreen(
                         )
                     } else {
                         state.streamLines.forEachIndexed { index, line ->
-                            if (index > 0) HorizontalDivider(color = colors.divider)
+                            if (index > 0) HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                             SelectionContainer {
                                 Text(
                                     text = line,
@@ -184,20 +191,23 @@ fun SettingsDiagnosticsScreen(
                         label = state.copyCrashLabel,
                         enabled = state.canCopyCrashReport,
                         onClick = {
-                            viewModel.copyCrashReport { text ->
+                            if (viewModel.copyCrashReport { text ->
                                 runCatching { clipboard.setText(AnnotatedString(text)) }.isSuccess
+                            }) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                         },
                     )
                     if (state.showsThreadStreams) {
-                        HorizontalDivider(color = colors.divider)
                         DiagnosticsActionRow(
                             icon = if (state.streamCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
                             label = state.copyStreamLabel,
                             enabled = state.canCopyStreamReport,
                             onClick = {
-                                viewModel.copyStreamReport { text ->
+                                if (viewModel.copyStreamReport { text ->
                                     runCatching { clipboard.setText(AnnotatedString(text)) }.isSuccess
+                                }) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                             },
                         )
@@ -215,16 +225,16 @@ private fun DiagnosticsSection(
     content: @Composable () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             text = title,
             style = MaterialTheme.typography.labelLarge,
             color = colors.foregroundMuted,
-            modifier = Modifier.padding(horizontal = 4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp),
         )
         Surface(
             color = colors.card,
-            shape = RoundedCornerShape(GoatTokens.SheetRadius),
+            shape = RoundedCornerShape(GoatRadius.InsetSection),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column { content() }
@@ -232,7 +242,7 @@ private fun DiagnosticsSection(
         footer?.let {
             Text(
                 text = it,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
@@ -251,7 +261,7 @@ private fun DiagnosticsStatusBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 28.dp),
+            .padding(horizontal = 32.dp, vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -266,19 +276,23 @@ private fun DiagnosticsStatusBlock(
                 imageVector = icon,
                 contentDescription = null,
                 tint = colors.foregroundMuted,
-                modifier = Modifier.size(26.dp),
+                modifier = Modifier.size(24.dp),
             )
         }
         Text(
             text = title,
-            style = if (loading) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
+            style = if (loading) {
+                MaterialTheme.typography.bodyMedium
+            } else {
+                MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            },
             color = if (loading) colors.foregroundMuted else colors.foreground,
             textAlign = TextAlign.Center,
         )
         detail?.let {
             Text(
                 text = it,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                 color = colors.foregroundMuted,
                 textAlign = TextAlign.Center,
             )
@@ -330,7 +344,7 @@ private fun DiagnosticsActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = GoatTokens.MinTouchTarget)
+            .heightIn(min = 56.dp)
             .alpha(if (enabled) 1f else 0.45f)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -339,8 +353,8 @@ private fun DiagnosticsActionRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = colors.foregroundMuted,
-            modifier = Modifier.size(20.dp),
+            tint = colors.foreground,
+            modifier = Modifier.size(22.dp),
         )
         Spacer(Modifier.width(12.dp))
         Text(

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.sheets
 
+import si.goat.mobile.navigation.GoatBeforeRemove
 import si.goat.mobile.ui.components.GoatSegmentedControl
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -71,8 +72,10 @@ internal fun PullRequestSheetContent(
     footer: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    // Block hardware/predictive back while an async submission is in flight (RN gestureEnabled = !busy).
+    // Block hardware/predictive back while an async submission is in flight (RN gestureEnabled = !busy),
+    // and the sheet's scrim tap and drag dismissal through the navigator's beforeRemove guard (N7-307).
     BackHandler(enabled = busy) {}
+    GoatBeforeRemove { busy }
 
     val colors = GoatTheme.colors
     val containerModifier = if (fullScreen) {

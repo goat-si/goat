@@ -9955,11 +9955,11 @@ async fn handoff_take_over_checks_the_request_and_yields_control() {
         .expect("open handoff should take over cleanly");
     assert_eq!(
         took.handoff_take_over,
-        Some(goat2_contracts::HandoffTakeOverResult {
+        Some(Box::new(goat2_contracts::HandoffTakeOverResult {
             request_id: "handoff:1".into(),
             target: Some(card.target.clone()),
             taken_over: true,
-        })
+        }))
     );
     assert!(took.deduped.is_none());
     // Nothing was written to the thread log: the open handoff stays open until resolved.

@@ -624,7 +624,7 @@ export function ComputerUseSettingsMain({
           />
         </div>
 
-        {/* Strict input guards (cuaStrictInputGuards, host default on) */}
+        {/* Strict input guards (cuaStrictInputGuards, host default off, opt-in) */}
         <div id="computer-use-input-guards" tabIndex={-1}>
           <ComputerUseInputGuardsCard
             hostSettings={hostSettings}

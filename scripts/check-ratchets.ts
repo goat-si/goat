@@ -93,6 +93,16 @@ if (!initMode) {
     );
     process.exit(1);
   }
+  // Rule 3 of the rich-content regex audit: no new super-linear regex in rich-content text code, by file and pattern
+  // against scripts/regex-linear-baseline.json (static only; scripts/regex-linear-probe.ts is the manual timing probe).
+  const regexLinear = NodeChildProcess.spawnSync(process.execPath, ["scripts/check-regex-linear.ts"], {
+    cwd: repoRoot,
+    stdio: "inherit",
+  });
+  if (regexLinear.status !== 0) {
+    console.error("check:ratchets: a super-linear regex in rich-content text code (node scripts/check-regex-linear.ts lists it)");
+    process.exit(1);
+  }
 }
 
 if (initMode) {

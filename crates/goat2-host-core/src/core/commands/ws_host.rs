@@ -869,6 +869,21 @@ impl WsHost for Host {
     fn board(&self) -> Option<Arc<goat2_host_ports::board::HostBoardRuntime>> {
         Some(self.inner.mcp.board().clone())
     }
+    fn board_thread_held(&self, thread: &ThreadId) -> bool {
+        crate::core::actor::board_wake::thread_held(self, thread)
+    }
+    async fn board_status(
+        &self,
+        board: &goat2_contracts::BoardId,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardStatusResult> {
+        self.inner.mcp.board().board_status(self, board).await
+    }
+    async fn board_wake(
+        &self,
+        input: goat2_contracts::BoardWakeInput,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardWakeResult> {
+        crate::core::actor::board_wake::operator_wake(self, input).await
+    }
     fn card_runtime_busy(&self, card: &ThreadCard) -> bool {
         crate::worktree::restore::card_is_busy(self, card)
     }

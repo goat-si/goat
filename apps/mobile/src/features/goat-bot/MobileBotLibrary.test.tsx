@@ -169,6 +169,8 @@ import { MobileBotLibrary } from "./MobileBotLibrary";
 import { botFileReads } from "@goat2/client-runtime/goatBot";
 import { SafeGTContext, type SafeGTFn } from "../../i18n/safeGT";
 import ko from "../../i18n/translations/ko.json";
+// The Library imports this on the first open; loading it here keeps that import out of the open's wait.
+import "../../lib/attachmentDownload";
 
 const environmentId = EnvironmentId.make("env");
 const pdf = new Uint8Array([37, 80, 68, 70]);

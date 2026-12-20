@@ -9,6 +9,7 @@ import {
 import * as Schema from "effect/Schema";
 
 import { formatComposerContextReference } from "./composerContextReferences.ts";
+import { matchReviewCommentFences } from "@goat2/client/fence-opener";
 
 /** Converts in memory on read; never rewrites event history. */
 
@@ -27,7 +28,6 @@ const TRAILING_PREVIEW =
 const REVIEW_OR_CONTEXT_BLOCK =
   /<review_comment\b([^>]*)>|^<(terminal_context|element_context|preview_annotation)>\n[\s\S]*?\n<\/\2>/gm;
 const REVIEW_ATTRIBUTE = /([a-zA-Z][a-zA-Z0-9_-]*)="([^"]*)"/g;
-const REVIEW_FENCE = /(`{3,})([^\s`]*)[^\n]*\n([\s\S]*?)\n\1/g;
 const REVIEW_TOKEN = "\uE000";
 const LEGACY_MARKERS =
   /<(?:terminal_context|element_context|preview_annotation|review_comment)\b|￼/;
@@ -236,8 +236,7 @@ function reviewRecord(
   if (!filePath || !sectionId || !/^\d+$/.test(startIndex ?? "") || !/^\d+$/.test(endIndex ?? "")) {
     return null;
   }
-  const fences = Array.from(rawBody.matchAll(REVIEW_FENCE));
-  const fence = fences.at(-1);
+  const fence = matchReviewCommentFences(rawBody).at(-1);
   const rangeLabel = attributes.rangeLabel?.trim() || "line";
   const basename = filePath.split(/[\\/]/).at(-1) ?? filePath;
   return {
@@ -252,8 +251,8 @@ function reviewRecord(
     endIndex: Math.max(Number(startIndex), Number(endIndex)),
     rangeLabel,
     text: rawBody.slice(0, fence?.index ?? rawBody.length).trim(),
-    diff: fence?.[3] ?? "",
-    fenceLanguage: fence?.[2]?.trim() || "diff",
+    diff: fence?.contents ?? "",
+    fenceLanguage: fence?.language.trim() || "diff",
   };
 }
 

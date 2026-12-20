@@ -465,3 +465,120 @@ fn diagnostics_fail_closed_on_same_key_attestation_conflict_and_do_not_corrupt_l
         "real diagnostics must not be suppressed by literal substring in message: {msg}"
     );
 }
+
+#[test]
+fn alpha20_operator_only_and_ax_timeout_respect_fail_closed_mutation_invariant() {
+    // `operator_only` (#74) is provably pre-dispatch NotSent on both observe and mutating RPCs.
+    for (is_observe, err) in [
+        (
+            true,
+            map_observe_uds_error(Some(UdsError {
+                code: " Operator_Only ".to_owned(),
+                message: "device is operator-only".to_owned(),
+            })),
+        ),
+        (
+            false,
+            map_uds_error(Some(UdsError {
+                code: "operator_only".to_owned(),
+                message: "device is operator-only".to_owned(),
+            })),
+        ),
+    ] {
+        assert!(
+            matches!(
+                &err,
+                PhoneError::PolicyDenied { code, reason }
+                    if code == "operator_only" && reason == "device is operator-only"
+            ),
+            "expected PolicyDenied for operator_only (observe={is_observe}), got {err:?}"
+        );
+        let receipt = crate::adapter_helpers::sidecar_error_receipt(
+            if is_observe { "observe" } else { "act" },
+            &err,
+            !is_observe,
+        );
+        assert_eq!(receipt.effect, crate::ActionEffect::NotSent);
+        assert!(receipt.nothing_sent);
+        assert_eq!(receipt.error_code.as_deref(), Some("operator_only"));
+    }
+    assert_eq!(
+        crate::refusal::policy_denied_code("operator_only"),
+        "operator_only"
+    );
+    assert!(crate::recovery_next_step("operator_only").is_some());
+
+    // `ax_timeout` (#74) is NotSent ONLY on read-only observe RPCs; mutating RPCs MUST stay
+    // fail-closed Transport (Effect::Unknown + taint).
+    let ax_obs = map_observe_uds_error(Some(UdsError {
+        code: " AX_Timeout ".to_owned(),
+        message: "AX query exceeded deadline".to_owned(),
+    }));
+    assert!(
+        matches!(
+            &ax_obs,
+            PhoneError::PolicyDenied { code, reason }
+                if code == "ax_timeout" && reason == "AX query exceeded deadline"
+        ),
+        "expected PolicyDenied for ax_timeout on observe, got {ax_obs:?}"
+    );
+    let ax_obs_receipt = crate::adapter_helpers::sidecar_error_receipt("observe", &ax_obs, false);
+    assert_eq!(ax_obs_receipt.effect, crate::ActionEffect::NotSent);
+    assert!(ax_obs_receipt.nothing_sent);
+    assert_eq!(ax_obs_receipt.error_code.as_deref(), Some("ax_timeout"));
+    assert_eq!(
+        crate::refusal::policy_denied_code("ax_timeout"),
+        "ax_timeout"
+    );
+    assert!(crate::recovery_next_step("ax_timeout").is_some());
+
+    let ax_act = map_uds_error(Some(UdsError {
+        code: "ax_timeout".to_owned(),
+        message: "AX query exceeded deadline".to_owned(),
+    }));
+    assert!(
+        matches!(ax_act, PhoneError::Transport(_)),
+        "mutating map_uds_error MUST keep ax_timeout fail-closed as Transport, got {ax_act:?}"
+    );
+    let ax_act_receipt = crate::adapter_helpers::sidecar_error_receipt("act", &ax_act, true);
+    assert_eq!(ax_act_receipt.effect, crate::ActionEffect::Unknown);
+    assert!(!ax_act_receipt.nothing_sent);
+
+    // `paste_permission_prompt_detected` MUST stay fail-closed Transport on mutating UDS errors.
+    let paste_act = map_uds_error(Some(UdsError {
+        code: "paste_permission_prompt_detected".to_owned(),
+        message: "iOS paste prompt interrupted typing".to_owned(),
+    }));
+    assert!(
+        matches!(paste_act, PhoneError::Transport(_)),
+        "mutating map_uds_error MUST keep paste_permission_prompt_detected fail-closed as Transport, got {paste_act:?}"
+    );
+    let paste_act_receipt = crate::adapter_helpers::sidecar_error_receipt("act", &paste_act, true);
+    assert_eq!(paste_act_receipt.effect, crate::ActionEffect::Unknown);
+    assert!(!paste_act_receipt.nothing_sent);
+
+    // `flagSecureAllowedByHost` on outer envelope merges fail-closed into receipt.detail.
+    let raw_flag_secure = json!({
+        "id": 74,
+        "ok": true,
+        "flagSecureAllowedByHost": true,
+        "result": {
+            "verdict": "confirmed",
+            "effect": "done",
+            "snapshotId": "snap-74",
+            "errorCode": null,
+            "nothingSent": false,
+            "detail": { "flagSecureAllowedByHost": false }
+        }
+    });
+    let mut fs_line = serde_json::to_vec(&raw_flag_secure).expect("serialize");
+    fs_line.push(b'\n');
+    let parsed_fs = parse_uds_response(&fs_line).expect("parse flagSecureAllowedByHost response");
+    let fs_receipt: CommandReceipt =
+        serde_json::from_value(parsed_fs.result.expect("result")).expect("decode");
+    assert_eq!(
+        fs_receipt.detail["flagSecureAllowedByHost"],
+        json!(true),
+        "outer flagSecureAllowedByHost:true must win fail-closed over inner false"
+    );
+}

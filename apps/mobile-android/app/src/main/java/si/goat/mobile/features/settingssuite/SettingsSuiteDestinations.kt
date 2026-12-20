@@ -49,7 +49,7 @@ fun GoatDestinationRegistry.registerSettingsSuite(coreClient: GoatCoreClient) {
         val context = LocalContext.current
         SettingsDiagnosticsScreen(
             crashes = remember(context) { AndroidExitInfoCrashLogSource(context.applicationContext) },
-            streams = null, // Android has no thread stream store yet (hook for the thread lane).
+            streams = SettingsThreadStreamDiagnosticsRegistry,
             version = BuildConfig.VERSION_NAME,
             build = BuildConfig.VERSION_CODE.toString(),
             actions = rememberSettingsActions(),
@@ -82,8 +82,9 @@ fun GoatDestinationRegistry.registerSettingsSuite(coreClient: GoatCoreClient) {
             actions = rememberSettingsActions(),
         )
     }
-    register(GoatRouteName.SettingsScheduledTaskNew) {
+    register(GoatRouteName.SettingsScheduledTaskNew) { route ->
         SettingsScheduledTaskNewScreen(
+            environmentId = SettingsSuiteRoutes.environmentIdOf(route),
             coreClient = coreClient,
             actions = rememberSettingsActions(),
         )
@@ -147,9 +148,10 @@ fun settingsActions(navigator: GoatNavigator, openUrl: (String) -> Unit): Settin
 @Composable
 fun rememberSettingsSuiteViewModel(coreClient: GoatCoreClient): SettingsSuiteViewModel {
     val activity = LocalContext.current.findComponentActivity()
+    val appContext = activity.applicationContext
     // The navigation host gives each stack entry its own store; the shared model lives in the activity's.
     val holder: SettingsSuiteViewModelHolder = viewModel(viewModelStoreOwner = activity, key = HOLDER_KEY)
-    return remember(holder, coreClient) { holder.forClient(coreClient) }
+    return remember(holder, coreClient) { holder.forClient(coreClient, appContext) }
 }
 
 private const val HOLDER_KEY = "goat-settings-suite"
@@ -163,14 +165,22 @@ class SettingsSuiteViewModelHolder : ViewModel() {
     private var store = ViewModelStore()
     private var current: SettingsSuiteViewModel? = null
 
-    fun forClient(coreClient: GoatCoreClient): SettingsSuiteViewModel {
+    fun forClient(coreClient: GoatCoreClient, appContext: Context? = null): SettingsSuiteViewModel {
         current?.takeIf { client === coreClient }?.let { return it }
         store.clear()
         store = ViewModelStore()
         client = coreClient
+        val undoStore = appContext?.let(::SharedPreferencesMemoryUndoNoticeStore) ?: InMemoryUndoNoticeStore()
+        val localeStore = appContext?.let(::AndroidSettingsAppLocaleStore)
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST") // The factory builds only SettingsSuiteViewModel for this private store.
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsSuiteViewModel(coreClient.settingsSuite, appThemeStore = coreClient.settingsAppThemeStore()) as T
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsSuiteViewModel(
+                service = coreClient.settingsSuite,
+                memoryUndoStore = undoStore,
+                appThemeStore = coreClient.settingsAppThemeStore(),
+                appLocaleStore = localeStore,
+                lockScreenStore = coreClient.settingsLockScreenStore(),
+            ) as T
         }
         return ViewModelProvider(store, factory)[SettingsSuiteViewModel::class.java].also { current = it }
     }

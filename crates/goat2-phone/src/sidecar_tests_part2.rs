@@ -336,10 +336,9 @@ while True:
             attach_existing_socket: false,
             data_dir: Some(dir.path().to_path_buf()),
             host_exe: Some(host_exe),
-            dex_path: None,
             auto_install: false,
             request_timeout: Duration::from_secs(10),
-            daemon_provider: None,
+            ..crate::SidecarConfig::default()
         },
         ..crate::Goat2PhoneConfig::default()
     });

@@ -170,7 +170,7 @@ impl CuaAppEngine {
             in_flight_threads: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pending_approval_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             embedded_callbacks: Arc::new(std::sync::Mutex::new(None)),
-            strict_input_guards_default: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            strict_input_guards_default: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             session_locked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             escape_tap_available: Arc::new(std::sync::atomic::AtomicBool::new(initial_escape_tap)),
             helper_escape_tap: Arc::new(helper_escape_tap),
@@ -715,8 +715,7 @@ impl CuaAppEngine {
         self.data_dir.is_some() || self.boot_launch().is_some() || self.boot_probe().is_some()
     }
 
-    /// Configures strict input guards (paste block, chat send guard, table-cell edit guard).
-    /// Defaults to `true` (`DF-411`).
+    /// Configures strict input guards (paste block, chat send guard, table-cell edit guard); opt-in.
     pub fn set_strict_input_guards(&self, strict: bool) {
         self.strict_input_guards_default
             .store(strict, std::sync::atomic::Ordering::SeqCst);

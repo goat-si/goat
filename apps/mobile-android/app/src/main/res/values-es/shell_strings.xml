@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Workspace shell: dock and account menu (RN WorkspaceMuseDock.tsx, AccountMenuPopover.tsx; RN catalog translations) -->
+    <string name="muse_message_goat">Enviar mensaje a GOAT</string>
+    <string name="muse_new_terminal">Nuevo terminal</string>
+    <string name="muse_tab_waiting">%1$s, %2$d en espera</string>
+    <string name="account_menu">Menú de cuenta</string>
+    <string name="account_menu_close">Cerrar menú de cuenta</string>
+    <string name="account_menu_display_name">GOAT</string>
+    <string name="account_menu_no_hosts">Ningún host emparejado</string>
+    <string name="account_menu_account">Cuenta</string>
+    <string name="account_menu_paired_hosts">Hosts emparejados</string>
+    <string name="account_menu_pull_requests">Solicitudes de incorporación</string>
+    <string name="account_menu_media_studio">Estudio multimedia</string>
+    <string name="account_menu_usage">Uso</string>
+    <string name="account_menu_settings">Ajustes</string>
+    <string name="account_menu_pair_machine">Emparejar un equipo</string>
+    <plurals name="account_menu_hosts_online">
+        <item quantity="one">%1$d de %2$d host emparejado en línea</item>
+        <item quantity="other">%1$d de %2$d hosts emparejados en línea</item>
+    </plurals>
+</resources>

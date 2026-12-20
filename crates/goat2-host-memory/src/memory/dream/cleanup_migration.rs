@@ -258,11 +258,12 @@ pub(super) struct LegacyCleanupScan {
 /// Inspects existing store pages for pre-20261212.2 Tier 0 pollution and prepares safe
 /// deterministic repairs (re-keyed `fact:---`, exact-dup collapse, and broken `USER.md`
 /// `dream:l1` fragment cleanup routed through L1 approval when enabled).
-pub(super) async fn scan_and_build_deterministic_cleanup(
+pub(super) async fn scan_legacy_cleanup(
     service: &MemoryService,
     run_id: &str,
     ts_str: &str,
     require_l1_approval: bool,
+    local: bool,
 ) -> Result<LegacyCleanupScan, MemoryError> {
     let files = service.list_files(None, false).await?;
     let mut flagged_pages = Vec::new();
@@ -271,7 +272,8 @@ pub(super) async fn scan_and_build_deterministic_cleanup(
 
     for entry in files {
         let path = entry.path;
-        if path.starts_with('.')
+        if (!local && path.starts_with("projects/"))
+            || path.starts_with('.')
             || path == "forgotten.jsonl"
             || path.starts_with("episodic/")
             || path.starts_with("bots/")
@@ -302,6 +304,11 @@ pub(super) async fn scan_and_build_deterministic_cleanup(
             flagged_pages.push(path.clone());
         }
 
+        // Agentic cleanup gets only a list of shared pages to inspect. It must
+        // produce its own edits through the sandbox.
+        if !local {
+            continue;
+        }
         let mut cleaned = base_content.clone();
         if has_broken_fact {
             cleaned = repair_broken_fact_markers_and_exact_dups(&cleaned);

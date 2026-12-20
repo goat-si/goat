@@ -1,5 +1,7 @@
 package si.goat.mobile.features.settingssuite
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -42,19 +45,27 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
+import si.goat.mobile.ui.theme.GoatLayout
+import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -128,12 +139,18 @@ fun SettingsOpenSourceLicensesScreen(
             }
             is SettingsLicensesLoadState.Loaded -> {
                 val entries = state.filteredEntries
+                val listState = rememberLazyListState()
+                val keyboardController = LocalSoftwareKeyboardController.current
+                LaunchedEffect(listState.isScrollInProgress) {
+                    if (listState.isScrollInProgress) keyboardController?.hide()
+                }
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 18.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp),
                 ) {
                     item(key = "license-search") {
-                        Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+                        Box(modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 20.dp)) {
                             LicenseSearchField(
                                 query = state.query,
                                 onQueryChange = viewModel::setQuery,
@@ -160,13 +177,13 @@ fun SettingsOpenSourceLicensesScreen(
                         items(entries, key = { it.entryKey }) { entry ->
                             val target = SettingsTarget.License(entry.entryKey)
                             val canOpen = actions.canOpen(target)
-                            Column(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.fillMaxWidth().background(colors.card)) {
                                 LicensePackageRow(
                                     entry = entry,
                                     clickable = canOpen,
                                     onClick = { if (canOpen) actions.open(target) },
                                 )
-                                HorizontalDivider(color = colors.divider)
+                                HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.border)
                             }
                         }
                     }
@@ -255,7 +272,7 @@ fun SettingsLicenseScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 36.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
                         Column(
@@ -264,13 +281,13 @@ fun SettingsLicenseScreen(
                         ) {
                             Text(
                                 text = entry.name,
-                                style = MaterialTheme.typography.headlineSmall,
+                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp, fontWeight = FontWeight.SemiBold),
                                 color = colors.foreground,
                             )
                             if (entry.detailSubtitle.isNotEmpty()) {
                                 Text(
                                     text = entry.detailSubtitle,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = MaterialTheme.typography.bodyLarge,
                                     color = colors.foregroundMuted,
                                 )
                             }
@@ -291,13 +308,13 @@ fun SettingsLicenseScreen(
                                 ) {
                                     Text(
                                         text = SettingsLicenseCopy.PROJECT_SOURCE,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.link,
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.foreground,
                                     )
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                         contentDescription = null,
-                                        tint = colors.link,
+                                        tint = colors.foreground,
                                         modifier = Modifier.size(16.dp),
                                     )
                                 }
@@ -305,14 +322,16 @@ fun SettingsLicenseScreen(
                         }
 
                         Surface(
-                            color = colors.groupedCard,
-                            shape = RoundedCornerShape(GoatTokens.PairingCardRadius),
-                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.card,
+                            shape = RoundedCornerShape(GoatRadius.InsetSection),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(GoatRadius.InsetSection)),
                         ) {
                             SelectionContainer {
                                 Text(
                                     text = entry.noticeText,
-                                    style = GoatTokens.MonoStyle,
+                                    style = GoatTokens.MonoStyle.copy(fontSize = 14.sp, lineHeight = 20.sp),
                                     color = colors.foreground,
                                     modifier = Modifier.padding(16.dp),
                                 )
@@ -354,6 +373,7 @@ private fun LicenseSearchField(
     onQueryChange: (String) -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val focusRequester = remember { FocusRequester() }
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
@@ -377,7 +397,10 @@ private fun LicenseSearchField(
         trailingIcon = if (query.isNotEmpty()) {
             {
                 IconButton(
-                    onClick = { onQueryChange("") },
+                    onClick = {
+                        onQueryChange("")
+                        runCatching { focusRequester.requestFocus() }
+                    },
                     modifier = Modifier.size(GoatTokens.MinTouchTarget),
                 ) {
                     Icon(
@@ -391,7 +414,7 @@ private fun LicenseSearchField(
         } else {
             null
         },
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
+        shape = RoundedCornerShape(GoatRadius.SearchField),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = colors.focus,
             unfocusedBorderColor = colors.border,
@@ -403,6 +426,7 @@ private fun LicenseSearchField(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = GoatTokens.MinTouchTarget)
+            .focusRequester(focusRequester)
             .semantics { contentDescription = SettingsLicenseCopy.SEARCH_A11Y },
     )
 }
@@ -422,13 +446,13 @@ private fun LicensePackageRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = GoatTokens.MinTouchTarget)
+            .heightIn(min = 56.dp)
             .semantics(mergeDescendants = true) { contentDescription = rowA11y }
             .then(if (clickable) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 text = entry.name,
                 style = MaterialTheme.typography.bodyLarge,
@@ -447,7 +471,7 @@ private fun LicensePackageRow(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = colors.foregroundMuted,
+                tint = colors.foregroundTertiary,
             )
         }
     }

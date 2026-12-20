@@ -177,10 +177,9 @@ async fn phone_bind_surfaces_honest_phone_unavailable_when_sidecar_not_provision
             attach_existing_socket: false,
             data_dir: Some(dir.path().to_path_buf()),
             host_exe: Some(packaged_host),
-            dex_path: None,
             auto_install: false,
             request_timeout: std::time::Duration::from_secs(5),
-            daemon_provider: None,
+            ..goat2_phone::SidecarConfig::default()
         },
         ..goat2_phone::Goat2PhoneConfig::default()
     }));
@@ -248,10 +247,9 @@ async fn phone_bind_transport_error_surfaces_phone_unavailable_not_sent() {
             attach_existing_socket: true,
             data_dir: Some(dir.path().to_path_buf()),
             host_exe: None,
-            dex_path: None,
             auto_install: false,
             request_timeout: std::time::Duration::from_secs(5),
-            daemon_provider: None,
+            ..goat2_phone::SidecarConfig::default()
         },
         ..goat2_phone::Goat2PhoneConfig::default()
     }));

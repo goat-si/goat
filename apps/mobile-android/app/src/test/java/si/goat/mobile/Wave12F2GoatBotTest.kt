@@ -63,7 +63,7 @@ class Wave12F2GoatBotTest {
     fun n2_09_n3_08_headerVisibilityGatesControlsByRnAvailability() {
         val offline = GoatBotFullSnapshot(
             botName = "GOAT Bot",
-            machineName = "Studio Mac",
+            machineName = "Mac Studio (Office)",
             isOnline = false,
             entries = emptyList(),
             routines = emptyList(),
@@ -138,7 +138,7 @@ class Wave12F2GoatBotTest {
     fun n2_09_n3_08_findInChatMatchesAndStepsAcrossEntries() = runTest(dispatcher) {
         val snap = GoatBotFullSnapshot(
             botName = "GOAT Bot",
-            machineName = "Studio Mac",
+            machineName = "Mac Studio (Office)",
             isOnline = true,
             entries = listOf(
                 GoatBotEntry.User("u1", "Deploy beta build", 1_000L, GoatBotDelivery.SENT),
@@ -173,7 +173,7 @@ class Wave12F2GoatBotTest {
         )
         val fullSnap = GoatBotFullSnapshot(
             botName = "GOAT Bot",
-            machineName = "Studio Mac",
+            machineName = "Mac Studio (Office)",
             isOnline = true,
             entries = emptyList(),
             routines = emptyList(),
@@ -290,7 +290,7 @@ class Wave12F2GoatBotTest {
     fun n2_10_n3_15_emptyChatStartersByRoleAndAllRnAvailabilityStates() {
         val base = GoatBotFullSnapshot(
             botName = "Docs Bot",
-            machineName = "Studio Mac",
+            machineName = "Mac Studio (Office)",
             isOnline = true,
             entries = emptyList(),
             routines = emptyList(),
@@ -298,11 +298,11 @@ class Wave12F2GoatBotTest {
 
         // 1. refusedBy takes precedence over everything (GoatBotEmptyChat.tsx:51).
         val refused = GoatBotEmptyStateResolver.resolve(
-            GoatBotFullUiState(loadState = GoatBotLoadState.Loaded(base.copy(refusedBy = "Studio Mac", availability = GoatBotAvailability.CONNECTING))),
+            GoatBotFullUiState(loadState = GoatBotLoadState.Loaded(base.copy(refusedBy = "Mac Studio (Office)", availability = GoatBotAvailability.CONNECTING))),
             fallbackBotName = "GOAT Bot",
         )
         assertEquals(
-            GoatBotEmptyState.Message("Pair this device with Studio Mac again to send messages."),
+            GoatBotEmptyState.Message("Pair this device with Mac Studio (Office) again to send messages."),
             refused,
         )
 
@@ -372,7 +372,7 @@ class Wave12F2GoatBotTest {
     fun n2_10_n3_15_starterTapNeverOverwritesNonBlankDraft() = runTest(dispatcher) {
         val snap = GoatBotFullSnapshot(
             botName = "Docs Bot",
-            machineName = "Studio Mac",
+            machineName = "Mac Studio (Office)",
             isOnline = true,
             entries = emptyList(),
             routines = emptyList(),
