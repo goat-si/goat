@@ -57,14 +57,18 @@ class FleetSelectionStore(
             val entry = synchronized(stores) {
                 stores.getOrPut(prefs) {
                     SharedState(FleetSelectionState()).also { stateHolder ->
-                        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changedKey ->
+                        val listener = SharedPreferences.OnSharedPreferenceChangeListener { changedPrefs, changedKey ->
                             if (changedKey != null && changedKey != KEY) return@OnSharedPreferenceChangeListener
+                            val currentRaw = if (changedKey == KEY) changedPrefs.getString(KEY, null) else null
                             synchronized(stateHolder) {
-                                if (stateHolder.writingSelf) return@synchronized
+                                if (changedKey == KEY && currentRaw != null && currentRaw == stateHolder.lastWrittenJson) {
+                                    return@synchronized
+                                }
+                                stateHolder.writeGeneration += 1L
                                 stateHolder.hydrated = false
                                 stateHolder.hydrationInFlight = false
+                                stateHolder.lastWrittenJson = null
                                 if (changedKey == null) {
-                                    stateHolder.writeGeneration += 1L
                                     stateHolder.state.value = FleetSelectionState()
                                 }
                             }
@@ -109,12 +113,9 @@ class FleetSelectionStore(
     private fun persistMutationLocked() {
         shared.writeGeneration += 1L
         shared.hydrated = true
-        shared.writingSelf = true
-        try {
-            save()
-        } finally {
-            shared.writingSelf = false
-        }
+        val serialized = encodeState(state)
+        shared.lastWrittenJson = serialized
+        storage.put(KEY, serialized)
     }
 
     private fun hydrateSharedPreferencesIfNeeded(entry: SharedState) {
@@ -162,12 +163,11 @@ class FleetSelectionStore(
         } catch (_: org.json.JSONException) { FleetSelectionState() }
     }
 
-    private fun save() {
-        val json = JSONObject().put("selectedEnvironmentId", state.selectedMachineId ?: JSONObject.NULL)
-            .put("pinnedIds", JSONArray(state.pinnedIds)).put("recentIds", JSONArray(state.recentIds))
-            .put("selectionRevision", state.selectionRevision)
-        storage.put(KEY, json.toString())
-    }
+    private fun encodeState(target: FleetSelectionState): String =
+        JSONObject().put("selectedEnvironmentId", target.selectedMachineId ?: JSONObject.NULL)
+            .put("pinnedIds", JSONArray(target.pinnedIds)).put("recentIds", JSONArray(target.recentIds))
+            .put("selectionRevision", target.selectionRevision)
+            .toString()
 
     private class SharedState(initial: FleetSelectionState) {
         val state = MutableStateFlow(initial)
@@ -175,7 +175,7 @@ class FleetSelectionStore(
         var hydrated: Boolean = false
         var hydrationInFlight: Boolean = false
         var writeGeneration: Long = 0L
-        var writingSelf: Boolean = false
+        var lastWrittenJson: String? = null
         var prefListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     }
 

@@ -85,7 +85,7 @@ class GoatNativeApplication : Application() {
     private val migrationRunning = AtomicBoolean(false)
     private val liveClientInitFuture = AtomicReference<CompletableFuture<LiveGoatCoreClient?>?>(null)
     internal val preferencesStore: SharedPreferencesAppPreferencesStore by lazy {
-        SharedPreferencesAppPreferencesStore(this, deferMainThreadDiskRead = true)
+        SharedPreferencesAppPreferencesStore(this)
     }
 
     @Volatile

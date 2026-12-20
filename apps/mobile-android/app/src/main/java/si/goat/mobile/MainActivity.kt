@@ -99,13 +99,7 @@ class MainActivity : FragmentActivity() {
         }
         setContent {
             if (demoClient == null) si.goat.mobile.core.RequestPairedPhonePermission(client)
-            val clientPreferences by client.preferences.collectAsStateWithLifecycle()
-            val preloadedPreferences by app.preferencesStore.preferencesFlow.collectAsStateWithLifecycle()
-            val preferences = if (demoClient == null && preloadedPreferences != null) {
-                preloadedPreferences!!
-            } else {
-                clientPreferences
-            }
+            val preferences by client.preferences.collectAsStateWithLifecycle()
             val darkTheme = when (preferences.themeMode) {
                 AppThemeMode.SYSTEM -> isSystemInDarkTheme()
                 AppThemeMode.LIGHT -> false

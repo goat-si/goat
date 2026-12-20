@@ -147,7 +147,7 @@ fun attachSubscriptionUsageWidgetCoordinator(
                 while (isActive) {
                     runCatching {
                         publishUsageWidgetFromClient(
-                            context = activity,
+                            context = activity.applicationContext,
                             coreClient = coreClient,
                             preferences = preferences,
                             nowEpochMs = clock(),

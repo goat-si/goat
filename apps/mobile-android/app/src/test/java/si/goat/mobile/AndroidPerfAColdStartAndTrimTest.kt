@@ -40,9 +40,11 @@ import si.goat.mobile.core.FleetPreferences
 import si.goat.mobile.core.FleetSelectionState
 import si.goat.mobile.core.FleetSelectionStore
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.NotificationPrivacyMode
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.SharedPreferencesAppPreferencesStore
 import si.goat.mobile.core.ThreadsFilterStore
+import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.core.UsageSnapshotData
 import si.goat.mobile.core.UsageWindowRequest
 import si.goat.mobile.cutover.AndroidEncryptedSecretStore
@@ -224,6 +226,30 @@ class AndroidPerfAColdStartAndTrimTest {
         } finally {
             raceScope.cancel()
         }
+
+        // P1-1 regression: GoatNativeApplication's preferencesStore must NOT return stale defaults
+        // to one-shot clients (UnboundGoatCoreClient / CutoverGatedGoatCoreClient) or wipe other
+        // persisted preferences when a single field is edited.
+        val appPrefsName = "perf-a-one-shot-client-prefs"
+        app.getSharedPreferences(appPrefsName, Context.MODE_PRIVATE)
+            .edit()
+            .putString("theme_mode", AppThemeMode.DARK.name)
+            .putString("light_theme_id", "grove")
+            .putString("dark_theme_id", "ember")
+            .putString("notification_privacy", NotificationPrivacyMode.FULL.wireName)
+            .commit()
+        val storeForClient = SharedPreferencesAppPreferencesStore(context = app, prefsName = appPrefsName)
+        val oneShotClient = UnboundGoatCoreClient(preferencesStore = storeForClient)
+        assertEquals(AppThemeMode.DARK, oneShotClient.preferences.value.themeMode)
+        assertEquals("grove", oneShotClient.preferences.value.lightThemeId)
+        assertEquals("ember", oneShotClient.preferences.value.darkThemeId)
+        assertEquals(NotificationPrivacyMode.FULL, oneShotClient.preferences.value.notificationPrivacy)
+        oneShotClient.updateAppTheme(AppThemeMode.LIGHT)
+        val reloaded = SharedPreferencesAppPreferencesStore(context = app, prefsName = appPrefsName).load()
+        assertEquals(AppThemeMode.LIGHT, reloaded.themeMode)
+        assertEquals("grove", reloaded.lightThemeId)
+        assertEquals("ember", reloaded.darkThemeId)
+        assertEquals(NotificationPrivacyMode.FULL, reloaded.notificationPrivacy)
     }
 
     @Test
@@ -267,6 +293,27 @@ class AndroidPerfAColdStartAndTrimTest {
         raceStore.select("fresh-user-choice")
         testScheduler.advanceUntilIdle()
         assertEquals("fresh-user-choice", raceStore.stateFlow.value.selectedMachineId)
+
+        // P2-1 regression: external KEY edit while hydration is in flight invalidates stale hydration.
+        val extPrefs = app.getSharedPreferences("perf-a-fleet-ext-race", Context.MODE_PRIVATE)
+        extPrefs.edit()
+            .putString(FleetSelectionStore.KEY, """{"selectedEnvironmentId":"old-disk"}""")
+            .commit()
+        val extDispatcher = StandardTestDispatcher(testScheduler)
+        val extStore = FleetSelectionStore(FleetPreferences(extPrefs), ioDispatcher = extDispatcher)
+        extPrefs.edit()
+            .putString(FleetSelectionStore.KEY, """{"selectedEnvironmentId":"external-write"}""")
+            .commit()
+        testScheduler.advanceUntilIdle()
+        assertEquals(
+            "Stale in-flight hydration must not clobber after external KEY update",
+            FleetSelectionState(),
+            extStore.stateFlow.value,
+        )
+        // Subsequent store creation re-hydrates the new external value cleanly.
+        val extReloaded = FleetSelectionStore(FleetPreferences(extPrefs), ioDispatcher = extDispatcher)
+        testScheduler.advanceUntilIdle()
+        assertEquals("external-write", extReloaded.stateFlow.value.selectedMachineId)
     }
 
     @Test
@@ -298,10 +345,15 @@ class AndroidPerfAColdStartAndTrimTest {
         assertTrue(store.shelfPreferences.preferencesLoaded)
         assertTrue(store.shelfPreferences.workingShelfExpanded)
 
-        // Negative case: user project selection before hydration finishes is not clobbered.
+        // Negative case: user project selection before hydration finishes is not clobbered
+        // either on the active instance or in preloadedSnapshots read by subsequent instances.
         val racePrefs = app.getSharedPreferences("perf-a-threads-race", Context.MODE_PRIVATE)
         racePrefs.edit()
             .putString(ThreadsFilterStore.KEY, """{"projectKey":"stale-proj"}""")
+            .putString(
+                ThreadsFilterStore.SHELVES_KEY,
+                """{"workingShelfEnabled":true,"workingShelfExpanded":true,"snoozedShelfExpanded":false,"settledShelfExpanded":false,"launchGroupsExpanded":{}}""",
+            )
             .commit()
         val raceDispatcher = StandardTestDispatcher(testScheduler)
         val raceStore = ThreadsFilterStore(FleetPreferences(racePrefs), ioDispatcher = raceDispatcher)
@@ -309,6 +361,25 @@ class AndroidPerfAColdStartAndTrimTest {
         testScheduler.advanceUntilIdle()
         assertEquals("user-proj", raceStore.selectedProjectKey)
         assertTrue(raceStore.shelfPreferences.preferencesLoaded)
+        assertTrue(raceStore.shelfPreferences.workingShelfExpanded)
+
+        // Subsequent store instance reading from preloadedSnapshots must see post-merge state.
+        val reloadedStore = ThreadsFilterStore(FleetPreferences(racePrefs))
+        assertEquals("user-proj", reloadedStore.selectedProjectKey)
+        assertTrue(reloadedStore.shelfPreferences.workingShelfExpanded)
+
+        // Edge case: explicit selectProject(null) ("All projects") while unhydrated must
+        // supersede in-flight hydration and remain null after IO completes.
+        val clearPrefs = app.getSharedPreferences("perf-a-threads-clear-race", Context.MODE_PRIVATE)
+        clearPrefs.edit()
+            .putString(ThreadsFilterStore.KEY, """{"projectKey":"stale-disk-proj"}""")
+            .commit()
+        val clearDispatcher = StandardTestDispatcher(testScheduler)
+        val clearStore = ThreadsFilterStore(FleetPreferences(clearPrefs), ioDispatcher = clearDispatcher)
+        clearStore.selectProject(null)
+        testScheduler.advanceUntilIdle()
+        assertNull("Explicit selectProject(null) before hydration must not be overwritten", clearStore.selectedProjectKey)
+        assertNull(ThreadsFilterStore(FleetPreferences(clearPrefs)).selectedProjectKey)
     }
 
     @Test
@@ -403,11 +474,15 @@ class AndroidPerfAColdStartAndTrimTest {
 
     @Test
     fun persistentCutoverSentinelShortCircuitsSubsequentColdStartsAndBypassedByRetry() = runTest {
-        // 1. Initial onCreate cutover check settles to NoLegacyData and writes sentinel.
+        // 1. Initial onCreate cutover check settles to NoLegacyData and writes device-local no-backup sentinel.
         assertEquals(CutoverMigrationState.NoLegacyData, app.awaitCutoverMigration())
         assertEquals(
             CutoverSentinelState.NO_LEGACY_DATA,
             LegacyExpoSecureStoreMigrator.readCutoverSentinel(app),
+        )
+        assertTrue(
+            "Cutover sentinel must live in noBackupFilesDir (excluded from Auto Backup / D2D)",
+            File(app.noBackupFilesDir, LegacyExpoSecureStoreMigrator.CUTOVER_SENTINEL_FILE_NAME).isFile,
         )
 
         val catalogReads = AtomicInteger(0)

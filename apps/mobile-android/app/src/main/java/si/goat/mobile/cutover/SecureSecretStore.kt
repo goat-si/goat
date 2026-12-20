@@ -44,10 +44,7 @@ class AndroidEncryptedSecretStore private constructor(
         private val openLock = Any()
 
         @Volatile
-        private var cachedAppContext: Context? = null
-
-        @Volatile
-        private var cachedInstance: AndroidEncryptedSecretStore? = null
+        private var cachedEntry: Pair<Context, AndroidEncryptedSecretStore>? = null
 
         @Volatile
         internal var instanceFactoryForTests: ((Context) -> AndroidEncryptedSecretStore)? = null
@@ -60,14 +57,12 @@ class AndroidEncryptedSecretStore private constructor(
          */
         fun open(context: Context): AndroidEncryptedSecretStore {
             val appContext = context.applicationContext
-            val existing = cachedInstance
-            if (existing != null && cachedAppContext === appContext) {
-                return existing
+            cachedEntry?.let { (ctx, instance) ->
+                if (ctx === appContext) return instance
             }
             return synchronized(openLock) {
-                val lockedExisting = cachedInstance
-                if (lockedExisting != null && cachedAppContext === appContext) {
-                    return@synchronized lockedExisting
+                cachedEntry?.let { (ctx, instance) ->
+                    if (ctx === appContext) return@synchronized instance
                 }
                 val factory = instanceFactoryForTests
                 val created = if (factory != null) {
@@ -75,8 +70,7 @@ class AndroidEncryptedSecretStore private constructor(
                 } else {
                     createEncryptedStore(appContext)
                 }
-                cachedAppContext = appContext
-                cachedInstance = created
+                cachedEntry = appContext to created
                 created
             }
         }
@@ -100,8 +94,7 @@ class AndroidEncryptedSecretStore private constructor(
 
         internal fun resetForTests() {
             synchronized(openLock) {
-                cachedAppContext = null
-                cachedInstance = null
+                cachedEntry = null
                 instanceFactoryForTests = null
             }
         }

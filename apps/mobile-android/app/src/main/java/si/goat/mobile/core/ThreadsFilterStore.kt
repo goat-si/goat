@@ -11,8 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Persisted shelf expansion and launch group state matching RN `useThreadListV2ShelfPreferences`
@@ -46,8 +46,11 @@ class ThreadsFilterStore(
     private val initialPreferencesLoaded: Boolean = true,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private val projectWriteGen = AtomicLong(0L)
-    private val shelfWriteGen = AtomicLong(0L)
+    private val stateLock = Any()
+    private var projectWriteGen: Long = 0L
+    private var shelfWriteGen: Long = 0L
+    private var projectHydrated: Boolean = true
+    private var shelvesHydrated: Boolean = true
 
     private val _selectedProjectKey: MutableStateFlow<String?>
     val selectedProjectKeyFlow: StateFlow<String?>
@@ -63,26 +66,41 @@ class ThreadsFilterStore(
         } else {
             val cached = getPreloadedSnapshot(prefsStorage.preferences)
             if (cached != null) {
-                _selectedProjectKey = MutableStateFlow(cached.projectKey)
+                val (cachedProject, cachedShelves) = synchronized(cached) {
+                    cached.projectKey to cached.shelfPreferences
+                }
+                _selectedProjectKey = MutableStateFlow(cachedProject)
                 _shelfPreferences = MutableStateFlow(
-                    cached.shelfPreferences.copy(preferencesLoaded = initialPreferencesLoaded),
+                    cachedShelves.copy(preferencesLoaded = initialPreferencesLoaded),
                 )
             } else if (isMainThread()) {
+                projectHydrated = false
+                shelvesHydrated = false
                 _selectedProjectKey = MutableStateFlow(null)
                 _shelfPreferences = MutableStateFlow(ThreadsShelfPreferences(preferencesLoaded = false))
-                val startProjectGen = projectWriteGen.get()
-                val startShelfGen = shelfWriteGen.get()
+                val startProjectGen = synchronized(stateLock) { projectWriteGen }
+                val startShelfGen = synchronized(stateLock) { shelfWriteGen }
                 hydrationScope.launch(ioDispatcher) {
                     val loadedProject = readProjectKey()
                     val loadedShelves = readShelfPreferences(initialPreferencesLoaded)
-                    cachePreloadedSnapshot(prefsStorage.preferences, loadedProject, loadedShelves)
-                    if (projectWriteGen.get() == startProjectGen) {
-                        _selectedProjectKey.value = loadedProject
-                    }
-                    if (shelfWriteGen.get() == startShelfGen) {
-                        _shelfPreferences.value = loadedShelves
-                    } else if (initialPreferencesLoaded && !_shelfPreferences.value.preferencesLoaded) {
-                        _shelfPreferences.value = _shelfPreferences.value.copy(preferencesLoaded = true)
+                    synchronized(stateLock) {
+                        if (projectWriteGen == startProjectGen) {
+                            _selectedProjectKey.value = loadedProject
+                        }
+                        projectHydrated = true
+                        if (shelfWriteGen == startShelfGen) {
+                            _shelfPreferences.value = loadedShelves
+                        } else if (initialPreferencesLoaded && !_shelfPreferences.value.preferencesLoaded) {
+                            _shelfPreferences.value = _shelfPreferences.value.copy(preferencesLoaded = true)
+                        }
+                        shelvesHydrated = true
+                        // Publish only the post-merge authoritative state so an in-flight hydration
+                        // can never clobber a newer user mutation in `preloadedSnapshots`.
+                        cachePreloadedSnapshot(
+                            prefs = prefsStorage.preferences,
+                            projectKey = _selectedProjectKey.value,
+                            shelfPreferences = _shelfPreferences.value,
+                        )
                     }
                 }
             } else {
@@ -105,63 +123,69 @@ class ThreadsFilterStore(
 
     fun selectProject(projectKey: String?) {
         val normalized = projectKey?.trim()?.takeIf { it.isNotEmpty() }
-        if (_selectedProjectKey.value == normalized) return
-        projectWriteGen.incrementAndGet()
-        _selectedProjectKey.value = normalized
-        saveProjectKey(normalized)
+        synchronized(stateLock) {
+            // Even an explicit selectProject(null) ("All projects") while unhydrated must
+            // bump projectWriteGen so an in-flight disk hydration does not resurrect the old filter.
+            if (_selectedProjectKey.value == normalized && projectHydrated) return
+            projectWriteGen += 1L
+            projectHydrated = true
+            _selectedProjectKey.value = normalized
+            saveProjectKeyLocked(normalized)
+        }
     }
 
     fun setPreferencesLoaded(loaded: Boolean) {
-        if (_shelfPreferences.value.preferencesLoaded == loaded) return
-        shelfWriteGen.incrementAndGet()
-        _shelfPreferences.value = _shelfPreferences.value.copy(preferencesLoaded = loaded)
+        synchronized(stateLock) {
+            if (_shelfPreferences.value.preferencesLoaded == loaded) return
+            shelfWriteGen += 1L
+            _shelfPreferences.value = _shelfPreferences.value.copy(preferencesLoaded = loaded)
+        }
     }
 
     fun toggleWorkingShelf() {
-        val current = _shelfPreferences.value
-        if (!current.preferencesLoaded) return
-        val next = current.copy(workingShelfExpanded = !current.workingShelfExpanded)
-        shelfWriteGen.incrementAndGet()
-        _shelfPreferences.value = next
-        saveShelfPreferences(next)
+        mutateShelves(requireLoaded = true) { current ->
+            current.copy(workingShelfExpanded = !current.workingShelfExpanded)
+        }
     }
 
     fun toggleSnoozedShelf() {
-        val current = _shelfPreferences.value
-        if (!current.preferencesLoaded) return
-        val next = current.copy(snoozedShelfExpanded = !current.snoozedShelfExpanded)
-        shelfWriteGen.incrementAndGet()
-        _shelfPreferences.value = next
-        saveShelfPreferences(next)
+        mutateShelves(requireLoaded = true) { current ->
+            current.copy(snoozedShelfExpanded = !current.snoozedShelfExpanded)
+        }
     }
 
     fun toggleSettledShelf() {
-        val current = _shelfPreferences.value
-        if (!current.preferencesLoaded) return
-        val next = current.copy(settledShelfExpanded = !current.settledShelfExpanded)
-        shelfWriteGen.incrementAndGet()
-        _shelfPreferences.value = next
-        saveShelfPreferences(next)
+        mutateShelves(requireLoaded = true) { current ->
+            current.copy(settledShelfExpanded = !current.settledShelfExpanded)
+        }
     }
 
     fun setWorkingShelfEnabled(enabled: Boolean) {
-        val current = _shelfPreferences.value
-        if (current.workingShelfEnabled == enabled) return
-        val next = current.copy(workingShelfEnabled = enabled)
-        shelfWriteGen.incrementAndGet()
-        _shelfPreferences.value = next
-        saveShelfPreferences(next)
+        mutateShelves(requireLoaded = false) { current ->
+            if (current.workingShelfEnabled == enabled) null else current.copy(workingShelfEnabled = enabled)
+        }
     }
 
     fun toggleLaunchGroup(parentKey: String, expanded: Boolean) {
-        val current = _shelfPreferences.value
-        if (!current.preferencesLoaded) return
-        val updated = current.launchGroupsExpanded.toMutableMap()
-        updated[parentKey] = !expanded
-        val next = current.copy(launchGroupsExpanded = updated)
-        shelfWriteGen.incrementAndGet()
-        _shelfPreferences.value = next
-        saveShelfPreferences(next)
+        mutateShelves(requireLoaded = true) { current ->
+            val updated = current.launchGroupsExpanded.toMutableMap()
+            updated[parentKey] = !expanded
+            current.copy(launchGroupsExpanded = updated)
+        }
+    }
+
+    private inline fun mutateShelves(
+        requireLoaded: Boolean,
+        transform: (ThreadsShelfPreferences) -> ThreadsShelfPreferences?,
+    ) {
+        synchronized(stateLock) {
+            val current = _shelfPreferences.value
+            if (requireLoaded && !current.preferencesLoaded) return
+            val next = transform(current) ?: return
+            shelfWriteGen += 1L
+            _shelfPreferences.value = next
+            saveShelfPreferencesLocked(next)
+        }
     }
 
     private fun readProjectKey(): String? {
@@ -170,10 +194,13 @@ class ThreadsFilterStore(
         return (map["projectKey"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
     }
 
-    private fun saveProjectKey(projectKey: String?) {
-        val encoded = projectKey?.let(::encodeJsonString) ?: "null"
-        writeGuarded {
-            storage.put(KEY, """{"projectKey":$encoded}""")
+    private fun saveProjectKeyLocked(projectKey: String?) {
+        val encoded = encodeProjectKeyJson(projectKey)
+        writeGuardedLocked(
+            projectJson = encoded,
+            shelvesJson = null,
+        ) {
+            storage.put(KEY, encoded)
         }
     }
 
@@ -200,53 +227,53 @@ class ThreadsFilterStore(
         )
     }
 
-    private fun saveShelfPreferences(prefs: ThreadsShelfPreferences) {
-        val groupsJson = prefs.launchGroupsExpanded.entries.joinToString(",", "{", "}") { (k, v) ->
-            "${encodeJsonString(k)}:$v"
-        }
-        val json = buildString {
-            append("{")
-            append("\"workingShelfEnabled\":${prefs.workingShelfEnabled},")
-            append("\"workingShelfExpanded\":${prefs.workingShelfExpanded},")
-            append("\"snoozedShelfExpanded\":${prefs.snoozedShelfExpanded},")
-            append("\"settledShelfExpanded\":${prefs.settledShelfExpanded},")
-            append("\"launchGroupsExpanded\":$groupsJson")
-            append("}")
-        }
-        writeGuarded {
+    private fun saveShelfPreferencesLocked(prefs: ThreadsShelfPreferences) {
+        val json = encodeShelfPreferencesJson(prefs)
+        writeGuardedLocked(
+            projectJson = null,
+            shelvesJson = json,
+        ) {
             storage.put(SHELVES_KEY, json)
         }
     }
 
-    private fun writeGuarded(writeAction: () -> Unit) {
+    private fun writeGuardedLocked(
+        projectJson: String?,
+        shelvesJson: String?,
+        writeAction: () -> Unit,
+    ) {
         val prefs = (storage as? FleetPreferences)?.preferences
         if (prefs == null) {
             writeAction()
             return
         }
-        val entry = synchronized(preloadedSnapshots) { preloadedSnapshots[prefs] }
+        val existing = getPreloadedSnapshot(prefs)
+        val entry = when {
+            existing != null -> existing
+            projectHydrated && shelvesHydrated -> cachePreloadedSnapshot(
+                prefs = prefs,
+                projectKey = _selectedProjectKey.value,
+                shelfPreferences = _shelfPreferences.value,
+            )
+            else -> null
+        }
         if (entry != null) {
             synchronized(entry) {
-                entry.writingSelf = true
-                try {
-                    writeAction()
-                    entry.projectKey = _selectedProjectKey.value
-                    entry.shelfPreferences = _shelfPreferences.value
-                } finally {
-                    entry.writingSelf = false
-                }
+                if (projectJson != null) entry.lastWrittenProjectJson = projectJson
+                if (shelvesJson != null) entry.lastWrittenShelvesJson = shelvesJson
+                entry.projectKey = _selectedProjectKey.value
+                entry.shelfPreferences = _shelfPreferences.value
             }
-        } else {
-            writeAction()
-            cachePreloadedSnapshot(prefs, _selectedProjectKey.value, _shelfPreferences.value)
         }
+        writeAction()
     }
 
     private class PreloadedSnapshot(
         var projectKey: String?,
         var shelfPreferences: ThreadsShelfPreferences,
     ) {
-        var writingSelf: Boolean = false
+        var lastWrittenProjectJson: String? = null
+        var lastWrittenShelvesJson: String? = null
         var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     }
 
@@ -257,6 +284,26 @@ class ThreadsFilterStore(
 
         private val hydrationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val preloadedSnapshots = WeakHashMap<SharedPreferences, PreloadedSnapshot>()
+
+        private fun encodeProjectKeyJson(projectKey: String?): String {
+            val encoded = projectKey?.let(::encodeJsonString) ?: "null"
+            return """{"projectKey":$encoded}"""
+        }
+
+        private fun encodeShelfPreferencesJson(prefs: ThreadsShelfPreferences): String {
+            val groupsJson = prefs.launchGroupsExpanded.entries.joinToString(",", "{", "}") { (k, v) ->
+                "${encodeJsonString(k)}:$v"
+            }
+            return buildString {
+                append("{")
+                append("\"workingShelfEnabled\":${prefs.workingShelfEnabled},")
+                append("\"workingShelfExpanded\":${prefs.workingShelfExpanded},")
+                append("\"snoozedShelfExpanded\":${prefs.snoozedShelfExpanded},")
+                append("\"settledShelfExpanded\":${prefs.settledShelfExpanded},")
+                append("\"launchGroupsExpanded\":$groupsJson")
+                append("}")
+            }
+        }
 
         /**
          * Pre-warms `goat_threads_filters` SharedPreferences and parsed JSON filter state off
@@ -274,7 +321,7 @@ class ThreadsFilterStore(
             prefs: SharedPreferences,
             projectKey: String?,
             shelfPreferences: ThreadsShelfPreferences,
-        ) {
+        ): PreloadedSnapshot {
             synchronized(preloadedSnapshots) {
                 val existing = preloadedSnapshots[prefs]
                 if (existing != null) {
@@ -282,25 +329,34 @@ class ThreadsFilterStore(
                         existing.projectKey = projectKey
                         existing.shelfPreferences = shelfPreferences
                     }
-                    return
+                    return existing
                 }
                 val entry = PreloadedSnapshot(projectKey, shelfPreferences)
-                val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changedKey ->
+                val prefsRef = WeakReference(prefs)
+                val listener = SharedPreferences.OnSharedPreferenceChangeListener { changedPrefs, changedKey ->
                     if (changedKey != null && changedKey != KEY && changedKey != SHELVES_KEY) {
                         return@OnSharedPreferenceChangeListener
                     }
-                    synchronized(entry) {
-                        if (entry.writingSelf) return@synchronized
+                    val currentRaw = if (changedKey != null) changedPrefs.getString(changedKey, null) else null
+                    val isOwnWrite = synchronized(entry) {
+                        when (changedKey) {
+                            KEY -> currentRaw != null && currentRaw == entry.lastWrittenProjectJson
+                            SHELVES_KEY -> currentRaw != null && currentRaw == entry.lastWrittenShelvesJson
+                            else -> false
+                        }
                     }
+                    if (isOwnWrite) return@OnSharedPreferenceChangeListener
+                    val targetPrefs = prefsRef.get() ?: return@OnSharedPreferenceChangeListener
                     synchronized(preloadedSnapshots) {
-                        if (preloadedSnapshots[prefs] === entry) {
-                            preloadedSnapshots.remove(prefs)
+                        if (preloadedSnapshots[targetPrefs] === entry) {
+                            preloadedSnapshots.remove(targetPrefs)
                         }
                     }
                 }
                 entry.listener = listener
                 prefs.registerOnSharedPreferenceChangeListener(listener)
                 preloadedSnapshots[prefs] = entry
+                return entry
             }
         }
 
