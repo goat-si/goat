@@ -1,10 +1,56 @@
 import Foundation
 
-/// The usage screen's data seam. The packaged app boots `UnconfiguredGoatCoreClient` and passes nil.
+/// The usage screen's data seam.
 public protocol UsageServiceProtocol: Sendable {
     /// Usage for the selected range window (RN useUsage(window), UsageRouteScreen.tsx:133-136).
     func loadUsage(window: UsageWindow) async throws -> UsageSnapshot
     func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome
+}
+
+/// Live client-backed Usage service adapting the paired workspace snapshot so Usage always reflects
+/// paired environments, top-right filter menu, and RN empty/populated limit states.
+public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable {
+    private let client: any GoatCoreClientProtocol
+
+    public init(client: any GoatCoreClientProtocol) {
+        self.client = client
+    }
+
+    public func loadUsage(window: UsageWindow) async throws -> UsageSnapshot {
+        _ = window
+        let snapshot = try await client.loadWorkspaceSnapshot()
+        let environments: [UsageEnvironmentRecord] = snapshot.machines.map { machine in
+            let online = machine.status == .online || machine.status == .degraded
+            return UsageEnvironmentRecord(
+                id: machine.id,
+                label: machine.name,
+                enabled: true,
+                connected: online,
+                hubEnabled: false,
+                totals: .zero,
+                limits: []
+            )
+        }
+        let fleetMachines: [UsageFleetMachine] = snapshot.machines.map { machine in
+            let online = machine.status == .online || machine.status == .degraded
+            return UsageFleetMachine(
+                id: machine.id,
+                name: machine.name,
+                online: online,
+                runningCount: machine.activeThreadCount,
+                statusLabel: online ? "Connected" : "Offline"
+            )
+        }
+        return UsageSnapshot(
+            environments: environments,
+            fleetMachines: fleetMachines
+        )
+    }
+
+    public func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome {
+        _ = accountID
+        throw GoatCoreError.coreBindingNotAttached(operation: "consumeResetCredit")
+    }
 }
 
 #if DEBUG

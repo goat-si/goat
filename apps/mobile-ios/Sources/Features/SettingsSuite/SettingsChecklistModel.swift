@@ -104,6 +104,39 @@ public struct SettingsChecklistItem: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Recovery prompt when a prior onboarding checkpoint was interrupted (MobileSetupChecklistSection.tsx:287-305).
+public enum SettingsChecklistRecoveryAction: Equatable, Sendable {
+    case none
+    case resume
+    case escapeHatch
+
+    public var message: String? {
+        switch self {
+        case .none:
+            nil
+        case .resume:
+            "Previous setup progress was interrupted. Finish remaining steps below or reset progress."
+        case .escapeHatch:
+            "Setup restarted several times on the same step. You can continue using Settings or reset saved progress."
+        }
+    }
+
+    public static func derive(checkpointJSON: String?) -> SettingsChecklistRecoveryAction {
+        guard let checkpointJSON, !checkpointJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let data = checkpointJSON.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .none
+        }
+        if (object["completed"] as? Bool) == true { return .none }
+        let restartCount = (object["restartCount"] as? Int) ?? (object["retryCount"] as? Int) ?? 0
+        if restartCount >= 3 { return .escapeHatch }
+        if object["currentStep"] != nil || object["step"] != nil || object["status"] as? String == "interrupted" {
+            return .resume
+        }
+        return .none
+    }
+}
+
 public struct SettingsChecklist: Equatable, Sendable {
     public let items: [SettingsChecklistItem]
     public let collapsed: Bool

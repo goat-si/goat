@@ -44,13 +44,19 @@ public struct SettingsKeyboardPage: View {
                 }
             } header: {
                 Text("Return key")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .textCase(nil)
             } footer: {
                 Text(model.footer)
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
             }
             if let suggestions = model.promptSuggestions {
                 Section {
+                    // RN HostPromptSuggestionsSetting.tsx:91-98 renders no leading icon on Prompt suggestions.
                     SettingsSymbolToggle(
-                        symbol: "text.bubble",
+                        symbol: nil,
                         label: "Prompt suggestions",
                         subtitle: "After a reply, show a likely next prompt above the empty composer. Tap it to fill the composer; it is never sent for you.",
                         isOn: Binding(
@@ -58,15 +64,17 @@ public struct SettingsKeyboardPage: View {
                             set: { enabled in Task { await model.setPromptSuggestions(enabled) } }
                         )
                     )
-                    .disabled(!suggestions.canWrite)
+                    .disabled(!suggestions.canWrite || model.savingPromptSuggestions)
+                    .opacity(!suggestions.canWrite || model.savingPromptSuggestions ? 0.5 : 1)
                     if let error = suggestions.error {
-                        Text(error)
-                            .font(.subheadline)
-                            .foregroundStyle(palette.danger.color)
-                            .listRowBackground(palette.groupedCard.color)
+                        SettingsSectionErrorBanner(text: error)
+                            .listRowBackground(palette.card.color)
                     }
                 } header: {
                     Text("Composer")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .textCase(nil)
                 }
             }
         }

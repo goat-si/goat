@@ -35,13 +35,13 @@ public struct SettingsMachinesPage: View {
                         SettingsHostValueRow(title: model.pairingLabel, value: model.pairingHubLabel, showsChevron: true)
                     }
                     .disabled(!model.pairingEnabled)
-                    .listRowBackground(palette.groupedCard.color)
+                    .listRowBackground(palette.card.color)
                 }
                 if model.retryMachineID != nil {
                     Button(action: { Task { await model.reconnectRetry() } }) {
                         Text(model.retryTitle).font(.body).foregroundStyle(palette.foreground.color)
                     }
-                    .listRowBackground(palette.groupedCard.color)
+                    .listRowBackground(palette.card.color)
                 }
             }
             }
@@ -59,7 +59,7 @@ public struct SettingsMachinesPage: View {
                         }
                         Text(model.hubCopy).font(.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
-                    .listRowBackground(palette.groupedCard.color)
+                    .listRowBackground(palette.card.color)
                 }
             }
             if model.showsFleet {
@@ -73,7 +73,7 @@ public struct SettingsMachinesPage: View {
                         }
                     }
                     .accessibilityLabel(model.fleetAccessibilityLabel)
-                    .listRowBackground(palette.groupedCard.color)
+                    .listRowBackground(palette.card.color)
                 }
             }
             if !model.rows.isEmpty {
@@ -83,7 +83,7 @@ public struct SettingsMachinesPage: View {
                             SettingsMachineRowLabel(row: row)
                         }
                         .accessibilityLabel(row.accessibilityLabel)
-                        .listRowBackground(palette.groupedCard.color)
+                        .listRowBackground(palette.card.color)
                     }
                 }
             }
@@ -92,9 +92,12 @@ public struct SettingsMachinesPage: View {
                     Button(action: model.openAddAnother) {
                         SettingsHostValueRow(title: model.pairAnotherTitle, value: nil, showsChevron: true)
                     }
-                    .listRowBackground(palette.groupedCard.color)
+                    .listRowBackground(palette.card.color)
                 } header: {
                     Text(model.advancedTitle)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .textCase(nil)
                 }
             }
             if let execution = model.hostExecution {

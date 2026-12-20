@@ -23,17 +23,24 @@ public struct SettingsLicenseNoticePage: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text(notice.title).font(.title2.weight(.semibold)).foregroundStyle(palette.foreground.color)
-                        Text(notice.subtitle).font(.body).foregroundStyle(palette.foregroundMuted.color)
+                        Text(notice.title)
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(palette.foreground.color)
+                        Text(notice.subtitle)
+                            .font(.body)
+                            .foregroundStyle(palette.foregroundMuted.color)
                         if let source = notice.projectSource {
                             Button { model.openProjectSource(source) } label: {
                                 HStack(spacing: 6) {
                                     Text(notice.projectSourceLabel).font(.body.weight(.medium))
                                     Image(systemName: "arrow.up.right").font(.footnote.weight(.semibold))
                                 }
+                                .frame(minHeight: 48, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .foregroundStyle(palette.foreground.color)
+                            .foregroundStyle(palette.focus.color)
+                            .accessibilityAddTraits(.isLink)
                             .accessibilityHint(notice.projectSourceHint)
                         }
                         Text(notice.noticeText)
@@ -42,8 +49,8 @@ public struct SettingsLicenseNoticePage: View {
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(16)
-                            .background(palette.groupedCard.color)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .background(palette.card.color)
+                            .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous))
                     }
                     .padding(20)
                 }

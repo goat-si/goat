@@ -20,6 +20,7 @@ final class SettingsBotChannelsModel {
     }
     private var revision: UInt64 = 0
     private var busyActions: Set<String> = []
+    private var activeOperationByConnection: [String: String] = [:]
     private func busyKey(_ key: String, revision: UInt64) -> String { "\(revision):" + key }
     private var refreshAfterConnect: Set<SettingsBotChannelPlatform> = []
     func shouldRefreshAfterConnect(_ platform: SettingsBotChannelPlatform) -> Bool { refreshAfterConnect.contains(platform) }
@@ -38,6 +39,12 @@ final class SettingsBotChannelsModel {
     var busy: Bool { loading || busyActions.contains { $0.hasPrefix("\(revision):") } }
     func isBusy(platform: SettingsBotChannelPlatform, connectionID: String) -> Bool {
         loading || busyActions.contains(busyKey("connection:" + linkKey(platform: platform, connectionID: connectionID), revision: revision))
+    }
+    func activeOperation(platform: SettingsBotChannelPlatform, connectionID: String) -> String? {
+        activeOperationByConnection[busyKey("connection:" + linkKey(platform: platform, connectionID: connectionID), revision: revision)]
+    }
+    func activeLegacyOperation(connectionID: String) -> String? {
+        activeOperationByConnection[busyKey("legacy:" + connectionID, revision: revision)]
     }
     func isConnecting(_ platform: SettingsBotChannelPlatform) -> Bool { loading || busyActions.contains(busyKey("connect:" + platform.rawValue, revision: revision)) }
     /// MobileBotChannelsParts.tsx:528-538: "Connecting..." only while this platform's connect runs, else the RN CTA.
@@ -188,6 +195,19 @@ final class SettingsBotChannelsModel {
             errorsByAction[key] = actionError
         }
     }
+    private func operationKindTag(_ operation: SettingsBotChannelOperation) -> String {
+        switch operation {
+        case .testPing, .legacyTestPing: "ping"
+        case .reconnect, .legacyReconnect: "reconnect"
+        case .issueLinkCode, .legacyIssueLinkCode: "link"
+        case .unlinkUser, .legacyUnlinkUser: "unlink"
+        case .updateRouting: "routing"
+        case .configureByob: "byob"
+        case .legacySetToolOptIns: "tools"
+        case .startOAuth, .completeOAuth: "oauth"
+        }
+    }
+
     @discardableResult
     func run(_ operation: SettingsBotChannelOperation) async -> Bool {
         let key = actionKey(operation)
@@ -195,7 +215,11 @@ final class SettingsBotChannelsModel {
         let activeKey = busyKey(key, revision: actionRevision)
         guard !loading, !busyActions.contains(activeKey) else { return false }
         busyActions.insert(activeKey)
-        defer { busyActions.remove(activeKey) }
+        activeOperationByConnection[activeKey] = operationKindTag(operation)
+        defer {
+            busyActions.remove(activeKey)
+            activeOperationByConnection.removeValue(forKey: activeKey)
+        }
         actionError = nil; actionFeedback = nil
         errorsByAction.removeValue(forKey: key); feedbackByAction.removeValue(forKey: key)
         switch operation {
@@ -213,7 +237,12 @@ final class SettingsBotChannelsModel {
             case .oauthStart, .oauthStartWithReference: throw GoatCoreError.rpcFailure(message: "Unexpected channel result")
             case let .connection(updated):
                 applyConnection(updated)
-                actionFeedback = "Channel settings saved."
+                switch operation {
+                case .configureByob: actionFeedback = "Saved custom bot connection."
+                case .updateRouting: actionFeedback = "Saved bot binding."
+                case .reconnect: actionFeedback = "Reconnect requested."
+                default: actionFeedback = "Channel settings saved."
+                }
                 completedFeedback = actionFeedback
                 feedbackByAction[key] = actionFeedback
             case let .message(message):

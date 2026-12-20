@@ -11,24 +11,38 @@ struct UsageFleetPane: View {
         let running = machines.reduce(0) { $0 + $1.runningCount }
         let attention = machines.reduce(0) { $0 + $1.needsAttention }
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 20) {
                 UsageTabPicker(viewModel: viewModel)
                 if !viewModel.snapshot.peers.isEmpty {
-                    ForEach(viewModel.snapshot.peers) { peer in
-                        Button {
-                            viewModel.selectFleetPeer(peer)
-                        } label: {
-                            HStack {
-                                Text(peer.name.isEmpty ? peer.id : peer.name)
-                                    .foregroundStyle(palette.foreground.color)
-                                Spacer()
-                                Text(peer.online ? "Tokens & cost" : "Offline")
-                                    .font(GoatTokens.Typography.caption)
-                                    .foregroundStyle(palette.foregroundMuted.color)
+                    VStack(spacing: 0) {
+                        ForEach(Array(viewModel.snapshot.peers.enumerated()), id: \.element.id) { index, peer in
+                            if index > 0 {
+                                Divider().overlay(palette.hairlineColor)
                             }
+                            Button {
+                                viewModel.selectFleetPeer(peer)
+                            } label: {
+                                HStack {
+                                    Text(peer.name.isEmpty ? peer.id : peer.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(palette.foreground.color)
+                                    Spacer()
+                                    Text(peer.online ? "Tokens & cost" : "Offline")
+                                        .font(GoatTokens.Typography.caption)
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.iconMuted.color)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
+                    .background(palette.card.color)
+                    .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous))
                 }
                 if machines.isEmpty {
                     empty(
@@ -52,29 +66,38 @@ struct UsageFleetPane: View {
                         stat("Need you", attention)
                         stat("Machines", machines.count)
                     }
+                    .padding(16)
+                    .background(palette.card.color)
+                    .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous))
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(running) threads running, \(attention) need you, on \(machines.count) machines")
-                    ForEach(machines) { machine in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(machine.name)
-                                .foregroundStyle(palette.foreground.color)
-                            Text(machine.runningCount > 0 ? "\(machine.runningCount) running" : "Idle")
-                                .font(GoatTokens.Typography.caption)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                            Text(machine.statusLabel)
-                                .font(GoatTokens.Typography.caption)
-                                .foregroundStyle(palette.foregroundMuted.color)
+
+                    VStack(spacing: 12) {
+                        ForEach(machines) { machine in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(machine.name)
+                                    .font(.headline)
+                                    .foregroundStyle(palette.foreground.color)
+                                Text(machine.runningCount > 0 ? "\(machine.runningCount) running" : "Idle")
+                                    .font(GoatTokens.Typography.caption)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                Text(machine.statusLabel)
+                                    .font(GoatTokens.Typography.caption)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                            .background(palette.card.color)
+                            .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous))
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(GoatTokens.Layout.cardPadding)
-                        .background(palette.groupedCard.color)
-                        .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
                     }
                 }
             }
-            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
             .padding(.bottom, 24)
         }
+        .background(palette.screen.color)
         .refreshable { await viewModel.refresh() }
     }
 
@@ -84,6 +107,7 @@ struct UsageFleetPane: View {
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
             Text("\(value)")
+                .font(.title3.weight(.semibold))
                 .foregroundStyle(palette.foreground.color)
                 .monospacedDigit()
         }
@@ -91,17 +115,23 @@ struct UsageFleetPane: View {
     }
 
     private func empty(title: String, detail: String, action: String, onAction: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(title)
-                .font(GoatTokens.Typography.sectionTitle)
+                .font(.headline)
                 .foregroundStyle(palette.foreground.color)
             Text(detail)
                 .font(GoatTokens.Typography.body)
                 .foregroundStyle(palette.foregroundMuted.color)
-            Button(action, action: onAction)
-                .foregroundStyle(palette.foreground.color)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: onAction) {
+                SettingsPrimaryPillLabel(title: action, compact: true)
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 24)
+        .padding(20)
+        .background(palette.card.color)
+        .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous))
     }
 }

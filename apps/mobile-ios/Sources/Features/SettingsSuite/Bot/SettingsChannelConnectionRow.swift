@@ -1,50 +1,167 @@
 import SwiftUI
 
 // RN: MobileBotChannelsParts.tsx:163-449 (MobileBotChannelConnectionCard).
-/// One saved channel connection. The whole card is one List row.
+/// One saved channel connection rendered as a cohesive nested bordered card.
 struct SettingsChannelConnectionRow: View {
+    @Environment(\.goatPalette) private var palette
     @Bindable var model: SettingsBotChannelsModel
     let platform: SettingsBotChannelPlatform
     let connection: SettingsBotChannelConnection
+
+    private var statusText: String {
+        connection.status == "disabled" ? "Off" : connection.status.capitalized
+    }
+
+    private var statusTone: SettingsBadgePill.Tone {
+        switch connection.status.lowercased() {
+        case "connected", "online", "ready": .success
+        case "error", "failed", "disconnected": .danger
+        default: .neutral
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading) {
-            HStack { Text(connection.name); Spacer(); Text(connection.status == "disabled" ? "Off" : connection.status.capitalized) }
-            if let scope = connection.externalScopeID { Text(scope).font(.footnote) }
-            if let mode = connection.mode { Text(mode == "oauthManaged" ? "1-Click OAuth" : "BYOB") }
-            if let authMode = connection.authMode {
-                Text(SettingsChannelPresentation.access(authMode: authMode, runtimeMode: connection.runtimeMode))
-            }
-            if let note = SettingsChannelPresentation.attachmentDescription(connection) { Text(note).font(.footnote) }
-            if let error = connection.lastError, !error.isEmpty { Text(SettingsChannelPresentation.errorDescription(error)) }
-            if let warning = connection.remoteRevokeWarning, !warning.isEmpty { Text(SettingsChannelPresentation.redact(warning)) }
-            if connection.platform == .slack { SettingsSlackScopeNotice(report: connection.scopeReport) }
-            Button("Test ping") { Task { await model.run(.testPing(platform: platform, connectionID: connection.id)) } }
-                .disabled(model.isBusy(platform: platform, connectionID: connection.id))
-            Button("Reconnect") { Task { await model.run(.reconnect(platform: platform, connectionID: connection.id)) } }
-                .disabled(model.isBusy(platform: platform, connectionID: connection.id))
-            Button("Make link code") { Task { await model.run(.issueLinkCode(platform: platform, connectionID: connection.id)) } }
-                .disabled(model.isBusy(platform: platform, connectionID: connection.id))
-            if let code = model.linkCode(platform: platform, connectionID: connection.id) {
-                SettingsChannelLink(code: code.code, expiresAt: code.expiresAt, url: code.deepLinkURL, platform: platform, mode: connection.mode ?? "")
-            }
-            Text(SettingsChannelPresentation.linkedAccounts(connection.linkedUsers.count)).font(.footnote)
-            ForEach(connection.linkedUsers) { user in
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(user.displayName ?? user.id)
-                        Text("GOAT account \(user.goatAccountID)").font(.footnote)
+        let busy = model.isBusy(platform: platform, connectionID: connection.id)
+        let activeOp = model.activeOperation(platform: platform, connectionID: connection.id)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(connection.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.foreground.color)
+                    if let scope = connection.externalScopeID, !scope.isEmpty {
+                        Text(scope)
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
                     }
-                    Spacer()
-                    Button("Unlink") { Task { await model.run(.unlinkUser(platform: platform, connectionID: connection.id, externalUserID: user.id)) } }
-                        .disabled(model.isBusy(platform: platform, connectionID: connection.id))
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 6) {
+                    if let mode = connection.mode {
+                        SettingsBadgePill(text: mode == "oauthManaged" ? "1-Click OAuth" : "BYOB", tone: .neutral)
+                    }
+                    SettingsBadgePill(text: statusText, tone: statusTone)
                 }
             }
-            if let error = model.actionFailure(platform: platform, connectionID: connection.id) { Text(error) }
-            if let feedback = model.feedback(platform: platform, connectionID: connection.id) { Text(feedback) }
+
+            if connection.platform == .slack {
+                SettingsSlackScopeNotice(report: connection.scopeReport)
+            }
+
+            if let authMode = connection.authMode {
+                Text(SettingsChannelPresentation.access(authMode: authMode, runtimeMode: connection.runtimeMode))
+                    .font(.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let note = SettingsChannelPresentation.attachmentDescription(connection) {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let error = connection.lastError, !error.isEmpty {
+                Text(SettingsChannelPresentation.errorDescription(error))
+                    .font(.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let warning = connection.remoteRevokeWarning, !warning.isEmpty {
+                Text(SettingsChannelPresentation.redact(warning))
+                    .font(.caption)
+                    .foregroundStyle(palette.warning.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            SettingsWrapFlowLayout(spacing: 8, lineSpacing: 8) {
+                Button {
+                    Task { await model.run(.testPing(platform: platform, connectionID: connection.id)) }
+                } label: {
+                    SettingsOutlinedPillLabel(title: activeOp == "ping" ? "Testing..." : "Test ping", compact: true)
+                }
+                .disabled(busy)
+                .opacity(busy ? 0.55 : 1)
+
+                Button {
+                    Task { await model.run(.reconnect(platform: platform, connectionID: connection.id)) }
+                } label: {
+                    SettingsOutlinedPillLabel(title: activeOp == "reconnect" ? "Reconnecting..." : "Reconnect", compact: true)
+                }
+                .disabled(busy)
+                .opacity(busy ? 0.55 : 1)
+
+                Button {
+                    Task { await model.run(.issueLinkCode(platform: platform, connectionID: connection.id)) }
+                } label: {
+                    SettingsOutlinedPillLabel(title: activeOp == "link" ? "Generating..." : "Make link code", compact: true)
+                }
+                .disabled(busy)
+                .opacity(busy ? 0.55 : 1)
+            }
+
+            if let code = model.linkCode(platform: platform, connectionID: connection.id) {
+                SettingsChannelLink(
+                    code: code.code,
+                    expiresAt: code.expiresAt,
+                    url: code.deepLinkURL,
+                    platform: platform,
+                    mode: connection.mode ?? ""
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(SettingsChannelPresentation.linkedAccounts(connection.linkedUsers.count))
+                    .font(.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                ForEach(connection.linkedUsers) { user in
+                    HStack(alignment: .center, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(user.displayName ?? user.id)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(palette.foreground.color)
+                            Text("GOAT account \(user.goatAccountID)")
+                                .font(.caption)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                        }
+                        Spacer(minLength: 8)
+                        Button {
+                            Task { await model.run(.unlinkUser(platform: platform, connectionID: connection.id, externalUserID: user.id)) }
+                        } label: {
+                            SettingsOutlinedPillLabel(title: "Unlink", compact: true)
+                        }
+                        .disabled(busy)
+                        .opacity(busy ? 0.55 : 1)
+                    }
+                }
+            }
+
+            if let error = model.actionFailure(platform: platform, connectionID: connection.id) {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let feedback = model.feedback(platform: platform, connectionID: connection.id) {
+                Text(feedback)
+                    .font(.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             SettingsChannelBindings(model: model, connection: connection)
         }
-        // The card is one List row with many actions. A default-styled button makes the whole row its hit
-        // area, so one tap would run every action in the card (pass-10 P10T2-06).
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.screen.color)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+        // Preserve button isolation when hosted inside a List (SettingsRowButtonIsolationTests).
         .buttonStyle(.settingsRowAction)
     }
 }
