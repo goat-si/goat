@@ -70,7 +70,8 @@
                 "enum": [
                   "reachable",
                   "unreachable",
-                  "unsupported"
+                  "unsupported",
+                  "not_queried"
                 ]
               }
             },
@@ -86,7 +87,8 @@
       },
       "required": [
         "hosts"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -105,7 +107,7 @@
   },
   {
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "annotations": {
       "title": "Read host health and diagnostics",
       "idempotentHint": true,
@@ -113,7 +115,6 @@
     },
     "effect": "read",
     "path": "host.diagnostics",
-    "hostRoutable": true,
     "name": "goat_host_diagnostics",
     "summary": "Read local host diagnostics: pressure, stalls, strays, storage usage, MCP servers, and redacted host.jsonl tail.",
     "description": "Read a bounded diagnostics snapshot for this host: pressure, disk, admission, 5-minute stalls, stray processes, data-dir storage usage, recent redacted host.jsonl log entries, and per-MCP-server telemetry (mcpServers: live sessions, processes, RSS, calls per thread, last call; no command lines).",
@@ -133,7 +134,12 @@
         },
         "minLogLevel": {
           "type": "string",
-          "enum": ["debug", "info", "warn", "error"],
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ],
           "description": "Minimum severity level for returned host.jsonl entries."
         },
         "logCategory": {

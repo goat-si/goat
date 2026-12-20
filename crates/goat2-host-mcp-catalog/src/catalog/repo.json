@@ -123,7 +123,8 @@
           "required": [
             "hits",
             "misses"
-          ]
+          ],
+          "additionalProperties": false
         },
         "elapsedMs": {
           "type": "integer"
@@ -138,7 +139,8 @@
         "filesShown",
         "symbolsShown",
         "truncated"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
