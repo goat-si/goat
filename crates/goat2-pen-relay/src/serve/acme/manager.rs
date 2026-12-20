@@ -137,7 +137,7 @@ impl AutocertManager {
         options: AutocertOptions,
     ) -> Result<Arc<Self>, Error> {
         let host = normalize_host(host)?;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = crate::serve::tls::provider();
         let slots = Arc::new(Slots::default());
         let resolver = Resolver {
             host: host.clone(),
@@ -444,10 +444,13 @@ mod tests {
             }
         });
         let seen = |alpn: Vec<Vec<u8>>, name: &'static str| async move {
-            let mut config = rustls::ClientConfig::builder()
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(AcceptAny))
-                .with_no_client_auth();
+            let mut config =
+                rustls::ClientConfig::builder_with_provider(crate::serve::tls::provider())
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(AcceptAny))
+                    .with_no_client_auth();
             config.alpn_protocols = alpn;
             let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
             let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
@@ -504,7 +507,7 @@ mod tests {
             Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
         }
         fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-            rustls::crypto::ring::default_provider()
+            crate::serve::tls::provider()
                 .signature_verification_algorithms
                 .supported_schemes()
         }

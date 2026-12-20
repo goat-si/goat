@@ -89,12 +89,12 @@ internal object LiveGoatCoreClientFeedParser {
 
         val result = ArrayList<ThreadFeedItem>(array.length())
         var maxSeq = 0L
-        var minSeq: Long? = null
+        var minSeq = Long.MAX_VALUE
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
             val seq = obj.optLong("seq", 0L)
             if (seq > maxSeq) maxSeq = seq
-            if (seq > 0L && (minSeq == null || seq < minSeq)) minSeq = seq
+            if (seq in 1L until minSeq) minSeq = seq
             val tag = obj.optNonNullString("type").lowercase()
             if (tag == "input.accepted") {
                 val inputId = obj.optNonNullString("inputId").trim()
@@ -120,16 +120,75 @@ internal object LiveGoatCoreClientFeedParser {
                 finishedAtEpochMs = runFinishMsById[rid],
             )
         }
-        // Reverse chronological page into newest-first order for Compose LazyColumn(reverseLayout = true).
+        // Sort strictly in chronological `seq` order, then reverse into newest-first order
+        // for Compose LazyColumn(reverseLayout = true).
+        val orderedNewestFirst = mergeFeedItemsNewestFirst(
+            existingNewestFirst = emptyList(),
+            incomingChronological = result,
+            evictStreamingPlaceholders = !openRunIds.isNotEmpty(),
+        )
+        val resolvedMinSeq = if (minSeq < Long.MAX_VALUE) minSeq else 0L
         return ParsedThreadPage(
-            items = result.asReversed(),
+            items = orderedNewestFirst,
             maxSeq = maxSeq,
+            minSeq = resolvedMinSeq,
+            hasMore = hasMore,
             runBoundaries = boundaries,
             sawRunLifecycle = sawRunLifecycle,
             hasOpenRun = openRunIds.isNotEmpty(),
-            hasMore = hasMore,
-            oldestSeq = minSeq,
+            oldestSeq = resolvedMinSeq.takeIf { it > 0L },
         )
+    }
+
+    /**
+     * Merges [incomingChronological] into [existingNewestFirst] (index 0 = newest at bottom of
+     * `LazyColumn(reverseLayout = true)`), deduplicating decision/message IDs, optionally evicting
+     * stale synthetic streaming placeholders (`stream-*` / unfinalized `isStreaming` items), and
+     * preserving strict descending `seq` order so older messages never render below newer ones.
+     */
+    fun mergeFeedItemsNewestFirst(
+        existingNewestFirst: List<ThreadFeedItem>,
+        incomingChronological: List<ThreadFeedItem>,
+        evictStreamingPlaceholders: Boolean = false,
+    ): List<ThreadFeedItem> {
+        val working = existingNewestFirst.asReversed().toMutableList()
+        if (evictStreamingPlaceholders) {
+            working.removeAll { it.id.startsWith("stream-") }
+            for (i in working.indices) {
+                if (working[i].isStreaming) working[i] = working[i].copy(isStreaming = false)
+            }
+        }
+        for (item in incomingChronological) {
+            if (item.kind == ThreadMessageKind.ASSISTANT && !item.isStreaming) {
+                working.removeAll { it.id.startsWith("stream-") && it.id != item.id }
+            }
+            insertOrDeduplicateDecisionItem(item, working, prepend = false)
+        }
+        // Stable topological sort by seq when seq values are present, keeping relative arrival
+        // order for items without a server seq (e.g. local/fixture entries).
+        val indexed = working.withIndex().toList()
+        val hasAnySeq = indexed.any { (it.value.seq ?: 0L) > 0L }
+        val sortedChronological = if (!hasAnySeq) {
+            working
+        } else {
+            val anchoredSeq = LongArray(indexed.size)
+            var lastKnown = 0L
+            for (i in indexed.indices) {
+                val s = indexed[i].value.seq ?: 0L
+                if (s > 0L) {
+                    lastKnown = s
+                    anchoredSeq[i] = s
+                } else {
+                    anchoredSeq[i] = lastKnown
+                }
+            }
+            indexed.sortedWith(
+                compareBy<IndexedValue<ThreadFeedItem>> { anchoredSeq[it.index] }
+                    .thenBy { it.value.seq ?: Long.MAX_VALUE }
+                    .thenBy { it.index },
+            ).map { it.value }
+        }
+        return sortedChronological.asReversed()
     }
 
     fun applyRequestResolution(obj: JSONObject, target: MutableList<ThreadFeedItem>) {
@@ -314,7 +373,7 @@ internal object LiveGoatCoreClientFeedParser {
                         capability = if (obj.has("responseCapability")) obj.responseCapability()
                             else (nestedItem ?: obj).responseCapability(),
                     ),
-                    runId = runId, createdAtEpochMs = tsMs,
+                    runId = runId, createdAtEpochMs = tsMs, seq = seq.takeIf { it > 0L },
                 )
             } else {
                 val prompt = nestedItem?.optNonNullString("prompt").orEmpty().trim()
@@ -327,7 +386,7 @@ internal object LiveGoatCoreClientFeedParser {
                         riskLabel = "Review required", decisionState = InlineDecisionState.PENDING,
                         request = (nestedItem ?: obj).approvalDetails(reqId, context.ifEmpty { prompt.ifEmpty { summary } }),
                     ),
-                    runId = runId, createdAtEpochMs = tsMs,
+                    runId = runId, createdAtEpochMs = tsMs, seq = seq.takeIf { it > 0L },
                 )
             }
         }
@@ -418,6 +477,7 @@ internal object LiveGoatCoreClientFeedParser {
 
     private val IGNORED_LOG_LINE_TYPES = setOf(
         "thread.created", "thread.changed", "run.accepted",
+        "item.started", "item.updated", "item.delta",
         "input.delivered", "input.changed", "input.steering", "input.steer_read",
         "input.cancelled", "input.dropped",
         "checkpoint", "goal.updated", "provider.switched", "session.cleared",

@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,7 @@ class GoatBotFullViewModel(
     private val loadGeneration = AtomicLong(0L)
     private val searchGeneration = AtomicLong(0L)
     private val peekGeneration = AtomicLong(0L)
+    private var updatesJob: Job? = null
     private val _uiState = MutableStateFlow(GoatBotFullUiState())
     val uiState: StateFlow<GoatBotFullUiState> = _uiState.asStateFlow()
 
@@ -63,6 +65,23 @@ class GoatBotFullViewModel(
                 is M4CResult.Success -> {
                     if (generation != loadGeneration.get()) return@launch
                     edit { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
+                    ensureLiveUpdatesStarted()
+                }
+            }
+        }
+    }
+
+    suspend fun loadAvatarImage(url: String): ByteArray? = service.loadAvatarImage(url)
+
+    private fun ensureLiveUpdatesStarted() {
+        if (updatesJob?.isActive == true) return
+        updatesJob = viewModelScope.launch {
+            service.observeUpdates().collect {
+                if (writeMutex.isLocked) return@collect
+                val generation = loadGeneration.incrementAndGet()
+                val refreshed = service.refreshFromLocalState()
+                if (refreshed is M4CResult.Success && generation == loadGeneration.get()) {
+                    edit { it.copy(loadState = GoatBotLoadState.Loaded(refreshed.value)) }
                 }
             }
         }
@@ -470,24 +489,15 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun removeAttachment(id: String) = edit { state ->
-        state.copy(attachments = state.attachments.filterNot { it.id == id })
-    }
+    fun removeAttachment(id: String) = edit { it.copy(attachments = it.attachments.filterNot { a -> a.id == id }) }
 
-    fun reportAttachmentError(message: String) {
-        if (message.isNotBlank()) edit { it.copy(actionErrorMessage = message) }
-    }
+    fun reportAttachmentError(message: String) { if (message.isNotBlank()) edit { it.copy(actionErrorMessage = message) } }
 
     fun resetSession() {
         val state = _uiState.value
         val snap = state.snapshot ?: return
         if (state.isResettingSession || !snap.isOnline || !snap.canResetSession) return
-        runMutating(
-            markBusy = { it.copy(isResettingSession = true, actionErrorMessage = null) },
-            clearBusy = { it.copy(isResettingSession = false) },
-            call = { service.resetSession() },
-            formatError = { "${GoatBotResetMemoryCopy.RESET_SESSION_FAILED}: ${it.message}" },
-        )
+        runMutating({ it.copy(isResettingSession = true, actionErrorMessage = null) }, { it.copy(isResettingSession = false) }, { service.resetSession() }, { "${GoatBotResetMemoryCopy.RESET_SESSION_FAILED}: ${it.message}" })
     }
 
     fun requestResetBotMemory() {
@@ -500,22 +510,13 @@ class GoatBotFullViewModel(
     fun confirmResetBotMemory() {
         val state = _uiState.value
         if (!state.pendingResetMemoryConfirmation || state.isResettingMemory) return
-        runMutating(
-            markBusy = { it.copy(pendingResetMemoryConfirmation = false, isResettingMemory = true, actionErrorMessage = null) },
-            clearBusy = { it.copy(isResettingMemory = false) },
-            call = { service.resetBotMemory() },
-            statusOnSuccess = GoatBotResetMemoryCopy.RESET_SUCCESS,
-        )
+        runMutating({ it.copy(pendingResetMemoryConfirmation = false, isResettingMemory = true, actionErrorMessage = null) }, { it.copy(isResettingMemory = false) }, { service.resetBotMemory() }, statusOnSuccess = GoatBotResetMemoryCopy.RESET_SUCCESS)
     }
 
     fun stopActiveRun() {
         val state = _uiState.value
         if (state.isStoppingRun || state.snapshot?.activeRunId.isNullOrBlank()) return
-        runMutating(
-            markBusy = { it.copy(isStoppingRun = true, actionErrorMessage = null) },
-            clearBusy = { it.copy(isStoppingRun = false) },
-            call = { service.stopActiveRun() },
-        )
+        runMutating({ it.copy(isStoppingRun = true, actionErrorMessage = null) }, { it.copy(isStoppingRun = false) }, { service.stopActiveRun() })
     }
 
     fun openModelPicker() {
@@ -525,13 +526,8 @@ class GoatBotFullViewModel(
 
     fun closeModelPicker() = edit { it.copy(modelPickerOpen = false) }
 
-    fun selectModel(selection: ComposerSelection) {
-        runMutating(
-            markBusy = { it.copy(modelPickerOpen = false, actionErrorMessage = null) },
-            clearBusy = { it },
-            call = { service.selectModel(selection) },
-        )
-    }
+    fun selectModel(selection: ComposerSelection) =
+        runMutating({ it.copy(modelPickerOpen = false, actionErrorMessage = null) }, { it }, { service.selectModel(selection) })
 
     private fun runMutating(
         markBusy: (GoatBotFullUiState) -> GoatBotFullUiState,
@@ -568,29 +564,18 @@ class GoatBotFullViewModel(
         edit { applyGoatBotRespondFailure(it, requestId, error) }
 
     private fun approvalEntry(state: GoatBotFullUiState, requestId: String): GoatBotEntry.Approval? =
-        state.snapshot?.entries?.filterIsInstance<GoatBotEntry.Approval>()
-            ?.firstOrNull { it.request.requestId == requestId }
+        findGoatBotApprovalEntry(state, requestId)
 
     private fun applySnapshot(
         snapshot: GoatBotFullSnapshot,
         submittedText: String? = null,
-        /** Only the attachments this send carried leave the draft; files added while it ran stay (review #4). */
         submittedAttachmentIds: Set<String> = emptySet(),
     ) {
         loadGeneration.incrementAndGet()
-        edit {
-            it.copy(
-                loadState = GoatBotLoadState.Loaded(snapshot),
-                composerText = if (submittedText != null && it.composerText == submittedText) "" else it.composerText,
-                attachments = if (submittedAttachmentIds.isEmpty()) it.attachments else it.attachments.filterNot { a -> a.id in submittedAttachmentIds },
-                actionErrorMessage = null,
-            )
-        }
+        edit { applyGoatBotLoadedSnapshot(it, snapshot, submittedText, submittedAttachmentIds) }
     }
 
-    private fun edit(block: (GoatBotFullUiState) -> GoatBotFullUiState) {
-        _uiState.update { render(block(it)) }
-    }
+    private fun edit(block: (GoatBotFullUiState) -> GoatBotFullUiState) = _uiState.update { render(block(it)) }
 
     private fun render(state: GoatBotFullUiState): GoatBotFullUiState =
         renderGoatBotUiState(state = state, now = clock(), zone = zone, locale = locale)

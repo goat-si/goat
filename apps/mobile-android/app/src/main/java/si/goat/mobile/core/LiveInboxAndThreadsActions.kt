@@ -1,9 +1,11 @@
 package si.goat.mobile.core
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -18,41 +20,98 @@ internal class LiveInboxAndThreadsActions(
     private val actions: LiveGoatCoreClientActions,
 ) : InboxQueueClient, ThreadsListActionsClient {
 
-    override val inboxQueue: StateFlow<InboxQueueSnapshot> = runtime.workspaceFlow.map { snap ->
+    private val openedSecretIds = MutableStateFlow<Set<String>>(emptySet())
+    private val openedHandoffIds = MutableStateFlow<Set<String>>(emptySet())
+
+    override val inboxQueue: StateFlow<InboxQueueSnapshot> = combine(
+        runtime.workspaceFlow,
+        openedSecretIds,
+        openedHandoffIds,
+    ) { snap, openedSecrets, openedHandoffs ->
         val hostsById = snap.hosts.associateBy { it.id }
         val items = snap.inboxItems.map { item ->
             val meta = runtime.inboxResolutionMeta(item.id)
             val parsed = HostScopedThreadId.parse(item.threadId, meta?.environmentId.orEmpty())
-            val envId = meta?.environmentId?.ifBlank { null } ?: parsed.environmentId.ifBlank { null }
-            val kind = when (item.kind) {
-                InboxItemKind.APPROVAL -> InboxQueueKind.APPROVAL
-                InboxItemKind.QUESTION -> when (meta?.source?.lowercase()) {
-                    "decision" -> InboxQueueKind.DECISION
-                    "handoff" -> InboxQueueKind.HANDOFF
-                    "secret" -> InboxQueueKind.SECRET
-                    else -> InboxQueueKind.QUESTION
+            val transportEnvId = meta?.environmentId?.ifBlank { null } ?: parsed.environmentId.ifBlank { null }
+            val machineId = meta?.remoteMachineNodeId?.ifBlank { null } ?: transportEnvId.orEmpty()
+            val machineLabel = meta?.remoteMachineName?.ifBlank { null }
+                ?: transportEnvId?.let { hostsById[it]?.name }
+                ?: snap.activeEnvironmentName.orEmpty()
+            val rawKind = meta?.rawKind?.lowercase().orEmpty()
+            val kind = when (rawKind) {
+                "approval" -> InboxQueueKind.APPROVAL
+                "question" -> InboxQueueKind.QUESTION
+                "decision", "resend" -> InboxQueueKind.DECISION
+                "handoff", "signin" -> InboxQueueKind.HANDOFF
+                "secret" -> InboxQueueKind.SECRET
+                else -> when (item.kind) {
+                    InboxItemKind.APPROVAL -> InboxQueueKind.APPROVAL
+                    InboxItemKind.QUESTION -> InboxQueueKind.QUESTION
+                    InboxItemKind.DECISION, InboxItemKind.FAILURE, InboxItemKind.MENTION, InboxItemKind.RUN_ACTIVE, InboxItemKind.RUN_DONE ->
+                        InboxQueueKind.DECISION
                 }
-                InboxItemKind.DECISION, InboxItemKind.FAILURE, InboxItemKind.MENTION, InboxItemKind.RUN_ACTIVE, InboxItemKind.RUN_DONE -> InboxQueueKind.DECISION
+            }
+            val handoffActions = when {
+                kind != InboxQueueKind.HANDOFF -> emptySet()
+                rawKind == "signin" -> setOf(
+                    InboxHandoffAction.OPENED,
+                    InboxHandoffAction.COMPLETED,
+                    InboxHandoffAction.DECLINED,
+                    InboxHandoffAction.CANCELLED,
+                )
+                else -> setOf(
+                    InboxHandoffAction.OPENED,
+                    InboxHandoffAction.COMPLETED,
+                    InboxHandoffAction.CANCELLED,
+                )
+            }
+            val decisionOptions = meta?.options.orEmpty().map { (id, label) ->
+                InboxDecisionOption(id = id, label = label, consequence = meta?.optionConsequences?.get(id))
             }
             InboxQueueItem(
                 id = item.id,
                 kind = kind,
-                machineId = envId.orEmpty(),
-                machineLabel = envId?.let { hostsById[it]?.name } ?: snap.activeEnvironmentName.orEmpty(),
+                machineId = machineId,
+                machineLabel = machineLabel,
                 threadTitle = item.title,
                 title = item.title,
-                environmentId = envId,
+                environmentId = transportEnvId,
                 requestId = meta?.requestId ?: item.id,
-                threadId = parsed.threadId.ifBlank { item.threadId },
+                threadId = meta?.threadId?.ifBlank { null } ?: parsed.threadId.ifBlank { item.threadId },
                 detail = item.summary,
+                routing = meta?.routing ?: InboxRouting(),
+                approvalReason = meta?.approvalReason,
+                approvalRequestKind = meta?.approvalRequestKind,
+                questions = meta?.questions.orEmpty(),
+                routedToAgent = meta?.routedToAgent == true,
                 canOperate = true,
-                decisionOptions = meta?.options.orEmpty().map { (id, label) -> InboxDecisionOption(id, label) },
-                handoffActions = if (kind == InboxQueueKind.HANDOFF) InboxHandoffAction.entries.toSet() else emptySet(),
+                responseCapability = meta?.responseCapability ?: InboxResponseCapability.LIVE,
+                decisionOptions = decisionOptions,
+                decisionRecommended = meta?.recommended,
+                handoffActions = handoffActions,
+                handoffOpened = item.id in openedHandoffs,
+                handoffLocation = meta?.handoffLocation,
+                handoffKind = meta?.handoffKind ?: InboxHandoffKind.STEP,
+                handoffCanTarget = true,
+                secretKind = meta?.secretKind ?: InboxSecretKind.SECRET,
+                secretPendingHandoff = kind == InboxQueueKind.SECRET && meta?.secretPendingHandoff == true && item.id !in openedSecrets,
+                secretPlaceholder = meta?.secretPlaceholder,
                 secretCanAnswer = kind == InboxQueueKind.SECRET,
             )
         }
         InboxQueueSnapshot(items = items, isLoading = snap.isLoading)
     }.stateIn(runtime.scope, SharingStarted.Eagerly, InboxQueueSnapshot())
+
+    private fun resolveRefTransportAndMachine(ref: InboxRequestRef): Pair<String?, JSONObject?> {
+        val meta = runtime.inboxResolutionMeta(ref.itemId) ?: runtime.inboxResolutionMeta(ref.requestId)
+        val remoteNode = meta?.remoteMachineNodeId
+            ?: ref.machineId.takeIf { it.isNotBlank() && it != ref.environmentId }
+        return runtime.resolveTransportAndMachine(
+            targetEnvironmentId = meta?.environmentId?.ifBlank { null } ?: ref.environmentId.ifBlank { null },
+            remoteMachineNodeId = remoteNode,
+            remoteMachineName = meta?.remoteMachineName,
+        )
+    }
 
     override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String): CoreActionResult {
         val normalized = when (decision.trim()) {
@@ -63,11 +122,13 @@ internal class LiveInboxAndThreadsActions(
             "deny", "reject" -> "decline"
             else -> "decline"
         }
+        val (transportEnv, machineRef) = resolveRefTransportAndMachine(ref)
         val params = JSONObject()
             .put("threadId", ref.threadId)
             .put("requestId", ref.requestId)
             .put("outcome", normalized)
-        return actions.resolveRequestOrQueue(ref.environmentId, ref.threadId, params)
+            .apply { machineRef?.let { put("machine", it) } }
+        return actions.resolveRequestOrQueue(transportEnv, ref.threadId, params)
     }
 
     override suspend fun answerInboxQuestions(
@@ -89,34 +150,64 @@ internal class LiveInboxAndThreadsActions(
                 }
             }
         }.joinToString("\n")
+        val (transportEnv, machineRef) = resolveRefTransportAndMachine(ref)
         val params = JSONObject()
             .put("threadId", ref.threadId)
             .put("requestId", ref.requestId)
             .put("outcome", "answered")
             .put("text", flatText)
             .put("answers", answersObj)
-        return actions.resolveRequestOrQueue(ref.environmentId, ref.threadId, params)
+            .apply { machineRef?.let { put("machine", it) } }
+        return actions.resolveRequestOrQueue(transportEnv, ref.threadId, params)
     }
 
     override suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String): CoreActionResult {
+        val (transportEnv, machineRef) = resolveRefTransportAndMachine(ref)
+        val meta = runtime.inboxResolutionMeta(ref.itemId) ?: runtime.inboxResolutionMeta(ref.requestId)
+        val isResend = meta?.rawKind.equals("resend", ignoreCase = true) || optionId == "resend" || optionId == "dropped"
         val params = JSONObject()
             .put("threadId", ref.threadId)
             .put("requestId", ref.requestId)
-            .put("outcome", "decided")
-            .put("optionId", optionId)
-        return actions.resolveRequestOrQueue(ref.environmentId, ref.threadId, params)
+            .apply {
+                if (isResend && (optionId == "resend" || optionId == "dropped")) {
+                    put("outcome", optionId)
+                } else {
+                    put("outcome", "decided")
+                    put("optionId", optionId)
+                }
+                machineRef?.let { put("machine", it) }
+            }
+        return actions.resolveRequestOrQueue(transportEnv, ref.threadId, params)
     }
 
     override suspend fun respondInboxHandoff(ref: InboxRequestRef, action: InboxHandoffAction): CoreActionResult {
+        val (transportEnv, machineRef) = resolveRefTransportAndMachine(ref)
+        val meta = runtime.inboxResolutionMeta(ref.itemId) ?: runtime.inboxResolutionMeta(ref.requestId)
+        val rawKind = meta?.rawKind?.lowercase().orEmpty()
         if (action == InboxHandoffAction.OPENED) {
-            val params = JSONObject().put("threadId", ref.threadId).put("requestId", ref.requestId)
-            return actions.rpcToAction(ref.environmentId, "handoff_take_over", params)
+            // Host `handoff_take_over` strictly validates `RequestKind::Handoff` and refuses
+            // `RequestKind::Signin`, so opening a signin card only marks it locally.
+            if (rawKind == "signin") {
+                openedHandoffIds.update { it + ref.itemId }
+                return CoreActionResult.Accepted
+            }
+            val params = JSONObject()
+                .put("threadId", ref.threadId)
+                .put("requestId", ref.requestId)
+                .apply { machineRef?.let { put("machine", it) } }
+            val result = actions.rpcToAction(transportEnv, "handoff_take_over", params)
+            if (result == CoreActionResult.Accepted) {
+                openedHandoffIds.update { it + ref.itemId }
+            }
+            return result
         }
         val outcome = when (action) {
             InboxHandoffAction.COMPLETED -> "accept"
             InboxHandoffAction.ALLOW_SESSION -> "acceptForSession"
             InboxHandoffAction.ALLOW_ALWAYS -> "acceptAlways"
-            InboxHandoffAction.DECLINED -> "decline"
+            // Host `resolve_request` accepts ONLY Accept|Cancel for RequestKind::Handoff (Decline is rejected),
+            // whereas RequestKind::Signin accepts Decline.
+            InboxHandoffAction.DECLINED -> if (rawKind == "handoff") "cancel" else "decline"
             InboxHandoffAction.CANCELLED -> "cancel"
             InboxHandoffAction.OPENED -> "accept"
         }
@@ -124,12 +215,20 @@ internal class LiveInboxAndThreadsActions(
             .put("threadId", ref.threadId)
             .put("requestId", ref.requestId)
             .put("outcome", outcome)
-        return actions.resolveRequestOrQueue(ref.environmentId, ref.threadId, params)
+            .apply { machineRef?.let { put("machine", it) } }
+        return actions.resolveRequestOrQueue(transportEnv, ref.threadId, params)
     }
 
     override suspend fun openInboxSecret(ref: InboxRequestRef): CoreActionResult {
-        val params = JSONObject().put("threadId", ref.threadId).put("requestId", ref.requestId)
-        return actions.rpcToAction(ref.environmentId, "handoff_take_over", params)
+        // GOAT 2 `handoff_take_over` strictly validates `kind == RequestKind::Handoff` and refuses
+        // `kind == RequestKind::Secret`. Secret requests are answered directly via
+        // `answer_secret_request`, so opening the secret form marks it locally without sending a
+        // bogus `handoff_take_over` RPC.
+        if (ref.requestId.isBlank() || ref.threadId.isBlank()) {
+            return CoreActionResult.Rejected("Secret request context is unavailable.")
+        }
+        openedSecretIds.update { it + ref.itemId }
+        return CoreActionResult.Accepted
     }
 
     override suspend fun answerInboxSecret(ref: InboxRequestRef, answer: InboxSecretReply): CoreActionResult {
@@ -162,11 +261,13 @@ internal class LiveInboxAndThreadsActions(
                 )
             else -> JSONObject().put("type", "decline")
         }
+        val (transportEnv, machineRef) = resolveRefTransportAndMachine(ref)
         val params = JSONObject()
             .put("threadId", ref.threadId)
             .put("requestId", ref.requestId)
             .put("answer", answerJson)
-        return actions.rpcToAction(ref.environmentId, "answer_secret_request", params)
+            .apply { machineRef?.let { put("machine", it) } }
+        return actions.rpcToAction(transportEnv, "answer_secret_request", params)
     }
 
     // ---- ThreadsListActionsClient ----

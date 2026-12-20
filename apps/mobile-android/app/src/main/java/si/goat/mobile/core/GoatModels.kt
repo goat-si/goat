@@ -75,6 +75,14 @@ data class BotSummary(
     val schedules: List<BotScheduleSummary> = emptyList(),
     val rosterEnvironmentId: String? = null,
     val sessionThreadId: String? = null,
+    val isMain: Boolean = false,
+    val avatar: String = "",
+    val avatarColor: String? = null,
+    val avatarImageUrl: String? = null,
+    val avatarCrop: String? = null,
+    val defaultModelId: String? = null,
+    val defaultProviderInstanceId: String? = null,
+    val defaultReasoningEffort: String = "",
 )
 
 enum class PullRequestBadgeState {
@@ -108,6 +116,17 @@ data class ThreadSummary(
     val lastMessagePreview: String = "",
     val updatedEpochMs: Long = 0L,
     val activeRunStartedAtMs: Long? = null,
+    val parentThreadId: String? = null,
+    val parentEnvironmentId: String? = null,
+    val childrenTotal: Int = 0,
+    val childrenRunning: Int = 0,
+    val childrenNeedsYou: Int = 0,
+    val childrenFailed: Int = 0,
+    val threadStatus: ThreadListStatus? = null,
+    val workingDurationLabel: String? = null,
+    val isSettled: Boolean = false,
+    val snoozedUntilEpochMs: Long? = null,
+    val providerId: String? = null,
 )
 
 data class ThreadPageCursor(

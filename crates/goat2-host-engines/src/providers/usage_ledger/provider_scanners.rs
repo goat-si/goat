@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -545,10 +546,14 @@ pub fn parse_cursor_line(
 /// Dynamically inspects tables and columns for either JSON payload columns containing
 /// token usage objects or explicit token count columns. Completely fail-safe on missing
 /// tables, unknown schemas, binary blobs, or corrupt files.
-pub fn scan_cursor_sqlite_db(
+pub(crate) fn scan_cursor_sqlite_db_with_cancel(
     path: &Path,
     fallback_mtime: Option<DateTime<Utc>>,
+    cancel: &AtomicBool,
 ) -> Result<Vec<UsageEvent>, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("cancelled".to_owned());
+    }
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -571,6 +576,9 @@ pub fn scan_cursor_sqlite_db(
     sorted_tables.sort();
 
     for table in sorted_tables {
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".to_owned());
+        }
         if !is_safe_sqlite_ident(&table) {
             continue;
         }
@@ -647,6 +655,9 @@ pub fn scan_cursor_sqlite_db(
                 && let Ok(mut rows) = stmt.query([])
             {
                 while let Ok(Some(row)) = rows.next() {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err("cancelled".to_owned());
+                    }
                     let tokens = TokenCounts {
                         input_tokens: read_sqlite_u64(row.get_ref(3).ok()),
                         cache_read_tokens: read_sqlite_u64(row.get_ref(4).ok()),
@@ -704,6 +715,9 @@ pub fn scan_cursor_sqlite_db(
 
         let mut parser = FileParserState::default();
         while let Ok(Some(row)) = rows.next() {
+            if cancel.load(Ordering::Acquire) {
+                return Err("cancelled".to_owned());
+            }
             let row_id = read_sqlite_text(row.get_ref(0).ok());
             let row_ts = read_sqlite_timestamp(row.get_ref(1).ok()).or(fallback_mtime);
             let Some(raw_bytes) = read_sqlite_bytes(row.get_ref(2).ok()) else {
@@ -1163,10 +1177,14 @@ pub fn parse_opencode_message_file(
 ///
 /// Returns `Ok(events)` when the database opened and at least one recognized message table
 /// (`message` or `session_message`) was queried, or `Err` on non-SQLite / corrupt / locked DBs.
-pub fn scan_opencode_sqlite_db(
+pub(crate) fn scan_opencode_sqlite_db_with_cancel(
     path: &Path,
     fallback_mtime: Option<DateTime<Utc>>,
+    cancel: &AtomicBool,
 ) -> Result<Vec<UsageEvent>, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("cancelled".to_owned());
+    }
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -1181,6 +1199,9 @@ pub fn scan_opencode_sqlite_db(
 
     let mut events = Vec::new();
     for table in ["message", "session_message"] {
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".to_owned());
+        }
         if !tables.contains(table) {
             continue;
         }
@@ -1209,6 +1230,9 @@ pub fn scan_opencode_sqlite_db(
             .map_err(|err| format!("failed to query opencode {table}: {err}"))?;
 
         while let Ok(Some(row)) = rows.next() {
+            if cancel.load(Ordering::Acquire) {
+                return Err("cancelled".to_owned());
+            }
             let row_id = read_sqlite_text(row.get_ref(0).ok());
             let row_session = read_sqlite_text(row.get_ref(1).ok());
             let row_ts = read_sqlite_timestamp(row.get_ref(2).ok());

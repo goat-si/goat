@@ -126,6 +126,8 @@ impl Gateway {
         let mut roots = RootCertStore::empty();
         roots.add(cert_der.clone()).expect("test root");
 
+        #[allow(deprecated)]
+        // rustls 0.23.48+ deprecates ring::default_provider for lack of PQ; GOAT 2 pins ring.
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

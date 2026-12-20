@@ -28,6 +28,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -175,11 +177,27 @@ private fun ThreadListV2CardRow(
     val navigator = LocalGoatNavigator.current
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
     val prControl = entry.prControl?.takeIf { navigator.canDraw(it.route) }
+    val guideColor = colors.divider
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.screen)
+            .then(
+                if (entry.depth > 0) {
+                    Modifier.drawBehind {
+                        val guideX = (entry.depth * ROW_NESTING_INDENT_DP).dp.toPx()
+                        drawLine(
+                            color = guideColor,
+                            start = Offset(guideX, 0f),
+                            end = Offset(guideX, size.height),
+                            strokeWidth = GoatTokens.BorderWidth.toPx().coerceAtLeast(1f),
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .padding(start = nestPad),
     ) {
         Column(
@@ -327,11 +345,27 @@ private fun ThreadListV2SlimRow(
     val colors = GoatTheme.colors
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
     val trailingText = entry.snoozeWakeLabel ?: entry.timeLabel
+    val guideColor = colors.divider
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.screen)
+            .then(
+                if (entry.depth > 0) {
+                    Modifier.drawBehind {
+                        val guideX = (entry.depth * ROW_NESTING_INDENT_DP).dp.toPx()
+                        drawLine(
+                            color = guideColor,
+                            start = Offset(guideX, 0f),
+                            end = Offset(guideX, size.height),
+                            strokeWidth = GoatTokens.BorderWidth.toPx().coerceAtLeast(1f),
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .padding(start = nestPad),
     ) {
         Column(

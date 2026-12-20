@@ -417,6 +417,7 @@ fun TerminalScreen(
                                 } else {
                                     null
                                 },
+                                onViewportResized = viewModel::resizeActiveSession,
                                 modifier = Modifier.weight(1f),
                             )
                         }

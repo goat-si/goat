@@ -117,7 +117,8 @@ fun MessageAttachmentList(
         attachments.filter { isUnknownAttachment(it) || !isImageAttachment(it.name, it.mimeType) }
     }
 
-    val decodedTiles = remember(attachments) { mutableStateMapOf<String, DecodedMedia>() }
+    val attachmentIdsKey = remember(attachments) { attachments.map { it.attachmentId } }
+    val decodedTiles = remember(attachmentIdsKey) { mutableStateMapOf<String, DecodedMedia>() }
     var galleryStartIndex by remember { mutableStateOf<Int?>(null) }
     var activePdfAttachment by remember { mutableStateOf<MessageAttachmentRef?>(null) }
 

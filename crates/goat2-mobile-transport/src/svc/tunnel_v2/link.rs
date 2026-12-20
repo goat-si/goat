@@ -34,13 +34,14 @@ pub(crate) fn tls_connector() -> Result<Connector, String> {
 pub(crate) fn tls_connector() -> Result<Connector, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| format!("rustls versions: {e}"))?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    #[allow(deprecated)]
+    // rustls 0.23.48+ deprecates ring::default_provider for lack of PQ; GOAT 2 pins ring.
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("rustls versions: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     Ok(Connector::Rustls(Arc::new(config)))
 }
 

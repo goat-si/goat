@@ -1,5 +1,7 @@
 package si.goat.mobile.core
 
+import kotlinx.coroutines.flow.StateFlow
+
 /**
  * Across-environment terminal summary for the Threads tab's Terminals chip count and roster
  * (RN features/workspace/ThreadsTerminalsView.tsx:31-56, threadsTerminalsModel.ts:8-15,
@@ -21,9 +23,13 @@ data class ThreadsTerminalSummary(
 
 /**
  * Optional client seam providing terminal summaries across connected environments.
- * Implemented by [PreviewGoatCoreClient]; absent on [UnboundGoatCoreClient] until live bindings land.
+ * Implemented by [PreviewGoatCoreClient], [LiveGoatCoreClient], and [CutoverGatedGoatCoreClient].
  */
 interface ThreadsTerminalClient {
+    /** Optional reactive terminal roster updated live on host terminal open/close/status frames. */
+    val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>>?
+        get() = null
+
     suspend fun loadThreadsTerminals(): CoreValueResult<List<ThreadsTerminalSummary>>
 }
 

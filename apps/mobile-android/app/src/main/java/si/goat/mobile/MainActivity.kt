@@ -15,9 +15,13 @@ import androidx.core.view.doOnAttach
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.GoatCoreLog
+import si.goat.mobile.core.MobileOAuthContract
+import si.goat.mobile.core.OAuthCallbackClient
 import si.goat.mobile.cutover.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.cutover.BiometricAuthorizationResult
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
@@ -153,7 +157,13 @@ class MainActivity : FragmentActivity() {
         if (intent == null || (intent.action != Intent.ACTION_VIEW && intent.action != null)) return
         val url = intent.dataString?.trim() ?: return
         if (url.substringBefore(':').lowercase() !in GoatDeepLink.schemes) return
-        shell.navigation.deliverLink(normalizeNativeDeepLinkUrl(url))
+        val normalized = normalizeNativeDeepLinkUrl(url)
+        if (MobileOAuthContract.isOAuthCallbackUrl(normalized)) {
+            val oauthClient = activeCoreClient as? OAuthCallbackClient ?: return
+            lifecycleScope.launch { oauthClient.handleOAuthCallback(normalized) }
+            return
+        }
+        shell.navigation.deliverLink(normalized)
     }
 
     internal fun applyDeepLinkToShell(link: GoatDeepLink): Boolean = navigator.open(link)

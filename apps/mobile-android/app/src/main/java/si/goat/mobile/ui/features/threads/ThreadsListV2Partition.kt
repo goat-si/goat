@@ -80,14 +80,51 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         return buildSearchPartition(input, scoped, query)
     }
 
-    val listedById = scoped.associateBy { it.id }
+    // O(N) single-pass parent-child grouper supporting same-machine `parent.threadId`,
+    // cross-machine `launchedBy.{threadId, environmentId}`, metadata `launchedByThreadId`,
+    // and cycle protection so cyclic references never hide roots.
+    val listedById = LinkedHashMap<String, ThreadSummary>(scoped.size)
+    val listedByRawId = HashMap<String, ThreadSummary>(scoped.size)
+    for (thread in scoped) {
+        listedById[thread.id] = thread
+        val rawId = si.goat.mobile.core.HostScopedThreadId.parse(thread.id, thread.environmentId).threadId
+        listedByRawId.putIfAbsent(rawId, thread)
+    }
+    fun resolveParentTarget(thread: ThreadSummary): String? {
+        val meta = metaMap[thread.id]
+        val rawCandidate = meta?.launchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: thread.parentThreadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        if (rawCandidate in listedById) return rawCandidate
+        val envHint = meta?.launchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: thread.parentEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: thread.environmentId
+        val scopedCandidate = si.goat.mobile.core.HostScopedThreadId.format(envHint, rawCandidate)
+        if (scopedCandidate in listedById) return scopedCandidate
+        val stripped = si.goat.mobile.core.HostScopedThreadId.parse(rawCandidate, envHint).threadId
+        return listedByRawId[stripped]?.id
+    }
+    val parentByChildId = HashMap<String, String>(scoped.size)
     val childrenByParentId = linkedMapOf<String, MutableList<ThreadSummary>>()
     val foldedChildIds = hashSetOf<String>()
     for (thread in scoped) {
-        val parentId = metaMap[thread.id]?.launchedByThreadId
-        if (parentId != null && parentId != thread.id && parentId in listedById) {
-            childrenByParentId.getOrPut(parentId) { mutableListOf() }.add(thread)
-            foldedChildIds.add(thread.id)
+        val parentId = resolveParentTarget(thread)
+        if (parentId != null && parentId != thread.id) {
+            // Walk already-assigned ancestor pointers to prevent cycles.
+            var cursor: String? = parentId
+            var hasCycle = false
+            while (cursor != null) {
+                if (cursor == thread.id) {
+                    hasCycle = true
+                    break
+                }
+                cursor = parentByChildId[cursor]
+            }
+            if (!hasCycle) {
+                parentByChildId[thread.id] = parentId
+                childrenByParentId.getOrPut(parentId) { mutableListOf() }.add(thread)
+                foldedChildIds.add(thread.id)
+            }
         }
     }
     val liftByThreadId = computeLaunchLifts(childrenByParentId, metaMap)
@@ -103,8 +140,8 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     for (thread in roots) {
         val meta = metaMap[thread.id]
         val key = threadScopeKey(thread)
-        val isSnoozed = isThreadSnoozed(meta, input.nowEpochMs)
-        val isSettled = isThreadSettled(meta)
+        val isSnoozed = isThreadSnoozed(thread, meta, input.nowEpochMs)
+        val isSettled = isThreadSettled(thread, meta)
         val rawRank = resolvePriorityRank(thread, meta, liftByThreadId[thread.id])
         val heldRank = applyPriorityHold(
             rank = rawRank,
@@ -140,7 +177,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     )
     val orderedWorking = working.sortedWith(compareByDescending<ThreadSummary> { it.updatedEpochMs }.thenBy { it.id })
     val orderedSnoozed = snoozed.sortedWith(
-        compareBy<ThreadSummary> { metaMap[it.id]?.snoozedUntilEpochMs ?: Long.MAX_VALUE }.thenBy { it.id },
+        compareBy<ThreadSummary> { metaMap[it.id]?.snoozedUntilEpochMs ?: it.snoozedUntilEpochMs ?: Long.MAX_VALUE }.thenBy { it.id },
     )
     val orderedSettled = settled.sortedWith(
         compareByDescending<ThreadSummary> { metaMap[it.id]?.settledEpochMs ?: it.updatedEpochMs }.thenBy { it.id },
@@ -157,7 +194,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
 
     val markAllPlan = buildMarkAllReadPlan(orderedPriority, childrenByParentId, metaMap)
     val clearReadPlan = buildClearReadPlan(orderedPriority, childrenByParentId, liftByThreadId, metaMap)
-    val priorityRootKeys = orderedPriority.associate { threadScopeKey(it) to isThreadSettled(metaMap[it.id]) }
+    val priorityRootKeys = orderedPriority.associate { threadScopeKey(it) to isThreadSettled(it, metaMap[it.id]) }
 
     val entries = mutableListOf<ThreadListV2Entry>()
     val visibleThreads = mutableListOf<ThreadSummary>()
@@ -187,15 +224,31 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         )
         val children = childrenByParentId[thread.id].orEmpty()
         val unsent = metaMap[thread.id]?.launchUnsentCount ?: 0
-        if (children.isEmpty() && unsent <= 0) return
+        val totalCount = maxOf(children.size + unsent, thread.childrenTotal)
+        if (totalCount <= 0) return
         val parentKey = threadScopeKey(thread)
         val expanded = input.launchGroupsExpanded[parentKey] == true
-        val states = children.map { childState(it, metaMap[it.id]) }
-        val totalCount = children.size + unsent
+        val loadedStates = children.map { childState(it, metaMap[it.id]) }
+        val extraAttention = (thread.childrenNeedsYou - loadedStates.count { it == ThreadListV2LaunchChildState.ATTENTION }).coerceAtLeast(0)
+        val extraWorking = (thread.childrenRunning - loadedStates.count { it == ThreadListV2LaunchChildState.WORKING }).coerceAtLeast(0)
+        val states = if (extraAttention > 0 || extraWorking > 0) {
+            buildList(loadedStates.size + minOf(extraAttention + extraWorking, 8)) {
+                addAll(loadedStates)
+                repeat(minOf(extraAttention, 4)) { add(ThreadListV2LaunchChildState.ATTENTION) }
+                repeat(minOf(extraWorking, 4)) { add(ThreadListV2LaunchChildState.WORKING) }
+            }
+        } else {
+            loadedStates
+        }
         entries += ThreadListV2Entry.LaunchGroupRow(
             parentKey = parentKey,
             depth = depth,
-            label = formatLaunchGroupLabel(totalCount, states),
+            label = formatLaunchGroupLabel(
+                totalCount = totalCount,
+                states = loadedStates,
+                extraAttention = thread.childrenNeedsYou,
+                extraWorking = thread.childrenRunning,
+            ),
             states = states,
             expanded = expanded,
             disabled = !input.shelfPreferencesLoaded,
@@ -205,8 +258,8 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         val shown = children.take(limit)
         for (child in shown) {
             val childMeta = metaMap[child.id]
-            val childSnoozed = isThreadSnoozed(childMeta, input.nowEpochMs)
-            val childSlim = childSnoozed || (isThreadSettled(childMeta) && variant == ThreadListV2RowVariant.SLIM)
+            val childSnoozed = isThreadSnoozed(child, childMeta, input.nowEpochMs)
+            val childSlim = childSnoozed || (isThreadSettled(child, childMeta) && variant == ThreadListV2RowVariant.SLIM)
             appendWithLaunches(
                 thread = child,
                 variant = if (childSlim) ThreadListV2RowVariant.SLIM else ThreadListV2RowVariant.CARD,
@@ -215,7 +268,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
                 depth = depth + 1,
             )
         }
-        val remaining = (totalCount - shown.size).coerceAtLeast(0)
+        val remaining = (children.size + unsent - shown.size).coerceAtLeast(0)
         if (remaining > 0) {
             entries += ThreadListV2Entry.LaunchMoreRow(parentKey = parentKey, depth = depth, hidden = remaining)
         }
@@ -422,7 +475,7 @@ private fun buildThreadRowEntry(
         status = status,
         statusWord = statusWord,
         workingDurationLabel = if (status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING) {
-            meta?.workingDurationLabel
+            meta?.workingDurationLabel ?: thread.workingDurationLabel
         } else {
             null
         },
@@ -433,7 +486,7 @@ private fun buildThreadRowEntry(
         snoozeWakeLabel = snoozeWakeLabel,
         timeLabel = timeLabel,
         depth = depth,
-        providerId = meta?.providerId,
+        providerId = meta?.providerId ?: thread.providerId,
         providerHistory = meta?.providerHistory.orEmpty(),
         folderAndOriginLabel = folderAndOrigin,
         historyArchive = if (variant == ThreadListV2RowVariant.SLIM) meta?.historyArchive else null,
@@ -445,7 +498,7 @@ private fun buildThreadRowEntry(
         machineLabel = if (input.hostCount > 1 && thread.environmentName.isNotBlank()) thread.environmentName else null,
         hasQueuedMessages = meta?.hasQueuedMessages == true,
         showTrailingDivider = false,
-        isSettled = isThreadSettled(meta),
+        isSettled = isThreadSettled(thread, meta),
         canMoveUp = canMoveUp,
         canMoveDown = canMoveDown,
     )

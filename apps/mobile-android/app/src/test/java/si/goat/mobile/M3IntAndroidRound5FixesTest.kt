@@ -439,7 +439,7 @@ class M3IntAndroidRound5FixesTest {
             ),
         )
         runCurrent()
-        assertEquals("phone_hello + SOCKET_STATE_CHANGED for same socket must subscribe exactly once (7 workspace topics)", subsBefore + 7, bridge.sentSubscriptions.size)
+        assertEquals("phone_hello + SOCKET_STATE_CHANGED for same socket must subscribe exactly once (9 workspace topics)", subsBefore + 9, bridge.sentSubscriptions.size)
         assertTrue("Epoch-2 reconnect must pass generation >= 2 to outbox", bridge.outboxReconnectGenerations.last().second >= 2L)
 
         // Stale epoch-1 close and stale epoch-1 frame must be ignored while epoch-2 is connected.

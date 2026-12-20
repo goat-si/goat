@@ -11,12 +11,74 @@ internal data class LiveBotChatTabRecord(
     val closedAt: String? = null,
 )
 
+internal typealias LiveBotChatTab = LiveBotChatTabRecord
+
+internal data class ParsedBotModelSelection(
+    val instanceId: String,
+    val modelId: String,
+    val reasoningEffort: String = "",
+)
+
 internal data class LiveBotProfile(
     val entry: BotRosterEntry,
     val session: String,
     val modelJson: String?,
     val chatTabs: List<LiveBotChatTabRecord> = emptyList(),
 )
+
+internal fun parseBotModelSelectionJson(raw: String?): ParsedBotModelSelection? {
+    val obj = raw?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+    val instanceId = obj.string("instanceId") ?: return null
+    val modelId = obj.string("model") ?: return null
+    val options = obj.optJSONArray("options")
+    val effortRaw = (0 until (options?.length() ?: 0)).firstNotNullOfOrNull { idx ->
+        options?.optJSONObject(idx)?.takeIf { it.string("id") == "reasoningEffort" }?.string("value")
+    }.orEmpty()
+    val effort = effortRaw.trim().takeIf { it.isNotEmpty() }
+        ?.replaceFirstChar { it.uppercaseChar() }
+        .orEmpty()
+    return ParsedBotModelSelection(instanceId = instanceId, modelId = modelId, reasoningEffort = effort)
+}
+
+internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
+    val id = row.string("botId") ?: return null
+    val role = row.string("role") ?: return null
+    if (role != "main" && role != "member") return null
+    val face = row.optJSONObject("face")
+    val model = row.optJSONObject("defaultModelSelection")?.takeIf {
+        it.string("instanceId") != null && it.string("model") != null
+    }
+    val rawImageUrl = face?.string("imageUrl")?.trim()?.takeIf(avatarPath::matches)
+    val rawImageCrop = face?.string("imageCrop")?.trim()?.takeIf { it in setOf("circle", "rounded", "square") }
+    val rawAvatar = if (face?.optBoolean("goat") == true) "goat" else face?.string("shape")?.trim().orEmpty()
+    val chatTabs = buildList {
+        val arr = row.optJSONArray("chatTabs")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val tab = arr.optJSONObject(i) ?: continue
+                val tid = tab.string("threadId") ?: continue
+                val tabId = tab.string("tabId") ?: tab.string("id") ?: tid
+                val title = tab.string("title") ?: "Chat ${i + 2}"
+                add(LiveBotChatTabRecord(tabId = tabId, title = title, threadId = tid, closedAt = tab.string("closedAt")))
+            }
+        }
+    }
+    return LiveBotProfile(
+        entry = BotRosterEntry(
+            id = id,
+            name = row.string("name") ?: return null,
+            isMain = role == "main",
+            purpose = row.string("purpose"),
+            avatar = rawAvatar,
+            avatarColor = face?.string("color")?.trim(),
+            avatarImageUrl = rawImageUrl,
+            avatarCrop = rawImageCrop,
+        ),
+        session = row.string("sessionThreadId") ?: return null,
+        modelJson = model?.toString(),
+        chatTabs = chatTabs,
+    )
+}
 
 internal data class BotMachine(
     val socket: String,
@@ -147,53 +209,38 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
 
     private fun publishWorkspaceBots(all: Map<String, BotMachine>) {
         val summaries = all.entries.filter { it.value.ready }.flatMap { (envId, machine) ->
-            machine.profiles.values.map { profile ->
-                val bot = profile.entry
-                BotSummary(
-                    id = bot.id,
-                    name = bot.name,
-                    environmentName = machine.label,
-                    status = BotRunStatus.ONLINE,
-                    statusDetail = bot.purpose.orEmpty(),
-                    activeThreadCount = 0,
-                    roleSummary = bot.purpose.orEmpty(),
-                    defaultModelLabel = profile.modelJson?.let { JSONObject(it).optString("model") }.orEmpty(),
-                    rosterEnvironmentId = envId,
-                    sessionThreadId = profile.session,
-                )
-            }
+            machine.profiles.values
+                .sortedWith(compareByDescending<LiveBotProfile> { it.entry.isMain }.thenBy { it.entry.name.lowercase() })
+                .map { profile ->
+                    val bot = profile.entry
+                    val parsedModel = parseBotModelSelectionJson(profile.modelJson)
+                    BotSummary(
+                        id = bot.id,
+                        name = bot.name,
+                        environmentName = machine.label,
+                        status = BotRunStatus.ONLINE,
+                        statusDetail = bot.purpose.orEmpty(),
+                        activeThreadCount = 0,
+                        roleSummary = bot.purpose.orEmpty(),
+                        defaultModelLabel = parsedModel?.modelId.orEmpty(),
+                        rosterEnvironmentId = envId,
+                        sessionThreadId = profile.session,
+                        isMain = bot.isMain,
+                        avatar = bot.avatar,
+                        avatarColor = bot.avatarColor,
+                        avatarImageUrl = bot.avatarImageUrl,
+                        avatarCrop = bot.avatarCrop,
+                        defaultModelId = parsedModel?.modelId,
+                        defaultProviderInstanceId = parsedModel?.instanceId,
+                        defaultReasoningEffort = parsedModel?.reasoningEffort.orEmpty(),
+                    )
+                }
         }
         workspace.update { it.copy(bots = summaries) }
     }
 
-    internal fun parseProfile(row: JSONObject, id: String): LiveBotProfile? {
-        val role = row.string("role")?.lowercase() ?: return null
-        if (role != "main" && role != "member") return null
-        val face = row.optJSONObject("face")
-        val model = row.optJSONObject("defaultModelSelection")?.takeIf {
-            it.string("instanceId") != null && it.string("model") != null
-        }
-        val tabsArr = row.optJSONArray("chatTabs")
-        val tabs = if (tabsArr == null) emptyList() else buildList(tabsArr.length()) {
-            for (i in 0 until tabsArr.length()) {
-                val t = tabsArr.optJSONObject(i) ?: continue
-                val threadId = t.string("threadId") ?: continue
-                val tabId = t.string("tabId") ?: t.string("id") ?: threadId
-                val title = t.string("title") ?: "Chat ${i + 2}"
-                add(LiveBotChatTabRecord(tabId = tabId, title = title, threadId = threadId, closedAt = t.string("closedAt")))
-            }
-        }
-        return LiveBotProfile(
-            BotRosterEntry(
-                id, row.string("name") ?: return null, role == "main", row.string("purpose"),
-                if (face?.optBoolean("goat") == true) "goat" else face?.string("shape").orEmpty(),
-                face?.string("color"), face?.string("imageUrl")?.takeIf(avatarPath::matches), face?.string("imageCrop"),
-            ),
-            row.string("sessionThreadId") ?: return null,
-            model?.toString(),
-            chatTabs = tabs,
-        )
-    }
+    internal fun parseProfile(row: JSONObject, id: String): LiveBotProfile? =
+        parseLiveBotProfile(row)?.takeIf { it.entry.id == id }
 
     // The choice ID encodes the exact pair, including when two providers advertise the same slug.
     private fun botModels(frame: JSONObject): Map<String, BotCreationModel> = buildMap {

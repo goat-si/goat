@@ -10,6 +10,7 @@ use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 use rusqlite::Connection;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -254,7 +255,17 @@ fn write_cursor_json(
 /// Writes the stored history as a legacy cursor file at `path` (atomic replace, `0600`), one cursor's
 /// events in memory at a time, byte-compatible with `serde_json::to_vec(&CursorStore)`. Returns the new
 /// file's fingerprint.
-pub(super) fn export_checkpoint(conn: &Connection, path: &Path) -> std::io::Result<String> {
+pub(super) fn export_checkpoint(
+    conn: &Connection,
+    path: &Path,
+    cancel: &AtomicBool,
+) -> std::io::Result<String> {
+    if super::scanner::is_cancelled(cancel) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "usage ledger scan cancelled",
+        ));
+    }
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(std::io::Error::other(
             "refusing to replace a symlinked cursor file",
@@ -270,6 +281,12 @@ pub(super) fn export_checkpoint(conn: &Connection, path: &Path) -> std::io::Resu
             let mut rows = stmt.query([]).map_err(db_io)?;
             let mut first = true;
             while let Some(row) = rows.next().map_err(db_io)? {
+                if super::scanner::is_cancelled(cancel) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "usage ledger scan cancelled",
+                    ));
+                }
                 let id: i64 = row.get(0).map_err(db_io)?;
                 let key: String = row.get(1).map_err(db_io)?;
                 let state: String = row.get(2).map_err(db_io)?;
@@ -290,6 +307,12 @@ pub(super) fn export_checkpoint(conn: &Connection, path: &Path) -> std::io::Resu
             let mut rows = stmt.query([]).map_err(db_io)?;
             let mut first = true;
             while let Some(row) = rows.next().map_err(db_io)? {
+                if super::scanner::is_cancelled(cancel) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "usage ledger scan cancelled",
+                    ));
+                }
                 let id: i64 = row.get(0).map_err(db_io)?;
                 let state: String = row.get(1).map_err(db_io)?;
                 w.write_all(if first { b",\"archivedFiles\":[" } else { b"," })?;

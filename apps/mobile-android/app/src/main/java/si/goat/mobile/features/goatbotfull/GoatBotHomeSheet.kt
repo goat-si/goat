@@ -1,8 +1,10 @@
 package si.goat.mobile.features.goatbotfull
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,28 +39,43 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import si.goat.mobile.core.BotAvatarChoice
+import si.goat.mobile.core.BotRosterEntry
+import si.goat.mobile.core.botAvatarChoice
+import si.goat.mobile.core.botAvatarColor
+import si.goat.mobile.ui.features.bots.BotAvatar
+import si.goat.mobile.ui.features.bots.botAvatarArt
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 /**
- * Monochrome GOAT head mark translated from `GOAT_BOT_HEAD_PATH` (`viewBox 2 2 20 20`) and
- * iOS `GoatBrandGlyph.swift:10-77`. Member bots render their crisp initial inside a neutral circle.
+ * Renders a bot's real custom face/avatar matching RN `GoatBotFace.tsx` & `BotRosterAvatar.kt`:
+ * 1. Host-stored custom avatar image (`/api/bots/avatars/av_<32hex>.<ext>`) fetched with caching
+ *    and clipped to `circle` / `rounded` / `square`.
+ * 2. Preset face shape (`goat`, `round`, `squircle`, `cat`, `bean`, `star`, etc.) with custom
+ *    member hex accent color (main bot stays neutral ink).
+ * 3. Custom emoji or member initial picture with WCAG luminance-aware ink.
  */
 @Composable
 internal fun GoatBotFaceMark(
@@ -66,91 +83,78 @@ internal fun GoatBotFaceMark(
     botName: String,
     isMember: Boolean,
     modifier: Modifier = Modifier,
+    avatar: String = "",
+    avatarColor: String? = null,
+    avatarImageUrl: String? = null,
+    avatarCrop: String? = null,
+    loadAvatarImage: (suspend (String) -> ByteArray?)? = null,
 ) {
     val colors = GoatTheme.colors
-    if (isMember) {
-        val initial = botName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "G"
-        Box(
+    val photo by produceState<Bitmap?>(null, avatarImageUrl, loadAvatarImage) {
+        value = null
+        val url = avatarImageUrl?.takeIf { it.isNotBlank() } ?: return@produceState
+        val loader = loadAvatarImage ?: return@produceState
+        value = withContext(Dispatchers.IO) {
+            try {
+                val bytes = loader(url) ?: return@withContext null
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+    if (photo != null) {
+        val clipShape = when (avatarCrop) {
+            "square" -> RoundedCornerShape(maxOf(2.dp, size * 0.08f))
+            "rounded" -> RoundedCornerShape(maxOf(4.dp, size * 0.24f))
+            else -> CircleShape
+        }
+        Image(
+            bitmap = photo!!.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(clipShape)
+                .testTag("bot-avatar-image"),
+        )
+        return
+    }
+    val entry = BotRosterEntry(
+        id = botName,
+        name = botName,
+        isMain = !isMember,
+        avatar = avatar,
+        avatarColor = avatarColor,
+        avatarImageUrl = avatarImageUrl,
+        avatarCrop = avatarCrop,
+    )
+    val accent = botAvatarColor(entry)?.let(::Color)
+    when (val choice = botAvatarChoice(entry)) {
+        is BotAvatarChoice.Shape -> BotAvatar(
+            art = botAvatarArt(choice.value, accent ?: colors.foreground, colors.screen),
+            size = size,
+            needsYou = false,
+            modifier = modifier,
+        )
+        is BotAvatarChoice.Picture -> Box(
             modifier = modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(colors.primary),
+                .background(accent ?: colors.groupedCard),
             contentAlignment = Alignment.Center,
         ) {
+            val glyphs = choice.value.codePointCount(0, choice.value.length).coerceAtLeast(1)
+            val ink = accent?.let { if (it.luminance() >= 0.179f) Color.Black else Color.White } ?: colors.foreground
             Text(
-                text = initial,
-                style = if (size >= 48.dp) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onPrimary,
+                text = choice.value,
+                color = ink,
+                fontSize = (size.value * minOf(0.5f, 0.72f / glyphs)).sp,
+                maxLines = 1,
             )
         }
-        return
-    }
-    val ink = colors.foreground
-    val eye = colors.card
-    Canvas(modifier = modifier.size(size)) {
-        val scale = minOf(this.size.width, this.size.height) / 20f
-        val xOff = (this.size.width - 20f * scale) / 2f
-        val yOff = (this.size.height - 20f * scale) / 2f
-        fun px(x: Float) = xOff + (x - 2f) * scale
-        fun py(y: Float) = yOff + (y - 2f) * scale
-
-        val head = Path().apply {
-            addOval(
-                Rect(
-                    left = px(5.5f),
-                    top = py(5.9f),
-                    right = px(18.5f),
-                    bottom = py(20.1f),
-                ),
-            )
-            // Left ear
-            moveTo(px(6.2f), py(10.4f))
-            cubicTo(px(5.7f), py(11.2f), px(4.9f), py(12.1f), px(4.0f), py(12.4f))
-            cubicTo(px(3.5f), py(12.55f), px(2.95f), py(12.4f), px(2.75f), py(11.9f))
-            cubicTo(px(2.55f), py(11.4f), px(2.75f), py(10.6f), px(3.1f), py(10.0f))
-            cubicTo(px(3.7f), py(9.0f), px(4.9f), py(8.1f), px(6.0f), py(7.6f))
-            cubicTo(px(6.8f), py(7.25f), px(7.6f), py(7.05f), px(8.6f), py(7.1f))
-            close()
-            // Right ear
-            moveTo(px(15.4f), py(7.1f))
-            cubicTo(px(16.4f), py(7.05f), px(17.2f), py(7.25f), px(18.0f), py(7.6f))
-            cubicTo(px(19.1f), py(8.1f), px(20.3f), py(9.0f), px(20.9f), py(10.0f))
-            cubicTo(px(21.25f), py(10.6f), px(21.45f), py(11.4f), px(21.25f), py(11.9f))
-            cubicTo(px(21.05f), py(12.4f), px(20.5f), py(12.55f), px(20.0f), py(12.4f))
-            cubicTo(px(19.1f), py(12.1f), px(18.3f), py(11.2f), px(17.8f), py(10.4f))
-            close()
-            // Left horn
-            moveTo(px(8.3f), py(7.8f))
-            cubicTo(px(8.1f), py(6.2f), px(8.3f), py(4.7f), px(9.0f), py(3.6f))
-            cubicTo(px(9.8f), py(4.5f), px(10.5f), py(5.6f), px(10.9f), py(6.9f))
-            close()
-            // Right horn
-            moveTo(px(13.1f), py(6.9f))
-            cubicTo(px(13.5f), py(5.6f), px(14.2f), py(4.5f), px(15.0f), py(3.6f))
-            cubicTo(px(15.7f), py(4.7f), px(15.9f), py(6.2f), px(15.7f), py(7.8f))
-            close()
-        }
-        drawPath(path = head, color = ink)
-
-        val eyeW = maxOf(1.5f * scale / 1.5f, this.size.width * 0.1f)
-        val eyeH = maxOf(3f * scale / 1.5f, this.size.height * 0.2f)
-        val gap = this.size.width * 0.14f
-        val centerX = this.size.width / 2f
-        val topY = (this.size.height - eyeH) / 2f + this.size.height * 0.08f
-        val radius = CornerRadius(eyeW / 2f, eyeW / 2f)
-        drawRoundRect(
-            color = eye,
-            topLeft = Offset(centerX - gap / 2f - eyeW, topY),
-            size = Size(eyeW, eyeH),
-            cornerRadius = radius,
-        )
-        drawRoundRect(
-            color = eye,
-            topLeft = Offset(centerX + gap / 2f, topY),
-            size = Size(eyeW, eyeH),
-            cornerRadius = radius,
-        )
     }
 }
 
@@ -245,7 +249,16 @@ internal fun GoatBotHomeSheet(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        GoatBotFaceMark(size = 64.dp, botName = botName, isMember = isMember)
+                        GoatBotFaceMark(
+                            size = 64.dp,
+                            botName = botName,
+                            isMember = isMember,
+                            avatar = snapshot?.avatar.orEmpty(),
+                            avatarColor = snapshot?.avatarColor,
+                            avatarImageUrl = snapshot?.avatarImageUrl,
+                            avatarCrop = snapshot?.avatarCrop,
+                            loadAvatarImage = viewModel::loadAvatarImage,
+                        )
                         Text(
                             text = botName,
                             style = MaterialTheme.typography.titleLarge,

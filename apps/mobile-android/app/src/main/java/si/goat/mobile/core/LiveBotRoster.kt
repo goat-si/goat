@@ -15,6 +15,7 @@ internal class LiveBotRoster(
     private val paired: (String) -> Boolean,
     private val reconnect: suspend (String) -> CoreActionResult,
     private val http: LivePenHttp,
+    private val avatarCache: LiveBotAvatarCache = LiveBotAvatarCache(),
 ) : GoatBotRosterClient {
     private val selected = MutableStateFlow<String?>(null)
     private val machines = runtime.frames.botRoster.machines
@@ -83,39 +84,52 @@ internal class LiveBotRoster(
         return CoreActionResult.Accepted
     }
 
+    private val remoteBotsInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val remoteBotsLastFetchMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     private fun fetchRemoteFleetBots(
         machineId: String,
         machineLabel: String,
         route: LiveGoatCoreClientRuntime.ResolvedRouteTarget,
+        force: Boolean = false,
     ) {
         val remote = route.remoteMachine ?: return
         val hubSocket = runtime.resolveAttachedSocket(route.transportEnvironmentId)?.socketId ?: return
+        val nowMs = runtime.clockMs()
+        val lastMs = remoteBotsLastFetchMs[machineId]
+        if (!force && lastMs != null && nowMs - lastMs < REMOTE_BOTS_COOLDOWN_MS) return
+        if (!remoteBotsInFlight.add(machineId)) return
         runtime.scope.launch {
-            val params = JSONObject().put(
-                "machine",
-                JSONObject().put("nodeId", remote.first).put("name", remote.second),
-            )
-            when (val res = runtime.performCanonicalRpc(route.transportEnvironmentId, "list_bots", params, UUID.randomUUID().toString())) {
-                is CoreValueResult.Failure -> {
-                    runtime.frames.botRoster.failRemoteBots(machineId, hubSocket, machineLabel, res.message)
-                }
-                is CoreValueResult.Success -> {
-                    val root = runCatching { JSONObject(res.value) }.getOrNull()
-                    val arr = root?.optJSONArray("bots") ?: root?.optJSONObject("value")?.optJSONArray("bots")
-                    if (arr == null) {
-                        runtime.frames.botRoster.failRemoteBots(machineId, hubSocket, machineLabel, "Could not read bots from $machineLabel.")
-                        return@launch
+            try {
+                val params = JSONObject().put(
+                    "machine",
+                    JSONObject().put("nodeId", remote.first).put("name", remote.second),
+                )
+                when (val res = runtime.performCanonicalRpc(route.transportEnvironmentId, "list_bots", params, UUID.randomUUID().toString())) {
+                    is CoreValueResult.Failure -> {
+                        runtime.frames.botRoster.failRemoteBots(machineId, hubSocket, machineLabel, res.message)
                     }
-                    val parsed = buildList(arr.length()) {
-                        for (i in 0 until arr.length()) {
-                            val row = arr.optJSONObject(i) ?: continue
-                            if (row.string("archivedAt") != null) continue
-                            val botId = row.string("botId") ?: continue
-                            runtime.frames.botRoster.parseProfile(row, botId)?.let(::add)
+                    is CoreValueResult.Success -> {
+                        val root = runCatching { JSONObject(res.value) }.getOrNull()
+                        val arr = root?.optJSONArray("bots") ?: root?.optJSONObject("value")?.optJSONArray("bots")
+                        if (arr == null) {
+                            runtime.frames.botRoster.failRemoteBots(machineId, hubSocket, machineLabel, "Could not read bots from $machineLabel.")
+                            return@launch
                         }
+                        val parsed = buildList(arr.length()) {
+                            for (i in 0 until arr.length()) {
+                                val row = arr.optJSONObject(i) ?: continue
+                                if (row.string("archivedAt") != null) continue
+                                val botId = row.string("botId") ?: continue
+                                runtime.frames.botRoster.parseProfile(row, botId)?.let(::add)
+                            }
+                        }
+                        remoteBotsLastFetchMs[machineId] = runtime.clockMs()
+                        runtime.frames.botRoster.publishRemoteBots(machineId, hubSocket, machineLabel, parsed)
                     }
-                    runtime.frames.botRoster.publishRemoteBots(machineId, hubSocket, machineLabel, parsed)
                 }
+            } finally {
+                remoteBotsInFlight.remove(machineId)
             }
         }
     }
@@ -127,7 +141,7 @@ internal class LiveBotRoster(
         if (!paired(id)) {
             val route = runtime.resolveRouteTarget(id)
                 ?: return CoreActionResult.Unavailable("Pair this computer to view its bots.")
-            fetchRemoteFleetBots(id, host.name, route)
+            fetchRemoteFleetBots(id, host.name, route, force = true)
             return CoreActionResult.Accepted
         }
         return reconnect(id)
@@ -183,8 +197,15 @@ internal class LiveBotRoster(
     }
 
     override suspend fun botAvatarImage(environmentId: String, url: String): ByteArray {
-        check(live(environmentId) != null) { "Computer unavailable." }
-        return http.image(environmentId, url)
+        if (live(environmentId) != null) {
+            return avatarCache.getOrFetch(environmentId, url) { http.image(environmentId, url) }
+        }
+        val relay = runtime.frames.fleetState.findTransportForPoolHub(environmentId, runtime::isConnected)
+        check(relay != null) { "Computer unavailable." }
+        val (transportEnv, _) = relay
+        return avatarCache.getOrFetch(environmentId, url) {
+            http.image(transportEnv, url, machineNodeId = environmentId)
+        }
     }
 
     override suspend fun uploadBotAvatar(environmentId: String, bytes: ByteArray, mimeType: String): String {
@@ -213,4 +234,8 @@ internal class LiveBotRoster(
     }
 
     private fun JSONObject.avatar() = string("avatarPath")?.takeIf(avatarPath::matches) ?: error("Invalid bot avatar.")
+
+    private companion object {
+        const val REMOTE_BOTS_COOLDOWN_MS: Long = 15_000L
+    }
 }

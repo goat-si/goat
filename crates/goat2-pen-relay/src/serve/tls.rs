@@ -20,6 +20,7 @@ use crate::Error;
 pub const ALPN_HTTP1: &[u8] = b"http/1.1";
 
 /// The crypto provider of every relay TLS config (ring, as `goat2-pen-net`).
+#[allow(deprecated)] // rustls 0.23.48+ deprecates ring::default_provider for lack of PQ; GOAT 2 pins ring.
 pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

@@ -15,10 +15,12 @@ internal class LiveGoatCoreClientOutboxSync(
     private val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
     private val streamingDeltaFlows: ConcurrentHashMap<String, MutableStateFlow<String>>,
     private val latestSeqByThread: ConcurrentHashMap<String, Long>,
+    private val oldestLoadedSeqByThread: ConcurrentHashMap<String, Long>,
     private val frames: LiveGoatCoreClientFrames,
     private val isConnected: (String) -> Boolean,
     private val resolveRouteTarget: (String?) -> LiveGoatCoreClientRuntime.ResolvedRouteTarget?,
     private val activeEnvironmentIdProvider: () -> String?,
+    private val resolveTransportAndMachine: (String?) -> Pair<String?, JSONObject?>,
     private val monotonicOutboxGeneration: (String, Long) -> Long,
     private val performCanonicalRpc: suspend (String?, String, JSONObject, String?) -> CoreValueResult<String>,
     private val clockMs: () -> Long,
@@ -68,6 +70,10 @@ internal class LiveGoatCoreClientOutboxSync(
     }
 
     fun paintHotShellFromCache() {
+        if (frames.hasAuthoritativeCards()) {
+            refreshInboxItems()
+            return
+        }
         val cards = bridge.queryShellCards(environmentId = null, limit = 100)
         if (cards.isNotEmpty()) {
             val hostsMap = workspaceFlow.value.hosts.associateBy { it.id }
@@ -102,15 +108,12 @@ internal class LiveGoatCoreClientOutboxSync(
 
     suspend fun loadThreadPage(scopedThreadId: String) {
         val scoped = resolveScopedThreadId(scopedThreadId)
-        val route = resolveRouteTarget(scoped.environmentId.ifBlank { null })
-        val transportEnv = route?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null }
+        val (transportEnv, machineRef) = resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
         val params = JSONObject().apply {
             put("threadId", scoped.threadId)
             put("before", MAX_SAFE_WIRE_INTEGER)
             put("limit", DEFAULT_PAGE_LIMIT)
-            route?.remoteMachine?.let { (nodeId, name) ->
-                put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
-            }
+            machineRef?.let { put("machine", it) }
         }
         val res = performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
         if (res is CoreValueResult.Success) {
@@ -128,44 +131,70 @@ internal class LiveGoatCoreClientOutboxSync(
                     frames.recordThreadRequestTarget(ask.askId, scoped.environmentId, scoped.threadId)
                     frames.recordAskQuestionId(ask.askId, ask.questionId)
                 }
+                item.attachments.forEach { att ->
+                    frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, att.id)
+                }
             }
             if (page.maxSeq > 0L) latestSeqByThread.merge(scoped.compositeId, page.maxSeq, ::maxOf)
-            val oldest = page.oldestSeq
+            val oldest = page.oldestSeq ?: page.minSeq.takeIf { it > 0L }
+            val prevOldest = oldestLoadedSeqByThread[scoped.compositeId]
+            val hadOlderPages = prevOldest != null && oldest != null && prevOldest < oldest
             if (oldest != null && oldest > 0L) {
-                oldestSeqByThread[scoped.compositeId] = oldest
+                oldestSeqByThread[scoped.compositeId] = minOf(oldestSeqByThread[scoped.compositeId] ?: oldest, oldest)
+                oldestLoadedSeqByThread.merge(scoped.compositeId, oldest, ::minOf)
             } else {
                 oldestSeqByThread.remove(scoped.compositeId)
             }
-            val hasMore = page.hasMore && oldest != null && oldest > 1L
-            hasMoreHistoryByThread[scoped.compositeId] = hasMore
+            val pageHasMore = page.hasMore && oldest != null && oldest > 1L
+            hasMoreHistoryByThread[scoped.compositeId] = if (hadOlderPages) (hasMoreHistoryByThread[scoped.compositeId] ?: true) else pageHasMore
             val outbox = LiveGoatCoreClientProjections.projectOutboxItems(
                 bridge.listOutboxEntries(transportEnv),
                 scoped.environmentId,
                 scoped.threadId,
             )
             val cardRunning = workspaceFlow.value.threads.firstOrNull { it.id == scoped.compositeId }?.isRunning == true
-            val hasActiveMarkdown = runCatching { bridge.activeMarkdownText() }.getOrNull()?.isNotBlank() == true
             val nextIsStreaming = if (page.sawRunLifecycle && !page.hasOpenRun) {
                 false
             } else {
-                page.hasOpenRun || cardRunning || hasActiveMarkdown
+                page.hasOpenRun || cardRunning
+            }
+            val nowMs = clockMs()
+            val resolvedBoundaries = if (!nextIsStreaming) {
+                page.runBoundaries.map { b ->
+                    if (b.finishedAtEpochMs == null) b.copy(finishedAtEpochMs = nowMs) else b
+                }
+            } else {
+                page.runBoundaries
             }
             if (!nextIsStreaming) {
                 streamingDeltaFlows[scoped.compositeId]?.value = ""
             }
-            val models = frames.usageAndCatalog.availableModels(transportEnv.orEmpty())
+            val pageRoot = runCatching { JSONObject(res.value) }.getOrNull()
+            val pageObj = pageRoot?.optJSONObject("page") ?: pageRoot
+            val hasMoreHistory = pageObj?.optBoolean("hasMore", page.items.size >= 50) ?: (page.items.size >= 50)
+            val models = frames.usageAndCatalog.availableModels(scoped.environmentId)
+                .ifEmpty { frames.usageAndCatalog.availableModels(transportEnv.orEmpty()) }
             threadFlows.getOrPut(scoped.compositeId) {
                 MutableStateFlow(defaultThreadSnapshot(scoped.compositeId))
             }.update { current ->
                 val base = current ?: defaultThreadSnapshot(scoped.compositeId)
+                // Preserve any older history pages already loaded on refresh/resync instead of wiping them.
+                val freshIds = page.items.mapTo(HashSet()) { it.id }
+                val preservedOlder = if (hadOlderPages) {
+                    base.items.filterNot { it.id in freshIds }
+                } else {
+                    emptyList()
+                }
+                val mergedItems = if (preservedOlder.isNotEmpty()) page.items + preservedOlder else page.items
+                val nextHasMore = if (hadOlderPages) base.hasMoreHistory else pageHasMore
                 base.copy(
-                    items = page.items,
+                    items = mergedItems,
                     outbox = outbox,
-                    runBoundaries = page.runBoundaries,
+                    runBoundaries = resolvedBoundaries,
                     isStreaming = nextIsStreaming,
                     availableModels = models.ifEmpty { base.availableModels },
                     isOffline = !isConnected(scoped.environmentId),
-                    hasMoreHistory = hasMore,
+                    hasMoreHistory = nextHasMore,
                 )
             }
         }
@@ -210,6 +239,7 @@ internal class LiveGoatCoreClientOutboxSync(
                     val advanced = nextOldest != null && nextOldest < requestedBefore
                     if (advanced) {
                         oldestSeqByThread[key] = nextOldest
+                        oldestLoadedSeqByThread.merge(key, nextOldest, ::minOf)
                     }
                     val nextHasMore = page.hasMore && advanced && (nextOldest ?: 0L) > 1L
                     hasMoreHistoryByThread[key] = nextHasMore
