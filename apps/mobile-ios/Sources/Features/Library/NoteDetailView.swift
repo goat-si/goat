@@ -119,6 +119,11 @@ public struct NoteDetailView: View {
         .task {
             await viewModel.load()
         }
+        .onAppear {
+            if viewModel.hasLoaded && !viewModel.isEditing {
+                Task { await viewModel.load() }
+            }
+        }
     }
 
     private var headerMetaBar: some View {

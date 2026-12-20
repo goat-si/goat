@@ -61,6 +61,9 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var threadRequestTargetsByID: [String: (environmentID: String, threadID: String)] = [:]
     private var pendingInboxParts: [String: PendingInboxParts] = [:]
     private var hostLabelsByEnv: [String: String] = [:]
+    private var rpcErrorReasonByRequestID: [String: String] = [:]
+    private var rpcErrorReasonOrder: [String] = []
+    private static let maxCachedRPCErrorReasons = 128
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
@@ -145,6 +148,30 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
     func hostLabel(for environmentID: String) -> String? {
         lock.withLock { hostLabelsByEnv[environmentID] }
+    }
+
+    func recordRPCErrorReason(requestID: String, reason: String) {
+        let req = requestID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let r = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !req.isEmpty, !r.isEmpty else { return }
+        lock.withLock {
+            if rpcErrorReasonByRequestID[req] == nil {
+                rpcErrorReasonOrder.append(req)
+                if rpcErrorReasonOrder.count > Self.maxCachedRPCErrorReasons, let oldest = rpcErrorReasonOrder.first {
+                    rpcErrorReasonOrder.removeFirst()
+                    rpcErrorReasonByRequestID.removeValue(forKey: oldest)
+                }
+            }
+            rpcErrorReasonByRequestID[req] = r
+        }
+    }
+
+    func consumeRPCErrorReason(for requestID: String) -> String? {
+        lock.withLock {
+            guard let reason = rpcErrorReasonByRequestID.removeValue(forKey: requestID) else { return nil }
+            rpcErrorReasonOrder.removeAll { $0 == requestID }
+            return reason
+        }
     }
 
     func clearEnvironment(_ environmentID: String) {
@@ -311,11 +338,24 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 onThreadChanged?(environmentID, rawThreadID)
             }
 
+        case "command_result":
+            if (root["ok"] as? Bool) == false,
+               let reqID = (root["reqId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !reqID.isEmpty,
+               let errObj = root["error"] as? [String: Any],
+               let reason = (errObj["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !reason.isEmpty {
+                recordRPCErrorReason(requestID: reqID, reason: reason)
+            }
+
         case "error":
             let code = (root["code"] as? String) ?? "unknown"
             let msg = (root["message"] as? String) ?? ""
             let reqID = (root["reqId"] as? String) ?? ""
             let subID = (root["subId"] as? String) ?? ""
+            if !reqID.isEmpty, !code.isEmpty, code != "unknown" {
+                recordRPCErrorReason(requestID: reqID, reason: code)
+            }
             GoatCoreLog.warning("Host error frame env=\(environmentID) code=\(code) reqId=\(reqID) subId=\(subID) msg=\(msg)")
 
         default:

@@ -39,12 +39,12 @@ public struct SettingsTabRootView: View {
             scope: scopeStore
         ))
         let router = SettingsRouter(destinations: resolved, ownsStack: embedsNavigationStack, onRoute: onRoute)
-        var projectGroupsLoader: (@MainActor () async throws -> [SettingsProjectGroup])?
-        if client.canLoadProjectOverview {
-            projectGroupsLoader = {
-                try await client.loadProjectOverviewSnapshot().groups.map {
-                    SettingsProjectGroup(key: $0.key, label: $0.label, archived: $0.archived)
-                }
+        // Dynamic loader: evaluates `client.canLoadProjectOverview` (or awaits post-cutover live resolution)
+        // at async load/refresh time rather than capturing it synchronously pre-cutover.
+        let projectGroupsLoader: (@MainActor () async throws -> [SettingsProjectGroup]) = {
+            let snapshot = try await client.loadProjectOverviewSnapshot()
+            return snapshot.groups.map {
+                SettingsProjectGroup(key: $0.key, label: $0.label, archived: $0.archived)
             }
         }
         let model = SettingsHubViewModel(

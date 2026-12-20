@@ -360,6 +360,11 @@ public struct NotesRouteScreen: View {
         .task(id: viewModel.selectedHubID) {
             await loadSelectedHubNotes()
         }
+        .onAppear {
+            if let hubID = viewModel.selectedHub?.id, !viewModel.isLoading {
+                mergeOutboxRows(for: hubID, base: viewModel.rows.filter { $0.sync == .synced })
+            }
+        }
         .onChange(of: workspace.snapshot?.machines) { _, machines in
             viewModel.hubs = Self.makeHubs(from: machines ?? [], client: workspace.client)
             if viewModel.selectedHub == nil {

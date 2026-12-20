@@ -416,9 +416,13 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
             case "phoneFrame":
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
                     "deviceSettings": [
-                        "width": 390,
-                        "height": 844,
-                        "data": pngHeader.base64EncodedString(),
+                        "secureScreen": false,
+                        "frame": [
+                            "mimeType": "image/png",
+                            "width": 390,
+                            "height": 844,
+                            "dataBase64": pngHeader.base64EncodedString(),
+                        ],
                     ],
                 ]), nil)
             case "phoneInput", "list":
@@ -446,9 +450,16 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
         }
         XCTAssertTrue(gotFrame)
 
-        // Verify PhoneRelayInput uses exact schema values (`appSwitcher`, 0..10000 coords).
+        // Verify PhoneRelayInput uses exact schema values (`appSwitcher`, 0..10000 coords)
+        // and unsupported rotate fails closed honestly.
         try await deviceClient.send(.tap(DeviceNormalizedPoint(x: 0.5, y: 0.25)), deviceKey: deviceKey)
         try await deviceClient.send(.button(.appSwitcher), deviceKey: deviceKey)
+        do {
+            try await deviceClient.send(.button(.rotate), deviceKey: deviceKey)
+            XCTFail("Expected honest refusal for unsupported remote phone relay rotation")
+        } catch let err as DevicePreviewError {
+            XCTAssertTrue(err.localizedDescription.lowercased().contains("not supported"))
+        }
         try await deviceClient.retryHost(hostId: "local")
         try await deviceClient.inspectTools()
         try await deviceClient.shutdown(deviceKey: deviceKey)
@@ -457,6 +468,69 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
         XCTAssertEqual(inputRPCs.count, 2)
         XCTAssertTrue(inputRPCs[0].paramsJSON.contains("5000"))
         XCTAssertTrue(inputRPCs[1].paramsJSON.contains("appSwitcher"))
+
+        // Verify PhoneRelayFrame `reason` (e.g. device_locked) surfaces honestly when `frame` is omitted.
+        stack.bridge.rpcResponder = { method, _ in
+            guard method == "device_settings" else { return (true, "{}", nil) }
+            return (true, LiveGoatCoreClientProjections.encodeJSON([
+                "deviceSettings": [
+                    "secureScreen": true,
+                    "reason": "device_locked",
+                ],
+            ]), nil)
+        }
+        let lockedStream = try await deviceClient.openStream(deviceKey: deviceKey)
+        var sawLockedReason = false
+        for await event in lockedStream {
+            if case .status(.error(let message)) = event {
+                sawLockedReason = message.contains("device_locked")
+                break
+            }
+        }
+        XCTAssertTrue(sawLockedReason, "Expected device_locked reason to surface on stream error")
+    }
+
+    func testLivePreviewSubscribingBeforePhoneHelloAttachesOnInitialConnectAndPreservesReason() async throws {
+        let stack = try await Self.makeBootstrappedLiveStack()
+        defer { cleanup(stack.tempDir) }
+
+        // Clear livePreview state to simulate subscribing BEFORE phone_hello arrives on a fresh socket.
+        stack.live.frames.livePreview.clearEnvironment(envID)
+        let browser = try XCTUnwrap(stack.gated.makeLiveSurfaceClients().browser)
+        let tid = threadID
+        let task = Task<Void, Never> {
+            for await _ in browser.frames(surface: .browser, threadId: tid, tabId: "tab-early") {
+                if Task.isCancelled { break }
+            }
+        }
+        defer { task.cancel() }
+
+        let beforeCount = stack.bridge.rawFramesSent.filter { $0.text.contains("subscribe_preview_frames") }.count
+        // Now emit phone_hello: the pre-hello subscriber MUST attach on generation 1.
+        stack.bridge.emitInboundFrame(
+            environmentID: envID,
+            socketID: stack.socketID,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "phone_hello",
+                "environmentId": envID,
+                "label": "Mac Studio",
+                "trustLevel": "owner",
+                "hello": ["capabilities": ["browser_preview_frames", "live_view_control"]],
+                "scopes": ["orchestration:read", "orchestration:operate"],
+            ])
+        )
+        let attached = await waitUntilPolled("subscribe_preview_frames sent after initial phone_hello") {
+            stack.bridge.rawFramesSent.filter { $0.text.contains("subscribe_preview_frames") }.count > beforeCount
+        }
+        XCTAssertTrue(attached)
+
+        // Verify CommandError.reason is preserved and mapped to RemoteBrowserServiceError.refused(reason:).
+        stack.live.frames.recordRPCErrorReason(requestID: "req-test-refusal", reason: "live_access_view_only")
+        XCTAssertEqual(stack.live.frames.consumeRPCErrorReason(for: "req-test-refusal"), "live_access_view_only")
+        let mapped = LiveGoatCoreClient.mapLiveViewError(
+            LiveStructuredRPCError(reason: "live_access_view_only", message: "View only")
+        )
+        XCTAssertEqual(mapped, .refused(reason: "live_access_view_only", message: "View only"))
     }
 
     // MARK: - 2. Standalone `.note*` & `.threadInspectorFullscreen`
@@ -466,7 +540,7 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
         defer { cleanup(stack.tempDir) }
         GoatNotesOutboxStore.shared.clearAll()
 
-        // Seed a live project for NoteStartWork
+        // Seed a live project and an unrelated thread to verify writeNote NEVER hijacks a thread workspace.
         stack.bridge.emitInboundFrame(
             environmentID: envID,
             socketID: stack.socketID,
@@ -479,16 +553,22 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
                 ]],
             ])
         )
+        stack.bridge.emitInboundFrame(
+            environmentID: envID,
+            socketID: stack.socketID,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "card_changed",
+                "card": [
+                    "id": "thr-unrelated-repo",
+                    "title": "Unrelated repo work",
+                    "projectId": "proj-1",
+                    "status": "idle",
+                    "kind": "user",
+                    "updatedAt": "2026-12-20T09:00:00Z",
+                ],
+            ])
+        )
 
-        final class ConflictToggle: @unchecked Sendable {
-            private let lock = NSLock()
-            private var flag = false
-            var value: Bool {
-                get { lock.withLock { flag } }
-                set { lock.withLock { flag = newValue } }
-            }
-        }
-        let shouldConflict = ConflictToggle()
         stack.bridge.rpcResponder = { method, _ in
             switch method {
             case "workspace_list_entries":
@@ -504,16 +584,9 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
             case "workspace_read_file":
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
                     "workspaceFile": [
-                        "contents": shouldConflict.value ? "# Hub Version\nUpdated on desktop" : "# Initial\nHello",
-                        "version": shouldConflict.value ? "v2" : "v1",
+                        "contents": "# Initial\nHello",
+                        "version": "v1",
                     ],
-                ]), nil)
-            case "workspace_write_file":
-                if shouldConflict.value {
-                    return (false, nil, "changed_on_disk: expected v1, found v2")
-                }
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "workspaceFileWritten": ["version": "v3"],
                 ]), nil)
             case "start_thread":
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
@@ -524,28 +597,45 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
             }
         }
 
+        XCTAssertFalse(stack.gated.canEditNotes, "Live host without dedicated notes-write RPC stays read-only")
         let feed = try await stack.gated.loadNotesFeed(environmentID: envID)
         XCTAssertEqual(feed.notes.map(\.path), ["standup.md", "work/plan.md"])
+        XCTAssertFalse(feed.canEdit)
 
         let doc = try await stack.gated.readNote(environmentID: envID, path: "standup.md")
         XCTAssertEqual(doc.revision, "v1")
         XCTAssertEqual(doc.body, "# Initial\nHello")
 
-        // Conflict path surfaces `.conflict(current:)` cleanly.
-        shouldConflict.value = true
-        let conflictOutcome = try await stack.gated.writeNote(
-            environmentID: envID,
+        // Live writeNote MUST fail closed honestly and NEVER send workspace_write_file against an unrelated thread.
+        do {
+            _ = try await stack.gated.writeNote(
+                environmentID: envID,
+                path: "standup.md",
+                body: "# Phone Edit\nOffline change",
+                status: .doing,
+                baseRevision: "v1"
+            )
+            XCTFail("Expected honest refusal for unsupported live standalone note write")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.lowercased().contains("not supported"))
+        }
+        XCTAssertFalse(
+            stack.bridge.recordedRPCs.contains(where: { $0.method == "workspace_write_file" }),
+            "writeNote must NEVER dispatch workspace_write_file against an unrelated threadId"
+        )
+
+        // Conflict path + line diff verified cleanly on PreviewGoatCoreClient.
+        let previewClient = PreviewGoatCoreClient()
+        let conflictOutcome = try await previewClient.writeNote(
+            environmentID: "studio",
             path: "standup.md",
             body: "# Phone Edit\nOffline change",
             status: .doing,
-            baseRevision: "v1"
+            baseRevision: "stale-rev"
         )
         guard case .conflict(let hubDoc) = conflictOutcome else {
-            return XCTFail("Expected .conflict outcome, got \(conflictOutcome)")
+            return XCTFail("Expected .conflict outcome on stale revision, got \(conflictOutcome)")
         }
-        XCTAssertEqual(hubDoc.revision, "v2")
-
-        // Line diff highlights added phone lines & removed hub lines.
         let diff = NoteConflictDiff.diff(phone: "# Phone Edit\nOffline change", hub: hubDoc.body)
         XCTAssertFalse(diff.wholeBlock)
         XCTAssertTrue(diff.phone.contains(where: { $0.kind == .added }))
@@ -553,7 +643,7 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
 
         // Delete must honestly refuse (zero fake success).
         do {
-            try await stack.gated.deleteNote(environmentID: envID, path: "standup.md", baseRevision: "v2")
+            try await stack.gated.deleteNote(environmentID: envID, path: "standup.md", baseRevision: "v1")
             XCTFail("Expected honest refusal for unsupported deleteNote")
         } catch {
             XCTAssertTrue(error.localizedDescription.lowercased().contains("not supported"))
@@ -653,11 +743,20 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
         XCTAssertEqual(snap.threads.filter { $0.projectID == "proj-goat" }.count, 1)
         XCTAssertNil(snap.olderSettledByEnvironment, "Live snapshot reports nil olderSettled so removal count stays honest (.unknown)")
 
-        stack.bridge.rpcResponder = { method, _ in
+        stack.bridge.rpcResponder = { method, paramsJSON in
             switch method {
             case "workspace_read_file":
+                if paramsJSON.contains("missing-root") {
+                    return (true, LiveGoatCoreClientProjections.encodeJSON([
+                        "workspaceFile": [
+                            "exists": false,
+                            "contents": "",
+                        ],
+                    ]), nil)
+                }
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
                     "workspaceFile": [
+                        "exists": true,
                         "contents": #"{"setup":{"name":"Bootstrap","command":"pnpm install"}}"#,
                     ],
                 ]), nil)
@@ -673,6 +772,15 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
         XCTAssertEqual(goatFile.status, .valid)
         XCTAssertEqual(goatFile.setupScript?.command, "pnpm install")
 
+        let missingGoatFile = try await stack.gated.loadProjectOverviewActionsFile(
+            environmentID: envID,
+            workspaceRoot: "/Users/dev/missing-root"
+        )
+        XCTAssertEqual(missingGoatFile.status, .missing)
+        XCTAssertTrue(
+            stack.bridge.recordedRPCs.contains(where: { $0.method == "workspace_read_file" && $0.paramsJSON.contains("\"allowMissing\":true") })
+        )
+
         try await stack.gated.updateProjectOverviewMember(
             environmentID: envID,
             projectID: "proj-goat",
@@ -683,6 +791,11 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
             projectID: "proj-goat",
             change: .turnOff
         )
+        // Opt-out (`repositoryActionsEnabled: false`) must stick across snapshot reload as `.override([])`.
+        let afterTurnOff = try await stack.gated.loadProjectOverviewSnapshot()
+        XCTAssertEqual(afterTurnOff.groups.first?.members.first?.scriptOverride, .override([]))
+        XCTAssertEqual(afterTurnOff.groups.first?.members.first?.hasCustomTitle, true)
+
         try await stack.gated.deleteProjectOverviewMember(
             environmentID: envID,
             projectID: "proj-goat",

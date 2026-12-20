@@ -15,6 +15,40 @@ struct LiveProjectDetail: Sendable, Equatable {
     let defaultModelID: String?
     let threadEnvMode: ProjectThreadEnvMode
     let submoduleMode: ProjectWorktreeSubmoduleMode
+    let hasCustomTitle: Bool
+    let repositoryActionsEnabled: Bool?
+
+    init(
+        id: String,
+        environmentID: String,
+        title: String,
+        workspaceRoot: String,
+        repositoryIdentity: String?,
+        isPinned: Bool,
+        isArchived: Bool,
+        isScratch: Bool,
+        isGitRepository: Bool,
+        defaultModelID: String?,
+        threadEnvMode: ProjectThreadEnvMode,
+        submoduleMode: ProjectWorktreeSubmoduleMode,
+        hasCustomTitle: Bool = false,
+        repositoryActionsEnabled: Bool? = nil
+    ) {
+        self.id = id
+        self.environmentID = environmentID
+        self.title = title
+        self.workspaceRoot = workspaceRoot
+        self.repositoryIdentity = repositoryIdentity
+        self.isPinned = isPinned
+        self.isArchived = isArchived
+        self.isScratch = isScratch
+        self.isGitRepository = isGitRepository
+        self.defaultModelID = defaultModelID
+        self.threadEnvMode = threadEnvMode
+        self.submoduleMode = submoduleMode
+        self.hasCustomTitle = hasCustomTitle
+        self.repositoryActionsEnabled = repositoryActionsEnabled
+    }
 }
 
 /// Remote fleet peer discovered via `HostFrame::Fleet` (`subscribe_fleet`), `HostFrame::FleetSummary`,
@@ -204,6 +238,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             let isScratch = (obj["isScratch"] as? Bool) ?? (id == newTaskNoProjectStartLocationID)
             let isGit = (obj["isGitRepository"] as? Bool) ?? !isScratch
             let envMode = Self.parseThreadEnvMode(obj["defaultThreadEnvMode"] as? String)
+            let hasCustomTitle = (obj["hasCustomTitle"] as? Bool) ?? false
+            let repositoryActionsEnabled = obj["repositoryActionsEnabled"] as? Bool
             details.append(LiveProjectDetail(
                 id: id,
                 environmentID: environmentID,
@@ -216,7 +252,9 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 isGitRepository: isGit,
                 defaultModelID: defaultModelID,
                 threadEnvMode: envMode,
-                submoduleMode: .inherit
+                submoduleMode: .inherit,
+                hasCustomTitle: hasCustomTitle,
+                repositoryActionsEnabled: repositoryActionsEnabled
             ))
         }
         lock.withLock {
@@ -233,6 +271,38 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 list.append(detail)
             }
             projectsByEnv[detail.environmentID] = list
+        }
+    }
+
+    func updateProjectOverviewFields(
+        environmentID: String,
+        projectID: String,
+        title: String? = nil,
+        pinned: Bool? = nil,
+        archived: Bool? = nil,
+        repositoryActionsEnabled: Bool? = nil
+    ) {
+        lock.withLock {
+            guard var list = projectsByEnv[environmentID],
+                  let idx = list.firstIndex(where: { $0.id == projectID }) else { return }
+            let existing = list[idx]
+            list[idx] = LiveProjectDetail(
+                id: existing.id,
+                environmentID: existing.environmentID,
+                title: title ?? existing.title,
+                workspaceRoot: existing.workspaceRoot,
+                repositoryIdentity: existing.repositoryIdentity,
+                isPinned: pinned ?? existing.isPinned,
+                isArchived: archived ?? existing.isArchived,
+                isScratch: existing.isScratch,
+                isGitRepository: existing.isGitRepository,
+                defaultModelID: existing.defaultModelID,
+                threadEnvMode: existing.threadEnvMode,
+                submoduleMode: existing.submoduleMode,
+                hasCustomTitle: title != nil ? true : existing.hasCustomTitle,
+                repositoryActionsEnabled: repositoryActionsEnabled ?? existing.repositoryActionsEnabled
+            )
+            projectsByEnv[environmentID] = list
         }
     }
 

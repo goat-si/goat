@@ -1,8 +1,36 @@
 import Foundation
 
+/// Structured RPC refusal carrying the host's canonical `CommandError.reason` alongside its message
+/// so live-view and workspace callers can classify refusals without relying on free-text matching.
+struct LiveStructuredRPCError: Error, LocalizedError, Sendable {
+    let reason: String
+    let message: String
+
+    var errorDescription: String? { message }
+}
+
 /// Transport, RPC continuation lifecycle, zero-ping-pong wake/drain loop, and snapshot helpers
 /// for `LiveGoatCoreClient`.
 extension LiveGoatCoreClient {
+    func performCanonicalRPCWithStructuredError(
+        environmentID: String,
+        method: String,
+        paramsJSON: String,
+        clientRequestID: String? = nil,
+        timeoutMs: UInt64 = LiveGoatCoreClient.defaultRpcTimeoutMs,
+        expectedSocketID: String? = nil
+    ) async throws -> String? {
+        try await performCanonicalRPCInternal(
+            environmentID: environmentID,
+            method: method,
+            paramsJSON: paramsJSON,
+            clientRequestID: clientRequestID,
+            timeoutMs: timeoutMs,
+            expectedSocketID: expectedSocketID,
+            preserveStructuredReason: true
+        )
+    }
+
     func performCanonicalRPC(
         environmentID: String,
         method: String,
@@ -10,6 +38,26 @@ extension LiveGoatCoreClient {
         clientRequestID: String? = nil,
         timeoutMs: UInt64 = LiveGoatCoreClient.defaultRpcTimeoutMs,
         expectedSocketID: String? = nil
+    ) async throws -> String? {
+        try await performCanonicalRPCInternal(
+            environmentID: environmentID,
+            method: method,
+            paramsJSON: paramsJSON,
+            clientRequestID: clientRequestID,
+            timeoutMs: timeoutMs,
+            expectedSocketID: expectedSocketID,
+            preserveStructuredReason: false
+        )
+    }
+
+    private func performCanonicalRPCInternal(
+        environmentID: String,
+        method: String,
+        paramsJSON: String,
+        clientRequestID: String?,
+        timeoutMs: UInt64,
+        expectedSocketID: String?,
+        preserveStructuredReason: Bool
     ) async throws -> String? {
         let socketID = try requireAttachedSocket(for: environmentID)
         if let expectedSocketID, socketID != expectedSocketID {
@@ -38,33 +86,42 @@ extension LiveGoatCoreClient {
         }
         defer { timeoutTask.cancel() }
 
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                enum RegistrationAction {
-                    case immediate(Result<String?, any Error>)
-                    case registered
-                }
-                let action: RegistrationAction = lock.withLock {
-                    if let early = earlyRPCResponses.removeValue(forKey: requestID) {
-                        earlyRPCOrder.removeAll { $0 == requestID }
-                        return .immediate(early)
+        do {
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    enum RegistrationAction {
+                        case immediate(Result<String?, any Error>)
+                        case registered
                     }
-                    if Task.isCancelled {
-                        return .immediate(.failure(CancellationError()))
+                    let action: RegistrationAction = lock.withLock {
+                        if let early = earlyRPCResponses.removeValue(forKey: requestID) {
+                            earlyRPCOrder.removeAll { $0 == requestID }
+                            return .immediate(early)
+                        }
+                        if Task.isCancelled {
+                            return .immediate(.failure(CancellationError()))
+                        }
+                        // Guard against disconnect racing between `sendRpcRequest` and registration.
+                        guard socketIDByEnv[environmentID] == socketID else {
+                            return .immediate(.failure(GoatCoreError.environmentOffline(environmentID: environmentID)))
+                        }
+                        pendingRPCs[requestID] = (environmentID: environmentID, continuation: continuation)
+                        return .registered
                     }
-                    // Guard against disconnect racing between `sendRpcRequest` and registration.
-                    guard socketIDByEnv[environmentID] == socketID else {
-                        return .immediate(.failure(GoatCoreError.environmentOffline(environmentID: environmentID)))
+                    if case .immediate(let result) = action {
+                        continuation.resume(with: result)
                     }
-                    pendingRPCs[requestID] = (environmentID: environmentID, continuation: continuation)
-                    return .registered
                 }
-                if case .immediate(let result) = action {
-                    continuation.resume(with: result)
-                }
+            } onCancel: { [weak self] in
+                self?.resolvePendingRPCOnly(requestID: requestID, result: .failure(CancellationError()))
             }
-        } onCancel: { [weak self] in
-            self?.resolvePendingRPCOnly(requestID: requestID, result: .failure(CancellationError()))
+        } catch {
+            if preserveStructuredReason,
+               let reason = frames.consumeRPCErrorReason(for: requestID) {
+                throw LiveStructuredRPCError(reason: reason, message: error.localizedDescription)
+            }
+            _ = frames.consumeRPCErrorReason(for: requestID)
+            throw error
         }
     }
 

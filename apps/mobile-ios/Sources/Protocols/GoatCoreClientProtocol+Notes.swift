@@ -288,7 +288,10 @@ public extension GoatCoreNotesCalling {
 extension LiveGoatCoreClient {
     private static let notesRootCwd = "~/.goat/notes"
 
-    public var canEditNotes: Bool { true }
+    /// The Rust host does not yet expose a standalone notes write `ClientFrame` (`workspace_write_file`
+    /// resolves `threadId` to a thread's git worktree, never `~/.goat/notes`). Keep live hosts strictly
+    /// read-only until a dedicated notes-write frame ships.
+    public var canEditNotes: Bool { false }
 
     public func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot {
         let envID = try resolveEnvironmentID(explicit: environmentID)
@@ -338,7 +341,7 @@ extension LiveGoatCoreClient {
         return GoatNoteFeedSnapshot(
             notes: rows,
             truncated: truncated,
-            canEdit: canOperate,
+            canEdit: false,
             canStartWork: canOperate
         )
     }
@@ -366,68 +369,11 @@ extension LiveGoatCoreClient {
         status: GoatNoteStatus,
         baseRevision: String?
     ) async throws -> GoatNoteWriteOutcome {
-        let envID = try resolveEnvironmentID(explicit: environmentID)
-        _ = try requireAttachedSocket(for: envID)
-        let canonicalPath: String
-        switch NotesPathValidator.validate(path) {
-        case .success(let valid): canonicalPath = valid
-        case .failure(let err): throw GoatCoreError.rpcFailure(message: err.message)
-        }
-
-        // `workspace_write_file` requires a non-empty `threadId`; resolve a known thread on `envID`
-        // or send `"notes"` so hosts without a standalone notes write endpoint fail closed honestly.
-        let scopedThreadID = frames.liveThreads(environmentID: envID).first
-            .map { HostScopedThreadID.rawThreadID(from: $0.id) }
-            ?? "notes"
-        var params: [String: Any] = [
-            "cwd": Self.notesRootCwd,
-            "threadId": scopedThreadID,
-            "relativePath": canonicalPath,
-            "contents": body,
-        ]
-        if let baseRevision, !baseRevision.isEmpty {
-            params["expectedVersion"] = baseRevision
-        }
-        do {
-            let raw = try await performCanonicalRPC(
-                environmentID: envID,
-                method: "workspace_write_file",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
-                clientRequestID: UUID().uuidString
-            )
-            let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-            let written = (root["workspaceFileWritten"] as? [String: Any]) ?? root
-            if (written["conflict"] as? Bool) == true || (written["exists"] as? Bool) == true {
-                if let currentObj = written["current"] as? [String: Any] {
-                    let encoded = LiveGoatCoreClientProjections.encodeJSON(currentObj)
-                    return .conflict(current: Self.parseNoteDocument(environmentID: envID, path: canonicalPath, rawJSON: encoded))
-                }
-                let current = try await readNote(environmentID: envID, path: canonicalPath)
-                return .conflict(current: current)
-            }
-            let version = (written["version"] as? String)
-                ?? (written["revision"] as? String)
-                ?? baseRevision
-            let doc = GoatNoteDocument(
-                environmentID: envID,
-                path: canonicalPath,
-                title: Self.noteTitle(forPath: canonicalPath),
-                body: body,
-                status: status,
-                pinned: false,
-                revision: version,
-                updatedAt: written["updatedAt"] as? String
-            )
-            return .saved(doc)
-        } catch {
-            let lower = error.localizedDescription.lowercased()
-            if lower.contains("changed_on_disk") || lower.contains("conflict") || lower.contains("exists") {
-                if let current = try? await readNote(environmentID: envID, path: canonicalPath) {
-                    return .conflict(current: current)
-                }
-            }
-            throw error
-        }
+        _ = (environmentID, path, body, status, baseRevision)
+        // `ClientFrame::WorkspaceWriteFile` ignores `cwd` and writes into `threadId`'s git workspace;
+        // never hijack a thread workspace for standalone notes. Fail closed honestly until the host
+        // exposes a dedicated notes-write RPC.
+        throw GoatCoreError.rpcFailure(message: "Editing standalone notes is not supported by this host yet.")
     }
 
     public func deleteNote(environmentID: String, path: String, baseRevision: String?) async throws {
@@ -463,7 +409,8 @@ extension LiveGoatCoreClient {
         let allModels = frames.catalog.liveModelsByEnvironment()
         var modelsByHost: [String: [GoatNoteWorkModelOption]] = [:]
         for host in hosts {
-            let catalog = allModels[host.id] ?? allModels[envID]
+            // Strict per-host isolation: never fall back to another host's model catalog.
+            let catalog = allModels[host.id]
             modelsByHost[host.id] = (catalog?.models ?? []).map {
                 GoatNoteWorkModelOption(id: $0.id, label: $0.displayName, providerLabel: $0.providerLabel)
             }
@@ -499,7 +446,6 @@ extension LiveGoatCoreClient {
             : "Start work from note `\(path)`:\n\n\(noteBody)"
 
         let project = frames.catalog.liveProjects(environmentID: targetEnvID).first(where: { $0.id == projectID })
-            ?? frames.catalog.liveProjects().first(where: { $0.id == projectID })
 
         let (transportEnvID, remoteMachine) = try resolveNewTaskTransport(for: targetEnvID)
         var params: [String: Any] = [
@@ -532,10 +478,12 @@ extension LiveGoatCoreClient {
             clientRequestID: clientRequestID
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        let rawThreadID = (root["threadId"] as? String)
+        guard let rawThreadID = ((root["threadId"] as? String)
             ?? ((root["thread"] as? [String: Any])?["id"] as? String)
-            ?? (root["id"] as? String)
-            ?? UUID().uuidString
+            ?? (root["id"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawThreadID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Host did not return a created thread ID.")
+        }
         notifyWorkspaceChanged()
         return GoatThreadRef(environmentId: targetEnvID, threadId: rawThreadID)
     }

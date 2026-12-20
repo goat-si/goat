@@ -138,14 +138,17 @@ public final class SettingsHubViewModel {
         let generation = hostGeneration
         hostRefresh?.cancel()
         if let id { memoryReachable?.remove(id) }
-        let task = Task { [weak self, loadMachines, probeMemoryReachability] in
+        let task = Task { [weak self, loadMachines, probeMemoryReachability, loadProjectGroups] in
             guard !Task.isCancelled else { return }
             async let snapshot = try? loadMachines()
+            async let groups = try? loadProjectGroups?()
             let reachable = try? await probeMemoryReachability?()
             let loaded = await snapshot
+            let refreshedGroups = await groups
             guard let self, !Task.isCancelled, hostGeneration == generation else { return }
             // Keep the last paired list on error, but never use it to authorize a Memory row.
             if let loaded { machines = loaded }
+            if let refreshedGroups { loadedProjectGroups = refreshedGroups }
             if probeMemoryReachability != nil {
                 memoryReachable = loaded == nil ? [] : Set((reachable ?? [:]).filter(\.value).keys)
             }

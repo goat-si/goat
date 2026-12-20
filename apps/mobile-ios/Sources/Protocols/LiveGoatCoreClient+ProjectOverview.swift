@@ -37,16 +37,18 @@ extension LiveGoatCoreClient {
             .compactMap { peer -> SettingsProjectOverviewEnvironment? in
                 guard !peer.isHidden, !pairedIDs.contains(peer.nodeID) else { return nil }
                 let isOnline = connected.contains(peer.transportEnvironmentID) && peer.isEnabled && peer.isOnline
+                // `update_project` / `delete_project` have no `machine` relay field in `ClientFrame`:
+                // unpaired fleet peers are read-only until paired directly.
                 return SettingsProjectOverviewEnvironment(
                     id: peer.nodeID,
                     label: peer.label,
                     displayURL: peer.hostAddress.isEmpty ? nil : peer.hostAddress,
                     isConnected: isOnline,
-                    canOperate: isOnline,
-                    canReadFilesystem: isOnline,
-                    canWriteSettings: isOnline,
-                    supportsProjectOrganization: isOnline,
-                    supportsProjectSettingsOverrides: isOnline,
+                    canOperate: false,
+                    canReadFilesystem: false,
+                    canWriteSettings: false,
+                    supportsProjectOrganization: false,
+                    supportsProjectSettingsOverrides: false,
                     defaultProjectScripts: [],
                     projectSettingsFolded: true
                 )
@@ -68,18 +70,26 @@ extension LiveGoatCoreClient {
                 .map {
                     SettingsProjectActionScript(id: $0.id, name: $0.name, command: $0.command)
                 }
+            let scriptOverride: SettingsProjectScriptOverride
+            if proj.repositoryActionsEnabled == false {
+                scriptOverride = .override([])
+            } else if !storedScripts.isEmpty {
+                scriptOverride = .override(storedScripts)
+            } else {
+                scriptOverride = .none
+            }
             let member = SettingsProjectOverviewMember(
                 projectID: proj.id,
                 environmentID: proj.environmentID,
                 title: proj.title,
-                hasCustomTitle: false,
+                hasCustomTitle: proj.hasCustomTitle,
                 workspaceRoot: proj.workspaceRoot,
                 repositoryCanonicalKey: proj.repositoryIdentity,
                 repositoryDisplayName: proj.repositoryIdentity,
                 repositoryName: proj.title,
                 repositoryRelativePath: nil,
                 storedScripts: storedScripts,
-                scriptOverride: storedScripts.isEmpty ? .none : .override(storedScripts)
+                scriptOverride: scriptOverride
             )
             if var entry = membersByGroupKey[groupKey] {
                 entry.pinned = entry.pinned || proj.isPinned
@@ -156,6 +166,14 @@ extension LiveGoatCoreClient {
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
+        frames.catalog.updateProjectOverviewFields(
+            environmentID: envID,
+            projectID: projectID,
+            title: params["title"] as? String,
+            pinned: update.pinned,
+            archived: update.archived
+        )
+        notifyWorkspaceChanged()
     }
 
     public func deleteProjectOverviewMember(environmentID: String, projectID: String, force: Bool) async throws {
@@ -183,17 +201,21 @@ extension LiveGoatCoreClient {
             return SettingsProjectFileResult(status: .unreadable, relativePath: "goat.json")
         }
         do {
-            let raw = try await performCanonicalRPC(
+            let raw = try await performCanonicalRPCWithStructuredError(
                 environmentID: envID,
                 method: "workspace_read_file",
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
                     "cwd": trimmedRoot,
                     "relativePath": "goat.json",
+                    "allowMissing": true,
                 ]),
                 clientRequestID: UUID().uuidString
             )
             let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
             let fileObj = (root["workspaceFile"] as? [String: Any]) ?? root
+            if (fileObj["exists"] as? Bool) == false {
+                return SettingsProjectFileResult(status: .missing, relativePath: "goat.json")
+            }
             guard let contents = (fileObj["contents"] as? String) ?? (fileObj["content"] as? String) else {
                 return SettingsProjectFileResult(status: .missing, relativePath: "goat.json")
             }
@@ -206,6 +228,8 @@ extension LiveGoatCoreClient {
                 relativePath: "goat.json",
                 setupScript: setupScript
             )
+        } catch let err as LiveStructuredRPCError where err.reason == "not_found" || err.reason == "missing" {
+            return SettingsProjectFileResult(status: .missing, relativePath: "goat.json")
         } catch {
             let lower = error.localizedDescription.lowercased()
             if lower.contains("not found") || lower.contains("enoent") || lower.contains("missing") || lower.contains("no such file") {
@@ -233,6 +257,7 @@ extension LiveGoatCoreClient {
             params = [
                 "projectId": projectID,
                 "repositoryActionsEnabled": true,
+                "scripts": [],
             ]
         }
         _ = try await performCanonicalRPC(
@@ -241,6 +266,13 @@ extension LiveGoatCoreClient {
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
+        frames.botSettings.runtimeStore.setProjectScripts(environmentID: envID, projectID: projectID, scripts: [])
+        frames.catalog.updateProjectOverviewFields(
+            environmentID: envID,
+            projectID: projectID,
+            repositoryActionsEnabled: change == .inherit
+        )
+        notifyWorkspaceChanged()
     }
 
     public func clearProjectOverviewComposerDrafts(environmentID: String, projectID: String) async throws {

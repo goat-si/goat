@@ -110,18 +110,17 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             }
 
         case "browser_tab_owner":
+            // Strict per-host isolation: ignore relayed remote-machine owner frames on this transport.
+            if let machine = root["machine"], !(machine is NSNull) { return }
             guard let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !rawThreadID.isEmpty,
                   let tabID = (root["tabId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !tabID.isEmpty else { return }
-            let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let effectiveEnv = (targetEnv?.isEmpty == false) ? targetEnv! : environmentID
             let closed = (root["closed"] as? Bool) ?? false
             let seq = LiveGoatCoreClientProjections.uint64Value(root["sequence"]) ?? 0
             let ownerWire = ((root["owner"] as? String) ?? "").lowercased()
             let owner: RemoteBrowserTabOwner = (ownerWire == "agent") ? .agent : .person
-            let key = Self.envThreadKey(effectiveEnv, rawThreadID)
+            let key = Self.envThreadKey(environmentID, rawThreadID)
             let (tabs, subs): ([RemoteBrowserTab], [AsyncStream<[RemoteBrowserTab]>.Continuation]) = lock.withLock {
                 var map = browserTabsByEnvThread[key] ?? [:]
                 if let existing = map[tabID], seq < existing.sequence {
@@ -162,6 +161,7 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             }
 
         case "live_view_control_changed":
+            if let machine = root["machine"], !(machine is NSNull) { return }
             guard let controlObj = root["control"] as? [String: Any],
                   let rawThreadID = (controlObj["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !rawThreadID.isEmpty,
@@ -546,21 +546,28 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             private let lock = NSLock()
             private var subID: String?
             private var socketID: String?
+            private var generation: UInt64?
 
             func take() -> (String?, String?) {
                 lock.withLock {
                     let out = (subID, socketID)
                     subID = nil
                     socketID = nil
+                    generation = nil
                     return out
                 }
             }
 
-            func set(subID: String, socketID: String) {
+            func set(subID: String, socketID: String, generation: UInt64?) {
                 lock.withLock {
                     self.subID = subID
                     self.socketID = socketID
+                    self.generation = generation
                 }
+            }
+
+            func attachedGeneration() -> UInt64? {
+                lock.withLock { generation }
             }
         }
 
@@ -581,7 +588,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
                 }
             }
 
-            let attachCurrent: @Sendable () -> Void = { [weak self] in
+            let attachCurrent: @Sendable (UInt64?) -> Void = { [weak self] expectedGen in
                 guard let self else { return }
                 tearDownCurrent()
                 guard let socketID = try? self.requireAttachedSocket(for: envID) else {
@@ -608,27 +615,27 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
                 let payload = LiveGoatCoreClientProjections.encodeJSON(frame)
                 do {
                     try self.bridge.sendRawText(socketID: socketID, text: payload)
-                    subBox.set(subID: subID, socketID: socketID)
+                    let gen = expectedGen ?? self.frames.livePreview.currentSessionGeneration(for: envID)
+                    subBox.set(subID: subID, socketID: socketID, generation: gen)
                 } catch {
                     self.frames.livePreview.unregisterFrameSubscriber(subID: subID)
                     continuation.yield(.unavailable(reason: "disconnected"))
                 }
             }
 
-            attachCurrent()
+            attachCurrent(self.frames.livePreview.currentSessionGeneration(for: envID))
 
             let sessionStream = self.frames.livePreview.subscribeSessionStates(environmentID: envID)
             let reconnectTask = Task {
-                var sawFirst = false
                 for await state in sessionStream {
                     if Task.isCancelled { break }
-                    if !sawFirst {
-                        sawFirst = true
-                        continue
-                    }
                     switch state {
-                    case .connected:
-                        attachCurrent()
+                    case .connected(let gen):
+                        // Only re-attach when this generation has not already been subscribed
+                        // (handles both pre-phone_hello initial connect and reconnects).
+                        if subBox.attachedGeneration() != gen {
+                            attachCurrent(gen)
+                        }
                     case .disconnected:
                         tearDownCurrent()
                         continuation.yield(.unavailable(reason: "disconnected"))
@@ -675,7 +682,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             params["tabId"] = tabID
         }
         do {
-            let raw = try await performCanonicalRPC(
+            let raw = try await performCanonicalRPCWithStructuredError(
                 environmentID: envID,
                 method: "live_view_take_control",
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
@@ -702,7 +709,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             params["tabId"] = tabID
         }
         do {
-            let raw = try await performCanonicalRPC(
+            let raw = try await performCanonicalRPCWithStructuredError(
                 environmentID: envID,
                 method: "live_view_release_control",
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
@@ -740,7 +747,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         }
         do {
             // `ClientFrame::LiveViewInput` takes `reqId` ONLY (NO `clientRequestId` per schema).
-            _ = try await performCanonicalRPC(
+            _ = try await performCanonicalRPCWithStructuredError(
                 environmentID: envID,
                 method: "live_view_input",
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
@@ -769,7 +776,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             params["tabId"] = tabID
         }
         do {
-            let raw = try await performCanonicalRPC(
+            let raw = try await performCanonicalRPCWithStructuredError(
                 environmentID: envID,
                 method: "live_view_navigate",
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
@@ -794,7 +801,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             params["reason"] = String(cleaned.prefix(512))
         }
         do {
-            _ = try await performCanonicalRPC(
+            _ = try await performCanonicalRPCWithStructuredError(
                 environmentID: envID,
                 method: "stop_computer_use",
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
@@ -956,7 +963,18 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             return
         }
 
-        guard let relayInput = Self.encodePhoneRelayInput(command) else { return }
+        guard let relayInput = Self.encodePhoneRelayInput(command) else {
+            switch command {
+            case .touch(.begin, _), .touch(.move, _):
+                return
+            case .key(_, isDown: false):
+                return
+            case .button(.rotate):
+                throw DevicePreviewError.transport("Device rotation is not supported over remote phone relay.")
+            default:
+                throw DevicePreviewError.transport("This input is not supported over remote phone relay.")
+            }
+        }
         var requestObj: [String: Any] = [
             "kind": "phoneInput",
             "deviceId": deviceID,
@@ -1131,11 +1149,18 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let payload = (root["deviceSettings"] as? [String: Any]) ?? root
         let frameObj = (payload["frame"] as? [String: Any]) ?? payload
-        guard let b64 = (frameObj["data"] as? String)
-            ?? (frameObj["imageBase64"] as? String)
-            ?? (frameObj["bytesBase64"] as? String),
+        guard let b64 = (frameObj["dataBase64"] as? String)
+            ?? (frameObj["data"] as? String)
+            ?? (frameObj["imageBase64"] as? String),
               let data = Data(base64Encoded: b64),
               !data.isEmpty else {
+            if let reason = (payload["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !reason.isEmpty {
+                throw DevicePreviewError.transport("Device preview unavailable (\(reason)).")
+            }
+            if (payload["secureScreen"] as? Bool) == true {
+                throw DevicePreviewError.transport("Device screen is protected or locked.")
+            }
             throw DevicePreviewError.transport("Device frame was empty.")
         }
         let dims = PhysicalIosDeviceEndpoints.imageDimensions(data)
@@ -1404,6 +1429,9 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
 
     static func mapLiveViewError(_ error: any Error) -> RemoteBrowserServiceError {
         if let existing = error as? RemoteBrowserServiceError { return existing }
+        if let structured = error as? LiveStructuredRPCError {
+            return .refused(reason: structured.reason, message: structured.message)
+        }
         if case GoatCoreError.environmentOffline = error { return .disconnected }
         let msg = error.localizedDescription
         let lower = msg.lowercased()
