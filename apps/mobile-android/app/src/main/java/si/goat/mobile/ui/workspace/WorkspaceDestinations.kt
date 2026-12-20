@@ -9,6 +9,7 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.features.newtask.NewTaskListFilters
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.devicepreview.DevicePreviewDestination
+import si.goat.mobile.features.diffviewer.registerDevToolsDestinations
 import si.goat.mobile.features.devicepreview.DevicePreviewSource
 import si.goat.mobile.features.devicepreview.isGoatEntryOnTop
 import si.goat.mobile.features.domainkit.registerGitNotesMediaDestinations
@@ -106,6 +107,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
         }
     }
     registerRichContentDestinations(coreClient)
+    registerDevToolsDestinations(coreClient)
 }
 
 /**
