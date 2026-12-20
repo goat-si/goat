@@ -97,6 +97,8 @@ public final class ThreadDetailViewModel {
     /// Queued outbox entry currently being edited in the composer (RN `queuedRunEdit`).
     public internal(set) var editingQueuedEntry: OutboxMessageEntry?
     public internal(set) var isSavingQueuedEdit: Bool = false
+    /// Unsent draft text stashed while editing a queued message so Cancel/Save restores it cleanly.
+    @ObservationIgnored var stashedDraftBeforeQueuedEdit: String?
     /// One-shot focus + caret request observed by the composer editor (Hook 1, RN `ThreadDetailScreen.tsx:1372-1381`).
     public internal(set) var composerFocusRequest: ComposerFocusRequest?
     var composerFocusSequence: UInt64 = 0
@@ -139,8 +141,8 @@ public final class ThreadDetailViewModel {
     var activeStagingOperationCount: Int = 0
     var pendingStagingTasks: [Task<Void, Never>] = []
     var pendingCleanupTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var lastAppliedDeltaRevision: UInt64 = 0
-    @ObservationIgnored private var lastAppliedZeroRevDeltaSignature: (itemID: String?, offsetUTF16: UInt64?, text: String, isFinal: Bool)?
+    @ObservationIgnored var lastAppliedDeltaRevision: UInt64 = 0
+    @ObservationIgnored var lastAppliedZeroRevDeltaSignature: (itemID: String?, offsetUTF16: UInt64?, text: String, isFinal: Bool)?
     var activeDeltaItemID: String?
 
     public init(
@@ -397,11 +399,14 @@ public final class ThreadDetailViewModel {
 
     /// True when the backing client supports `clear_session` on this local, connected thread.
     public var canClearSession: Bool {
-        isDetailLoaded
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        return isDetailLoaded
             && !isMachineOffline
             && connection.phase == .connected
             && editingQueuedEntry == nil
+            && Self.parseRemoteThreadID(rawThreadID) == nil
             && !ThreadFloatingControlLogic.isRemoteMachineThread(threadID)
+            && !ThreadFloatingControlLogic.isRemoteMachineThread(rawThreadID)
             && ThreadSessionActionsClientResolver.resolve(client) != nil
     }
 
@@ -421,6 +426,10 @@ public final class ThreadDetailViewModel {
             let normalizedItemID = rawItemID?.isEmpty == false ? rawItemID : nil
             let offsetUTF16 = userInfo?["deltaOffsetUtf16"] as? UInt64
             if revision > 0 {
+                // Allow a new turn/item starting at offset 0 (or post-reconnect revision reset) without dropping chunks.
+                if offsetUTF16 == 0, let normalizedItemID, normalizedItemID != activeDeltaItemID {
+                    lastAppliedDeltaRevision = 0
+                }
                 guard revision > lastAppliedDeltaRevision else { return }
                 lastAppliedDeltaRevision = revision
                 lastAppliedZeroRevDeltaSignature = nil
@@ -445,6 +454,8 @@ public final class ThreadDetailViewModel {
             }
             if deltaIsFinal {
                 finalizeStreamingTail()
+                lastAppliedDeltaRevision = 0
+                lastAppliedZeroRevDeltaSignature = nil
                 requestLiveRefresh(debounceMs: 100)
             }
             return
@@ -547,8 +558,9 @@ public final class ThreadDetailViewModel {
         guard raw.hasPrefix("goat2-remote:") else { return nil }
         let rest = raw.dropFirst("goat2-remote:".count)
         guard let colon = rest.firstIndex(of: ":") else { return nil }
-        let nodeID = String(rest[..<colon])
-        let inner = String(rest[rest.index(after: colon)...])
+        let rawNode = String(rest[..<colon])
+        let nodeID = (rawNode.removingPercentEncoding ?? rawNode).trimmingCharacters(in: .whitespacesAndNewlines)
+        let inner = String(rest[rest.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !nodeID.isEmpty, !inner.isEmpty else { return nil }
         return (nodeID, inner)
     }
@@ -613,6 +625,9 @@ public final class ThreadDetailViewModel {
     }
 
     public func beginEditingQueuedMessage(_ entry: OutboxMessageEntry) {
+        if editingQueuedEntry == nil {
+            stashedDraftBeforeQueuedEdit = draftText
+        }
         editingQueuedEntry = entry
         draftText = entry.text
         requestComposerFocus()
@@ -621,8 +636,10 @@ public final class ThreadDetailViewModel {
     public func cancelEditingQueuedMessage() {
         guard let entry = editingQueuedEntry else { return }
         editingQueuedEntry = nil
+        let stashed = stashedDraftBeforeQueuedEdit
+        stashedDraftBeforeQueuedEdit = nil
         if draftText == entry.text {
-            draftText = ""
+            draftText = stashed ?? ""
         }
     }
 
@@ -661,14 +678,19 @@ public final class ThreadDetailViewModel {
                 waitReason: updated.waitReason,
                 status: updated.status
             )
-            outboxEntries = ThreadQueuedMessages.replacingEntry(mergedEntry, in: outboxEntries)
-            locallyQueuedOutboxEntries = locallyQueuedOutboxEntries.map { local in
-                local.entry.id == mergedEntry.id
-                    ? LocallyQueuedOutboxEntry(entry: mergedEntry, queuedAfter: local.queuedAfter)
-                    : local
+            // Never re-insert a zombie entry if the queued message already drained or was cancelled while awaiting.
+            if outboxEntries.contains(where: { $0.id == mergedEntry.id }) {
+                outboxEntries = ThreadQueuedMessages.replacingEntry(mergedEntry, in: outboxEntries)
+                locallyQueuedOutboxEntries = locallyQueuedOutboxEntries.map { local in
+                    local.entry.id == mergedEntry.id
+                        ? LocallyQueuedOutboxEntry(entry: mergedEntry, queuedAfter: local.queuedAfter)
+                        : local
+                }
             }
             editingQueuedEntry = nil
-            draftText = ""
+            let stashed = stashedDraftBeforeQueuedEdit
+            stashedDraftBeforeQueuedEdit = nil
+            draftText = stashed ?? ""
             return true
         } catch {
             sendErrorMessage = error.localizedDescription
@@ -867,6 +889,9 @@ public final class ThreadDetailViewModel {
             try await client.cancelOutboxMessage(entryID: id)
             locallyQueuedOutboxEntries.removeAll { $0.entry.id == id }
             outboxEntries.removeAll { $0.id == id }
+            if editingQueuedEntry?.id == id {
+                cancelEditingQueuedMessage()
+            }
             deleteOwnedStagedFiles(for: attachmentsSnapshot)
         } catch {
             sendErrorMessage = error.localizedDescription

@@ -964,11 +964,26 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient {
             ?? (forkedObj["id"] as? String)
             ?? (root["threadId"] as? String)
             ?? UUID().uuidString
-        let scopedID = HostScopedThreadID.format(environmentID: envID, threadID: forkedRawID)
-        if let existing = frames.liveThreads(environmentID: envID).first(where: { $0.id == scopedID }) {
+        let remoteNode = (target.remoteMachineWire?["nodeId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let isRemoteFork = (remoteNode?.isEmpty == false)
+        let returnedRawID = isRemoteFork ? "goat2-remote:\(remoteNode!):\(forkedRawID)" : forkedRawID
+        let scopedID = HostScopedThreadID.format(environmentID: envID, threadID: returnedRawID)
+        if let remoteNode, !remoteNode.isEmpty {
+            let peerScopedID = HostScopedThreadID.format(environmentID: remoteNode, threadID: forkedRawID)
+            if let existing = frames.liveThreads().first(where: { $0.id == peerScopedID || $0.id == scopedID }) {
+                return existing
+            }
+        } else if let existing = frames.liveThreads(environmentID: envID).first(where: { $0.id == scopedID }) {
             return existing
         }
-        let machineName = lock.withLock { pairedMachines[envID]?.displayName } ?? frames.hostLabel(for: envID) ?? envID
+        let remoteName = (target.remoteMachineWire?["name"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let machineName: String = if let remoteNode, !remoteNode.isEmpty {
+            (remoteName?.isEmpty == false ? remoteName! : remoteNode)
+        } else {
+            lock.withLock { pairedMachines[envID]?.displayName } ?? frames.hostLabel(for: envID) ?? envID
+        }
         let parentMeta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
         let projectTitle = parentMeta?.projectID.flatMap { pid in
             frames.catalog.liveProjects(environmentID: envID).first(where: { $0.id == pid })?.title
@@ -1017,56 +1032,116 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         let envID = target.transportEnvironmentID
         let wireThreadID = target.wireThreadID
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
         let isConnected = lock.withLock { socketIDByEnv[envID] != nil }
 
-        if isConnected {
-            var rpcPayload: [String: Any] = [
-                "threadId": wireThreadID,
-                "inputId": entryID,
-                "text": trimmed,
-            ]
-            if let machine = target.remoteMachineWire {
-                rpcPayload["machine"] = machine
-            }
-            _ = try await performCanonicalRPC(
-                environmentID: envID,
-                method: "edit_queued",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(rpcPayload),
-                clientRequestID: UUID().uuidString
-            )
-        }
-
-        // Keep local outbox entry synchronized when present in SQLite outbox.
+        // Check both in-memory tracking and SQLite outbox (persisted across app restarts).
         let tracked = lock.withLock { outboxScopeByEntryID[entryID] }
-        var updatedPayload: [String: Any] = (tracked.flatMap { LiveGoatCoreClientProjections.parseJSONObject($0.payloadJSON) }) ?? [
-            "threadId": wireThreadID,
-            "mode": "followup",
-        ]
-        updatedPayload["text"] = trimmed
-        if let machine = target.remoteMachineWire {
-            updatedPayload["machine"] = machine
-        }
-        let updatedJSON = LiveGoatCoreClientProjections.encodeJSON(updatedPayload)
-        if let tracked {
-            _ = try? bridge.cancelOutbox(entryID: entryID)
-            _ = try? bridge.enqueueOutbox(
+        let persistedRecord: NativeOutboxEntryRecord? = {
+            var records = (try? bridge.listOutbox(environmentID: envID, scopeID: wireThreadID)) ?? []
+            if wireThreadID != rawThreadID {
+                records.append(contentsOf: (try? bridge.listOutbox(environmentID: envID, scopeID: rawThreadID)) ?? [])
+            }
+            return records.first(where: { $0.entryID == entryID })
+        }()
+        let isLocalOutboxEntry = persistedRecord != nil || tracked != nil || entryID.hasPrefix("outbox-")
+
+        if isLocalOutboxEntry {
+            guard persistedRecord != nil || tracked != nil else {
+                throw GoatCoreError.rpcFailure(message: "That queued message is no longer pending.")
+            }
+            let preservedPaths = Self.localOutboxAttachmentPaths(for: entryID)
+            if (persistedRecord?.attachmentPathCount ?? 0) > 0, preservedPaths.isEmpty {
+                throw GoatCoreError.rpcFailure(
+                    message: "Queued messages with attachments cannot be edited after restart. Cancel and resend instead."
+                )
+            }
+            let basePayloadJSON = tracked?.payloadJSON ?? persistedRecord?.payloadJSON
+            var updatedPayload: [String: Any] = basePayloadJSON
+                .flatMap { LiveGoatCoreClientProjections.parseJSONObject($0) }
+                ?? [
+                    "threadId": wireThreadID,
+                    "mode": "followup",
+                ]
+            updatedPayload["text"] = trimmed
+            if let machine = target.remoteMachineWire {
+                updatedPayload["machine"] = machine
+            }
+            let updatedJSON = LiveGoatCoreClientProjections.encodeJSON(updatedPayload)
+            let scopeID = tracked?.threadID ?? persistedRecord?.scopeID ?? wireThreadID
+            let clientRequestID = tracked?.clientRequestID ?? persistedRecord?.clientRequestID ?? UUID().uuidString
+            _ = try bridge.cancelOutbox(entryID: entryID)
+            _ = try bridge.enqueueOutbox(
                 entryID: entryID,
-                clientRequestID: tracked.clientRequestID,
+                clientRequestID: clientRequestID,
                 environmentID: envID,
-                scopeID: wireThreadID,
+                scopeID: scopeID,
                 kind: .threadMessage,
                 payloadJSON: updatedJSON,
-                attachmentPaths: []
+                attachmentPaths: preservedPaths
             )
             lock.withLock {
                 outboxScopeByEntryID[entryID] = (
                     environmentID: envID,
-                    threadID: wireThreadID,
-                    clientRequestID: tracked.clientRequestID,
+                    threadID: scopeID,
+                    clientRequestID: clientRequestID,
                     payloadJSON: updatedJSON
                 )
             }
+            Self.recordLocalOutboxAttachmentPaths(preservedPaths, for: entryID)
+            // Only forward `edit_queued` to the host for host-known IDs (local `outbox-*` rows have not
+            // been assigned a server `inputId` yet and would be rejected with `not_found`).
+            if isConnected, !entryID.hasPrefix("outbox-") {
+                var rpcPayload: [String: Any] = [
+                    "threadId": wireThreadID,
+                    "inputId": entryID,
+                    "text": trimmed,
+                ]
+                if let machine = target.remoteMachineWire {
+                    rpcPayload["machine"] = machine
+                }
+                _ = try await performCanonicalRPC(
+                    environmentID: envID,
+                    method: "edit_queued",
+                    paramsJSON: LiveGoatCoreClientProjections.encodeJSON(rpcPayload),
+                    clientRequestID: UUID().uuidString
+                )
+            }
+            notifyPendingOutboxChanged(environmentID: envID, threadID: scopeID, isNewThreadCreation: false)
+            let createdAt: Date = {
+                if let ms = persistedRecord?.createdAtMs, ms > 0 {
+                    return Date(timeIntervalSince1970: Double(ms) / 1000.0)
+                }
+                return Date()
+            }()
+            return OutboxMessageEntry(
+                id: entryID,
+                threadID: target.cacheScopedID,
+                text: trimmed,
+                attachments: LiveGoatCoreClientProjections.decodeOutboxAttachments(updatedPayload["attachments"]),
+                createdAt: createdAt,
+                status: .queued
+            )
         }
+
+        // Host-queued entry (`inputId` owned by the host thread actor): requires an active connection.
+        guard isConnected else {
+            throw GoatCoreError.environmentOffline(environmentID: envID)
+        }
+        var rpcPayload: [String: Any] = [
+            "threadId": wireThreadID,
+            "inputId": entryID,
+            "text": trimmed,
+        ]
+        if let machine = target.remoteMachineWire {
+            rpcPayload["machine"] = machine
+        }
+        _ = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "edit_queued",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(rpcPayload),
+            clientRequestID: UUID().uuidString
+        )
         notifyPendingOutboxChanged(environmentID: envID, threadID: wireThreadID, isNewThreadCreation: false)
         return OutboxMessageEntry(
             id: entryID,

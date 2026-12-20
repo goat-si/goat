@@ -35,6 +35,11 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
         private var _inboundHandler: (@Sendable (String, String, String) -> Void)?
         private var _penHttpUploadHandler: (@Sendable (PenHttpUploadRequest) -> PenHttpUploadResponse)?
         private var _penHttpFetchHandler: (@Sendable (PenHttpRequest) -> PenHttpBinaryResponse)?
+        private var _enqueuedAttachmentPathsByEntryID: [String: [String]] = [:]
+
+        func recordedAttachmentPaths(for entryID: String) -> [String] {
+            lock.withLock { _enqueuedAttachmentPathsByEntryID[entryID] ?? [] }
+        }
 
         func setPenHttpUploadHandler(_ handler: (@Sendable (PenHttpUploadRequest) -> PenHttpUploadResponse)?) {
             lock.withLock { _penHttpUploadHandler = handler }
@@ -136,7 +141,8 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
                 ?? inner.activeMarkdownSnapshot(environmentID: environmentID, threadID: threadID)
         }
         func enqueueOutbox(entryID: String, clientRequestID: String, environmentID: String, scopeID: String, kind: NativeOutboxKind, payloadJSON: String, attachmentPaths: [String]) throws -> NativeOutboxEntryRecord {
-            try inner.enqueueOutbox(entryID: entryID, clientRequestID: clientRequestID, environmentID: environmentID, scopeID: scopeID, kind: kind, payloadJSON: payloadJSON, attachmentPaths: attachmentPaths)
+            lock.withLock { _enqueuedAttachmentPathsByEntryID[entryID] = attachmentPaths }
+            return try inner.enqueueOutbox(entryID: entryID, clientRequestID: clientRequestID, environmentID: environmentID, scopeID: scopeID, kind: kind, payloadJSON: payloadJSON, attachmentPaths: attachmentPaths)
         }
         func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
             try inner.listOutbox(environmentID: environmentID, scopeID: scopeID)
@@ -563,13 +569,13 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
             }
         }
 
-        // 1. Remote fork_thread includes runId, title, and machine
+        // 1. Remote fork_thread includes runId, title, and machine, and preserves `goat2-remote:<node>:` routing
         let forked = try await client.forkThread(
             threadID: "env-hub::goat2-remote:node-peer:thr-src",
             runID: "run-9",
             title: "Branch A"
         )
-        XCTAssertEqual(forked.id, "env-hub::thr-forked-1")
+        XCTAssertEqual(forked.id, "env-hub::goat2-remote:node-peer:thr-forked-1")
         let forkParams = try XCTUnwrap(bridge.recordedRPCParams(for: "fork_thread").first)
         let forkObj = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(forkParams))
         XCTAssertEqual(forkObj["threadId"] as? String, "thr-src")
@@ -592,14 +598,49 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
             // Expected refusal per host phone_policy.rs (ClearSession { machine: None })
         }
 
-        // 3. edit_queued updates text over canonical RPC
-        let queued = try await client.queueOutboxMessage(threadID: "env-hub::thr-local", text: "original", attachments: [])
-        let edited = try await client.editQueuedMessage(threadID: "env-hub::thr-local", entryID: queued.id, newText: "revised prompt")
-        XCTAssertEqual(edited.text, "revised prompt")
+        // 3a. Local SQLite outbox entry (`outbox-*`) edits cleanly in SQLite while online WITHOUT failing on host `edit_queued`,
+        //     and preserves staged attachment paths!
+        let attachment = ComposerAttachmentItem(
+            id: "att-q-1",
+            fileName: "shot.png",
+            mimeType: "image/png",
+            sizeLabel: "1 KB",
+            localURI: "file:///tmp/shot.png"
+        )
+        let queued = try await client.queueOutboxMessage(threadID: "env-hub::thr-local", text: "original", attachments: [attachment])
+        let editedLocal = try await client.editQueuedMessage(threadID: "env-hub::thr-local", entryID: queued.id, newText: "revised local prompt")
+        XCTAssertEqual(editedLocal.text, "revised local prompt")
+        XCTAssertTrue(bridge.recordedRPCParams(for: "edit_queued").isEmpty, "Local outbox-* edits must not call host edit_queued")
+        let persistedAfterEdit = try XCTUnwrap(bridge.listOutbox(environmentID: "env-hub", scopeID: "thr-local").first(where: { $0.entryID == queued.id }))
+        XCTAssertEqual(bridge.recordedAttachmentPaths(for: queued.id), ["file:///tmp/shot.png"], "Editing a local queued message must preserve its staged attachment paths")
+        let persistedPayload = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(persistedAfterEdit.payloadJSON))
+        XCTAssertEqual(persistedPayload["text"] as? String, "revised local prompt")
+
+        // 3b. Host-queued entry (`inp_host_1`, not in local outbox) calls canonical `edit_queued` RPC!
+        let editedHost = try await client.editQueuedMessage(threadID: "env-hub::thr-local", entryID: "inp_host_1", newText: "revised host prompt")
+        XCTAssertEqual(editedHost.text, "revised host prompt")
         let editParams = try XCTUnwrap(bridge.recordedRPCParams(for: "edit_queued").first)
         let editObj = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(editParams))
-        XCTAssertEqual(editObj["inputId"] as? String, queued.id)
-        XCTAssertEqual(editObj["text"] as? String, "revised prompt")
+        XCTAssertEqual(editObj["inputId"] as? String, "inp_host_1")
+        XCTAssertEqual(editObj["text"] as? String, "revised host prompt")
+
+        // 3c. Post-restart offline edit of a persisted SQLite entry (not in `outboxScopeByEntryID`) updates SQLite cleanly!
+        let postRestartID = "outbox-persisted-restart-1"
+        _ = try bridge.enqueueOutbox(
+            entryID: postRestartID,
+            clientRequestID: "req-restart-1",
+            environmentID: "env-hub",
+            scopeID: "thr-local",
+            kind: .threadMessage,
+            payloadJSON: #"{"threadId":"thr-local","text":"before restart","mode":"followup"}"#,
+            attachmentPaths: []
+        )
+        _ = client.lock.withLock { client.socketIDByEnv.removeValue(forKey: "env-hub") }
+        let editedOffline = try await client.editQueuedMessage(threadID: "env-hub::thr-local", entryID: postRestartID, newText: "after restart edit")
+        XCTAssertEqual(editedOffline.text, "after restart edit")
+        let persistedOffline = try XCTUnwrap(bridge.listOutbox(environmentID: "env-hub", scopeID: "thr-local").first(where: { $0.entryID == postRestartID }))
+        let offlinePayload = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(persistedOffline.payloadJSON))
+        XCTAssertEqual(offlinePayload["text"] as? String, "after restart edit")
     }
 
     @MainActor
@@ -651,6 +692,29 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
 
         let cleared = await vm.clearSession()
         XCTAssertTrue(cleared)
+
+        // Cancelling a queued entry while editing clears `editingQueuedEntry` and restores stashed draft;
+        // draining via `applyLoadedDetail` also clears `editingQueuedEntry` without zombie re-insertion.
+        vm.draftText = "unsent draft"
+        await vm.queueCurrentDraftToOutbox()
+        let q2 = try XCTUnwrap(vm.outboxEntries.last)
+        vm.draftText = "keep my wip"
+        vm.beginEditingQueuedMessage(q2)
+        XCTAssertEqual(vm.editingQueuedEntry?.id, q2.id)
+        XCTAssertEqual(vm.draftText, "unsent draft")
+        await vm.cancelOutboxEntry(id: q2.id)
+        XCTAssertNil(vm.editingQueuedEntry)
+        XCTAssertEqual(vm.draftText, "keep my wip")
+
+        // Scoped remote thread (`env-1::goat2-remote:peer-2:thr-r`) must have `canClearSession == false`
+        let remoteVM = ThreadDetailViewModel(
+            threadID: "env-1::goat2-remote:peer-2:thr-r",
+            machineID: "env-1",
+            client: client
+        )
+        await remoteVM.load()
+        XCTAssertTrue(remoteVM.canForkThread)
+        XCTAssertFalse(remoteVM.canClearSession, "Scoped remote thread must disable /clear")
     }
 
     // MARK: - TF5-A #5: Mentions (`@thread:`) & Hoisted Regex Behavioral Parity

@@ -52,17 +52,12 @@ public enum ThreadQueuedMessages {
         )
     }
 
-    /// Replaces a matching queued entry in place, preserving send order.
+    /// Replaces a matching queued entry in place, preserving send order. Never re-inserts an entry
+    /// that was already drained or cancelled out of `entries`.
     public static func replacingEntry(_ updated: OutboxMessageEntry, in entries: [OutboxMessageEntry]) -> [OutboxMessageEntry] {
-        var found = false
-        let mapped = entries.map { entry -> OutboxMessageEntry in
-            if entry.id == updated.id {
-                found = true
-                return updated
-            }
-            return entry
+        entries.map { entry -> OutboxMessageEntry in
+            entry.id == updated.id ? updated : entry
         }
-        return found ? mapped : entries + [updated]
     }
 }
 

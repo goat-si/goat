@@ -373,6 +373,14 @@ extension ThreadDetailViewModel {
         composerConfig = detail.composerConfig
         confirmedComposerConfig = detail.composerConfig
         outboxEntries = mergedOutbox
+        if let editing = editingQueuedEntry, !mergedOutbox.contains(where: { $0.id == editing.id }) {
+            editingQueuedEntry = nil
+            let stashed = stashedDraftBeforeQueuedEdit
+            stashedDraftBeforeQueuedEdit = nil
+            if draftText == editing.text {
+                draftText = stashed ?? ""
+            }
+        }
         runState = detail.runState
         liveReconnectStartedAt = ComposerConnectionNotice.liveReconnectStart(
             previous: hasAppliedDetail ? connection.phase : nil,
@@ -389,6 +397,8 @@ extension ThreadDetailViewModel {
         } else {
             streamingTail.reset(messageID: nil, initialText: "")
             activeDeltaItemID = nil
+            lastAppliedZeroRevDeltaSignature = nil
+            lastAppliedDeltaRevision = 0
         }
     }
 

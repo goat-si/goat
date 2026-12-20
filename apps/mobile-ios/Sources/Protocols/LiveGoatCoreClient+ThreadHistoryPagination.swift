@@ -489,7 +489,9 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
                 oldestSeq: oldest,
                 newestSeq: newest,
                 foldedTurns: remainingFolded?.isEmpty == true ? nil : remainingFolded,
-                providerSlashCommands: existing?.providerSlashCommands ?? fetched.providerSlashCommands
+                providerSlashCommands: fetched.providerSlashCommands.isEmpty
+                    ? (existing?.providerSlashCommands ?? [])
+                    : fetched.providerSlashCommands
             )
             storeLocked(scopedThreadID, entry: next)
             return (next.asParsedPage, fetched.lines.count)

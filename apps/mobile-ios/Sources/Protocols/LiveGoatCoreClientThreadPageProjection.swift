@@ -708,7 +708,7 @@ extension LiveGoatCoreClientProjections {
         let pageObj = (root?["page"] as? [String: Any]) ?? root
         let rawList: [[String: Any]]? = (pageObj?["slashCommands"] as? [[String: Any]])
             ?? (root?["slashCommands"] as? [[String: Any]])
-            ?? lines.reversed().compactMap { entry -> [[String: Any]]? in
+            ?? lines.lazy.reversed().compactMap { entry -> [[String: Any]]? in
                 (entry["slashCommands"] as? [[String: Any]])
                     ?? ((entry["provider"] as? [String: Any])?["slashCommands"] as? [[String: Any]])
             }.first

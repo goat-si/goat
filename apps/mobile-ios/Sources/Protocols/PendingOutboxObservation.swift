@@ -125,12 +125,11 @@ final class PendingOutboxObservation {
             }
             let classification = PendingOutboxChangeClassifier.classify(events)
             if classification.shouldNotify {
-                let userInfo = classification.userInfo
                 DispatchQueue.main.async {
                     NotificationCenter.default.post(
                         name: .goatPendingOutboxDidChange,
                         object: nil,
-                        userInfo: userInfo
+                        userInfo: classification.userInfo
                     )
                 }
             }

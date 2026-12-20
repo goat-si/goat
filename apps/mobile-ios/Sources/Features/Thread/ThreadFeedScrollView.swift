@@ -791,7 +791,9 @@ public struct ThreadFeedRowView: View {
     }
 
     private func editQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
-        guard case .queued(let entry) = message.localTime else { return nil }
+        guard case .queued(let entry) = message.localTime,
+              entry.status != .sending,
+              !viewModel.inFlightOutboxIDs.contains(entry.id) else { return nil }
         let vm = viewModel
         return {
             vm.beginEditingQueuedMessage(entry)

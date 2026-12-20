@@ -1,5 +1,43 @@
 import Foundation
 
+/// Bounded process-lifetime store retaining staged attachment paths for local outbox entries so
+/// `editQueuedMessage` preserves attachment URIs without modifying `LiveGoatCoreClient`'s stored properties.
+private final class LocalOutboxAttachmentPathCache: @unchecked Sendable {
+    static let shared = LocalOutboxAttachmentPathCache()
+    private let lock = NSLock()
+    private var pathsByEntryID: [String: [String]] = [:]
+    private var order: [String] = []
+    private let maxEntries = 256
+
+    func record(_ paths: [String], for entryID: String) {
+        lock.withLock {
+            if paths.isEmpty {
+                pathsByEntryID.removeValue(forKey: entryID)
+                order.removeAll { $0 == entryID }
+                return
+            }
+            pathsByEntryID[entryID] = paths
+            order.removeAll { $0 == entryID }
+            order.append(entryID)
+            if order.count > maxEntries {
+                let evicted = order.removeFirst()
+                pathsByEntryID.removeValue(forKey: evicted)
+            }
+        }
+    }
+
+    func paths(for entryID: String) -> [String] {
+        lock.withLock { pathsByEntryID[entryID] ?? [] }
+    }
+
+    func remove(_ entryID: String) {
+        lock.withLock {
+            pathsByEntryID.removeValue(forKey: entryID)
+            order.removeAll { $0 == entryID }
+        }
+    }
+}
+
 /// Paths 3, 4, and 5 on `LiveGoatCoreClient`:
 /// - Path 3: Thread feed (`subscribe_thread` + `read_page` with `before` & `lines` + active Markdown tail)
 /// - Path 4: Message send (Rust send-first outbox + `send_input` `InputMode` + `cancel_queued` `inputId`)
@@ -362,7 +400,10 @@ extension LiveGoatCoreClient {
         let envID = target.transportEnvironmentID
         let rawThreadID = target.rawThreadID
         let scoped = HostScopedThreadID.format(environmentID: target.threadEnvironmentID, threadID: rawThreadID)
-        let resolvedConfig = configuration ?? lock.withLock { composerConfigByScopedThread[scoped] }
+        let cacheScoped = HostScopedThreadID.format(environmentID: envID, threadID: HostScopedThreadID.rawThreadID(from: threadID))
+        let resolvedConfig = configuration ?? lock.withLock {
+            composerConfigByScopedThread[scoped] ?? composerConfigByScopedThread[cacheScoped]
+        }
         let clientRequestID = UUID().uuidString
         let entryID = "outbox-\(clientRequestID)"
 
@@ -432,6 +473,7 @@ extension LiveGoatCoreClient {
         }
         let payloadJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
 
+        let attachmentPaths = attachments.map(\.localURI)
         _ = try bridge.enqueueOutbox(
             entryID: entryID,
             clientRequestID: clientRequestID,
@@ -439,8 +481,9 @@ extension LiveGoatCoreClient {
             scopeID: rawThreadID,
             kind: .threadMessage,
             payloadJSON: payloadJSON,
-            attachmentPaths: attachments.map(\.localURI)
+            attachmentPaths: attachmentPaths
         )
+        Self.recordLocalOutboxAttachmentPaths(attachmentPaths, for: entryID)
         lock.withLock {
             outboxEmptyConfirmedEnvs.remove(envID)
             outboxGenerationByEnv[envID] = (outboxGenerationByEnv[envID] ?? 0) &+ 1
@@ -469,6 +512,7 @@ extension LiveGoatCoreClient {
                 )
                 try? bridge.ackOutboxDelivered(clientRequestID: clientRequestID)
                 _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
+                Self.removeLocalOutboxAttachmentPaths(for: entryID)
                 if let serverInputID = LiveGoatCoreClientProjections.extractInputID(from: rpcJSON) {
                     resolvedMessageID = serverInputID
                 }
@@ -477,6 +521,7 @@ extension LiveGoatCoreClient {
                 // leave a duplicate/phantom SQLite outbox row on offline drop or RPC rejection.
                 _ = try? bridge.cancelOutbox(entryID: entryID)
                 _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
+                Self.removeLocalOutboxAttachmentPaths(for: entryID)
                 throw error
             }
         }
@@ -601,6 +646,7 @@ extension LiveGoatCoreClient {
             payload["machine"] = machine
         }
         let payloadJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
+        let attachmentPaths = attachments.map(\.localURI)
         _ = try bridge.enqueueOutbox(
             entryID: entryID,
             clientRequestID: clientRequestID,
@@ -608,8 +654,9 @@ extension LiveGoatCoreClient {
             scopeID: wireThreadID,
             kind: .threadMessage,
             payloadJSON: payloadJSON,
-            attachmentPaths: attachments.map(\.localURI)
+            attachmentPaths: attachmentPaths
         )
+        Self.recordLocalOutboxAttachmentPaths(attachmentPaths, for: entryID)
         lock.withLock {
             outboxEmptyConfirmedEnvs.remove(envID)
             outboxGenerationByEnv[envID] = (outboxGenerationByEnv[envID] ?? 0) &+ 1
@@ -681,6 +728,7 @@ extension LiveGoatCoreClient {
             )
             try? bridge.ackOutboxDelivered(clientRequestID: tracked.clientRequestID)
             _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
+            Self.removeLocalOutboxAttachmentPaths(for: entryID)
             if let serverInputID = LiveGoatCoreClientProjections.extractInputID(from: rpcJSON) {
                 resolvedID = serverInputID
             }
@@ -697,6 +745,7 @@ extension LiveGoatCoreClient {
         guard try bridge.cancelOutbox(entryID: entryID) else {
             throw GoatCoreError.rpcFailure(message: "The queued message could not be removed.")
         }
+        Self.removeLocalOutboxAttachmentPaths(for: entryID)
         if let messageID = Self.newThreadMessageID(entryID: entryID) {
             let ref = lock.withLock { newThreadEnqueuedByMessageID.removeValue(forKey: messageID) }
             notifyPendingOutboxChanged(environmentID: ref?.environmentId, threadID: ref?.threadId, isNewThreadCreation: true)
@@ -725,5 +774,17 @@ extension LiveGoatCoreClient {
         } else {
             notifyPendingOutboxChanged(environmentID: nil, threadID: nil, isNewThreadCreation: false)
         }
+    }
+
+    static func recordLocalOutboxAttachmentPaths(_ paths: [String], for entryID: String) {
+        LocalOutboxAttachmentPathCache.shared.record(paths, for: entryID)
+    }
+
+    static func localOutboxAttachmentPaths(for entryID: String) -> [String] {
+        LocalOutboxAttachmentPathCache.shared.paths(for: entryID)
+    }
+
+    static func removeLocalOutboxAttachmentPaths(for entryID: String) {
+        LocalOutboxAttachmentPathCache.shared.remove(entryID)
     }
 }
