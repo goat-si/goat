@@ -162,6 +162,98 @@ final class Wave3BThreadFeedParityTests: XCTestCase {
         XCTAssertEqual(failed.outcome, .failure)
     }
 
+    func testLiveFeedProjectionCoversFileChangeDiffStrAdditionsOnlyOutputFailureAndSubagentStates() throws {
+        let json = """
+        {
+          "lines": [
+            {"type": "run.started", "runId": "r-2", "createdAt": "2026-12-20T10:00:00.000Z"},
+            {"type": "user_message", "id": "u-2", "runId": "r-2", "text": "Run checks", "createdAt": "2026-12-20T10:00:00.000Z"},
+            {
+              "type": "item.completed",
+              "runId": "r-2",
+              "createdAt": "2026-12-20T10:00:01.000Z",
+              "item": {
+                "id": "fc-1",
+                "type": "file_change",
+                "fileName": "Sources/NewFile.swift",
+                "additions": 14,
+                "diffStr": "+let x = 1",
+                "status": "completed"
+              }
+            },
+            {
+              "type": "item.completed",
+              "runId": "r-2",
+              "createdAt": "2026-12-20T10:00:02.000Z",
+              "item": {
+                "id": "cmd-1",
+                "type": "command_execution",
+                "input": "check demo",
+                "output": "FAIL: mismatch",
+                "outputIndicatesFailure": true,
+                "status": "completed"
+              }
+            },
+            {
+              "type": "item.completed",
+              "runId": "r-2",
+              "createdAt": "2026-12-20T10:00:03.000Z",
+              "item": {
+                "id": "sub-cancelled",
+                "subagentId": "sa-c",
+                "type": "subagent",
+                "title": "Cancelled helper",
+                "status": "cancelled",
+                "startedAt": "2026-12-20T10:00:03.000Z",
+                "durationMs": 450
+              }
+            },
+            {
+              "type": "item.completed",
+              "runId": "r-2",
+              "createdAt": "2026-12-20T10:00:04.000Z",
+              "item": {
+                "id": "sub-active",
+                "subagentId": "sa-a",
+                "type": "subagent",
+                "title": "Running helper",
+                "status": "running",
+                "progress": "Scanning tests…",
+                "result": "Stale result",
+                "startedAt": "2026-12-20T10:00:04.000Z"
+              }
+            }
+          ]
+        }
+        """
+        let source = try XCTUnwrap(
+            LiveGoatCoreClientFeedProjection.projectFeedSource(json: json, messages: [], isStreamingActive: false)
+        )
+        let activities = source.entries.compactMap { entry -> ThreadFeedActivity? in
+            if case .activity(let activity) = entry { return activity }
+            return nil
+        }
+
+        let fileChange = try XCTUnwrap(activities.first { $0.id == "fc-1" })
+        XCTAssertEqual(fileChange.inlineDiff, "+let x = 1")
+        XCTAssertEqual(fileChange.lineCounts, ThreadFeedLineCounts(additions: 14, deletions: 0))
+
+        let cmd = try XCTUnwrap(activities.first { $0.id == "cmd-1" })
+        XCTAssertEqual(cmd.lifecycle, .failed)
+        XCTAssertTrue(cmd.indicatesFailure)
+
+        let cancelled = try XCTUnwrap(activities.first { $0.id == "sub-cancelled" })
+        XCTAssertEqual(cancelled.lifecycle, .stopped)
+        let start = try XCTUnwrap(cancelled.subagent?.startedAt)
+        let end = try XCTUnwrap(cancelled.subagent?.completedAt)
+        XCTAssertEqual(end.timeIntervalSince(start), 0.45, accuracy: 0.001)
+
+        let active = try XCTUnwrap(activities.first { $0.id == "sub-active" })
+        XCTAssertEqual(active.lifecycle, .inProgress)
+        XCTAssertEqual(active.subagent?.detail, "Scanning tests…")
+        XCTAssertNil(active.subagent?.completedAt)
+    }
+
     // MARK: - Composer `@` Capabilities & Surface Icons (Screenshots 6 & 7)
 
     func testCapabilityCandidatesMatchRNOrderIconsAndInactiveState() throws {
@@ -170,6 +262,9 @@ final class Wave3BThreadFeedParityTests: XCTestCase {
         )
         XCTAssertEqual(candidates.map(\.title), ["Computer", "Browser", "Phone"])
         XCTAssertEqual(candidates.map(\.symbol), ["surface:computer", "surface:browser", "surface:phone"])
+        XCTAssertEqual(candidates[0].action, .insert("[Computer](goat-context://v1/capability/capability_computer-use)"))
+        XCTAssertEqual(candidates[1].action, .insert("[Browser](goat-context://v1/capability/capability_browser)"))
+        XCTAssertEqual(candidates[2].action, .insert("[Phone](goat-context://v1/phone-capability/capability_phone)"))
         XCTAssertTrue(candidates[0].isInactive)
         XCTAssertTrue(candidates[0].isInert)
         XCTAssertFalse(candidates[1].isInactive)
@@ -217,7 +312,7 @@ final class Wave3BThreadFeedParityTests: XCTestCase {
         ])
     }
 
-    func testChromeViewModelIncludesLocalCopyThreadActionAndReferenceFormat() {
+    func testChromeViewModelIncludesLocalCopyThreadActionAndSanitizesRemoteIDs() {
         let chrome = ThreadChromeViewModel(threadID: "thr_abc", client: UnconfiguredGoatCoreClient())
         let available = chrome.available(with: .none)
         XCTAssertTrue(available.contains(.copyThread))
@@ -226,6 +321,19 @@ final class Wave3BThreadFeedParityTests: XCTestCase {
             ThreadChromeViewModel.threadReference(threadID: "thr_abc", title: "Release readiness"),
             "[Release readiness](goat-context://v1/thread/thread_thr_abc)"
         )
+        let remoteRef = ThreadChromeViewModel.threadReference(
+            threadID: "goat2-remote:mac-studio:thr_99",
+            title: "Remote audit"
+        )
+        XCTAssertTrue(remoteRef.hasPrefix("[Remote audit](goat-context://v1/thread/"))
+        let prefix = "[Remote audit](goat-context://v1/thread/"
+        let contextID = String(remoteRef.dropFirst(prefix.count).dropLast())
+        XCTAssertNotNil(
+            contextID.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression),
+            "Remote thread context ID must match CONTEXT_ID_PATTERN, got \(contextID)"
+        )
+        XCTAssertFalse(contextID.contains(":"))
+
         let entries = ThreadHeaderLogic.threadActionEntries(
             snapshot: ThreadChromeSnapshot(threadID: "thr_abc"),
             layout: .phone,
@@ -236,13 +344,24 @@ final class Wave3BThreadFeedParityTests: XCTestCase {
 
     // MARK: - Headless Visual Render Proofs (Light & Dark, no simulator required)
 
-    func testHeadlessRendersOfWorklogSubagentsAndSlashAtPopoversInLightAndDark() throws {
+    func testHeadlessRendersOfWorklogSubagentsAndSlashAtPopoversInLightAndDark() async throws {
         let slashRows = [
             ComposerTriggerRow(id: "slash:model", section: nil, title: "/model", subtitle: "Switch model", symbol: "terminal", action: .clearToken(command: "model")),
             ComposerTriggerRow(id: "slash:status", section: nil, title: "/status", subtitle: "Show session status", symbol: "terminal", action: .clearToken(command: "status")),
             ComposerTriggerRow(id: "slash:side", section: nil, title: "/side", subtitle: "Ask a side question", symbol: "terminal", action: .insert("/side")),
             ComposerTriggerRow(id: "slash:btw", section: nil, title: "/btw", subtitle: "Same as /side", symbol: "terminal", action: .insert("/btw")),
             ComposerTriggerRow(id: "slash:clear", section: nil, title: "/clear", subtitle: "Clear context and start a fresh session", symbol: "terminal", action: .clearToken(command: "clear")),
+        ]
+        let longTitleRows = [
+            ComposerTriggerRow(
+                id: "file:long",
+                section: "Files & folders",
+                title: "LiveGoatCoreClientFeedProjectionWithVeryLongFilenameThatMustTruncateGracefully.swift",
+                subtitle: "apps/mobile-ios/Sources/Protocols",
+                symbol: "doc",
+                action: .insert("x"),
+                trailingBadge: "Repo"
+            ),
         ]
         let atCandidates = ComposerMentionSource.capabilityCandidates(
             computerUnavailableReason: "This build of GOAT 2 (Nightly) has no computer use."
@@ -277,10 +396,40 @@ final class Wave3BThreadFeedParityTests: XCTestCase {
             ]
         )
 
+        // Screenshot 1: reasoning-only expanded group detail renders indented markdown directly under toggle.
+        let reasoningRow = ThreadFeedRow.workLog(ThreadWorkLogRowsModel(
+            id: "work-details:work-group:r-board",
+            rows: [
+                ThreadWorkActivityRow(
+                    activity: ThreadFeedActivity(
+                        id: "r-board",
+                        createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+                        runID: "r1",
+                        kind: .reasoning,
+                        lifecycle: .completed,
+                        detail: "**Release readiness**\nCheck CI, signed builds and release notes before Friday."
+                    ),
+                    isLive: false,
+                    standInGroupID: nil,
+                    standInLabel: nil
+                ),
+            ],
+            isGroupDetail: true,
+            continuesWorkLog: false
+        ))
+        let feedVM = ThreadDetailViewModel(threadID: "thr-ios-scaffold", client: PreviewGoatCoreClient())
+        await feedVM.load()
+
         for (palette, scheme, name) in [
             (GoatColorPalette.light, ColorScheme.light, "light"),
             (GoatColorPalette.dark, ColorScheme.dark, "dark"),
         ] {
+            try assertRenders(
+                ThreadFeedRowView(row: reasoningRow, viewModel: feedVM, disclose: { $0() }, onOpenThread: nil, onOpenTurnDiff: nil),
+                palette: palette,
+                scheme: scheme,
+                label: "reasoning-group-detail-\(name)"
+            )
             try assertRenders(
                 ComposerTriggerMenuView(
                     kind: .slashCommand,
@@ -298,12 +447,26 @@ final class Wave3BThreadFeedParityTests: XCTestCase {
                     kind: .path,
                     rows: atRows,
                     emptyMessage: "No matching mentions.",
+                    errorMessage: "Search temporarily unavailable.",
+                    onSelect: { _ in },
+                    onDismiss: {},
+                    onRetry: {}
+                ),
+                palette: palette,
+                scheme: scheme,
+                label: "at-capabilities-popover-with-inline-error-\(name)"
+            )
+            try assertRenders(
+                ComposerTriggerMenuView(
+                    kind: .path,
+                    rows: longTitleRows,
+                    emptyMessage: "No matching mentions.",
                     onSelect: { _ in },
                     onDismiss: {}
                 ),
                 palette: palette,
                 scheme: scheme,
-                label: "at-capabilities-popover-\(name)"
+                label: "long-title-truncation-\(name)"
             )
             try assertRenders(
                 ThreadSubagentGroupView(

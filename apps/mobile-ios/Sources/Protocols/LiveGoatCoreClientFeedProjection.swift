@@ -226,7 +226,9 @@ enum LiveGoatCoreClientFeedProjection {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let out = (item["output"] as? String) ?? ""
             let exitCode = item["exitCode"] as? Int
-            let failed = (exitCode ?? 0) != 0 || ((item["status"] as? String)?.lowercased() == "failed")
+            let failed = (exitCode ?? 0) != 0
+                || ((item["status"] as? String)?.lowercased() == "failed")
+                || (item["outputIndicatesFailure"] as? Bool) == true
             guard seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
@@ -252,16 +254,16 @@ enum LiveGoatCoreClientFeedProjection {
                 }
             }
             guard seenEntryIDs.insert(id).inserted else { return }
-            let diff = (item["diff"] as? String) ?? (item["patch"] as? String)
+            let diff = (item["diffStr"] as? String) ?? (item["diff"] as? String) ?? (item["patch"] as? String)
             let statusRaw = ((item["status"] as? String) ?? "").lowercased()
             let failed = statusRaw == "failed" || (item["isError"] as? Bool) == true
             let additions = item["additions"] as? Int
             let deletions = item["deletions"] as? Int
             let lineCounts: ThreadFeedLineCounts? = {
-                if let additions, let deletions, additions + deletions > 0 {
-                    return ThreadFeedLineCounts(additions: additions, deletions: deletions)
-                }
-                return nil
+                guard additions != nil || deletions != nil else { return nil }
+                let add = max(0, additions ?? 0)
+                let del = max(0, deletions ?? 0)
+                return add + del > 0 ? ThreadFeedLineCounts(additions: add, deletions: del) : nil
             }()
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
@@ -352,14 +354,15 @@ enum LiveGoatCoreClientFeedProjection {
                 ?? "Subagent"
             let statusRaw = ((item["status"] as? String) ?? "completed").lowercased()
             let status = Self.projectedSubagentStatus(statusRaw)
-            let lifecycle: ThreadFeedLifecycle = status.isActive ? .inProgress : (status == .failed ? .failed : .completed)
+            let lifecycle = Self.projectedSubagentLifecycle(status)
             let providerID = (item["driver"] as? String)?.feedTrimmedNonEmpty
                 ?? (item["provider"] as? String)?.feedTrimmedNonEmpty
             let modelSelection = item["modelSelection"] as? [String: Any]
             let modelName = (item["model"] as? String)?.feedTrimmedNonEmpty
                 ?? (modelSelection?["model"] as? String)?.feedTrimmedNonEmpty
-            let detail = (item["result"] as? String)?.feedTrimmedNonEmpty
-                ?? (item["progress"] as? String)?.feedTrimmedNonEmpty
+            let progressText = (item["progress"] as? String)?.feedTrimmedNonEmpty
+            let resultText = (item["result"] as? String)?.feedTrimmedNonEmpty
+            let detail = status.isActive ? (progressText ?? resultText) : (resultText ?? progressText)
             let (startedAt, completedAt) = Self.projectedSubagentTimes(
                 item,
                 isActive: status.isActive,
@@ -451,6 +454,16 @@ enum LiveGoatCoreClientFeedProjection {
         }
     }
 
+    private static func projectedSubagentLifecycle(_ status: ThreadFeedSubagentStatus) -> ThreadFeedLifecycle {
+        switch status {
+        case .pending, .running, .waiting: return .inProgress
+        case .failed: return .failed
+        case .cancelled, .interrupted: return .stopped
+        case .idle: return .idle
+        case .completed: return .completed
+        }
+    }
+
     private static func projectedSubagentTimes(
         _ item: [String: Any],
         isActive: Bool,
@@ -460,11 +473,18 @@ enum LiveGoatCoreClientFeedProjection {
         let started = LiveGoatCoreClientProjections.parseSingleDate(
             item, keys: ["startedAtMs", "started_at_ms", "startedAt"]
         ) ?? fallbackCreated
-        let completed: Date? = isActive ? nil : (
+        var completed: Date? = isActive ? nil : (
             LiveGoatCoreClientProjections.parseSingleDate(
                 item, keys: ["completedAtMs", "completed_at_ms", "completedAt"]
             ) ?? fallbackUpdated
         )
+        if !isActive, let started {
+            let durationMs: Double? = LiveGoatCoreClientProjections.uint64Value(item["durationMs"]).map { Double($0) }
+                ?? (item["durationMs"] as? Double)
+            if let durationMs, durationMs > 0, completed == nil || completed == started {
+                completed = started.addingTimeInterval(durationMs / 1000.0)
+            }
+        }
         return (started, completed)
     }
 }

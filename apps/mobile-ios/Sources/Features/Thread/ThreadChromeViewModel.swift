@@ -55,15 +55,46 @@ public final class ThreadChromeViewModel {
         return kinds
     }
 
-    /// Canonical thread reference markdown chip (`[title](goat-context://v1/thread/thread_<id>)`),
-    /// matching RN `copyThreadShell` (`ThreadHeader.tsx:66-70`) and `ThreadsViewModel.threadReference`.
+    /// Canonical thread reference markdown chip (`[title](goat-context://v1/thread/<contextId>)`),
+    /// matching RN `copyThreadShell` (`ThreadHeader.tsx:66-70`) and `toKindScopedComposerContextId`
+    /// (`packages/shared/src/composerContextReferences.ts:43-74`), including remote thread IDs (`goat2-remote:...`).
     public static func threadReference(threadID: String, title: String) -> String {
         let collapsed = title
             .replacingOccurrences(of: #"[\[\]\\\r\n]"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
         let label = String(collapsed.prefix(200))
-        return "[\(label.isEmpty ? "thread" : label)](goat-context://v1/thread/thread_\(threadID))"
+        let contextID = sanitizedThreadContextID("thread_\(threadID)")
+        return "[\(label.isEmpty ? "thread" : label)](goat-context://v1/thread/\(contextID))"
+    }
+
+    /// Mirrors `toComposerContextId` (`packages/shared/src/composerContextReferences.ts:59-67`):
+    /// preserves valid `[A-Za-z0-9_-]{1,128}` IDs; otherwise slugs up to 48 chars + FNV-1a 64-bit hex digest.
+    private static func sanitizedThreadContextID(_ raw: String) -> String {
+        let validPattern = #"^[A-Za-z0-9_-]{1,128}$"#
+        if raw.range(of: validPattern, options: .regularExpression) != nil {
+            return raw
+        }
+        let slugRaw = raw
+            .replacingOccurrences(of: #"[^A-Za-z0-9_-]+"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let slug = String(slugRaw.prefix(48))
+        let digest = fnv1a64PairHex(raw)
+        return "\(slug.isEmpty ? "ctx" : slug)-\(digest)"
+    }
+
+    /// Exact port of `fnv1a64` in `packages/shared/src/composerContextReferences.ts:48-57` (UTF-16 code units).
+    private static func fnv1a64PairHex(_ value: String) -> String {
+        let units = Array(value.utf16)
+        var forward: UInt32 = 0x811c9dc5
+        var reverse: UInt32 = 0x9dc5811c
+        for index in units.indices {
+            forward ^= UInt32(units[index])
+            forward = forward &* 0x01000193
+            reverse ^= UInt32(units[units.count - 1 - index])
+            reverse = reverse &* 0x01000193
+        }
+        return String(format: "%08x%08x", forward, reverse)
     }
 
     /// Runs a menu or bar action. `messages` feeds Find; `threadTitle` feeds Copy thread when no external handler overrides it.

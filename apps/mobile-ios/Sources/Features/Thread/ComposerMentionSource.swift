@@ -2,14 +2,15 @@ import SwiftUI
 
 /// Composer @ mentions (P5B2-03, RN ThreadComposer.tsx:209,381 + use-composer-command-menu.ts:771-916) through lane
 /// 12B's trigger engine and ComposerTriggerMenuView (PR #6538). Native supplies Files & folders from
-/// client.searchFiles. Capabilities, skills, apps, threads and models are not ported yet (no native data or
-/// context seam), so their category rows are left out instead of shown inert.
+/// `client.searchFiles`. `capabilityCandidates` provides the RN capability row models/icons once the native
+/// composer carries typed `ComposerContextRecord` payloads and host CUA availability; until that seam lands,
+/// `ComposerMentionMenu` does not mount unwired capability rows or categories without a native source.
 public enum ComposerMentionSource {
     /// 12B's bare-@ categories that have no native source yet.
     public static let unsupportedCategoryIDs: Set<String> = ["category:skill", "category:app", "category:thread"]
 
-    /// RN `@` capabilities (`Computer`, `Browser`, `Phone`, matching `use-composer-command-menu.ts:771-799`
-    /// and `composerCapabilityItems.ts:62-66`).
+    /// RN `@` capabilities (`Computer`, `Browser`, `Phone`, matching `use-composer-command-menu.ts:771-799`,
+    /// `composerCapabilityItems.ts:62-66`, and `turnCapabilities.ts:25-39` canonical context hrefs).
     public static func capabilityCandidates(
         computerUnavailableReason: String? = nil
     ) -> [ComposerTriggerCandidate] {
@@ -22,7 +23,7 @@ public enum ComposerMentionSource {
                 subtitle: computerUnavailableReason ?? "See and use apps on this computer for this turn",
                 symbol: "surface:computer",
                 aliases: ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps"],
-                action: .insert("@computer"),
+                action: .insert("[Computer](goat-context://v1/capability/capability_computer-use)"),
                 isInactive: computerUnavailable,
                 isInert: computerUnavailable
             ),
@@ -33,7 +34,7 @@ public enum ComposerMentionSource {
                 subtitle: "Use the built-in browser for this turn",
                 symbol: "surface:browser",
                 aliases: ["browser", "web", "preview"],
-                action: .insert("@browser")
+                action: .insert("[Browser](goat-context://v1/capability/capability_browser)")
             ),
             ComposerTriggerCandidate(
                 id: "capability:phone",
@@ -42,7 +43,7 @@ public enum ComposerMentionSource {
                 subtitle: "See and operate a connected device or simulator for this turn",
                 symbol: "surface:phone",
                 aliases: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile"],
-                action: .insert("@phone")
+                action: .insert("[Phone](goat-context://v1/phone-capability/capability_phone)")
             ),
         ]
     }
@@ -199,11 +200,13 @@ struct ComposerMentionMenu: View {
     var body: some View {
         Group {
             if let trigger, trigger.rangeStart != dismissedStart {
-                let allCandidates = ComposerMentionSource.capabilityCandidates() + search.candidates
+                // Only mount candidates backed by a live native seam (file search); capability rows wait for
+                // typed ComposerContextRecord + host CUA availability wiring so no dead rows ship.
                 ComposerTriggerMenuView(
                     kind: trigger.kind,
-                    rows: ComposerMentionSource.rows(trigger: trigger, candidates: allCandidates),
+                    rows: ComposerMentionSource.rows(trigger: trigger, candidates: search.candidates),
                     emptyMessage: search.emptyMessage(for: trigger),
+                    errorMessage: search.errorMessage,
                     onSelect: { row in
                         let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.draftText)
                         onApply(applied.text, applied.cursorUTF16)

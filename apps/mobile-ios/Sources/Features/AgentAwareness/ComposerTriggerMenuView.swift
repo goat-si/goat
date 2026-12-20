@@ -6,6 +6,9 @@ public struct ComposerTriggerMenuView: View {
     private let kind: ComposerTriggerKind?
     private let rows: [ComposerTriggerRow]
     private let emptyMessage: String
+    /// Inline search error shown at the top of the list even while other rows remain visible
+    /// (RN `ComposerCommandPopover.tsx:405-425`).
+    private let errorMessage: String?
     private let onSelect: (ComposerTriggerRow) -> Void
     private let onDismiss: () -> Void
     /// RN ComposerCommandPopover "Retry" (accessibility "Retry search", ComposerCommandPopover.tsx:403-418, 474-483),
@@ -16,6 +19,7 @@ public struct ComposerTriggerMenuView: View {
         kind: ComposerTriggerKind?,
         rows: [ComposerTriggerRow],
         emptyMessage: String,
+        errorMessage: String? = nil,
         onSelect: @escaping (ComposerTriggerRow) -> Void,
         onDismiss: @escaping () -> Void,
         onRetry: (() -> Void)? = nil
@@ -23,6 +27,7 @@ public struct ComposerTriggerMenuView: View {
         self.kind = kind
         self.rows = rows
         self.emptyMessage = emptyMessage
+        self.errorMessage = errorMessage
         self.onSelect = onSelect
         self.onDismiss = onDismiss
         self.onRetry = onRetry
@@ -75,6 +80,9 @@ public struct ComposerTriggerMenuView: View {
 
     private var rowStack: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let errorMessage, !errorMessage.isEmpty {
+                inlineErrorRow(errorMessage)
+            }
             ForEach(Array(sections.enumerated()), id: \.offset) { sectionIndex, section in
                 sectionHeader(section.title ?? fallbackSection, showsDismiss: sectionIndex == 0)
                 ForEach(Array(section.rows.enumerated()), id: \.offset) { rowIndex, row in
@@ -83,6 +91,21 @@ public struct ComposerTriggerMenuView: View {
                 }
             }
         }
+    }
+
+    private func inlineErrorRow(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Text(message)
+                .agentText(size: 12, relativeTo: .caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let onRetry {
+                retryButton(action: onRetry)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
     }
 
     /// RN caps the menu at 220 and scrolls. ImageRenderer does not paint ScrollView
@@ -114,14 +137,14 @@ public struct ComposerTriggerMenuView: View {
         return grouped
     }
 
-    /// RN `ComposerCommandPopover.tsx:378-393`: `12pt` xmark with `hitSlop={8}` so the header stays compact.
+    /// RN `ComposerCommandPopover.tsx:378-393`: `12pt` xmark keeping the header compact without overlapping row 0.
     private var dismissButton: some View {
         Button(action: onDismiss) {
             Image(systemName: "xmark")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(palette.iconMuted.color)
-                .frame(width: 20, height: 20)
-                .contentShape(Rectangle().inset(by: -12))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle().inset(by: -6))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Dismiss suggestions")
@@ -166,14 +189,14 @@ public struct ComposerTriggerMenuView: View {
         }
     }
 
-    /// RN `ComposerCommandPopover.tsx:427-447`: `px-3.5 pt-2.5 pb-1`, `text-3xs font-goat-bold tracking-[0.8px] uppercase`.
+    /// RN `ComposerCommandPopover.tsx:427-447`: `px-3.5 pt-2.5 pb-1`, `text-3xs` (12pt floor per DESIGN.md) bold tracking 0.8 uppercase.
     @ViewBuilder
     private func sectionHeader(_ title: String?, showsDismiss: Bool) -> some View {
         if title != nil || showsDismiss {
             HStack(spacing: 0) {
                 if let title {
                     Text(title)
-                        .agentText(size: 11, weight: .bold, relativeTo: .caption2)
+                        .agentText(size: 12, weight: .bold, relativeTo: .caption)
                         .tracking(0.8)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .textCase(.uppercase)
@@ -199,7 +222,7 @@ public struct ComposerTriggerMenuView: View {
                     .frame(width: 16, height: 16)
                 rowTitle(row)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .truncationMode(.tail)
                     .layoutPriority(1)
                 if let subtitle = row.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
@@ -216,19 +239,21 @@ public struct ComposerTriggerMenuView: View {
                         .agentText(size: 12, relativeTo: .caption)
                         .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
                 }
                 if let badge = row.trailingBadge, !badge.isEmpty {
                     Text(badge)
-                        .agentText(size: 11, weight: .medium, relativeTo: .caption2)
+                        .agentText(size: 12, weight: .medium, relativeTo: .caption)
                         .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
                 }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
             .overlay(alignment: .bottom) {
                 if !isLast {

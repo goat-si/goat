@@ -130,9 +130,9 @@ public enum ThreadHeaderItem: Sendable, Equatable, Hashable, Identifiable {
 
 /// Pure rules for the thread header (RN `ThreadHeader.tsx`, `ThreadGitControls.tsx`, `useThreadHeaderOptions.tsx`).
 public enum ThreadHeaderLogic {
-    /// The nav-bar items in visual order, leading to trailing. RN's array order is the visual order because
-    /// `@react-navigation/native-stack` reverses `headerRightItems` before UIKit lays them out
-    /// (`useHeaderConfigProps.tsx:397-401`).
+    /// The nav-bar items in RN `unstable_headerRightItems` array order (trailing-to-leading in UIKit
+    /// `rightBarButtonItems`); `ThreadHeaderToolbar.visualTrailingItems(from:)` reverses this for
+    /// SwiftUI's leading-to-trailing `ToolbarItemGroup` layout (`[ •••  >_  folder  branch ]` on phone).
     public static func items(
         snapshot: ThreadChromeSnapshot,
         layout: ThreadHeaderLayout,
