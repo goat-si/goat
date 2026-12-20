@@ -1,6 +1,6 @@
 //! Lock-safe OS suspension lifecycle driver and lazy-open/reopen coordination for `CacheShellHandle`.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -18,6 +18,7 @@ use crate::cache_shell_ffi::convert::{early_quiesce_report, quiesce_report_from_
 use crate::cache_shell_ffi::types::{CacheShellError, CacheShellStats};
 
 const MAX_PENDING_SHELL_WRITE_JOBS: usize = 512;
+const MAX_SYNTHETIC_ONLY_TRACKED_CARDS: usize = 4_096;
 
 type ShellWriteJob = Box<dyn FnOnce() + Send + 'static>;
 
@@ -30,6 +31,7 @@ struct ShellWriteQueueState {
 struct ShellWriteQueueShared {
     serial: Mutex<()>,
     queue: Mutex<ShellWriteQueueState>,
+    synthetic_only_cards: Mutex<HashSet<(String, String)>>,
     work_cv: Condvar,
     idle_cv: Condvar,
 }
@@ -57,6 +59,7 @@ impl ShellWriteQueue {
                     in_flight: false,
                     shutdown: false,
                 }),
+                synthetic_only_cards: Mutex::new(HashSet::new()),
                 work_cv: Condvar::new(),
                 idle_cv: Condvar::new(),
             }),
@@ -123,6 +126,46 @@ impl ShellWriteQueue {
         job()
     }
 
+    /// Check whether `(env, thread_id)` is known to be a synthetic-only card (not backed by an
+    /// authoritative host `ThreadCard` row in `shell-store.sqlite`), avoiding a redundant read tx.
+    pub(crate) fn is_synthetic_only(&self, env: &str, thread_id: &str) -> bool {
+        let set = self
+            .shared
+            .synthetic_only_cards
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        set.contains(&(env.to_owned(), thread_id.to_owned()))
+    }
+
+    pub(crate) fn mark_synthetic_only(&self, env: String, thread_id: String) {
+        let mut set = self
+            .shared
+            .synthetic_only_cards
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if set.len() < MAX_SYNTHETIC_ONLY_TRACKED_CARDS {
+            set.insert((env, thread_id));
+        }
+    }
+
+    pub(crate) fn clear_synthetic_only(&self, env: &str, thread_id: &str) {
+        let mut set = self
+            .shared
+            .synthetic_only_cards
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        set.remove(&(env.to_owned(), thread_id.to_owned()));
+    }
+
+    pub(crate) fn clear_synthetic_only_for_env(&self, env: &str) {
+        let mut set = self
+            .shared
+            .synthetic_only_cards
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        set.retain(|(e, _)| e != env);
+    }
+
     /// Discard queued optional jobs immediately without blocking.
     pub(crate) fn clear_queued(&self) {
         let mut q = self
@@ -134,7 +177,8 @@ impl ShellWriteQueue {
     }
 
     /// Wait until any currently in-flight worker job finishes, bounded by `deadline`.
-    pub(crate) fn wait_idle_until(&self, deadline: Instant) {
+    /// Returns `true` if no job is in flight on return.
+    pub(crate) fn wait_idle_until(&self, deadline: Instant) -> bool {
         let mut q = self
             .shared
             .queue
@@ -142,10 +186,10 @@ impl ShellWriteQueue {
             .unwrap_or_else(PoisonError::into_inner);
         while q.in_flight {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break;
+                return false;
             };
             if remaining.is_zero() {
-                break;
+                return false;
             }
             let (next_q, wait_res) = self
                 .shared
@@ -154,21 +198,37 @@ impl ShellWriteQueue {
                 .unwrap_or_else(PoisonError::into_inner);
             q = next_q;
             if wait_res.timed_out() {
-                break;
+                return !q.in_flight;
             }
         }
+        true
     }
 
-    pub(crate) fn shutdown(&self) {
-        {
-            let mut q = self
+    /// Mark the queue shut down and drop all pending queued jobs without blocking or joining.
+    pub(crate) fn begin_shutdown(&self) {
+        let mut q = self
+            .shared
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        q.shutdown = true;
+        q.jobs.clear();
+        self.shared.work_cv.notify_all();
+    }
+
+    /// Join the worker thread if it has already been signalled to shut down and is idle.
+    /// Never blocks unboundedly behind a stuck in-flight SQLite operation.
+    pub(crate) fn join_if_idle(&self) {
+        let idle_and_shutting_down = {
+            let q = self
                 .shared
                 .queue
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            q.shutdown = true;
-            q.jobs.clear();
-            self.shared.work_cv.notify_all();
+            q.shutdown && !q.in_flight
+        };
+        if !idle_and_shutting_down {
+            return;
         }
         let handle = self
             .thread
@@ -189,9 +249,12 @@ fn shell_write_worker_loop(shared: Arc<ShellWriteQueueShared>) {
         // worker.
         {
             let mut q = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
-            while q.jobs.is_empty() {
+            loop {
                 if q.shutdown {
                     return;
+                }
+                if !q.jobs.is_empty() {
+                    break;
                 }
                 q = shared
                     .work_cv
@@ -307,7 +370,14 @@ impl HandleState {
 
 impl Drop for HandleState {
     fn drop(&mut self) {
-        self.shell_write_queue.shutdown();
+        self.shell_write_queue.begin_shutdown();
+        if let Some(store) = self.store.as_ref() {
+            let _ = store.quiesce_and_close(self.driver.generation, 50);
+        }
+        let _ = self
+            .shell_write_queue
+            .wait_idle_until(Instant::now() + Duration::from_millis(50));
+        self.shell_write_queue.join_if_idle();
     }
 }
 
@@ -820,8 +890,12 @@ impl CacheShellHandle {
                 Arc::clone(&state.shell_write_queue),
             )
         };
-        queue.shutdown();
-        self.run_quiesce(store, generation, self.drain_budget_ms)
+        // Signal shutdown and drop queued jobs BEFORE quiescing, without joining yet, so
+        // `run_quiesce` enters `Phase::Draining` and interrupts any in-flight SQLite op at t = 0.
+        queue.begin_shutdown();
+        let report = self.run_quiesce(store, generation, self.drain_budget_ms);
+        queue.join_if_idle();
+        report
     }
 
     fn run_quiesce(
@@ -833,19 +907,19 @@ impl CacheShellHandle {
         let queue = self.shell_write_queue();
         queue.clear_queued();
         let deadline = Instant::now() + Duration::from_millis(deadline_ms);
-        if deadline_ms > 0 {
-            queue.wait_idle_until(deadline);
-        }
-        let remaining_ms = deadline
-            .checked_duration_since(Instant::now())
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        match store {
+        let report = match store {
             Some(store) => {
-                let report = store.quiesce_and_close(generation, remaining_ms);
+                // Enter `Phase::Draining`, reject new ops, and arm `sqlite3_interrupt`
+                // immediately at t = 0 before waiting for any in-flight `goat-shell-writer` job.
+                let report = store.quiesce_and_close(generation, deadline_ms);
                 let phase = self.phase_impl();
                 quiesce_report_from_crate(report, phase)
             }
             None => self.early_report_unlocked(CacheQuiesceOutcome::NothingOpen),
+        };
+        if deadline_ms > 0 {
+            let _ = queue.wait_idle_until(deadline);
         }
+        report
     }
 }

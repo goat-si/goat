@@ -443,6 +443,7 @@ impl MegazordInner {
         fallback_env: &str,
         actions: &[ShellPersistAction],
     ) -> Result<(), FfiNativeClientError> {
+        let queue = self.shell_cache.shell_write_queue();
         let mut guard = self.lock_runtime()?;
         for action in actions {
             match action {
@@ -451,6 +452,7 @@ impl MegazordInner {
                     kind_filter,
                     ..
                 } => {
+                    queue.clear_synthetic_only_for_env(environment_id);
                     guard.dirty_shell_cards.retain(|(env, _), (_, card)| {
                         !(env == environment_id
                             && kind_filter.as_deref().is_none_or(|k| card.kind == k))
@@ -468,6 +470,7 @@ impl MegazordInner {
                             .as_deref()
                             .unwrap_or(fallback_env)
                             .to_owned();
+                        queue.clear_synthetic_only(&env, &card.thread_id);
                         guard
                             .dirty_shell_cards
                             .remove(&(env, card.thread_id.clone()));
@@ -477,6 +480,7 @@ impl MegazordInner {
                     environment_id,
                     thread_id,
                 } => {
+                    queue.clear_synthetic_only(environment_id, thread_id);
                     let key = (environment_id.clone(), thread_id.clone());
                     guard.dirty_shell_cards.remove(&key);
                     guard.known_shell_cards.remove(&key);
@@ -537,6 +541,9 @@ impl MegazordInner {
         let shell_gen = self.shell_cache.generation();
 
         for action in actions {
+            if !self.cache_writes_enabled.load(Ordering::Acquire) {
+                break;
+            }
             match action {
                 ShellPersistAction::SyncEnvironmentCards {
                     environment_id,
@@ -569,6 +576,9 @@ impl MegazordInner {
                         .map(|c| parsed_card_to_ffi(c, fallback_env, now_i64))
                         .collect();
                     for chunk in ffi_cards.chunks(MAX_SHELL_CARD_BATCH_OPS) {
+                        if !self.cache_writes_enabled.load(Ordering::Acquire) {
+                            break;
+                        }
                         let _ = self.shell_cache.cards_upsert(
                             shell_gen,
                             CacheWriteClass::Optional,
@@ -1189,17 +1199,34 @@ impl MegazordInner {
 
         // P1-1: Merge synthetic streaming cards against any existing authoritative `shell_cards`
         // row so `project_id`, `kind`, `owned`, `unread_count`, `json_blob`, and `"archived"`
-        // status are never overwritten.
+        // status are never overwritten. Skip the SQLite lookup when this card is already known to
+        // be synthetic-only (avoiding redundant read transactions on the hot streaming path).
+        let queue = self.shell_cache.shell_write_queue();
         let mut merged_batch = Vec::with_capacity(batch.len());
+        let mut newly_synthetic: Vec<(String, String)> = Vec::new();
         for card in &batch {
-            let merged = match self.shell_cache.cards_get(
-                shell_gen,
-                CacheReadClass::Required,
-                card.environment_id.clone(),
-                card.thread_id.clone(),
-            ) {
-                Ok(Some(existing)) => merge_synthetic_card_with_existing(existing, card.clone()),
-                _ => card.clone(),
+            let merged = if queue.is_synthetic_only(&card.environment_id, &card.thread_id) {
+                card.clone()
+            } else {
+                match self.shell_cache.cards_get(
+                    shell_gen,
+                    CacheReadClass::Required,
+                    card.environment_id.clone(),
+                    card.thread_id.clone(),
+                ) {
+                    Ok(Some(existing)) => {
+                        if is_synthetic_meta_card(&existing) {
+                            newly_synthetic
+                                .push((card.environment_id.clone(), card.thread_id.clone()));
+                        }
+                        merge_synthetic_card_with_existing(existing, card.clone())
+                    }
+                    Ok(None) => {
+                        newly_synthetic.push((card.environment_id.clone(), card.thread_id.clone()));
+                        card.clone()
+                    }
+                    Err(_) => card.clone(),
+                }
             };
             merged_batch.push(merged);
         }
@@ -1215,6 +1242,9 @@ impl MegazordInner {
                 guard.requeue_dirty_shell_card_if_absent(key, card);
             }
             return Ok(0);
+        }
+        for (env, thr) in newly_synthetic {
+            queue.mark_synthetic_only(env, thr);
         }
         Ok(count)
     }
