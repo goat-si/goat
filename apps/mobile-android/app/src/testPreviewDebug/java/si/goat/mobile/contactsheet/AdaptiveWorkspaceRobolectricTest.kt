@@ -22,15 +22,15 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.ui.adaptive.FoldAxis
-import si.goat.mobile.ui.adaptive.FoldRect
-import si.goat.mobile.ui.adaptive.RailDestination
-import si.goat.mobile.ui.adaptive.WindowFold
-import si.goat.mobile.ui.adaptive.resetToRailDestination
-import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.adaptive.FoldAxis
+import si.goat.mobile.features.adaptive.FoldRect
+import si.goat.mobile.features.adaptive.RailDestination
+import si.goat.mobile.features.adaptive.WindowFold
+import si.goat.mobile.features.adaptive.resetToRailDestination
+import si.goat.mobile.navigation.WorkspaceTab
 
 /**
  * The adaptive workspace with the app's real tab screens and preview data (pass-2 U6-01..U6-21 except U6-06):
@@ -156,9 +156,9 @@ class AdaptiveWorkspaceRobolectricTest {
         ui.settle()
         val title = h.client.workspace.value.threads[0].title
         val route = h.navigator.stack.single().route
-        // N1-02 / U6-14: one thread screen and the same route at every size. The thread screen has one Diff control.
+        // N1-02 / U6-14: one thread screen and the same route at every size (one Thread actions control).
         fun assertOneThreadScreen() {
-            assertEquals(1, Regex("Open Diff").findAll(clickables()).count())
+            assertEquals(1, Regex("Thread actions").findAll(clickables()).count())
             assertEquals(listOf(route), h.navigator.stack.map { it.route })
         }
         assertOneThreadScreen()
@@ -219,9 +219,14 @@ class AdaptiveWorkspaceRobolectricTest {
         launch(h)
         h.navigator.selectTab(WorkspaceTab.THREADS)
         ui.settle()
-        // U6-10: the connect-hub state with Scan QR code, now that the pairing lane registers Add environment.
+        // U6-10: the connect-hub state; Scan QR code is shown when SettingsEnvironmentNew is registered and hidden otherwise.
         ui.assertShows("Connect your hub")
-        ui.assertShows("Scan QR code")
+        if (h.navigator.canOpen(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironmentNew)) {
+            ui.assertShows("Scan QR code")
+        } else {
+            assertFalse(clickables().contains("Scan QR code"))
+        }
+
     }
 
     private fun rendersForThePullRequest() {

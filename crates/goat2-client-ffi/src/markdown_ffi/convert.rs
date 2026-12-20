@@ -2,17 +2,23 @@
 //! the strict security gate and source-aware O(N) LaTeX math range extraction.
 
 use goat2_client_markdown::{
-    Alignment, Block, BlockNode, BlockedReason, InlineRun, Link, LinkKind, LinkTarget, NodeKind,
-    ParseStats, RichText, RunKind, Span, TableCell,
+    Alignment, Block, BlockNode, BlockedReason, Frontmatter, GithubAlertKind, InlineRun, Link,
+    LinkKind, LinkTarget, MathRange, NodeKind, ParseStats, RichBlock, RichBlockNode, RichDocument,
+    RichInlineRun, RichInlineText, RichNodeKind, RichParseOptions, RichRunKind, RichTableCell,
+    RichText, RunKind, Span, TableCell, TaskCheckbox,
 };
 
 use super::math::extract_math_ranges;
 use super::security::{classify_image_source_strict, classify_link_strict};
 use super::types::{
     FfiMarkdownAlignment, FfiMarkdownBlock, FfiMarkdownBlockNode, FfiMarkdownBlockedReason,
-    FfiMarkdownInlineRun, FfiMarkdownLink, FfiMarkdownLinkKind, FfiMarkdownLinkTarget,
-    FfiMarkdownNodeKind, FfiMarkdownParseStats, FfiMarkdownRichText, FfiMarkdownRunKind,
-    FfiMarkdownSpan, FfiMarkdownTableCell, FfiMarkdownTableRow,
+    FfiMarkdownFrontmatter, FfiMarkdownGithubAlertKind, FfiMarkdownInlineRun, FfiMarkdownLink,
+    FfiMarkdownLinkKind, FfiMarkdownLinkTarget, FfiMarkdownNodeKind, FfiMarkdownParseStats,
+    FfiMarkdownRichText, FfiMarkdownRunKind, FfiMarkdownSpan, FfiMarkdownTableCell,
+    FfiMarkdownTableRow, FfiMarkdownTaskCheckbox, FfiRichMarkdownBlock, FfiRichMarkdownBlockNode,
+    FfiRichMarkdownDocument, FfiRichMarkdownInlineRun, FfiRichMarkdownMathRange,
+    FfiRichMarkdownNodeKind, FfiRichMarkdownOptions, FfiRichMarkdownRunKind,
+    FfiRichMarkdownTableCell, FfiRichMarkdownTableRow, FfiRichMarkdownText,
 };
 
 impl From<Span> for FfiMarkdownSpan {
@@ -239,5 +245,211 @@ impl From<ParseStats> for FfiMarkdownParseStats {
             tail_bytes: stats.tail_bytes,
             resets: stats.resets,
         }
+    }
+}
+
+impl From<FfiRichMarkdownOptions> for RichParseOptions {
+    fn from(opts: FfiRichMarkdownOptions) -> Self {
+        Self {
+            mask_frontmatter: opts.mask_frontmatter,
+            enable_details: opts.enable_details,
+            enable_math: opts.enable_math,
+            enable_github_alerts: opts.enable_github_alerts,
+        }
+    }
+}
+
+impl From<GithubAlertKind> for FfiMarkdownGithubAlertKind {
+    fn from(kind: GithubAlertKind) -> Self {
+        match kind {
+            GithubAlertKind::Note => Self::Note,
+            GithubAlertKind::Tip => Self::Tip,
+            GithubAlertKind::Important => Self::Important,
+            GithubAlertKind::Warning => Self::Warning,
+            GithubAlertKind::Caution => Self::Caution,
+        }
+    }
+}
+
+impl From<TaskCheckbox> for FfiMarkdownTaskCheckbox {
+    fn from(task: TaskCheckbox) -> Self {
+        Self {
+            checked: task.checked,
+            marker_span: task.marker_span.into(),
+        }
+    }
+}
+
+impl From<&Frontmatter> for FfiMarkdownFrontmatter {
+    fn from(fm: &Frontmatter) -> Self {
+        Self {
+            span: fm.span.into(),
+            yaml: fm.yaml.clone(),
+        }
+    }
+}
+
+impl From<RichRunKind> for FfiRichMarkdownRunKind {
+    fn from(kind: RichRunKind) -> Self {
+        match kind {
+            RichRunKind::Text => Self::Text,
+            RichRunKind::Code => Self::Code,
+            RichRunKind::SoftBreak => Self::SoftBreak,
+            RichRunKind::HardBreak => Self::HardBreak,
+            RichRunKind::Image => Self::Image,
+            RichRunKind::InlineMath => Self::InlineMath,
+            RichRunKind::DisplayMath => Self::DisplayMath,
+        }
+    }
+}
+
+impl From<&RichInlineRun> for FfiRichMarkdownInlineRun {
+    fn from(run: &RichInlineRun) -> Self {
+        Self {
+            kind: run.kind.into(),
+            style: run.style,
+            link_index: run.link,
+            image_index: run.image,
+            math_index: run.math,
+            display: run.display.into(),
+            source: run.source.into(),
+        }
+    }
+}
+
+impl From<&MathRange> for FfiRichMarkdownMathRange {
+    fn from(m: &MathRange) -> Self {
+        Self {
+            display_mode: m.display_mode,
+            tex: m.tex.clone(),
+            display: m.display.into(),
+            source: m.source.into(),
+        }
+    }
+}
+
+fn convert_rich_inline_text(rich: &RichInlineText) -> FfiRichMarkdownText {
+    FfiRichMarkdownText {
+        text: rich.text.clone(),
+        runs: rich
+            .runs
+            .iter()
+            .map(FfiRichMarkdownInlineRun::from)
+            .collect(),
+        links: rich.links.iter().map(FfiMarkdownLink::from).collect(),
+        math_ranges: rich
+            .math_ranges
+            .iter()
+            .map(FfiRichMarkdownMathRange::from)
+            .collect(),
+    }
+}
+
+fn convert_rich_table_cell(cell: &RichTableCell) -> FfiRichMarkdownTableCell {
+    FfiRichMarkdownTableCell {
+        span: cell.span.into(),
+        text: convert_rich_inline_text(&cell.text),
+    }
+}
+
+fn convert_rich_node_kind(kind: &RichNodeKind) -> FfiRichMarkdownNodeKind {
+    match kind {
+        RichNodeKind::Paragraph { text } => FfiRichMarkdownNodeKind::Paragraph {
+            text: convert_rich_inline_text(text),
+        },
+        RichNodeKind::Heading {
+            level,
+            setext,
+            text,
+        } => FfiRichMarkdownNodeKind::Heading {
+            level: *level,
+            setext: *setext,
+            text: convert_rich_inline_text(text),
+        },
+        RichNodeKind::CodeBlock {
+            fenced,
+            fence_closed,
+            info,
+            language,
+            code,
+        } => FfiRichMarkdownNodeKind::CodeBlock {
+            fenced: *fenced,
+            fence_closed: *fence_closed,
+            info: info.clone(),
+            language: language.clone(),
+            code: code.clone(),
+        },
+        RichNodeKind::BlockQuote { alert } => FfiRichMarkdownNodeKind::BlockQuote {
+            alert: alert.map(Into::into),
+        },
+        RichNodeKind::List {
+            ordered,
+            start,
+            tight,
+            marker,
+        } => FfiRichMarkdownNodeKind::ListBlock {
+            ordered: *ordered,
+            start: *start,
+            tight: *tight,
+            marker: marker.clone(),
+        },
+        RichNodeKind::ListItem { task } => FfiRichMarkdownNodeKind::ListItem {
+            task: task.map(Into::into),
+        },
+        RichNodeKind::Table {
+            alignments,
+            header,
+            rows,
+        } => FfiRichMarkdownNodeKind::Table {
+            alignments: alignments.iter().copied().map(Into::into).collect(),
+            header: header.iter().map(convert_rich_table_cell).collect(),
+            rows: rows
+                .iter()
+                .map(|row| FfiRichMarkdownTableRow {
+                    cells: row.iter().map(convert_rich_table_cell).collect(),
+                })
+                .collect(),
+        },
+        RichNodeKind::ThematicBreak => FfiRichMarkdownNodeKind::ThematicBreak,
+        RichNodeKind::MathBlock { tex, raw, closed } => FfiRichMarkdownNodeKind::MathBlock {
+            tex: tex.clone(),
+            raw: raw.clone(),
+            closed: *closed,
+        },
+        RichNodeKind::Details {
+            summary,
+            summary_text,
+            open,
+            closed,
+        } => FfiRichMarkdownNodeKind::Details {
+            summary: summary.clone(),
+            summary_text: summary_text.as_ref().map(convert_rich_inline_text),
+            open: *open,
+            closed: *closed,
+        },
+    }
+}
+
+fn convert_rich_block_node(node: &RichBlockNode) -> FfiRichMarkdownBlockNode {
+    FfiRichMarkdownBlockNode {
+        parent: node.parent,
+        depth: node.depth,
+        span: node.span.into(),
+        kind: convert_rich_node_kind(&node.kind),
+    }
+}
+
+fn convert_rich_block(block: &RichBlock) -> FfiRichMarkdownBlock {
+    FfiRichMarkdownBlock {
+        id: block.id,
+        span: block.span.into(),
+        nodes: block.nodes.iter().map(convert_rich_block_node).collect(),
+    }
+}
+
+pub(crate) fn convert_rich_document(doc: &RichDocument) -> FfiRichMarkdownDocument {
+    FfiRichMarkdownDocument {
+        frontmatter: doc.frontmatter.as_ref().map(FfiMarkdownFrontmatter::from),
+        blocks: doc.blocks.iter().map(convert_rich_block).collect(),
     }
 }

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// RN UsageRouteSections.tsx:443-453.
 func usageProcessedTokensDetail(tokens: Int, sessions: Int, activeCount: Int, isSnapshot: Bool,
@@ -71,22 +74,13 @@ public enum UsageFormatting {
         formatCount(Double(value))
     }
 
-    /// `usageFormat.ts:108-124`.
-    public static func formatDayShort(_ day: String) -> String {
-        let parts = day.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 3, (1...12).contains(parts[1]) else { return day }
-        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        return "\(months[parts[1] - 1]) \(parts[2])"
+    /// `usageFormat.ts:108-124`, localized via `GoatDateFormatters` (`P0-14`).
+    public static func formatDayShort(_ day: String, locale: Locale? = nil) -> String {
+        GoatDateFormatters.shortMonthDay(isoDay: day, locale: locale, timeZone: .gmt)
     }
 
-    public static func formatDayLong(_ day: String) -> String {
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.timeZone = .gmt
-        parser.dateFormat = "yyyy-MM-dd"
-        guard let date = parser.date(from: day) else { return day }
-        parser.dateFormat = "EEE, MMM d, yyyy"
-        return parser.string(from: date)
+    public static func formatDayLong(_ day: String, locale: Locale? = nil) -> String {
+        GoatDateFormatters.longWeekdayDate(isoDay: day, locale: locale, timeZone: .gmt)
     }
 
     /// `usageDuration.ts:5-12`.
@@ -114,12 +108,37 @@ public enum UsageFormatting {
         "\(percent)% left"
     }
 
-    /// `UsageQuotaRow.tsx:32-35`.
+    /// `UsageQuotaRow.tsx:32-35`, delegating countdown formatting to Rust `usageCalculateResetCountdown` when available.
     public static func quotaResetSuffix(delayMs: Double) -> String? {
         guard delayMs.isFinite else { return nil }
+        #if canImport(GoatClientCore)
+        let delta = Int64(max(0, delayMs.rounded()))
+        if let cd = UsageRustBridge.resetCountdown(resetsAtEpochMs: delta, nowEpochMs: 0) {
+            return cd.quotaResetSuffix
+        }
+        #endif
         if delayMs <= 0 { return "↻ 0m" }
         if delayMs < 60_000 { return "↻ <1m" }
         return "↻ \(formatDuration(delayMs))"
+    }
+
+    /// Compact relative timestamp formatted via Rust `wire_format_relative_time_json` (`MIG-20`).
+    public static func compactRelativeTime(iso: String, nowMs: Int64) -> String? {
+        #if canImport(GoatClientCore)
+        let raw = GoatClientCore.wireFormatRelativeTimeJson(iso: iso, nowMs: nowMs)
+        guard let data = raw.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (root["ok"] as? Bool) == true,
+              let inner = root["data"] as? [String: Any] else { return nil }
+        return inner["compactLabel"] as? String
+        #else
+        guard let date = RFC3339FastParser.parseDate(iso) else { return nil }
+        let deltaSec = max(0, (nowMs - Int64(date.timeIntervalSince1970 * 1000)) / 1000)
+        if deltaSec < 60 { return "now" }
+        if deltaSec < 3600 { return "\(deltaSec / 60)m" }
+        if deltaSec < 86_400 { return "\(deltaSec / 3600)h" }
+        return "\(deltaSec / 86_400)d"
+        #endif
     }
 
     /// `UsageLimitsSection.tsx:221-234`.

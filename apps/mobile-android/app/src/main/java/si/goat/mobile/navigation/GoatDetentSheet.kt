@@ -31,6 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Surface
+import si.goat.mobile.designsystem.components.GoatSheetGrabber
+import si.goat.mobile.designsystem.theme.GoatRadius
+import si.goat.mobile.designsystem.theme.sheet
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +42,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -49,6 +53,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -62,12 +67,96 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 /** A sheet position: hidden, or one of the route's detents by index. */
 internal sealed interface SheetAnchor {
     data object Hidden : SheetAnchor
     data class Detent(val index: Int) : SheetAnchor
+}
+
+/** Minimum expanded window height fraction while the IME is open (ensures capped sheets like Pair stay usable). */
+internal const val IME_MIN_EXPANDED_FRACTION: Float = 0.92f
+
+/**
+ * Pure IME-aware layout geometry for [GoatDetentSheet].
+ *
+ * When the IME opens, fraction-based sheets (including routes capped below 0.92 such as Pair
+ * `[0.55, 0.70]`) expand their tallest detent to at least [IME_MIN_EXPANDED_FRACTION] and reserve
+ * `clampedOffsetPx + max(imeBottomPx, navBottomPx)` from the bottom of the surface so content and
+ * primary action bars always rest strictly above the keyboard rather than behind it.
+ */
+internal data class DetentSheetImeGeometry(
+    val imeVisible: Boolean,
+    val effectiveTallestFraction: Float,
+    val surfaceHeightPx: Float,
+    val bottomInsetPx: Int,
+    val contentBottomReservePx: Int,
+    val visibleContentHeightPx: Int,
+    val contentBottomWindowPx: Float,
+    val anchorOffsetsPx: Map<SheetAnchor, Float>,
+    val targetImeAnchor: SheetAnchor.Detent?,
+)
+
+internal fun computeDetentSheetImeGeometry(
+    windowHeightPx: Float,
+    fractions: List<Float>,
+    imeBottomPx: Int,
+    navBottomPx: Int,
+    currentOffsetPx: Float = 0f,
+): DetentSheetImeGeometry {
+    val safeWindowHeight = windowHeightPx.coerceAtLeast(0f)
+    val imeVisible = imeBottomPx > 0
+    val fitsContent = fractions.isEmpty()
+    val rawTallest = fractions.lastOrNull() ?: IME_MIN_EXPANDED_FRACTION
+    val effectiveTallest = if (imeVisible) {
+        maxOf(rawTallest, IME_MIN_EXPANDED_FRACTION)
+    } else {
+        rawTallest
+    }.coerceIn(0f, 1f)
+    val surfaceHeightPx = safeWindowHeight * effectiveTallest
+    val bottomInsetPx = maxOf(imeBottomPx, navBottomPx).coerceAtLeast(0)
+    val anchors = LinkedHashMap<SheetAnchor, Float>()
+    anchors[SheetAnchor.Hidden] = surfaceHeightPx
+    if (fitsContent) {
+        anchors[SheetAnchor.Detent(0)] = 0f
+    } else {
+        fractions.forEachIndexed { index, fraction ->
+            val offset = if (imeVisible && index == fractions.lastIndex) {
+                0f
+            } else {
+                ((effectiveTallest - fraction) * safeWindowHeight).coerceAtLeast(0f)
+            }
+            anchors[SheetAnchor.Detent(index)] = offset
+        }
+    }
+    val lowestOpenDetentOffsetPx = if (fitsContent) {
+        0f
+    } else {
+        anchors[SheetAnchor.Detent(0)] ?: 0f
+    }
+    val clampedOffsetPx = if (fitsContent) 0f else currentOffsetPx.coerceIn(0f, lowestOpenDetentOffsetPx)
+    val maxReserve = surfaceHeightPx.roundToInt().coerceAtLeast(0)
+    val contentBottomReservePx = (clampedOffsetPx.roundToInt() + bottomInsetPx).coerceIn(0, maxReserve)
+    val visibleContentHeightPx = (maxReserve - contentBottomReservePx).coerceAtLeast(0)
+    val surfaceTopWindowPx = safeWindowHeight - surfaceHeightPx + clampedOffsetPx
+    val contentBottomWindowPx = surfaceTopWindowPx + visibleContentHeightPx.toFloat()
+    val targetImeAnchor = if (imeVisible && !fitsContent) {
+        SheetAnchor.Detent(fractions.lastIndex)
+    } else {
+        null
+    }
+    return DetentSheetImeGeometry(
+        imeVisible = imeVisible,
+        effectiveTallestFraction = effectiveTallest,
+        surfaceHeightPx = surfaceHeightPx,
+        bottomInsetPx = bottomInsetPx,
+        contentBottomReservePx = contentBottomReservePx,
+        visibleContentHeightPx = visibleContentHeightPx,
+        contentBottomWindowPx = contentBottomWindowPx,
+        anchorOffsetsPx = anchors,
+        targetImeAnchor = targetImeAnchor,
+    )
 }
 
 /**
@@ -130,9 +219,21 @@ internal fun GoatDetentSheet(
         }
     }
 
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val imeVisible = imeBottomPx > 0
+    val latestImeVisible by rememberUpdatedState(imeVisible)
+    val bottomInsetPx = maxOf(imeBottomPx, navBottomPx).coerceAtLeast(0)
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val windowHeight = constraints.maxHeight.toFloat()
-        val tallest = fractions.lastOrNull() ?: 1f
+        val geometry = computeDetentSheetImeGeometry(
+            windowHeightPx = windowHeight,
+            fractions = fractions,
+            imeBottomPx = imeBottomPx,
+            navBottomPx = navBottomPx,
+        )
+        val effectiveTallest = geometry.effectiveTallestFraction
         // Scrim: Material's scrim, announced and clickable like M3's "Close sheet".
         Box(
             Modifier
@@ -150,9 +251,9 @@ internal fun GoatDetentSheet(
                 .fillMaxWidth()
                 .then(
                     if (fitsContent) {
-                        Modifier.heightIn(max = with(density) { (windowHeight * 0.92f).toDp() })
+                        Modifier.heightIn(max = with(density) { (windowHeight * IME_MIN_EXPANDED_FRACTION).toDp() })
                     } else {
-                        Modifier.height(with(density) { (windowHeight * tallest).toDp() })
+                        Modifier.height(with(density) { (windowHeight * effectiveTallest).toDp() })
                     },
                 )
                 .onSizeChanged { size ->
@@ -164,7 +265,12 @@ internal fun GoatDetentSheet(
                                 SheetAnchor.Detent(0) at 0f
                             } else {
                                 fractions.forEachIndexed { index, fraction ->
-                                    SheetAnchor.Detent(index) at (tallest - fraction) * windowHeight
+                                    val offset = if (imeVisible && index == fractions.lastIndex) {
+                                        0f
+                                    } else {
+                                        ((effectiveTallest - fraction) * windowHeight).coerceAtLeast(0f)
+                                    }
+                                    SheetAnchor.Detent(index) at offset
                                 }
                             }
                         },
@@ -190,24 +296,83 @@ internal fun GoatDetentSheet(
                 }
                 .anchoredDraggable(state, Orientation.Vertical)
                 .semantics { paneTitle = title ?: "Bottom sheet" },
-            shape = RoundedCornerShape(topStart = presentation.cornerRadiusDp.dp, topEnd = presentation.cornerRadiusDp.dp),
-            color = colors.card,
+            // Lane A4's sheet look (iOS ComposerPickerState.swift:418): GoatRadius.Sheet corners, the sheet fill.
+            shape = RoundedCornerShape(topStart = GoatRadius.Sheet, topEnd = GoatRadius.Sheet),
+            color = colors.sheet,
         ) {
             Column(
-                Modifier.windowInsetsPadding(
-                    WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom),
-                ),
+                Modifier.layout { measurable, constraints ->
+                    // Cap offset clamping at the lowest open detent (Detent(0)) so Hidden, open/close
+                    // animations, and drag-to-dismiss slide the sheet smoothly without crushing
+                    // visibleMaxHeight to 0px or re-measuring nested lists on every dismiss pixel.
+                    val lowestOpenDetentOffset = if (fitsContent) {
+                        0f
+                    } else {
+                        state.anchors.positionOf(SheetAnchor.Detent(0))
+                            .takeUnless { it.isNaN() }
+                            ?.coerceIn(0f, constraints.maxHeight.toFloat())
+                            ?: ((effectiveTallest - (fractions.firstOrNull() ?: effectiveTallest)) * windowHeight)
+                                .coerceIn(0f, constraints.maxHeight.toFloat())
+                    }
+                    val rawOffset = state.offset.takeUnless { it.isNaN() } ?: lowestOpenDetentOffset
+                    val clampedOffset = if (fitsContent) {
+                        0f
+                    } else {
+                        rawOffset.coerceIn(0f, lowestOpenDetentOffset)
+                    }
+                    val bottomReserve = (clampedOffset.roundToInt() + bottomInsetPx)
+                        .coerceIn(0, constraints.maxHeight)
+                    val visibleMaxHeight = (constraints.maxHeight - bottomReserve).coerceAtLeast(0)
+                    val childConstraints = if (fitsContent) {
+                        constraints.copy(
+                            minHeight = constraints.minHeight.coerceAtMost(visibleMaxHeight),
+                            maxHeight = visibleMaxHeight,
+                        )
+                    } else {
+                        constraints.copy(
+                            minHeight = visibleMaxHeight.coerceAtMost(constraints.maxHeight),
+                            maxHeight = visibleMaxHeight,
+                        )
+                    }
+                    val placeable = measurable.measure(childConstraints)
+                    val layoutHeight = if (fitsContent) {
+                        (placeable.height + bottomReserve).coerceAtMost(constraints.maxHeight)
+                    } else {
+                        constraints.maxHeight
+                    }
+                    layout(placeable.width, layoutHeight) {
+                        placeable.placeRelative(0, 0)
+                    }
+                },
             ) {
                 if (presentation.grabberVisible) {
-                    BottomSheetDefaults.DragHandle(modifier = Modifier.align(Alignment.CenterHorizontally))
+                    GoatSheetGrabber()
                 }
                 content()
             }
         }
     }
 
+    LaunchedEffect(imeVisible, fractions) {
+        if (imeVisible && !fitsContent && !dismissed) {
+            val expandedAnchor = SheetAnchor.Detent(fractions.lastIndex)
+            // Wait until anchors exist and the sheet is opening or already open (or dismissed),
+            // so IME opening during entry or pre-opened IME never gets skipped while currentValue is Hidden.
+            snapshotFlow {
+                dismissed || (
+                    state.anchors.hasAnchorFor(expandedAnchor) &&
+                        (state.currentValue != SheetAnchor.Hidden || state.targetValue != SheetAnchor.Hidden)
+                    )
+            }.first { it }
+            if (!dismissed && (state.currentValue != SheetAnchor.Hidden || state.targetValue != SheetAnchor.Hidden)) {
+                state.animateTo(expandedAnchor)
+            }
+        }
+    }
+
     LaunchedEffect(state) {
-        // Open at the first detent once the anchors exist, then report a drag to hidden as a dismissal.
+        // Open at the first detent (or expanded detent if IME is already visible) once the anchors exist,
+        // then report a drag to hidden as a dismissal.
         snapshotFlow { state.anchors.size }.first { it > 1 }
         watchSheetDismissal(
             restingHidden = snapshotFlow {
@@ -215,7 +380,14 @@ internal fun GoatDetentSheet(
                 val offset = state.offset
                 !hidden.isNaN() && !offset.isNaN() && offset >= hidden - 0.5f && !state.isAnimationRunning && !fingerDown
             },
-            open = { state.animateTo(SheetAnchor.Detent(0)) },
+            open = {
+                val target = if (latestImeVisible && !fitsContent) {
+                    SheetAnchor.Detent(fractions.lastIndex)
+                } else {
+                    SheetAnchor.Detent(0)
+                }
+                state.animateTo(target)
+            },
             blocksDismiss = blocksDismiss,
             isDismissed = { dismissed },
             dismiss = dismissOnce,
@@ -245,20 +417,38 @@ private fun visibleShare(state: AnchoredDraggableState<SheetAnchor>): Float {
     return ((hidden - offset) / (hidden - open)).coerceIn(0f, 1f)
 }
 
-/** Content scrolls first; what it leaves drags the sheet, as Material 3's bottom sheet does. */
+/**
+ * Content scrolls first; what it leaves drags the sheet only when the sheet is already moving or
+ * the list is resting at top (`consumed.y == 0f` with downward pull `available.y > 0f`), so
+ * scrolling UP inside a list like `NewTaskModelPickerScreen` never spills into sheet dismissal.
+ */
 @OptIn(ExperimentalFoundationApi::class)
-private fun sheetNestedScroll(state: AnchoredDraggableState<SheetAnchor>) = object : NestedScrollConnection {
-    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-        val delta = available.y
-        return if (delta < 0 && source == NestedScrollSource.UserInput) Offset(0f, state.dispatchRawDelta(delta)) else Offset.Zero
+internal fun sheetNestedScroll(state: AnchoredDraggableState<SheetAnchor>) = object : NestedScrollConnection {
+    private fun isSheetPulledDown(): Boolean {
+        val top = state.anchors.minAnchor()
+        val offset = state.offset
+        return !top.isNaN() && !offset.isNaN() && offset > top + 0.5f
     }
 
-    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
-        if (source == NestedScrollSource.UserInput) Offset(0f, state.dispatchRawDelta(available.y)) else Offset.Zero
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        val delta = available.y
+        return if (delta < 0f && source == NestedScrollSource.UserInput && isSheetPulledDown()) {
+            Offset(0f, state.dispatchRawDelta(delta))
+        } else {
+            Offset.Zero
+        }
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput) return Offset.Zero
+        val delta = available.y
+        if (delta == 0f) return Offset.Zero
+        val canDragSheet = isSheetPulledDown() || (delta > 0f && consumed.y == 0f)
+        return if (canDragSheet) Offset(0f, state.dispatchRawDelta(delta)) else Offset.Zero
+    }
 
     override suspend fun onPreFling(available: Velocity): Velocity {
-        val top = state.anchors.minAnchor()
-        return if (available.y < 0 && state.offset > top) {
+        return if (available.y < 0f && isSheetPulledDown()) {
             state.settle(available.y)
             available
         } else {
@@ -267,6 +457,8 @@ private fun sheetNestedScroll(state: AnchoredDraggableState<SheetAnchor>) = obje
     }
 
     override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+        val shouldSettle = isSheetPulledDown() || (consumed.y == 0f && available.y > 0f)
+        if (!shouldSettle) return Velocity.Zero
         state.settle(available.y)
         return available
     }

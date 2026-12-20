@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_decision_submit">Entscheidung senden</string>
+    <string name="inbox_decision_recommended">" (empfohlen)"</string>
+    <string name="inbox_decision_waiting">Auf die Aktualisierung der Entscheidung warten…</string>
+    <string name="inbox_handoff_review">Anfrage prüfen</string>
+    <string name="inbox_handoff_completed">Ich habe diesen Schritt abgeschlossen</string>
+    <string name="inbox_handoff_cancel">Anfrage abbrechen</string>
+    <string name="inbox_secret_username">Benutzername</string>
+    <string name="inbox_secret_password">Passwort</string>
+    <string name="inbox_secret_setup_key">Einrichtungsschlüssel der Authenticator-App (optional)</string>
+    <string name="inbox_secret_card_number">Kartennummer</string>
+    <string name="inbox_secret_expiry_month">Ablaufmonat</string>
+    <string name="inbox_secret_expiry_year">Ablaufjahr</string>
+    <string name="inbox_secret_cvc">CVC</string>
+    <string name="inbox_secret_card_name">Name auf der Karte</string>
+    <string name="inbox_secret_save">Sicher speichern</string>
+    <string name="inbox_decision_unavailable">Diese Verbindung kann keine Entscheidungen beantworten.</string>
+    <string name="inbox_handoff_reconnect">Zum Antworten neu verbinden.</string>
+    <string name="inbox_handoff_desktop">Schließen Sie diesen Schritt auf dem Computer mit GOAT ab und bestätigen Sie unten.</string>
+    <string name="inbox_handoff_browser">Schließen Sie diesen Schritt im Browser-Tab des Agenten ab und bestätigen Sie unten.</string>
+    <string name="inbox_handoff_key">Ich habe den Schlüssel hinzugefügt</string>
+    <string name="inbox_handoff_update">Jetzt aktualisieren</string>
+    <string name="inbox_handoff_session">Für diese Unterhaltung erlauben</string>
+    <string name="inbox_handoff_always">%1$s immer erlauben</string>
+    <string name="inbox_handoff_cancel_update">Abbrechen</string>
+    <string name="inbox_secret_direct">Wert eingeben</string>
+    <string name="inbox_secret_placeholder">Geheimnis einfügen</string>
+</resources>

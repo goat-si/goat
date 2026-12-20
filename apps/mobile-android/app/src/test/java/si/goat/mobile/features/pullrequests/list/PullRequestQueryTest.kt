@@ -3,10 +3,11 @@ package si.goat.mobile.features.pullrequests.list
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.features.pullrequests.data.PullRequestChecksFilter
-import si.goat.mobile.features.pullrequests.data.PullRequestDraftFilter
-import si.goat.mobile.features.pullrequests.data.PullRequestListFilters
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewFilter
+import si.goat.mobile.features.prs.data.PullRequestChecksFilter
+import si.goat.mobile.features.prs.data.PullRequestDraftFilter
+import si.goat.mobile.features.prs.data.PullRequestListFilters
+import si.goat.mobile.features.prs.data.PullRequestReviewFilter
+import si.goat.mobile.features.prs.list.PullRequestQuery
 
 /**
  * Red-first unit tests for [PullRequestQuery] ported from

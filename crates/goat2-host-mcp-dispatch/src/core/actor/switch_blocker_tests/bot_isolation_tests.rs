@@ -276,6 +276,7 @@ async fn memory_v2_worker_of_isolated_bot_cannot_read_or_recall_shared_memory() 
     // Launch a Worker thread whose parent is the isolated bot's session thread.
     let worker_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

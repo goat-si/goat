@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lane A8 localized strings from RN apps/mobile/src/i18n/translations/*.json (pass-7 N8-307). -->
+<resources>
+    <string name="a8_notes_title">ノート</string>
+    <string name="a8_notes_hub_subtitle">ノートは選択したハブに保存されます。編集内容は同期される前にこのスマートフォンに保存されます。</string>
+    <string name="a8_notes_connect_hub_title">ハブを接続</string>
+    <string name="a8_notes_connect_hub_message">ノートを閲覧・編集するにはハブとペアリングしてください。</string>
+    <string name="a8_notes_invalid_path">隠しセグメントや空のセグメントを含めない note.md または folder/note.md の形式を使用してください。</string>
+    <string name="a8_notes_duplicate_path">このパスのノートはすでに存在します。一覧から開いてください。</string>
+    <string name="a8_notes_offline_banner">オフラインの下書きはこのスマートフォンに残り、この接続に編集権限があるときに同期されます。</string>
+    <string name="a8_notes_new_path_a11y">新しいノートのパス</string>
+    <string name="a8_notes_create_note">ノートを作成</string>
+    <string name="a8_notes_read_only">この接続は読み取り専用アクセスです。</string>
+    <string name="a8_notes_feed_error_saved">%1$s 保存済みの編集内容はこのスマートフォンに残っています。</string>
+    <string name="a8_notes_partial_list">ハブが一部のリストのみを返しました。</string>
+    <string name="a8_notes_connecting">ハブに接続中…</string>
+    <string name="a8_notes_empty_title">まだノートがありません。</string>
+    <string name="a8_notes_empty_message">上でノートを作成すると、このスマートフォンに保存され、ハブと同期されます。</string>
+    <string name="a8_notes_group_pinned">固定</string>
+    <string name="a8_notes_sync_pending">このスマートフォンに保存済み · 接続時に同期</string>
+    <string name="a8_notes_sync_syncing">同期中…</string>
+    <string name="a8_notes_sync_conflict">選択が必要</string>
+    <string name="a8_notes_status_idea">アイデア</string>
+    <string name="a8_notes_status_doing">進行中</string>
+    <string name="a8_notes_status_done">完了</string>
+    <string name="a8_notes_thread_status_running">実行中</string>
+    <string name="a8_notes_thread_status_working">作業中</string>
+    <string name="a8_notes_thread_status_idle">待機中</string>
+    <string name="a8_notes_thread_status_waiting">待機中</string>
+    <string name="a8_notes_thread_status_pending">保留中</string>
+    <string name="a8_notes_thread_status_queued">キュー待ち</string>
+    <string name="a8_notes_thread_status_starting">起動中</string>
+    <string name="a8_notes_thread_status_completed">完了</string>
+    <string name="a8_notes_thread_status_done">完了</string>
+    <string name="a8_notes_thread_status_failed">失敗</string>
+    <string name="a8_notes_thread_status_error">エラー</string>
+    <string name="a8_notes_thread_status_cancelled">キャンセル</string>
+    <string name="a8_notes_thread_status_interrupted">中断</string>
+    <string name="a8_notes_thread_status_stopped">停止済み</string>
+    <string name="a8_notes_thread_status_paused">一時停止中</string>
+    <string name="a8_notes_thread_status_blocked">ブロック済み</string>
+    <string name="a8_notes_thread_status_needs_you">対応が必要</string>
+    <string name="a8_notes_thread_status_expired">期限切れ</string>
+    <string name="a8_notes_thread_status_declined">拒否しました</string>
+    <string name="a8_notes_thread_status_approved">承認済み</string>
+    <string name="a8_notes_run_outcome_no_changes">変更なし</string>
+    <string name="a8_notes_thread_fallback">スレッド</string>
+    <string name="a8_notes_this_hub">このハブ</string>
+    <string name="a8_notes_no_result_reported">報告された結果なし</string>
+    <string name="a8_notes_no_result_yet">まだ結果がありません</string>
+    <string name="a8_notes_unsaved_title">未保存のメモ</string>
+    <string name="a8_notes_unsaved_message">移動する前にこの端末での編集を保存するか、破棄してください。</string>
+    <string name="a8_notes_keep_editing">編集を続ける</string>
+    <string name="a8_notes_discard_edits">編集を破棄</string>
+    <string name="a8_notes_delete_has_local_edits">このメモにはこの端末上の編集があります。削除する前に保存または破棄してください。</string>
+    <string name="a8_notes_delete_has_outbox_edits">この端末にはこのメモへの編集があります。削除する前に同期または破棄してください。</string>
+    <string name="a8_notes_delete_conflict">このメモはハブ上で変更されました。内容を確認してから、まだ削除したい場合はもう一度削除してください。</string>
+    <string name="a8_notes_sync_saving_on_phone">端末に保存中…</string>
+    <string name="a8_notes_sync_unsaved">未保存の編集</string>
+    <string name="a8_notes_sync_loading_saved">保存された編集を読み込み中…</string>
+    <string name="a8_notes_sync_new_note">新しいメモ · 端末に保存して作成</string>
+    <string name="a8_notes_sync_not_loaded">未読み込み</string>
+    <string name="a8_notes_sync_offline_last_loaded">オフライン · 最後に読み込んだメモを表示中</string>
+    <string name="a8_notes_sync_synced">ハブと同期済み</string>
+    <string name="a8_notes_saving">保存中…</string>
+    <string name="a8_notes_save_on_phone">端末に保存</string>
+    <string name="a8_notes_refresh_sync">更新 / 同期</string>
+    <string name="a8_notes_discard_saved_edits">保存された編集を破棄</string>
+    <string name="a8_notes_discard_saved_edits_title">保存された編集を破棄しますか？</string>
+    <string name="a8_notes_discard_saved_edits_message">この端末の下書きが削除されます。ハブにすでに保存されているメモは削除されません。</string>
+    <string name="a8_notes_cancel">キャンセル</string>
+    <string name="a8_notes_discard">破棄</string>
+    <string name="a8_notes_discard_changed">下書きが変更されたか、同期が始まっています。破棄する前に確認してください。</string>
+    <string name="a8_notes_compare_versions">バージョンを比較</string>
+    <string name="a8_notes_retry_saving">端末への保存を再試行</string>
+    <string name="a8_notes_start_work_from_note">このメモから作業を開始</string>
+    <string name="a8_notes_deleting">削除中…</string>
+    <string name="a8_notes_delete_note">メモを削除</string>
+    <string name="a8_notes_delete_note_title">メモを削除しますか？</string>
+    <string name="a8_notes_delete_note_message">「%1$s」はハブ上のメモから削除されます。</string>
+    <string name="a8_notes_delete">削除</string>
+    <string name="a8_notes_markdown_a11y">メモの Markdown</string>
+    <string name="a8_notes_edit_markdown">Markdown を編集</string>
+    <string name="a8_notes_connect_to_open">このメモを開くにはハブに接続してください。</string>
+    <string name="a8_notes_conflict_legend">+ このスマートフォンで追加 · − ハブ版から削除</string>
+    <string name="a8_notes_conflict_keep_mine_warning">「自分の内容を保持」を選ぶと、ハブが変更された際に再び競合する可能性があります。</string>
+    <string name="a8_notes_conflict_large_note">大きなノートのため、バージョン全体を強調表示しています。</string>
+    <string name="a8_notes_conflict_on_phone">このスマートフォン</string>
+    <string name="a8_notes_empty_note">空のノート</string>
+    <string name="a8_notes_conflict_on_hub">ハブ上</string>
+    <string name="a8_notes_conflict_use_theirs">相手のバージョンを使用</string>
+    <string name="a8_notes_conflict_keep_mine">自分の版を保持</string>
+    <string name="a8_notes_conflict_none_title">未解決の競合はありません</string>
+    <string name="a8_notes_conflict_none_message">このノートには未解決の競合がありません。</string>
+    <string name="a8_notes_back">戻る</string>
+    <string name="a8_notes_start_work_title">作業を開始</string>
+    <string name="a8_notes_start_work_node">ノード</string>
+    <string name="a8_notes_start_work_choose_node">ノードを選択</string>
+    <string name="a8_notes_start_work_project">プロジェクト</string>
+    <string name="a8_notes_start_work_project_selected">%1$s · 選択中</string>
+    <string name="a8_notes_start_work_loading_projects">プロジェクトを読み込み中…</string>
+    <string name="a8_notes_start_work_no_projects">このノードで利用できるプロジェクトはありません。</string>
+    <string name="a8_notes_start_work_model">モデル</string>
+    <string name="a8_notes_start_work_hub_default">ハブのデフォルト</string>
+    <string name="a8_notes_start_work_choose_model">モデルを選択</string>
+    <string name="a8_notes_start_work_runtime_note">作業はハブのデフォルト実行モードでプロジェクトフォルダーから開始されます。</string>
+    <string name="a8_notes_start_work_retry_note">再試行するとき、この試行では選択したノード・プロジェクト・モデルが維持されます。</string>
+    <string name="a8_notes_start_work_ambiguous">起動結果が不明です。もう一度「開始」を選ぶ前にホストのスレッドを確認してください。再試行しても別のスレッドは自動起動されません。</string>
+    <string name="a8_notes_start_work_starting">開始中…</string>
+    <string name="a8_notes_start_work_retry">この試行を再試行</string>
+    <string name="a8_notes_start_work_start_again">やり直す</string>
+    <string name="a8_notes_start_work_reload_targets">ターゲットを再読み込み</string>
+    <string name="a8_notes_toolbar_bold">太字</string>
+    <string name="a8_notes_toolbar_italic">斜体</string>
+    <string name="a8_notes_toolbar_heading">見出し</string>
+    <string name="a8_notes_toolbar_bullet">箇条書きリスト</string>
+    <string name="a8_notes_toolbar_checklist">チェックリスト</string>
+    <string name="a8_notes_toolbar_undo">元に戻す</string>
+    <string name="a8_notes_toolbar_redo">やり直す</string>
+    <string name="a8_notes_toolbar_show_markdown">Markdown を表示</string>
+    <string name="a8_notes_toolbar_hide_keyboard">キーボードを隠す</string>
+    <string name="a8_notes_open_thread">スレッドを開く</string>
+    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
+    <!-- RN untranslated (NotesRouteScreen.tsx placeholder (not wrapped in gt())) -->
+    <string name="a8_notes_path_placeholder">folder/note.md</string>
+    <!-- RN untranslated (note-editor-support.ts:13) -->
+    <string name="a8_notes_editor_source_cr">This note uses carriage-return line breaks, so it opens as markdown source.</string>
+    <!-- RN untranslated (note-editor-support.ts:19) -->
+    <string name="a8_notes_editor_source_mixed">This note mixes Windows and Unix line breaks, so it opens as markdown source.</string>
+    <!-- RN untranslated (rpc/delivery.ts:10) -->
+    <string name="a8_notes_err_could_not_load">Notes could not be loaded. Try again when connected.</string>
+    <!-- RN untranslated (outbox-controller.ts:198) -->
+    <string name="a8_notes_err_could_not_sync">Note could not sync.</string>
+    <!-- RN untranslated (useNoteFiles.ts:132) -->
+    <string name="a8_notes_err_could_not_open_file">Could not open file</string>
+    <!-- RN untranslated (Android multiline editor placeholder (not in RN en.json)) -->
+    <string name="a8_notes_editor_placeholder">Write markdown…</string>
+    <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
+    <string name="a8_notes_checkbox_checked">Checked: %1$s</string>
+    <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
+    <string name="a8_notes_checkbox_unchecked">Unchecked: %1$s</string>
+</resources>

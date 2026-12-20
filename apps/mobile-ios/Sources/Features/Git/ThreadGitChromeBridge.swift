@@ -9,17 +9,20 @@ public struct ThreadGitChromeActions {
     public let pullBranch: (() -> Void)?
     public let runGitAction: ((ThreadGitStackedAction) -> Void)?
     public let confirmGitAction: ((ThreadGitStackedAction) -> Void)?
+    public let mergeBack: ((ThreadMergeBackTarget) -> Void)?
 
     public init(
         openChangeRequest: ((String) -> Bool)?,
         pullBranch: (() -> Void)?,
         runGitAction: ((ThreadGitStackedAction) -> Void)?,
-        confirmGitAction: ((ThreadGitStackedAction) -> Void)?
+        confirmGitAction: ((ThreadGitStackedAction) -> Void)?,
+        mergeBack: ((ThreadMergeBackTarget) -> Void)? = nil
     ) {
         self.openChangeRequest = openChangeRequest
         self.pullBranch = pullBranch
         self.runGitAction = runGitAction
         self.confirmGitAction = confirmGitAction
+        self.mergeBack = mergeBack
     }
 }
 
@@ -34,7 +37,8 @@ public enum ThreadGitChromeBridge {
         navigator: GoatNavigator,
         client: any GoatCoreClientProtocol,
         feedbackStore: ThreadGitActionFeedbackStore = .shared,
-        onStatusDidChange: (@MainActor () -> Void)? = nil
+        onStatusDidChange: (@MainActor () -> Void)? = nil,
+        openExternalURL: (@MainActor (URL) -> Void)? = nil
     ) -> ThreadGitChromeActions {
         let confirmRoute = GoatRoute.gitConfirm(thread, confirmAction: .push)
         let confirmGitAction: ((ThreadGitStackedAction) -> Void)? = navigator.registry.canDraw(confirmRoute)
@@ -48,20 +52,30 @@ public enum ThreadGitChromeBridge {
             : nil
 
         let trimmedProjectId = projectId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasInAppPRPath = navigator.canOpen(.pullRequest)
+            && trimmedProjectId.map { !$0.isEmpty } == true
         let openChangeRequest: ((String) -> Bool)?
-        if navigator.canOpen(.pullRequest), let trimmedProjectId, !trimmedProjectId.isEmpty {
+        if hasInAppPRPath || openExternalURL != nil {
             openChangeRequest = { rawURL in
-                guard let route = PullRequestLinkParser.route(
-                    fromURL: rawURL,
-                    environmentId: thread.environmentId,
-                    projectId: trimmedProjectId,
-                    threadId: thread.threadId
-                ),
-                ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator) else {
+                guard let externalURL = ThreadGitPullRequestRouting.allowedExternalWebURL(rawURL) else {
                     return false
                 }
-                navigator.navigate(route)
-                return true
+                if let trimmedProjectId, !trimmedProjectId.isEmpty,
+                   let route = PullRequestLinkParser.route(
+                       fromURL: rawURL,
+                       environmentId: thread.environmentId,
+                       projectId: trimmedProjectId,
+                       threadId: thread.threadId
+                   ),
+                   ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator) {
+                    navigator.navigate(route)
+                    return true
+                }
+                if let openExternalURL {
+                    openExternalURL(externalURL)
+                    return true
+                }
+                return false
             }
         } else {
             openChangeRequest = nil
@@ -130,11 +144,50 @@ public enum ThreadGitChromeBridge {
             }
         }
 
+        let mergeBack: ((ThreadMergeBackTarget) -> Void)?
+        if let opsClient = client as? any GoatThreadOpsControlClientProtocol {
+            mergeBack = { target in
+                let token = feedbackStore.beginRunning(label: "Merging back changes", for: thread)
+                Task { @MainActor in
+                    do {
+                        let result = try await opsClient.mergeBackThread(
+                            threadID: HostScopedThreadID.format(
+                                environmentID: thread.environmentId,
+                                threadID: thread.threadId
+                            ),
+                            targetThreadID: target.targetThreadID,
+                            runID: target.runID
+                        )
+                        feedbackStore.recordSuccess(
+                            title: result.accepted ? "Merged back to origin thread" : "Merge back queued",
+                            description: nil,
+                            prUrl: nil,
+                            for: thread,
+                            actionToken: token
+                        )
+                        onStatusDidChange?()
+                    } catch is CancellationError {
+                        feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+                    } catch {
+                        feedbackStore.recordFailure(
+                            title: ThreadGitActionFeedbackStore.defaultFailureTitle,
+                            description: error.localizedDescription,
+                            for: thread,
+                            actionToken: token
+                        )
+                    }
+                }
+            }
+        } else {
+            mergeBack = nil
+        }
+
         return ThreadGitChromeActions(
             openChangeRequest: openChangeRequest,
             pullBranch: pullBranch,
             runGitAction: runGitAction,
-            confirmGitAction: confirmGitAction
+            confirmGitAction: confirmGitAction,
+            mergeBack: mergeBack
         )
     }
 

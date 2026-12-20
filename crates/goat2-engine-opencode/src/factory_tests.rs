@@ -14,6 +14,7 @@ fn spec(cwd: &str) -> SessionSpec {
     SessionSpec::new(
         ThreadId::from("thr_oc"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("opencode"),
             model_selection: ModelSelection {

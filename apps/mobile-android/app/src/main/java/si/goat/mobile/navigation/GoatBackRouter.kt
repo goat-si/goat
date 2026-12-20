@@ -46,6 +46,10 @@ internal class GoatBackRouter(
     fun retain(keys: Set<Long>) {
         entryDispatchers.keys.retainAll(keys)
         enabledChildren.keys.retainAll(keys + HOME)
+        val active = forwarding
+        if (active != null && active !== homeDispatcher && active !in entryDispatchers.values) {
+            forwarding = null
+        }
     }
 
     /** Recomputed by the host on every stack change and whenever a child's handlers turn on or off. */
@@ -64,8 +68,13 @@ internal class GoatBackRouter(
     }
 
     override fun handleOnBackProgressed(backEvent: BackEventCompat) {
-        val child = forwarding
-        if (child != null) child.dispatchOnBackProgressed(backEvent) else popProgress = backEvent.progress
+        val child = forwarding?.takeIf { it.hasEnabledCallbacks() }
+        if (child != null) {
+            child.dispatchOnBackProgressed(backEvent)
+        } else {
+            forwarding = null
+            popProgress = backEvent.progress
+        }
     }
 
     override fun handleOnBackCancelled() {
@@ -75,20 +84,25 @@ internal class GoatBackRouter(
     }
 
     override fun handleOnBackPressed() {
-        val child = forwarding ?: target()
+        val child = forwarding?.takeIf { it.hasEnabledCallbacks() } ?: target()
         forwarding = null
+        val gestured = popProgress > 0f
+        popProgress = 0f
         if (child != null) {
             child.onBackPressed()
+            refreshEnabled()
             return
         }
         val top = navigator.stack.lastOrNull()
         if (top != null && top.route.presentation is GoatRoutePresentation.FormSheet) {
             sheetDismissRequests += 1
-        } else if (top != null) {
-            poppedByGesture = popProgress > 0f
+        } else if (top != null && !navigator.removalBlocked(top.key)) {
+            // RN beforeRemove runs for every pop (usePairingLifecycleGuards.ts:309-321): a screen that keeps itself
+            // (Cancel pairing?) stays, on cards and full-screen routes as on sheets (pass-13 N14-307).
+            poppedByGesture = gestured
             navigator.goBack()
         }
-        popProgress = 0f
+        refreshEnabled()
     }
 
     private fun dispatcher(key: Long) = OnBackPressedDispatcher(null) { enabled ->

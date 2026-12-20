@@ -246,9 +246,14 @@ build_ios() {
   start_build
   bindings
   local target out
+  # release-mobile uses one codegen unit, so the last crate compiles on a single core. The owner asked (2026-12-20)
+  # for iOS builds to split it into 3 units by default; GOAT_PEN_RS_IOS_CODEGEN_UNITS overrides it. Cargo's job count
+  # is left at its default (all logical CPUs).
+  local codegen_units="${GOAT_PEN_RS_IOS_CODEGEN_UNITS:-3}"
+  case "$codegen_units" in ''|*[!0-9]*|0) die "GOAT_PEN_RS_IOS_CODEGEN_UNITS: expected a positive integer, got '$codegen_units'" ;; esac
   for target in "${ios_targets[@]}"; do
     cargo_args=(--target "$target")
-    mobile_cargo "IPHONEOS_DEPLOYMENT_TARGET=$ios_min"
+    mobile_cargo "IPHONEOS_DEPLOYMENT_TARGET=$ios_min" "CARGO_PROFILE_RELEASE_MOBILE_CODEGEN_UNITS=$codegen_units"
   done
   rm -rf "$work/ios"
   mkdir -p "$work/ios/device" "$work/ios/simulator"

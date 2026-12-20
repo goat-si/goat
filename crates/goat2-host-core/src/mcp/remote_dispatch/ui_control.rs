@@ -515,7 +515,7 @@ pub(crate) async fn ui_asset_url(
             )
         })?;
     Ok(crate::api::CommandValue {
-        asset_url: Some(url),
+        asset_url: Some(Box::new(url)),
         ..Default::default()
     })
 }
@@ -531,6 +531,7 @@ pub(super) async fn ui_asset_open(
         goat2_contracts::ClientFrame::CreateAssetUrl { .. } => WsHost::command(host, frame)
             .await?
             .asset_url
+            .map(|url| *url)
             .ok_or_else(|| crate::api::command_error(crate::api::Reason::Internal, "no asset URL")),
         goat2_contracts::ClientFrame::WorkspaceAssetUrl {
             thread_id: Some(thread_id),

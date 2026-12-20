@@ -5,8 +5,8 @@
 use serde_json::{Map, Value, json};
 
 use super::args::{
-    BotCommand, ChannelCommand, CliCommand, ConfigCommand, McpCommand, ScheduleCommand,
-    SecretCommand, SshCommand, StorageCommand,
+    BoardCommand, BotCommand, ChannelCommand, CliCommand, ConfigCommand, McpCommand,
+    ScheduleCommand, SecretCommand, SshCommand, StorageCommand,
 };
 use super::{CliOutcome, CliOutput, EXIT_ERROR, EXIT_NEEDS_APPROVAL, EXIT_OK};
 
@@ -203,6 +203,16 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 out.push_str(answer);
             }
             return out;
+        }
+        Some(CliCommand::Board(BoardCommand::Status { .. })) => {
+            if let Some(rendered) = super::domains::board_cmd::render_status_human_value(value) {
+                return rendered;
+            }
+        }
+        Some(CliCommand::Board(BoardCommand::Wake { .. })) => {
+            if let Some(rendered) = super::domains::board_cmd::render_wake_human_value(value) {
+                return rendered;
+            }
         }
         Some(CliCommand::SettingsGet { key: Some(_) }) => {
             if let (Some(k), Some(v)) =
@@ -509,6 +519,25 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             }
             return lines.join("\n");
         }
+        Some(CliCommand::Storage(StorageCommand::Breakdown { .. })) => {
+            let status = value
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let total_bytes = value.get("totalBytes").and_then(Value::as_u64).unwrap_or(0);
+            let total_files = value.get("totalFiles").and_then(Value::as_u64).unwrap_or(0);
+            let mut lines = vec![format!(
+                "Storage disk breakdown ({status}): total={total_bytes} B across {total_files} file(s)."
+            )];
+            if let Some(cats) = value.get("categories").and_then(Value::as_object) {
+                for (name, entry) in cats {
+                    let bytes = entry.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+                    let files = entry.get("fileCount").and_then(Value::as_u64).unwrap_or(0);
+                    lines.push(format!("  - {name}: {bytes} B ({files} file(s))"));
+                }
+            }
+            return lines.join("\n");
+        }
         Some(CliCommand::Storage(StorageCommand::Reclaim { .. })) => {
             let dry_run = value.get("dryRun").and_then(Value::as_bool).unwrap_or(true);
             let freed = value.get("freedBytes").and_then(Value::as_u64).unwrap_or(0);
@@ -600,7 +629,11 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             }
         }
         Some(
-            CliCommand::Help | CliCommand::Version | CliCommand::Auth(_) | CliCommand::Repl(_),
+            CliCommand::Help
+            | CliCommand::Version
+            | CliCommand::Auth(_)
+            | CliCommand::Repl(_)
+            | CliCommand::Board(BoardCommand::Watch { .. }),
         )
         | None => {}
     }

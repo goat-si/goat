@@ -152,7 +152,7 @@ export const generateDpopProofKeyPair = Effect.fn("dpop.generateDpopProofKeyPair
     let privateKey: Uint8Array;
     do {
       privateKey = yield* secureRandomBytes(
-        p256.CURVE.nByteLength,
+        p256.CURVE.nByteLength ?? 32,
         "Could not generate DPoP key pair randomness.",
       );
     } while (!p256.utils.isValidPrivateKey(privateKey));

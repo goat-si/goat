@@ -1014,6 +1014,24 @@
       "name": "iobuffer",
       "license": "MIT",
       "sourceUrl": "https://github.com/image-js/iobuffer"
+    },
+    {
+      "license": "MIT",
+      "name": "@napi-rs/wasm-runtime",
+      "sourceUrl": "https://github.com/napi-rs/napi-rs",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) 2020-present LongYinan"]
+      }
+    },
+    {
+      "license": "MIT",
+      "name": "@tybys/wasm-util",
+      "sourceUrl": "https://github.com/toyobayashi/wasm-util",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) toyobayashi"]
+      }
     }
   ]
 }

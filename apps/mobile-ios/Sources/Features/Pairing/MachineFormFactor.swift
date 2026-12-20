@@ -56,8 +56,8 @@ extension FleetMachineSummary {
             environmentId: machine.id,
             label: machine.name,
             status: status,
-            waitingCount: counts.waiting,
-            runningCount: counts.running,
+            waitingCount: machine.waitingCount ?? counts.waiting,
+            runningCount: machine.runningCount ?? counts.running,
             displayUrl: machine.hostAddress.isEmpty ? nil : machine.hostAddress
         )
     }

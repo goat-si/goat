@@ -15,7 +15,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
         Command::ListScheduledTasks { project_id, .. } => {
             let filter = ws_project_filter(project_id.as_deref()).map_err(Refused::from)?;
             let tasks = svc
-                .list_tasks(filter)
+                .list_app_tasks(filter)
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
             Ok(CommandValue {
                 scheduled_tasks: Some(tasks.into_iter().map(Into::into).collect()),
@@ -753,4 +753,98 @@ pub(super) async fn execute_11(host: &Host, frame: Command) -> Executed {
         )),
     };
     res.map_err(Into::into)
+}
+
+#[cfg(test)]
+mod mcp_event_tests {
+    use super::*;
+    use crate::core::test_hosts::make_host;
+
+    #[tokio::test]
+    async fn ws_creates_mcp_event_routines_but_lists_only_kinds_app_clients_show() {
+        let (host, _dir) = make_host().await;
+        let create = |key: &str, schedule: goat2_contracts::ScheduledTaskSchedule| {
+            Command::CreateScheduledTask {
+                req_id: key.to_owned(),
+                client_request_id: key.to_owned(),
+                project_id: None,
+                title: None,
+                prompt: "Look at the change".into(),
+                schedule,
+                notification_policy: None,
+                enabled: Some(false),
+                bound_thread_id: None,
+                fresh_session: None,
+                gate_script: None,
+                gate_timeout_ms: None,
+            }
+        };
+        let event = host
+            .command(create(
+                "event",
+                goat2_contracts::ScheduledTaskSchedule::McpEvent {
+                    server: " github ".into(),
+                    event_kind: goat2_contracts::ScheduledTaskMcpEventKind::ResourcesUpdated,
+                    filter: None,
+                },
+            ))
+            .await
+            .unwrap()
+            .scheduled_task
+            .unwrap();
+        assert_eq!(
+            event.schedule,
+            goat2_contracts::ScheduledTaskSchedule::McpEvent {
+                server: "github".into(),
+                event_kind: goat2_contracts::ScheduledTaskMcpEventKind::ResourcesUpdated,
+                filter: None,
+            }
+        );
+        assert_eq!(event.next_run_at, None);
+        let bad = host
+            .command(create(
+                "bad",
+                goat2_contracts::ScheduledTaskSchedule::McpEvent {
+                    server: "a..b".into(),
+                    event_kind: goat2_contracts::ScheduledTaskMcpEventKind::Notification,
+                    filter: None,
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(bad.reason, "invalid_request");
+        let interval = host
+            .command(create(
+                "interval",
+                goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 600_000 },
+            ))
+            .await
+            .unwrap()
+            .scheduled_task
+            .unwrap();
+        let listed = host
+            .command(Command::ListScheduledTasks {
+                req_id: "list".into(),
+                client_request_id: "list".into(),
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .scheduled_tasks
+            .unwrap();
+        let ids: Vec<_> = listed
+            .iter()
+            .map(|t| t.scheduled_task_id.as_str())
+            .collect();
+        assert_eq!(ids, vec![interval.scheduled_task_id.as_str()]);
+        // Agents still see it through the service (MCP schedule.list).
+        assert!(
+            host.scheduled_tasks()
+                .list_tasks(None)
+                .unwrap()
+                .iter()
+                .any(|t| t.scheduled_task_id == event.scheduled_task_id)
+        );
+        host.shutdown().await;
+    }
 }

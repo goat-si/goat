@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Workspace shell: dock and account menu (RN WorkspaceMuseDock.tsx, AccountMenuPopover.tsx; RN catalog translations) -->
+    <string name="muse_message_goat">GOATにメッセージを送信</string>
+    <string name="muse_new_terminal">新しいターミナル</string>
+    <string name="muse_tab_waiting">%1$s、%2$d件待機中</string>
+    <string name="account_menu">アカウントメニュー</string>
+    <string name="account_menu_close">アカウントメニューを閉じる</string>
+    <string name="account_menu_display_name">GOAT</string>
+    <string name="account_menu_no_hosts">ペアリング済みのホストはありません</string>
+    <string name="account_menu_account">アカウント</string>
+    <string name="account_menu_paired_hosts">ペアリング済みホスト</string>
+    <string name="account_menu_pull_requests">プルリクエスト</string>
+    <string name="account_menu_media_studio">メディアスタジオ</string>
+    <string name="account_menu_usage">使用状況</string>
+    <string name="account_menu_settings">設定</string>
+    <string name="account_menu_pair_machine">マシンをペアリング</string>
+    <plurals name="account_menu_hosts_online">
+        <item quantity="other">ペアリング済みホスト%2$d台中%1$d台オンライン</item>
+    </plurals>
+</resources>

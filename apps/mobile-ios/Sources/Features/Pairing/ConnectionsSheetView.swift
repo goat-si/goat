@@ -1,5 +1,24 @@
 import SwiftUI
 
+/// Tap targets of the Environments sheet. RN's + is a native bar button (`AppBar.tsx:166-183`) with the system's
+/// 44 pt target; Reconnect and Remove are 42 pt by design (`ConnectionEnvironmentRow.tsx:333-351`), so they keep that
+/// look and their target reaches 44 pt (the thread chrome's `contentShape(Rectangle().inset(by:))`).
+enum ConnectionsSheetLayout {
+    static let addTarget: CGFloat = GoatTokens.Layout.minTouchTarget
+    static let actionSize: CGFloat = 42
+    static let actionTargetOutset: CGFloat = 1
+    /// RN `EnvironmentMachineSymbol` falls back to `server` without a server config (`contracts/src/server.ts:615-622`);
+    /// the native client has no config, so every row shows the fallback until it does.
+    static let machineSymbol = "server.rack"
+    static let machineSymbolLabel = "Server"
+    /// RN `ConnectionStatusDot` at size 8 in the row (`ConnectionEnvironmentRow.tsx:136-145`).
+    static let dotSize: CGFloat = 8
+    static let haloSize: CGFloat = dotSize + 4
+    static let dotBox: CGFloat = haloSize + 4
+    /// RN's halo color carries the tone at 0.5 alpha for attention (0.48 online and danger), and the halo view draws at 0.3.
+    static let haloOpacity: Double = 0.3
+}
+
 /// RN `Connections` sheet "Environments" (`ConnectionsRouteScreen.tsx:17-84`): + opens Pair a machine over it, the
 /// environments sit in one card (`LocalEnvironmentList.tsx`), and a row opens to Reconnect and Remove
 /// (`ConnectionEnvironmentRow.tsx:241-364`). What the client cannot back yet is listed on `ConnectionsSheetModel`.
@@ -12,47 +31,91 @@ public struct ConnectionsSheetView: View {
     }
 
     public var body: some View {
-        List {
-            switch model.phase {
-            case .loading:
-                Section { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
-            case .failed(let message):
-                Section {
-                    Text(message).font(.subheadline).foregroundStyle(palette.danger.color)
-                    Button("Try again") { Task { await model.load() } }
-                        .foregroundStyle(palette.foreground.color)
-                }
-                .listRowBackground(palette.groupedCard.color)
-            case .loaded where model.showsEmpty:
-                Section { ConnectionsEmptyCard().listRowBackground(palette.groupedCard.color) }
-            case .loaded:
-                Section {
-                    ForEach(model.records) { record in
-                        ConnectionsSheetRow(
-                            record: record,
-                            expanded: model.expandedID == record.id,
-                            onToggle: { model.toggle(record.id) },
-                            onReconnect: { Task { await model.reconnect(record.id) } },
-                            onRemove: { model.requestRemove(record.id) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                switch model.phase {
+                case .loading:
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 32)
+                case .failed(let message):
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(message)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.danger.color)
+                        Button("Try again") { Task { await model.load() } }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RNWorkspaceSurfaces.cardAlt(for: palette), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                case .loaded where model.showsEmpty:
+                    ConnectionsEmptyCard()
+                        .background(RNWorkspaceSurfaces.cardAlt(for: palette), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                case .loaded:
+                    VStack(spacing: 0) {
+                        ForEach(Array(model.records.enumerated()), id: \.element.id) { index, record in
+                            if index > 0 {
+                                Rectangle()
+                                    .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                                    .frame(height: GoatTokens.Layout.hairlineWidth)
+                                    .padding(.leading, 16)
+                            }
+                            ConnectionsSheetRow(
+                                record: record,
+                                expanded: model.expandedID == record.id,
+                                onToggle: { model.toggle(record.id) },
+                                onReconnect: { Task { await model.reconnect(record.id) } },
+                                onRemove: { model.requestRemove(record.id) }
+                            )
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                        }
+                    }
+                    .background(RNWorkspaceSurfaces.cardAlt(for: palette), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+                    if let routing = model.pullRequestRouting {
+                        ConnectionsPullRequestRoutingSection(
+                            routing: routing,
+                            toggle: { model.toggleRouting($0) },
+                            select: { id, permission in Task { await model.selectRouting(environmentID: id, permission: permission) } }
                         )
-                        .listRowBackground(palette.groupedCard.color)
                     }
                 }
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 36)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(ConnectionsSheetModel.title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .presentationDragIndicator(.visible)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button(action: model.add) { Image(systemName: "plus") }
-                    .accessibilityLabel(model.addTitle)
+                Button(action: model.add) {
+                    Image(systemName: "plus")
+                        .frame(minWidth: ConnectionsSheetLayout.addTarget, minHeight: ConnectionsSheetLayout.addTarget)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(model.addTitle)
             }
         }
         .task { if model.phase == .loading { await model.load() } }
+        // Any change of a row (an address included) reloads the routing rows, so a choice never trusts an endpoint
+        // the row did not show.
+        .task(id: model.records) { await model.refreshRouting() }
+        .alert(model.routingSaveAlert?.title ?? "", isPresented: routingAlertPresented) {
+            Button("OK", role: .cancel) { model.dismissRoutingAlert() }
+        } message: {
+            Text(model.routingSaveAlert?.message ?? "")
+        }
         .alert(model.removePrompt?.title ?? "", isPresented: removePresented, presenting: model.removePrompt) { prompt in
             Button(prompt.cancelTitle, role: .cancel) { model.cancelRemove() }
             Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmRemove() } }
@@ -74,6 +137,10 @@ public struct ConnectionsSheetView: View {
     private var errorPresented: Binding<Bool> {
         Binding(get: { model.actionError != nil }, set: { if !$0 { model.dismissError() } })
     }
+
+    private var routingAlertPresented: Binding<Bool> {
+        Binding(get: { model.routingSaveAlert != nil }, set: { if !$0 { model.dismissRoutingAlert() } })
+    }
 }
 
 /// `LocalEnvironmentList.tsx:27-46`: no environment yet.
@@ -94,13 +161,172 @@ struct ConnectionsEmptyCard: View {
                 .foregroundStyle(palette.foregroundMuted.color)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 20)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 32)
+    }
+}
+
+/// RN `PullRequestRoutingSettings.tsx` rendered inside the Connections sheet with sentence-case section title,
+/// crisp 24pt white card, vertically centered trailing value + chevron, and explanatory footer below.
+struct ConnectionsPullRequestRoutingSection: View {
+    @Environment(\.goatPalette) private var palette
+    let routing: SettingsPullRequestRoutingPresentation
+    let toggle: (String) -> Void
+    let select: (String, SettingsPullRequestRoutingPermission) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(routing.title)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .padding(.horizontal, 4)
+                    .accessibilityAddTraits(.isHeader)
+
+                VStack(spacing: 0) {
+                    ForEach(Array(routing.rows.enumerated()), id: \.element.id) { index, row in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                                .frame(height: GoatTokens.Layout.hairlineWidth)
+                                .padding(.leading, 16)
+                        }
+                        VStack(spacing: 0) {
+                            Button { toggle(row.id) } label: {
+                                HStack(alignment: .center, spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(row.label)
+                                            .font(.system(size: 16, weight: .bold))
+                                            .foregroundStyle(palette.foreground.color)
+                                            .lineLimit(1)
+                                        Text(row.subtitle)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(palette.foregroundMuted.color)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Text(row.valueLabel)
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                    Image(systemName: row.expanded ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(palette.iconMuted.color)
+                                        .accessibilityHidden(true)
+                                }
+                                .padding(16)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(GoatPlainChromeButtonStyle())
+                            .accessibilityLabel(row.accessibilityLabel)
+                            .accessibilityValue("\(row.valueLabel), \(row.expanded ? "Expanded" : "Collapsed")")
+
+                            if row.expanded {
+                                ForEach(row.options) { option in
+                                    Rectangle()
+                                        .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                                        .frame(height: GoatTokens.Layout.hairlineWidth)
+                                        .padding(.leading, 16)
+                                    Button { select(row.id, option.id) } label: {
+                                        HStack(alignment: .center, spacing: 12) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(option.label)
+                                                    .font(.system(size: 15, weight: option.selected ? .semibold : .regular))
+                                                    .foregroundStyle(palette.foreground.color)
+                                                Text(option.detail)
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(palette.foregroundMuted.color)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
+                                            Spacer(minLength: 8)
+                                            if option.selected {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 13, weight: .semibold))
+                                                    .foregroundStyle(palette.foreground.color)
+                                                    .accessibilityHidden(true)
+                                            }
+                                        }
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 12)
+                                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(GoatPlainChromeButtonStyle())
+                                    .disabled(!option.enabled)
+                                    .opacity(option.enabled ? 1 : 0.5)
+                                    .accessibilityAddTraits(option.selected ? .isSelected : [])
+                                }
+                            }
+                        }
+                    }
+                }
+                .background(RNWorkspaceSurfaces.cardAlt(for: palette), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            }
+
+            Text(routing.footer)
+                .font(.system(size: 14))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8)
+        }
     }
 }
 
 /// One environment (`ConnectionEnvironmentRow.tsx:123-239`): status dot, label, address and status; the chevron turns
 /// when the row is open, and the open row shows Reconnect and Remove.
 struct ConnectionsSheetRow: View {
+    enum DotTone: Equatable { case online, attention, danger, muted }
+
+    /// RN `ConnectionStatusDot.tsx:9-40`: connected online, connecting attention, offline and error danger. Degraded is a
+    /// working connection on a slower route and auth expired is RN's error phase.
+    static func dotTone(_ status: MachineConnectionStatus) -> DotTone {
+        switch status {
+        case .online, .degraded: .online
+        case .connecting: .attention
+        case .offline, .authExpired: .danger
+        }
+    }
+
+    /// RN `pulse={isRetrying}` (`ConnectionEnvironmentRow.tsx:102-105, 144`).
+    static func showsHalo(_ status: MachineConnectionStatus) -> Bool { status == .connecting }
+
+    private static func haloAlpha(_ tone: DotTone) -> Double {
+        switch tone {
+        case .attention: 0.5
+        case .online, .danger: 0.48
+        case .muted: 0.42
+        }
+    }
+
+    private func color(_ tone: DotTone) -> Color {
+        switch tone {
+        case .online: palette.statusOnline.color
+        case .attention: palette.attention.color
+        case .danger: palette.danger.color
+        case .muted: palette.iconMuted.color
+        }
+    }
+
+    private var statusDot: some View {
+        let tone = Self.dotTone(record.status)
+        let showsHalo = Self.showsHalo(record.status)
+        return ZStack {
+            if showsHalo {
+                Circle()
+                    .fill(color(tone).opacity(Self.haloAlpha(tone)))
+                    .frame(width: ConnectionsSheetLayout.haloSize, height: ConnectionsSheetLayout.haloSize)
+                    .opacity(ConnectionsSheetLayout.haloOpacity)
+            }
+            Circle()
+                .fill(color(tone))
+                .frame(width: ConnectionsSheetLayout.dotSize, height: ConnectionsSheetLayout.dotSize)
+        }
+        .frame(
+            width: showsHalo ? ConnectionsSheetLayout.dotBox : ConnectionsSheetLayout.dotSize,
+            height: ConnectionsSheetLayout.dotBox
+        )
+        .accessibilityHidden(true)
+    }
+
     @Environment(\.goatPalette) private var palette
     let record: SettingsMachineRecord
     let expanded: Bool
@@ -114,10 +340,11 @@ struct ConnectionsSheetRow: View {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Circle()
-                                .fill((record.isOnline ? palette.statusOnline : palette.iconMuted).color)
-                                .frame(width: 8, height: 8)
-                                .accessibilityHidden(true)
+                            statusDot
+                            Image(systemName: ConnectionsSheetLayout.machineSymbol)
+                                .font(.system(size: 14))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .accessibilityLabel(ConnectionsSheetLayout.machineSymbolLabel)
                             Text(record.label)
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(palette.foreground.color)
@@ -150,12 +377,16 @@ struct ConnectionsSheetRow: View {
                         Image(systemName: "arrow.clockwise")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.iconMuted.color)
-                            .frame(width: 42, height: 42)
-                            .background(palette.card.color, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .frame(width: ConnectionsSheetLayout.actionSize, height: ConnectionsSheetLayout.actionSize)
+                            .background(
+                                RNWorkspaceSurfaces.isDark(palette) ? palette.card.color : palette.groupedCard.color,
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                             )
+                            .contentShape(Rectangle().inset(by: -ConnectionsSheetLayout.actionTargetOutset))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Reconnect environment")
@@ -163,8 +394,9 @@ struct ConnectionsSheetRow: View {
                         Image(systemName: "trash")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.danger.color)
-                            .frame(width: 42, height: 42)
+                            .frame(width: ConnectionsSheetLayout.actionSize, height: ConnectionsSheetLayout.actionSize)
                             .background(palette.danger.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .contentShape(Rectangle().inset(by: -ConnectionsSheetLayout.actionTargetOutset))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Remove environment")

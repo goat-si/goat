@@ -219,7 +219,7 @@ final class Wave10BRNExactFeedTests: XCTestCase {
             ],
             diffPreview: ThreadDiffPreview(
                 id: "diff-1",
-                filePath: "apps/mobile-ios/Sources/Features/Thread/ThreadMessageComponents.swift",
+                filePath: "apps/mobile-ios/Sources/Features/Threads/Detail/ThreadMessageComponents.swift",
                 additions: 42,
                 deletions: 18,
                 unifiedDiff: """

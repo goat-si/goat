@@ -46,21 +46,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsageExternalLink
-import si.goat.mobile.core.UsageLimitAccount
-import si.goat.mobile.core.UsageLimitAccountStatus
-import si.goat.mobile.core.UsageLimitGroup
-import si.goat.mobile.core.UsageLimitOriginKind
-import si.goat.mobile.core.UsageLimitWindow
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsagePeerMachine
-import si.goat.mobile.core.UsageProviderKind
-import si.goat.mobile.ui.components.GoatProviderGlyph
-import si.goat.mobile.ui.theme.GoatColorTokens
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatProviderGlyph
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private const val LOW_REMAINING_THRESHOLD = 10
 
@@ -70,6 +60,7 @@ fun UsageLimitsPane(
     onOpenAccount: (accountKey: String, windowId: String?, windowKind: UsageLimitWindowKind?) -> Unit,
     onEnableCursorKeychain: (environmentId: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (state.limitsContentPhase == UsageContentPhase.LOADING) {
@@ -79,6 +70,8 @@ fun UsageLimitsPane(
     if (state.isNotAttached || (!state.errorMessage.isNullOrBlank() && state.snapshot == null)) {
         UsageCenteredMessage(
             message = state.limitsEmptyMessage ?: GoatCoreClient.USAGE_NOT_ATTACHED_REASON,
+            actionLabel = if (!state.isNotAttached && onRetry != null) "Retry" else null,
+            onAction = if (!state.isNotAttached) onRetry else null,
             modifier = modifier.fillMaxSize(),
         )
         return
@@ -313,7 +306,6 @@ private fun LimitAccountRow(
                 modifier = Modifier.weight(1f),
             )
             AccountStatusBadge(account.status, colors)
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.foregroundTertiary, modifier = Modifier.size(18.dp))
         }
         if (details.isNotEmpty()) {
             Text(
@@ -332,13 +324,13 @@ private fun LimitAccountRow(
 
 @Composable
 private fun AccountStatusBadge(status: UsageLimitAccountStatus, colors: GoatColorTokens) {
-    val (bg, fg) = when (status) {
-        UsageLimitAccountStatus.READY -> colors.secondarySurface to colors.foreground
-        UsageLimitAccountStatus.BLOCKED -> colors.dangerSurface to colors.danger
-        UsageLimitAccountStatus.REAUTH -> colors.warningSurface to colors.warning
-        UsageLimitAccountStatus.UNKNOWN, UsageLimitAccountStatus.PAUSED -> colors.secondarySurface to colors.foregroundMuted
+    val fg = when (status) {
+        UsageLimitAccountStatus.READY -> colors.foreground
+        UsageLimitAccountStatus.BLOCKED -> colors.danger
+        UsageLimitAccountStatus.REAUTH -> colors.warning
+        UsageLimitAccountStatus.UNKNOWN, UsageLimitAccountStatus.PAUSED -> colors.foregroundMuted
     }
-    Surface(color = bg, shape = RoundedCornerShape(6.dp)) {
+    Surface(color = colors.secondarySurface, shape = RoundedCornerShape(6.dp)) {
         Text(
             text = status.label,
             style = MaterialTheme.typography.labelMedium,

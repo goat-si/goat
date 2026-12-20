@@ -1,0 +1,178 @@
+import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+#if canImport(AppKit)
+import AppKit
+#endif
+
+public struct SettingsAccountIdentity: Equatable, Sendable {
+    public var accountID, displayName, provider: String
+    public var email: String?
+    public init(accountID: String, email: String?, displayName: String, provider: String) {
+        self.accountID = accountID; self.email = email; self.displayName = displayName; self.provider = provider
+    }
+}
+
+public struct SettingsAccountStatus: Equatable, Sendable {
+    public var authenticated, meshBound, deletionPending, deletionHold: Bool
+    public var account: SettingsAccountIdentity?
+    public var earlyAccessTier, pendingDeletionEmail, pendingDeletionAccountID: String?
+    public var activeRunsCount: Int?
+
+    public init(
+        authenticated: Bool, account: SettingsAccountIdentity?, earlyAccessTier: String?, meshBound: Bool,
+        deletionPending: Bool, pendingDeletionEmail: String?, pendingDeletionAccountID: String?,
+        deletionHold: Bool, activeRunsCount: Int?
+    ) {
+        self.authenticated = authenticated; self.account = account; self.earlyAccessTier = earlyAccessTier
+        self.meshBound = meshBound; self.deletionPending = deletionPending
+        self.pendingDeletionEmail = pendingDeletionEmail; self.pendingDeletionAccountID = pendingDeletionAccountID
+        self.deletionHold = deletionHold; self.activeRunsCount = activeRunsCount
+    }
+}
+
+public struct SettingsAccountStep: Equatable, Sendable {
+    public var step, status: String
+    public var detail: String?
+    public init(step: String, status: String, detail: String?) { self.step = step; self.status = status; self.detail = detail }
+}
+
+public struct SettingsAccountDeleteOutcome: Equatable, Sendable {
+    public var deleted, inFlight: Bool
+    public var message: String?
+    public var steps, partialWarnings: [SettingsAccountStep]
+    public var status: SettingsAccountStatus?
+
+    public init(deleted: Bool, inFlight: Bool, message: String?, steps: [SettingsAccountStep], partialWarnings: [SettingsAccountStep], status: SettingsAccountStatus?) {
+        self.deleted = deleted; self.inFlight = inFlight; self.message = message
+        self.steps = steps; self.partialWarnings = partialWarnings; self.status = status
+    }
+}
+
+public struct SettingsAccountDeletedNotice: Equatable, Sendable {
+    public var partialWarnings: [SettingsAccountStep]
+    public var meshStillBound: Bool
+    public init(partialWarnings: [SettingsAccountStep], meshStillBound: Bool) {
+        self.partialWarnings = partialWarnings; self.meshStillBound = meshStillBound
+    }
+}
+
+public struct SettingsWebSession: Equatable, Sendable, Identifiable {
+    public var id, origin: String
+    public var browserLabel, ipRegion: String?
+    public var connected: Bool
+    public var expiresAt: Date?
+
+    public init(id: String, origin: String, browserLabel: String? = nil, ipRegion: String? = nil, connected: Bool, expiresAt: Date? = nil) {
+        self.id = id; self.origin = origin; self.browserLabel = browserLabel; self.ipRegion = ipRegion; self.connected = connected; self.expiresAt = expiresAt
+    }
+}
+
+public struct SettingsWebSessionsState: Equatable, Sendable {
+    public var sessions: [SettingsWebSession]
+    public var pendingRevoke: Bool
+    public init(sessions: [SettingsWebSession] = [], pendingRevoke: Bool = false) {
+        self.sessions = sessions; self.pendingRevoke = pendingRevoke
+    }
+}
+
+public struct SettingsWebSessionRevokeResult: Equatable, Sendable {
+    public var pending: Bool
+    public init(pending: Bool) { self.pending = pending }
+}
+
+public struct SettingsMeshDevice: Equatable, Sendable, Identifiable {
+    public enum Kind: String, Equatable, Sendable { case phone, computer }
+    public var id, name: String
+    public var kind: Kind
+    public var platform: String?
+    public var connected: Bool
+
+    public init(id: String, name: String, kind: Kind, platform: String? = nil, connected: Bool) {
+        self.id = id; self.name = name; self.kind = kind; self.platform = platform; self.connected = connected
+    }
+}
+
+public struct SettingsConfirm: Equatable, Sendable {
+    public var title, message, confirmTitle, cancelTitle: String
+    public var isDestructive: Bool
+    public init(title: String, message: String, confirmTitle: String, cancelTitle: String, isDestructive: Bool) {
+        self.title = title; self.message = message; self.confirmTitle = confirmTitle; self.cancelTitle = cancelTitle; self.isDestructive = isDestructive
+    }
+}
+
+public enum SettingsAccountPhase: Equatable, Sendable { case noMachine, checking, unavailable, failed(String), ready }
+
+public enum SettingsAccountIDMask {
+    public static func mask(_ accountID: String) -> String {
+        let trimmed = accountID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > 10 else { return trimmed }
+        return "\(trimmed.prefix(min(5, trimmed.count - 4)))••••\(trimmed.suffix(4))"
+    }
+}
+
+public enum SettingsAccountLabels {
+    public static func provider(_ provider: String) -> String {
+        switch provider.lowercased() { case "github": "GitHub"; case "apple": "Apple"; default: "Google" }
+    }
+    public static func tier(_ tier: String) -> String {
+        switch tier.lowercased() { case "ultra": "Ultra"; case "pro": "Pro"; case "free": "Free"; default: "Waitlist" }
+    }
+}
+
+public enum SettingsAccountCopy {
+    public static let emptyTitle = "No paired machine connected"
+    public static let emptyDetail = "Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account."
+    public static let emptyAction = "Pair a machine"
+    public static let checking = "Checking account status…"
+    public static let loadError = "Could not load account status."
+    public static let retry = "Retry"
+    public static let notSignedIn = "Not signed in"
+    public static let notSignedInDetail = "Sign in on your GOAT desktop app to connect your cloud account and relay."
+    public static let deletionHoldDetail = "Cloud relay remains disconnected on this machine until you sign in again."
+    public static let signOut = "Sign out"
+    public static let signingOut = "Signing out…"
+    public static let signOutValue = "Signs out this machine only; local projects and threads stay."
+    public static let refresh = "Refresh status"
+    public static let bound = "Bound to account"
+    public static let notBound = "Not bound"
+    public static let showID = "Show account ID"
+    public static let hideID = "Hide account ID"
+    public static let copyID = "Copy account ID"
+    public static let deletePhrase = "DELETE ACCOUNT"
+    public static let deleteTitle = "Delete account"
+    public static let completeTitle = "Complete account deletion"
+    public static let reachComputer = "Could not reach your paired computer."
+    public static let stillFinishing = "Account deletion is still finishing. Checking live status…"
+    public static let couldNotFinish = "Could not finish deleting your account. Please try again."
+}
+
+@MainActor
+public protocol SettingsTextCopying: AnyObject { func copy(_ value: String) }
+
+@MainActor
+public final class SettingsPasteboardCopier: SettingsTextCopying {
+    public init() {}
+    public func copy(_ value: String) {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = value
+        #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        #endif
+    }
+}
+
+@MainActor
+public protocol SettingsAccountServing: AnyObject {
+    func loadStatus(machineID: String) async throws -> SettingsAccountStatus
+    func logout(machineID: String) async throws -> SettingsAccountStatus
+    func unbind(machineID: String) async throws -> SettingsAccountStatus
+    func deleteAccount(machineID: String, phrase: String, email: String?) async throws -> SettingsAccountDeleteOutcome
+    func loadWebSessions(machineID: String) async throws -> SettingsWebSessionsState
+    func revokeWebSession(machineID: String, sessionID: String) async throws -> SettingsWebSessionRevokeResult
+    func revokeAllWebSessions(machineID: String) async throws -> SettingsWebSessionRevokeResult
+    func loadMeshDevices(machineID: String) async throws -> [SettingsMeshDevice]
+    func revokeMeshDevice(machineID: String, deviceID: String) async throws
+}

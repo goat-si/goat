@@ -474,13 +474,53 @@ pub(super) struct SettleVia<'a> {
 impl SettleProbe for SettleVia<'_> {
     async fn try_native_settle(
         &self,
-        _pid: u64,
-        _window_id: u64,
-        _quiet_ms: u64,
-        _timeout_ms: u64,
-        _deadline_ms: i64,
+        pid: u64,
+        window_id: u64,
+        quiet_ms: u64,
+        timeout_ms: u64,
+        deadline_ms: i64,
     ) -> Option<Result<Value, Box<ScreenRunError>>> {
-        None
+        let caps = self.driver.probe_capabilities().await;
+        if !caps.native_wait_for_window_settle
+            || !self
+                .driver
+                .manifest_allows_tool(crate::cua::capabilities::WAIT_FOR_WINDOW_SETTLE_TOOL)
+        {
+            return None;
+        }
+        let args = json!({
+            "pid": pid,
+            "window_id": window_id,
+            "quiet_ms": quiet_ms,
+            "timeout_ms": timeout_ms,
+        });
+        let reply = self
+            .driver
+            .call_envelope(
+                crate::cua::capabilities::WAIT_FOR_WINDOW_SETTLE_TOOL,
+                args.clone(),
+                instant_of(deadline_ms),
+            )
+            .await;
+        if self
+            .engine
+            .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
+        {
+            return Some(Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use.",
+            ))));
+        }
+        if let Some(error) = driver_error(
+            &reply.envelope,
+            Some(crate::cua::capabilities::WAIT_FOR_WINDOW_SETTLE_TOOL),
+            Some(&args),
+        ) {
+            return Some(Err(Box::new(error)));
+        }
+        Some(Ok(driver_value(&reply.envelope)
+            .cloned()
+            .unwrap_or(Value::Null)))
     }
 
     async fn list_windows(&self, pid: u64, deadline_ms: i64) -> Result<Value, Box<ScreenRunError>> {

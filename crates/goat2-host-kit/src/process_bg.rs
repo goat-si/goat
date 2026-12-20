@@ -8,6 +8,10 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::win_handle_list::{
+    ExplicitHandleSpawnSpec, IsolatedStdioChild, StdioMode, spawn_isolated_stdio_child,
+};
+
 /// Default initial synchronous yield window for `process.run` (ms): return immediately unless the
 /// caller explicitly asks to wait briefly for fast commands.
 pub const DEFAULT_WAIT_MS: u64 = 0;

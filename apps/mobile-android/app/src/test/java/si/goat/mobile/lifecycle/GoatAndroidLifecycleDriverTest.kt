@@ -15,6 +15,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.Executor
+import si.goat.mobile.app.GoatAndroidLifecycleDriver
+import si.goat.mobile.app.GoatLifecycleParticipant
+import si.goat.mobile.app.GoatMemoryTrimParticipant
+import si.goat.mobile.app.MemoryPressureLevel
+import si.goat.mobile.app.ProcessAppState
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

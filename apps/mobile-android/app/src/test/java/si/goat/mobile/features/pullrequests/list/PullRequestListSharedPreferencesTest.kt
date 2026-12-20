@@ -11,8 +11,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.pullrequests.data.PullRequestInvolvement
-import si.goat.mobile.features.pullrequests.data.PullRequestListState
+import si.goat.mobile.features.prs.data.PullRequestInvolvement
+import si.goat.mobile.features.prs.data.PullRequestListState
+import si.goat.mobile.features.prs.list.DEFAULT_PR_LIST_CONTROLS
+import si.goat.mobile.features.prs.list.PullRequestListPreferences
+import si.goat.mobile.features.prs.list.PullRequestSavedView
+import si.goat.mobile.features.prs.list.SavedViewsStatus
+import si.goat.mobile.features.prs.list.SharedPreferencesPullRequestListPreferencesStore
 
 /**
  * Robolectric persistence tests verifying [SharedPreferencesPullRequestListPreferencesStore]
@@ -33,9 +38,9 @@ class PullRequestListSharedPreferencesTest {
         assertTrue(
             first.updateListFilters {
                 PullRequestListPreferences(
-                    environmentId = "env-office",
+                    environmentId = "host-mac-lan",
                     controls = mapOf(
-                        "env-office" to DEFAULT_PR_LIST_CONTROLS.copy(
+                        "host-mac-lan" to DEFAULT_PR_LIST_CONTROLS.copy(
                             state = PullRequestListState.MERGED,
                             involvement = PullRequestInvolvement.AUTHORED,
                         ),
@@ -46,7 +51,7 @@ class PullRequestListSharedPreferencesTest {
         val view = PullRequestSavedView(
             id = "v-saved",
             name = "My merged PRs",
-            environmentId = "env-office",
+            environmentId = "host-mac-lan",
             controls = DEFAULT_PR_LIST_CONTROLS.copy(
                 state = PullRequestListState.MERGED,
                 involvement = PullRequestInvolvement.AUTHORED,
@@ -57,10 +62,10 @@ class PullRequestListSharedPreferencesTest {
 
         // Fresh instance reads back exact controls and saved views from SharedPreferences.
         val reopened = SharedPreferencesPullRequestListPreferencesStore(context, prefsName)
-        assertEquals("env-office", reopened.state.value.preferences.environmentId)
+        assertEquals("host-mac-lan", reopened.state.value.preferences.environmentId)
         assertEquals(
             PullRequestListState.MERGED,
-            reopened.state.value.preferences.controlsFor("env-office").state,
+            reopened.state.value.preferences.controlsFor("host-mac-lan").state,
         )
         assertEquals(listOf(view), reopened.state.value.savedViews)
         assertNull(reopened.state.value.savedViewsStatus)

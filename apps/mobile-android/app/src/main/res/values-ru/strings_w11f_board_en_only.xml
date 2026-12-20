@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_board_unavailable">Доска недоступна.</string>
+    <string name="w11f_board_conflicting_machine">Тред и доска должны находиться на одном компьютере.</string>
+</resources>

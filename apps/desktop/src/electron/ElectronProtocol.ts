@@ -74,10 +74,10 @@ export function contentSecurityPolicyForDesktopPath(scheme: string, pathname: st
   return shell !== null ? makeLiveVisualShellContentSecurityPolicy() : makeDesktopContentSecurityPolicy(scheme);
 }
 
-/** The security headers of an app-scheme response: its CSP, plus the document viewer shell's Permissions-Policy. */
+/** The security headers of an app-scheme response: its CSP, plus Permissions-Policy and Referrer-Policy on sandbox shells. */
 export function securityHeadersForDesktopPath(scheme: string, pathname: string): Readonly<Record<string, string>> {
   const policy = contentSecurityPolicyForDesktopPath(scheme, pathname);
-  return untrustedSandboxShellPath(pathname) === DOC_VIEWER_SHELL_PATH
+  return untrustedSandboxShellPath(pathname) !== null
     ? {
         "Content-Security-Policy": policy,
         "Permissions-Policy": DOC_VIEWER_PERMISSIONS_POLICY,
@@ -182,7 +182,7 @@ export async function serveDesktopAsset(request: Request, assetDirectory: string
   } catch {
     pathname = null;
   }
-  if (pathname === null || pathname.includes("\0")) return new Response(null, { status: 400 });
+  if (pathname === null || pathname.includes("\0") || pathname.includes("\\")) return new Response(null, { status: 400 });
   const root = resolve(assetDirectory);
   const assetPath = resolve(root, `.${pathname}`);
   if (assetPath !== root && !assetPath.startsWith(root + sep)) {

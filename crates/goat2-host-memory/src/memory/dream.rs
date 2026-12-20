@@ -432,7 +432,7 @@ impl MemoryDreamEngine {
                     tier: DreamExecutionTier::Tier0Deterministic,
                     fallback_reason: Some("memory_policy_unavailable".into()),
                 },
-                "deterministic",
+                "agentic",
             );
         };
         let policy = if consent.policy == DreamModelPolicy::DeterministicOnly {
@@ -441,10 +441,10 @@ impl MemoryDreamEngine {
             policy
         };
         let resolution = resolve_agentic_dream_model(&policy, &consent, &candidates);
-        let mode = match resolution.tier {
-            DreamExecutionTier::Tier0Deterministic => "deterministic",
-            DreamExecutionTier::Tier1AutoProvider { .. }
-            | DreamExecutionTier::Tier2PinnedOverride { .. } => "agentic",
+        let mode = if policy == DreamModelPolicy::DeterministicOnly {
+            "deterministic"
+        } else {
+            "agentic"
         };
         (resolution, mode)
     }

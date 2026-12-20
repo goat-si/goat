@@ -159,11 +159,12 @@ func noteWinner(nodeID string, relayWon bool) {
 	relayWinners.m[nodeID] = struct{}{}
 }
 
-// ForgetRelayWinners empties relayWinners (tests).
+// ForgetRelayWinners empties relayWinners (tests) and the default DialMemory.
 func ForgetRelayWinners() {
 	relayWinners.Lock()
-	defer relayWinners.Unlock()
 	clear(relayWinners.m)
+	relayWinners.Unlock()
+	ForgetDialMemory()
 }
 
 // ForgetNodeRelayWinner forgets that a relay won nodeID's last race, so the next race to it gives the direct candidates
@@ -171,8 +172,9 @@ func ForgetRelayWinners() {
 // to tailnet or lan): a relay win from while it had none says nothing about the paths from now on.
 func ForgetNodeRelayWinner(nodeID string) {
 	relayWinners.Lock()
-	defer relayWinners.Unlock()
 	delete(relayWinners.m, nodeID)
+	relayWinners.Unlock()
+	ForgetNodeDialMemory(nodeID)
 }
 
 // OpenPaths races direct candidates (URLs of members' direct listeners, contract "Direct listener") and relays for
@@ -204,13 +206,14 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 	// relay given under two spellings of its origin (a phone's wss://host and a node's https://host) is one relay.
 	// Relays are told apart by origin, direct candidates by their exact URL: a direct candidate dials without
 	// credentials, redirects or tunnels, so a relay on the same host is still a path of its own.
-	isDirect := map[string]bool{}
-	var paths []string
-	for _, u := range direct {
-		if !isDirect[u] {
-			isDirect[u] = true
-			paths = append(paths, u)
-		}
+	mem := dialMemoryOf(ctx)
+	netFP := networkFingerprintOf(ctx)
+	orderedDirect, rememberedDirect := mem.OrderCandidates(nodeID, netFP, direct)
+	isDirect := make(map[string]bool, len(orderedDirect))
+	paths := make([]string, 0, len(orderedDirect)+len(relays)+len(fallback))
+	for _, u := range orderedDirect {
+		isDirect[u] = true
+		paths = append(paths, u)
 	}
 	direct = paths
 	relayTaken := map[string]bool{}
@@ -264,11 +267,21 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 	var failMu sync.Mutex
 	// primaryRelayFailed closes once the caller's first relay has failed.
 	primaryRelayFailed := make(chan struct{})
+	// rememberedFailed closes once the remembered direct candidate fails so other direct
+	// candidates join immediately instead of waiting out DialMemoryHeadStart.
+	rememberedFailed := make(chan struct{})
+	rememberedClosed := false
+	dialMemHeadStart := DialMemoryHeadStart()
+	hasRememberedWait := rememberedDirect != "" && len(direct) > 1 && dialMemHeadStart > 0
 	failed := func(u string) {
 		failMu.Lock()
 		defer failMu.Unlock()
 		if u == primaryRelay && primaryRelay != "" {
 			close(primaryRelayFailed)
+		}
+		if u == rememberedDirect && rememberedDirect != "" && !rememberedClosed {
+			rememberedClosed = true
+			close(rememberedFailed)
 		}
 		switch {
 		case isDirect[u]:
@@ -323,6 +336,30 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 	}
 	for _, u := range relays {
 		go func() {
+			if isDirect[u] && hasRememberedWait && u != rememberedDirect {
+				// Non-remembered direct candidates give the live remembered candidate a short
+				// head start, waking immediately if it fails or the race decides.
+				wait := time.NewTimer(dialMemHeadStart)
+				select {
+				case <-wait.C:
+				case <-rememberedFailed:
+				case <-decidedCh:
+				case <-directCtx.Done():
+				}
+				wait.Stop()
+				mu.Lock()
+				lost := decided
+				mu.Unlock()
+				if lost {
+					results <- result{url: u, err: errLostRace}
+					return
+				}
+				if err := directCtx.Err(); err != nil {
+					failed(u)
+					results <- result{url: u, err: err}
+					return
+				}
+			}
 			if isFallback[u] {
 				// A fallback relay waits for every relay the caller named to fail without the node's answer, or for
 				// FallbackHeadStart after those relays start without one of them winning (a long path).
@@ -399,6 +436,12 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 				c, err = relay.Dial(dctx, u, nodeID)
 			}
 			if err != nil {
+				mu.Lock()
+				wasDecided := decided
+				mu.Unlock()
+				if isDirect[u] && !wasDecided && setupError(ctx) == nil && dctx.Err() == nil {
+					mem.EvictOnFailure(nodeID, netFP, u)
+				}
 				failed(u)
 				if isDirect[u] {
 					emit(relay.DialEvent(directCtx), u)
@@ -438,6 +481,9 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 				if lost {
 					results <- result{url: u, err: errLostRace}
 					return
+				}
+				if isDirect[u] && setupError(ctx) == nil && dctx.Err() == nil {
+					mem.EvictOnFailure(nodeID, netFP, u)
 				}
 				failed(u)
 				if errors.Is(err, session.ErrBadMessage2) {
@@ -488,6 +534,9 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 			if err != nil {
 				r.pending.Abort(wire.CodeNormal)
 				if isDirect[r.url] {
+					if setupError(ctx) == nil {
+						mem.EvictOnFailure(nodeID, netFP, r.url)
+					}
 					// Close codes travel outside Noise, and a direct socket is plain ws: no close on it is the node's.
 					return nil, "", "", &DirectPathError{err.Error()}
 				}
@@ -504,7 +553,11 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 				noteWinner(nodeID, !isDirect[r.url])
 			}
 			if isDirect[r.url] {
+				mem.Record(nodeID, netFP, r.url)
 				return sec, relay.DirectLabel, r.url, nil
+			}
+			if rememberedDirect != "" {
+				mem.EvictOnFailure(nodeID, netFP, rememberedDirect)
 			}
 			return sec, r.url, r.url, nil
 		}

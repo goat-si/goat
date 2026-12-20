@@ -513,17 +513,23 @@ impl BoardHandle {
         } else {
             event.to.clone()
         };
-        if let Some(owner) = &self.owner_member
-            && self.wakes_owner(event, owner)
+        let owner_wakes = self
+            .owner_member
+            .as_ref()
+            .is_some_and(|owner| self.wakes_owner(event, owner));
+        if owner_wakes
+            && let Some(owner) = &self.owner_member
             && !recipients.contains(owner)
         {
             recipients.push(owner.clone());
         }
         let tombstone = matches!(event.system, Some(BoardSystemChange::Tombstoned));
         // A routine post to the owner of a board_only board is written to the board, not queued: the
-        // owner reads it there and is not woken (the fast path still is).
-        let quiet_owner = (self.owner_member.clone())
-            .filter(|_| !self.wake_policy().queues_addressed_owner(event));
+        // owner reads it there and is not woken. Doorbell and settled-work wakes are queued.
+        let quiet_owner = self
+            .owner_member
+            .clone()
+            .filter(|_| self.wake_policy() == BoardEffectiveWakePolicy::BoardOnly && !owner_wakes);
         self.state.apply_event(event.as_ref().clone());
         for member_id in recipients {
             let state = match quiet_owner.as_ref() == Some(&member_id)
@@ -582,12 +588,18 @@ impl BoardHandle {
     }
 
     pub(super) fn wakes_owner(&self, event: &BoardEvent, owner: &BoardMemberId) -> bool {
+        let settled = self.wake_policy() == BoardEffectiveWakePolicy::BoardOnly
+            && self.settled_owner_wake(event, owner);
+        let policy_or_quiescence = self.wake_policy().wakes_owner(event, owner) || settled;
         event.system.is_none()
             && !matches!(&event.author, BoardPrincipal::Member { member_id } if member_id == owner)
             && (!self.state.muted_members.contains(owner) || crate::wake::fast_path(event))
-            && (event.channel.is_none()
+            && (settled
+                || event.channel.is_none()
                 || event.to.contains(owner)
                 || crate::wake::fast_path(event)
+                || event.kind == BoardEventKind::Blocked
+                || event.urgent
                 || (event.broadcast
                     && self.state.members.get(owner).is_some_and(|m| {
                         event
@@ -595,7 +607,7 @@ impl BoardHandle {
                             .as_ref()
                             .is_some_and(|ch| m.channels.contains(ch))
                     })))
-            && self.wake_policy().wakes_owner(event, owner)
+            && policy_or_quiescence
     }
 
     pub(super) fn mark_read(&mut self, member: &BoardMemberId, seq: u64) {

@@ -28,6 +28,12 @@ public struct ArtifactViewerView: View {
         let connecting: Bool
     }
 
+    private struct LiveObservationKey: Equatable {
+        let connected: Bool
+        let machineID: String
+        let artifactID: String
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             if model.closedMessage != nil {
@@ -41,27 +47,19 @@ public struct ArtifactViewerView: View {
         }
         .background(palette.screen.color)
         .navigationTitle(model.title)
+        .modifier(FilesHeaderTitleModifier(title: model.title, subtitle: model.route.machineLabel, mutedColor: palette.foregroundMuted.color))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
-                    Text(model.title).font(.headline).lineLimit(1)
-                    Text(model.route.machineLabel)
-                        .font(.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
-                }
-                .accessibilityElement(children: .combine)
-            }
-        }
         .sheet(item: $model.sheet) { sheet in
             ArtifactViewerSheet(model: model, sheet: sheet, onDeleted: onDeleted)
                 .environment(\.goatPalette, palette)
         }
         .task(id: ConnectionKey(connected: connected, connecting: connecting)) {
             await model.start(connected: connected, connecting: connecting)
+        }
+        .task(id: LiveObservationKey(connected: connected, machineID: model.route.machineID, artifactID: model.route.artifactID)) {
+            await model.observeLiveChanges(connected: connected)
         }
     }
 

@@ -118,32 +118,42 @@ impl GhCliPrDriver {
             }
             Some((host.to_owned(), pin.snapshot.clone()))
         } else if let Some(cli) = &self.credentials
-            && cli.has_account_choices()
+            && (cli.has_account_choices() || cli.has_account_routing())
         {
-            let target = if args.starts_with(&["repo", "create"]) {
-                "github.com".to_owned()
-            } else if let Some(pos) = args.iter().position(|arg| *arg == "--hostname") {
-                args.get(pos + 1)
-                    .ok_or_else(|| {
-                        GitActionError::Unavailable("Could not determine the GitHub host.".into())
-                    })?
-                    .to_string()
-            } else if let Some(pos) = args.iter().position(|arg| *arg == "--repo") {
-                args.get(pos + 1)
-                    .and_then(|repo| repo.split('/').next())
-                    .filter(|host| !host.is_empty())
-                    .ok_or_else(|| {
-                        GitActionError::Unavailable("Could not determine the GitHub host.".into())
-                    })?
-                    .to_owned()
-            } else {
-                let remote = Git::default().stdout("forge.action_origin", cwd, &["config", "--local", "--get", "remote.origin.url"]).await.map_err(|_| GitActionError::Unavailable("Could not determine the GitHub host for the selected account. Check the repository origin.".into()))?;
-                parse_origin(&remote).map(|(host, _)| host).ok_or_else(|| GitActionError::Unavailable("Could not determine the GitHub host for the selected account. Check the repository origin.".into()))?
+            let (host, repository) = match crate::forge::account_routing::extract_gh_cli_target(
+                args,
+            )
+            .map_err(|_| {
+                GitActionError::Unavailable("Could not determine the GitHub host.".into())
+            })? {
+                crate::forge::account_routing::GhCliTarget::Resolved { host, repository } => {
+                    (host, repository)
+                }
+                crate::forge::account_routing::GhCliTarget::NeedsOriginFallback => {
+                    let remote = Git::default()
+                        .stdout(
+                            "forge.action_origin",
+                            cwd,
+                            &["config", "--local", "--get", "remote.origin.url"],
+                        )
+                        .await
+                        .map_err(|_| {
+                            GitActionError::Unavailable(
+                                "Could not determine the GitHub host for the selected account. Check the repository origin.".into(),
+                            )
+                        })?;
+                    let (host, repo) = parse_origin(&remote).ok_or_else(|| {
+                        GitActionError::Unavailable(
+                            "Could not determine the GitHub host for the selected account. Check the repository origin.".into(),
+                        )
+                    })?;
+                    (host, Some(repo))
+                }
             };
-            cli.selected_snapshot(&target)
+            cli.selected_snapshot_for_repository(&host, repository.as_deref())
                 .await
                 .map_err(|problem| GitActionError::Unavailable(problem.message()))?
-                .map(|snapshot| (target, snapshot))
+                .map(|snapshot| (host, snapshot))
         } else {
             None
         };

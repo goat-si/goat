@@ -5,14 +5,27 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewGuide
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewGuideAttentionKind
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewGuideExcerpt
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewGuideFile
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewGuideNote
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewGuideResult
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewGuideRun
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewGuideStop
+import si.goat.mobile.features.prs.data.PullRequestReviewGuide
+import si.goat.mobile.features.prs.data.PullRequestReviewGuideAttentionKind
+import si.goat.mobile.features.prs.data.PullRequestReviewGuideExcerpt
+import si.goat.mobile.features.prs.data.PullRequestReviewGuideFile
+import si.goat.mobile.features.prs.data.PullRequestReviewGuideNote
+import si.goat.mobile.features.prs.data.PullRequestReviewGuideResult
+import si.goat.mobile.features.prs.data.PullRequestReviewGuideRun
+import si.goat.mobile.features.prs.data.PullRequestReviewGuideStop
+import si.goat.mobile.features.prs.activity.GuideDiffFocus
+import si.goat.mobile.features.prs.activity.GuideDiffRowKind
+import si.goat.mobile.features.prs.activity.GuideFocusableRow
+import si.goat.mobile.features.prs.activity.GuideNoticeKind
+import si.goat.mobile.features.prs.activity.computeGuideNoticeState
+import si.goat.mobile.features.prs.activity.deriveReviewGuideState
+import si.goat.mobile.features.prs.activity.extractGuideExcerptRows
+import si.goat.mobile.features.prs.activity.guideAttentionLabel
+import si.goat.mobile.features.prs.activity.guideFocusedRows
+import si.goat.mobile.features.prs.activity.letterStopNotes
+import si.goat.mobile.features.prs.activity.parseUnifiedPatchFiles
+import si.goat.mobile.features.prs.activity.stepTourPosition
+import si.goat.mobile.features.prs.activity.stopFilePaths
 
 class PullRequestGuideLogicTest {
     private val samplePatch = """

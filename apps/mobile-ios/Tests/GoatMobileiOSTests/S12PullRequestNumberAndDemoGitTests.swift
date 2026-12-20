@@ -54,7 +54,7 @@ final class S12PullRequestNumberAndDemoGitTests: XCTestCase {
         let linePattern = try NSRegularExpression(
             pattern: #"\bText\s*\(\s*"[^"]*\\\((excerpt\.start|excerpt\.end|note\.line)\)"#
         )
-        for directory in ["Features/PullRequests", "Features/ReviewAndDecisions"] {
+        for directory in ["Features/PRs"] {
             let dirURL = root.appendingPathComponent(directory, isDirectory: true)
             let files = try FileManager.default.contentsOfDirectory(at: dirURL, includingPropertiesForKeys: nil)
                 .filter { $0.pathExtension == "swift" }

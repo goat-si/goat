@@ -139,6 +139,27 @@ pub(super) fn classify_pre_dispatch_refusal_code(
         error.recovery_action = Some(RecoveryAction::AskUser);
         return Some(error);
     }
+    if matches!(code, "computer_denylist_refused" | "hard_denied_app") {
+        let mut error = refused(
+            fail(
+                "app_excluded",
+                said_or(
+                    said,
+                    "This application is excluded from computer use by safety or denylist policy; nothing was sent. Ask the person to handle this step directly.",
+                ),
+            ),
+            "appNotAllowed",
+        );
+        error.detail = Some(code.to_owned());
+        error.recovery_action = Some(RecoveryAction::AskUser);
+        return Some(error);
+    }
+    if is_hyprland_plugin_abi_code(code) {
+        return Some(classify_linux_lifted_refusal(
+            HYPRLAND_PLUGIN_ABI_CODE,
+            structured,
+        ));
+    }
     if UIPI_REFUSAL_CODES.contains(&code) {
         let mut error = refused(
             fail(
@@ -268,7 +289,11 @@ pub(super) fn classify_pre_dispatch_refusal_code(
     }
     if matches!(
         code,
-        "stale_element_token" | "stale_geometry" | "stale_snapshot" | "stale_observation"
+        "stale_element_token"
+            | "stale_geometry"
+            | "stale_snapshot"
+            | "stale_observation"
+            | "inter_field_fresh_view_blocked"
     ) {
         let mut error = refused(fail_said("stale_reference", said), "staleElement");
         if error.detail.is_none() {
@@ -365,11 +390,16 @@ pub(super) fn classify_pre_dispatch_refusal_code(
     }
     if matches!(
         code,
-        "aborted_by_user" | "session_revoked" | "unauthorized_peer" | "lease_root_unavailable"
+        "aborted_by_user"
+            | "input_cancelled"
+            | "session_revoked"
+            | "unauthorized_peer"
+            | "lease_root_unavailable"
     ) {
+        let is_user_stop = matches!(code, "aborted_by_user" | "input_cancelled");
         let mut error = refused(
             fail(
-                if code == "aborted_by_user" {
+                if is_user_stop {
                     "stopped_by_person"
                 } else {
                     "unavailable"
@@ -379,12 +409,15 @@ pub(super) fn classify_pre_dispatch_refusal_code(
                     "The computer use session ended or was revoked; do not retry unchanged.",
                 ),
             ),
-            if code == "aborted_by_user" {
+            if is_user_stop {
                 "userStoppedSession"
             } else {
                 "helperUnavailable"
             },
         );
+        if error.detail.is_none() && code == "input_cancelled" {
+            error.detail = Some("input_cancelled".to_owned());
+        }
         error.recovery_action = Some(RecoveryAction::Stop);
         return Some(error);
     }

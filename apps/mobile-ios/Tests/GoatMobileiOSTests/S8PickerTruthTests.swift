@@ -69,7 +69,7 @@ final class S8PickerTruthTests: XCTestCase {
         XCTAssertFalse(joined.contains("Confirm each edit and command"))
 
         let sheet = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Features/Thread/ComposerModelPickerSheet.swift"),
+            contentsOf: sourcesRoot().appendingPathComponent("Features/Threads/Detail/ComposerModelPickerSheet.swift"),
             encoding: .utf8
         )
         XCTAssertFalse(sheet.contains("onDisappear"), "Settings apply on tap, not when the sheet disappears")

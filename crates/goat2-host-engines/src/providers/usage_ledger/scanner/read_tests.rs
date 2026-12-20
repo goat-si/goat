@@ -29,15 +29,14 @@ fn scan(provider: UsageProvider, contents: &str) -> (FileCursor, ScanStats, usiz
     let mut store = CursorStore::default();
     let mut stats = ScanStats::default();
     take_full_parses();
-    scan_file(
-        "peek",
-        &path,
-        provider,
-        &config,
-        &mut store,
-        &mut stats,
-        &mut InMemoryHooks,
-    );
+    let mut hooks = InMemoryHooks;
+    let mut ctx = ScanContext {
+        store: &mut store,
+        stats: &mut stats,
+        hooks: &mut hooks,
+        cancel: &super::super::NEVER_CANCELLED,
+    };
+    scan_file("peek", &path, provider, &config, &mut ctx).unwrap();
     let parses = take_full_parses();
     (store.files.remove("peek").unwrap(), stats, parses)
 }

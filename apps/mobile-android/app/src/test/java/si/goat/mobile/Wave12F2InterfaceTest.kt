@@ -16,45 +16,45 @@ import org.junit.Before
 import org.junit.Test
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.settingssuite.InMemoryUndoNoticeStore
-import si.goat.mobile.features.settingssuite.MemoryForgetOutcome
-import si.goat.mobile.features.settingssuite.MemoryInterruptedUndoNotice
-import si.goat.mobile.features.settingssuite.MemoryUndoResult
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsActionEffect
-import si.goat.mobile.features.settingssuite.SettingsAppearanceModel
-import si.goat.mobile.features.settingssuite.SettingsAppearancePrefs
-import si.goat.mobile.features.settingssuite.SettingsConfirmation
-import si.goat.mobile.features.settingssuite.SettingsControl
-import si.goat.mobile.features.settingssuite.SettingsControlIds
-import si.goat.mobile.features.settingssuite.SettingsDecisionItem
-import si.goat.mobile.features.settingssuite.SettingsDecisionState
-import si.goat.mobile.features.settingssuite.SettingsDecisionsModel
-import si.goat.mobile.features.settingssuite.SettingsEnvironment
-import si.goat.mobile.features.settingssuite.SettingsEnvironmentKind
-import si.goat.mobile.features.settingssuite.SettingsFollowUpBehavior
-import si.goat.mobile.features.settingssuite.SettingsMemoryItem
-import si.goat.mobile.features.settingssuite.SettingsMemoryPresentation
-import si.goat.mobile.features.settingssuite.SettingsMicrophoneModel
-import si.goat.mobile.features.settingssuite.SettingsMutation
-import si.goat.mobile.features.settingssuite.SettingsNotificationPermission
-import si.goat.mobile.features.settingssuite.SettingsNotificationsModel
-import si.goat.mobile.features.settingssuite.SettingsPageUi
-import si.goat.mobile.features.settingssuite.SettingsPages
-import si.goat.mobile.features.settingssuite.SettingsProjectGroup
-import si.goat.mobile.features.settingssuite.SettingsProjectGrouping
-import si.goat.mobile.features.settingssuite.SettingsRoute
-import si.goat.mobile.features.settingssuite.SettingsScope
-import si.goat.mobile.features.settingssuite.SettingsScopeHeader
-import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
-import si.goat.mobile.features.settingssuite.SettingsSuiteLoadState
-import si.goat.mobile.features.settingssuite.SettingsSuiteRoutes
-import si.goat.mobile.features.settingssuite.SettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsSuiteSnapshot
-import si.goat.mobile.features.settingssuite.SettingsSuiteViewModel
-import si.goat.mobile.features.settingssuite.SettingsTarget
-import si.goat.mobile.features.settingssuite.SettingsVoiceEnvironmentState
-import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
+import si.goat.mobile.features.settings.memory.InMemoryUndoNoticeStore
+import si.goat.mobile.features.settings.memory.MemoryForgetOutcome
+import si.goat.mobile.features.settings.memory.MemoryInterruptedUndoNotice
+import si.goat.mobile.features.settings.memory.MemoryUndoResult
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.pages.SettingsActionEffect
+import si.goat.mobile.features.settings.pages.SettingsAppearanceModel
+import si.goat.mobile.features.settings.SettingsAppearancePrefs
+import si.goat.mobile.features.settings.SettingsConfirmation
+import si.goat.mobile.features.settings.pages.SettingsControl
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.SettingsDecisionItem
+import si.goat.mobile.features.settings.SettingsDecisionState
+import si.goat.mobile.features.settings.pages.SettingsDecisionsModel
+import si.goat.mobile.features.settings.SettingsEnvironment
+import si.goat.mobile.features.settings.SettingsEnvironmentKind
+import si.goat.mobile.features.settings.SettingsFollowUpBehavior
+import si.goat.mobile.features.settings.SettingsMemoryItem
+import si.goat.mobile.features.settings.memory.SettingsMemoryPresentation
+import si.goat.mobile.features.settings.pages.SettingsMicrophoneModel
+import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.SettingsNotificationPermission
+import si.goat.mobile.features.settings.notifications.SettingsNotificationsModel
+import si.goat.mobile.features.settings.pages.SettingsPageUi
+import si.goat.mobile.features.settings.pages.SettingsPages
+import si.goat.mobile.features.settings.SettingsProjectGroup
+import si.goat.mobile.features.settings.SettingsProjectGrouping
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.SettingsScope
+import si.goat.mobile.features.settings.SettingsScopeHeader
+import si.goat.mobile.preview.SettingsSuiteFixtures
+import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsSuiteRoutes
+import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.pages.SettingsVoiceEnvironmentState
+import si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService
 
 /** Wave 12F2 worker w5 unit tests (N3-03, U7-23, N3-16, U7-22, U4-05, U4-21, N3-12, N3-13, U4-30). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -86,7 +86,7 @@ class Wave12F2InterfaceTest {
 
         // Paired but disconnected empty state
         val disconnected = base.copy(
-            environments = listOf(SettingsEnvironment("env-1", "Studio Mac", SettingsEnvironmentKind.GOAT2, connected = false)),
+            environments = listOf(SettingsEnvironment("env-1", "Mac Studio (Office)", SettingsEnvironmentKind.GOAT2, connected = false)),
             decisions = emptyList(),
         )
         val disconnectedPage = SettingsPages.build(SettingsRoute.DECISION_INBOX, disconnected, SettingsPageUi())
@@ -251,7 +251,7 @@ class Wave12F2InterfaceTest {
 
         // Disconnected host hides Delivery & quiet hours, Finished turns, and Desktop grace
         val disconnected = base.copy(
-            environments = listOf(SettingsEnvironment("env-1", "Studio Mac", SettingsEnvironmentKind.GOAT2, connected = false)),
+            environments = listOf(SettingsEnvironment("env-1", "Mac Studio (Office)", SettingsEnvironmentKind.GOAT2, connected = false)),
             notifications = base.notifications.copy(permission = SettingsNotificationPermission.NOT_ASKED),
         )
         val disconnectedPage = SettingsPages.build(SettingsRoute.NOTIFICATIONS, disconnected, SettingsPageUi())
@@ -335,9 +335,9 @@ class Wave12F2InterfaceTest {
         assertEquals(listOf("Voice input", "Environment voice models"), initialPage.sections.map { it.title })
         val envSection = initialPage.sections[1]
         val envActions = envSection.controls.filterIsInstance<SettingsControl.Action>()
-        assertEquals(listOf("Manage models on Studio Mac", "Manage models on Build Box"), envActions.map { it.label })
+        assertEquals(listOf("Manage models on Mac Studio (Office)", "Manage models on cc-03 (Linux Builder)"), envActions.map { it.label })
 
-        // Select Studio Mac -> loads voice models, shows Use an existing model & Voice models
+        // Select Mac Studio (Office) -> loads voice models, shows Use an existing model & Voice models
         val vm = SettingsSuiteViewModel(PreviewSettingsSuiteService(base))
         vm.load()
         advanceUntilIdle()
@@ -469,9 +469,9 @@ class Wave12F2InterfaceTest {
         val buildRoute = SettingsSuiteRoutes.goatRoute(SettingsTarget.Page(SettingsRoute.MEMORY, "env-build"))!!
         val studioPage = vm.uiState.value.page(SettingsRoute.MEMORY, SettingsSuiteRoutes.environmentIdOf(studioRoute))!!
         val buildPage = vm.uiState.value.page(SettingsRoute.MEMORY, SettingsSuiteRoutes.environmentIdOf(buildRoute))!!
-        assertEquals("Studio Mac", studioPage.sections.single().title)
+        assertEquals("Mac Studio (Office)", studioPage.sections.single().title)
         assertEquals(listOf("Studio note"), studioPage.sections.single().controls.filterIsInstance<SettingsControl.Action>().map { it.subtitle })
-        assertEquals("Build Box", buildPage.sections.single().title)
+        assertEquals("cc-03 (Linux Builder)", buildPage.sections.single().title)
         assertEquals(listOf("Build note"), buildPage.sections.single().controls.filterIsInstance<SettingsControl.Action>().map { it.subtitle })
     }
 
@@ -544,7 +544,7 @@ class Wave12F2InterfaceTest {
         assertEquals("Restored USER.md", offlineVm.uiState.value.statusBannerMessage)
 
         // Interrupted restore notice surfaces on fresh launch from persisted store
-        val restartStore = InMemoryUndoNoticeStore(MemoryInterruptedUndoNotice("USER.md", "pen-studio", "Studio Mac"))
+        val restartStore = InMemoryUndoNoticeStore(MemoryInterruptedUndoNotice("USER.md", "pen-studio", "Mac Studio (Office)"))
         val relaunchedVm = SettingsSuiteViewModel(PreviewSettingsSuiteService(base), memoryUndoStore = restartStore)
         relaunchedVm.load()
         advanceUntilIdle()

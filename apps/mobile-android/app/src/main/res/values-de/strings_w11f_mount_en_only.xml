@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_mount_thread_actions">Thread-Aktionen</string>
+    <string name="w11f_mount_copy_thread">Thread kopieren</string>
+    <string name="w11f_mount_open_side_chat">Seitenchat öffnen</string>
+    <string name="w11f_mount_computer_use_history">Verlauf der Computersteuerung</string>
+    <string name="w11f_mount_view_device">Gerät anzeigen</string>
+    <string name="w11f_mount_view_browser">Browser anzeigen</string>
+    <string name="w11f_mount_view_prefix">Anzeigen</string>
+    <string name="w11f_mount_devices_word">Geräte</string>
+    <string name="w11f_mount_browser_tabs_words">Browser-Tabs</string>
+</resources>

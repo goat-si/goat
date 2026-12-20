@@ -7,10 +7,19 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.ComposerModelOption
-import si.goat.mobile.core.ComposerSelection
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.designsystem.theme.GoatTokens
 import java.io.File
+import si.goat.mobile.features.threads.detail.ComposerProviderGlyph
+import si.goat.mobile.features.threads.detail.ComposerProviderMarks
+import si.goat.mobile.features.threads.detail.ModelPickerStage
+import si.goat.mobile.features.threads.detail.ModelPickerState
+import si.goat.mobile.features.threads.detail.PersistenceSource
+import si.goat.mobile.features.threads.detail.composerChipAccessibilityLabel
+import si.goat.mobile.features.threads.detail.composerChipIndicators
+import si.goat.mobile.features.threads.detail.composerProviderGlyph
+import si.goat.mobile.features.threads.detail.modelRowColors
 
 /**
  * Wave 7B: Option A one-sheet, two-stage model and effort picker (DESIGN.md §5.1, PHIL-01/02/04/07),
@@ -46,6 +55,18 @@ class OptionAModelPickerTest {
         effort = "High",
         mode = "Code",
     )
+
+    @Test
+    fun sameModelSlugKeepsTheChosenProviderInstance() {
+        val first = sonnet.copy(providerInstanceId = "first")
+        val second = sonnet.copy(providerInstanceId = "second")
+        val initial = ComposerSelection(first.id, first.label, "High", "Code", first.providerInstanceId)
+        val picked = ModelPickerState.open(initial).chooseModel(second)
+        assertEquals("second", picked.committedSelection()?.providerInstanceId)
+        assertFalse(ModelPickerState.rowMarking(first, picked.draft).selectedFill)
+        assertTrue(ModelPickerState.rowMarking(second, picked.draft).selectedFill)
+        assertEquals("second", picked.chooseEffort("Max", second).draft.providerInstanceId)
+    }
 
     @Test
     fun opensOnStageOneAndSwitchesToTheModelListInTheSameSheet() {
@@ -305,8 +326,13 @@ class OptionAModelPickerTest {
         assertFalse("rail is one slider, not per-step radio buttons", rail.contains("Role.RadioButton"))
         val sheet = functionBody(sheets, "internal fun ComposerModelPickerSheet(")
         assertTrue("finish always dismisses, even when the commit fails", Regex("""committedSelection\(\)\?\.let\(onSelect\)\s*\n\s*onDismiss\(\)""").containsMatchIn(sheet))
-        assertTrue("Back hides first and finishes only once hidden", sheet.contains("if (!sheetState.isVisible) finish()"))
-        val stageOne = functionBody(sheets, "private fun PickerEffortStage(")
+        assertTrue(
+            "Back hides first and always finishes after hide",
+            sheet.contains("closeAnimated()") &&
+                Regex("""try\s*\{\s*sheetState\.hide\(\)\s*\}\s*finally\s*\{\s*finish\(\)\s*\}""").containsMatchIn(sheet),
+        )
+        // internal since lane A9's NewTaskThreadSettings route hosts it.
+        val stageOne = functionBody(sheets, "internal fun PickerEffortStage(")
         assertTrue("Stage 1 scrolls in short windows", stageOne.contains("verticalScroll("))
     }
 
@@ -325,7 +351,7 @@ class OptionAModelPickerTest {
     }
 
     private fun source(name: String): String {
-        val relative = "src/main/java/si/goat/mobile/ui/features/thread/" + name
+        val relative = "src/main/java/si/goat/mobile/features/threads/detail/" + name
         val file = listOf(File(relative), File("app/" + relative), File("apps/mobile-android/app/" + relative))
             .firstOrNull { it.isFile } ?: error("missing " + relative)
         return file.readText()

@@ -381,10 +381,15 @@ pub(crate) fn input_safety_code<'a>(
         .flatten()
         .filter_map(|code| {
             let priority = match code {
-                "aborted_by_user" | "emergency_stopped" | "stopped_by_person" => 4,
+                "aborted_by_user" | "input_cancelled" | "emergency_stopped"
+                | "stopped_by_person" => 4,
                 "screen_locked" => 3,
                 code if is_input_permission_denied(code) => 2,
-                "secure_input_active" | "private_mode" | "password_field_protected" => 1,
+                "secure_input_active"
+                | "private_mode"
+                | "password_field_protected"
+                | "computer_denylist_refused"
+                | "hard_denied_app" => 1,
                 _ => return None,
             };
             Some((priority, code))

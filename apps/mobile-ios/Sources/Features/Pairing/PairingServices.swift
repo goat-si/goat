@@ -219,7 +219,7 @@ public struct PairingServices {
     public static func system() -> PairingServices {
         PairingServices(
             pen: UnattachedPenPairingService(),
-            approvalScan: PairingApprovalScan.notWired,
+            approvalScan: PairingApprovalScan.live,
             camera: SystemPairingCameraAccess(),
             clipboard: SystemPairingClipboard(),
             hubStore: UnattachedPairingHubStore(),
@@ -229,8 +229,22 @@ public struct PairingServices {
 }
 
 extension PairingApprovalScan {
-    /// Placeholder classifier until 12C's `classifyQrApprovalScan` is wired: reports "not an approval QR", so an
-    /// approval QR falls through to "Not a GOAT pairing code" and can never pair.
+    /// Live QR approval classifier wired to `classifyQrApprovalScan`.
+    public static let live: @Sendable (String) -> PairingApprovalScan = { raw in
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        switch classifyQrApprovalScan(raw, nowMs: nowMs) {
+        case .approval:
+            return .approval
+        case .expired(let target, _, _):
+            return .expired(target == .meshJoin ? .mesh : .web)
+        case .invalid:
+            return .invalid
+        case .notApprovalQR:
+            return .notApprovalQR
+        }
+    }
+
+    /// Placeholder classifier kept for unit tests that explicitly isolate Add Environment from QR approval.
     public static let notWired: @Sendable (String) -> PairingApprovalScan = { _ in .notApprovalQR }
 }
 

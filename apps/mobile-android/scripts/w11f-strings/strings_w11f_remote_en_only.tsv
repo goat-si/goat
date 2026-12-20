@@ -10,5 +10,17 @@ w11f_device_screen_ios_simulator	iOS Simulator screen	features/devices/device-st
 w11f_device_screen_android_physical	Android device screen	features/devices/device-stream.browser.ts:58
 w11f_device_screen_android_emulator	Android Emulator screen	features/devices/device-stream.browser.ts:59
 w11f_device_reconnecting_controls	Reconnecting device controls...	features/devices/device-stream.browser.ts:77
+w11f_device_ok	OK	components/ui/Dialog.android.tsx:81
+w11f_device_tools_ownership	This environment's GOAT server chooses device tool versions for itself and its SSH hosts. Update that server to receive newer tool versions; updating only your browser or mobile app does not update a remote server.	packages/client-runtime/src/state/device.ts:125
+w11f_device_tools_policy_unchecked	Versions have not been checked. Reconnect the host and check versions.	packages/client-runtime/src/state/device.ts:113
+w11f_device_tools_policy_update_pending	Update pending. Required tools will install automatically when next used. The host needs network access; an older install is not used as a fallback.	packages/client-runtime/src/state/device.ts:121
+w11f_device_tools_policy_auto	Required tools are installed automatically when needed. Checking versions does not install or start anything.	packages/client-runtime/src/state/device.ts:122
+w11f_device_tools_not_checked	Device tool versions have not been checked.	packages/client-runtime/src/state/device.ts:97
+w11f_device_tools_hub_name	Device hub	packages/client-runtime/src/state/device.ts:98
+w11f_device_tools_agent_name	Agent tools	packages/client-runtime/src/state/device.ts:104
+w11f_device_tools_none	none	packages/client-runtime/src/state/device.ts:107
+w11f_device_tools_installed_word	installed	packages/client-runtime/src/state/device.ts:108
+w11f_device_tools_required_word	required	packages/client-runtime/src/state/device.ts:108
+w11f_device_tools_running_word	running	packages/client-runtime/src/state/device.ts:108
 w11f_remote_could_not_release_control	Could not release control.	features/browser/useGoat2LiveView.ts:294
 w11f_remote_could_not_take_control	Could not take control.	features/browser/useGoat2LiveView.ts:491

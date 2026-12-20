@@ -272,7 +272,7 @@ impl Host {
     }
 
     /// This machine as the fleet feeds show it: named by the machine name chosen in Pen (#5795).
-    fn fleet_machine(&self) -> Option<Result<goat2_contracts::MachineRef, String>> {
+    pub fn fleet_machine(&self) -> Option<Result<goat2_contracts::MachineRef, String>> {
         let machine = self.inner.mesh.machine().get()?.clone();
         Some(machine.map(|m| self.inner.mesh.machine_name().name(m)))
     }

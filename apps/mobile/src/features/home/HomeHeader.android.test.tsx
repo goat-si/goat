@@ -17,6 +17,9 @@ vi.mock("react-native", () => ({
   Keyboard: { dismiss: vi.fn(), isVisible: () => false },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { isVisible: () => false, dismiss: vi.fn() },
+}));
 
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: mocks.navigate, getState: () => null }),

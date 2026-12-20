@@ -83,6 +83,54 @@ final class GoatBotEvidenceSnapshotTests: XCTestCase {
         #endif
     }
 
+    /// Parity pass 16 (R16-10, R16-11, R16-15): routine create, edit and delete on bot Home.
+    func testWriteRoutineCrudEvidence() async throws {
+        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
+            throw XCTSkip("Set GOAT_SNAPSHOT_DIR to write evidence PNGs")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if canImport(UIKit)
+        let trigger = GoatBotRoutine(id: "rt-work", title: "PR trigger", prompt: "Start work on each PR.", schedule: .webhook,
+                                     enabled: true, workTrigger: true)
+        func home(_ access: GoatBotRoutineAccess, scheduledTasks: Bool) async -> (GoatBotFullViewModel, ScriptedGoatBotService) {
+            let service = ScriptedGoatBotService()
+            let base = GoatBotFullFixtures.home(botID: "bot-goat")
+            await service.setHome(GoatBotHomeSnapshot(botID: "bot-goat", machineLabel: base.machineLabel,
+                                                      routines: base.routines + [trigger], channels: base.channels,
+                                                      routineAccess: access))
+            let viewModel = GoatBotFullViewModel(service: service, clock: GoatBotFullFixtures.clock,
+                                                 now: { GoatBotFullFixtures.referenceDate })
+            await viewModel.start()
+            await viewModel.loadTask?.value
+            await viewModel.homeTask?.value
+            viewModel.navigation = GoatBotFullNavigation(scheduledTasksAvailable: { scheduledTasks })
+            return (viewModel, service)
+        }
+        // The app registers Scheduled tasks (#6739), so Edit and Delete show on every row. The check-in form is open.
+        let (checkIn, _) = await home(GoatBotRoutineAccess(crud: true, canWrite: true, botThreadID: "bot-goat"), scheduledTasks: true)
+        checkIn.openCheckIn()
+        checkIn.toggleCheckInDay(6)
+        // No settings:write: Edit and Delete disabled, the permission note, no check-in.
+        let (noWrite, _) = await home(GoatBotRoutineAccess(crud: true, canWrite: false, botThreadID: "bot-goat"), scheduledTasks: true)
+        // A refused delete under its row.
+        let (refused, refusedService) = await home(GoatBotRoutineAccess(crud: true, canWrite: true, botThreadID: "bot-goat"),
+                                                   scheduledTasks: true)
+        await refusedService.setError("deleteRoutine", GoatBotServiceError.failed("Only the owner can delete this routine."))
+        refused.requestDeleteRoutine("rt-brief")
+        await refused.confirmDeleteRoutine()
+
+        for (theme, palette, scheme) in [("light", GoatColorPalette.light, ColorScheme.light), ("dark", .dark, .dark)] {
+            for (name, model) in [("check-in", checkIn), ("no-write", noWrite), ("delete-failed", refused)] {
+                try render(GoatBotRoutinesAndApprovalsView(viewModel: model), palette: palette, scheme: scheme, height: 1700,
+                           to: directory.appendingPathComponent("goat-bot-routines-\(name)-\(theme).png"))
+            }
+        }
+        #else
+        throw XCTSkip("Snapshot rendering needs UIKit")
+        #endif
+    }
+
     #if canImport(UIKit)
     private func render(
         _ content: some View,

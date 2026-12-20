@@ -148,6 +148,12 @@ impl EngineFactory for PiFactory {
             self.profile.name(),
         )
         .map_err(EngineError::StartFailed)?;
+        // Derive pre-compaction policy BEFORE stripping GOAT_* from the child environment.
+        let empty_env = std::collections::BTreeMap::new();
+        let pre_compaction_policy = PreCompactionPolicy::from_launch(
+            &args,
+            spec.launch().map(|l| &l.env).unwrap_or(&empty_env),
+        );
         let (args, mhc_excluded_tools) = if self.profile == PiProfile::Mhc {
             crate::pi::mhc::reject_reserved_launch_args(&args).map_err(EngineError::StartFailed)?;
             let (args, excluded) =
@@ -419,6 +425,7 @@ impl EngineFactory for PiFactory {
             tx.clone(),
             Arc::clone(&client),
         ));
+        let provider_instance_id = spec.engine.provider_instance_id.to_string();
         let session = PiSession {
             client,
             process,
@@ -439,6 +446,9 @@ impl EngineFactory for PiFactory {
             baseline_thinking,
             service_tier: Mutex::new(None),
             thread_id: spec.thread_id,
+            provider_instance_id,
+            pre_compaction: Arc::clone(&self.pre_compaction),
+            pre_compaction_policy,
             cwd: if std::path::Path::new(&spec.engine.cwd).is_absolute() {
                 PathBuf::from(&spec.engine.cwd)
             } else {

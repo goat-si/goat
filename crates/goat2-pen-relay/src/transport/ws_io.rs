@@ -561,7 +561,7 @@ impl WsReader {
                 let code = u16::from_be_bytes([p[0], p[1]]);
                 if !valid_wire_close_code(code) {
                     let reason = format!(
-                        "received invalid close payload: invalid status code {}",
+                        "received invalid close payload: invalid close status code {}",
                         status_name(code)
                     );
                     return self.protocol_error(&reason).await;
@@ -575,7 +575,8 @@ impl WsReader {
             st.sent
         };
         if !sent {
-            let _ = self.conn.write_close(code, reason).await;
+            let clean = String::from_utf8_lossy(reason);
+            let _ = self.conn.write_close(code, clean.as_bytes()).await;
         }
         if !self.conn.cas_closing() {
             self.abort.abort();

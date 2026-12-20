@@ -423,7 +423,10 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
             let address = channels.get(&f.channel).cloned().unwrap_or_default();
             let mut st = state.lock().unwrap();
             match f.kind {
-                frame::AUTOMATIC_INPUT => st.log.push(format!("automatic input {address}")),
+                frame::AUTOMATIC_INPUT => st.log.push(format!(
+                    "automatic input {address} {}",
+                    String::from_utf8_lossy(&f.payload)
+                )),
                 frame::DATA => {
                     st.log.push(format!(
                         "input {address} {}",

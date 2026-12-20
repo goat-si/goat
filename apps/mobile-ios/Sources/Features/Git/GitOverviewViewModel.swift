@@ -6,6 +6,7 @@ public enum GitOverviewMenuSelection: Equatable, Sendable {
     case none
     case navigate(GoatRoute)
     case replaceAndNavigate(GoatRoute)
+    case openExternalURL(URL)
     case dismissAndRunAction(ThreadGitActionRequest)
     case showAlert(title: String, message: String)
 }
@@ -93,14 +94,21 @@ public final class GitOverviewViewModel {
         )
     }
 
-    /// Hides the `View PR` row until the in-app `.pullRequest` route is registered and resolvable.
+    /// Resolves the branch's open PR destination: in-app `.pullRequest` when parseable and openable,
+    /// else fail-closed external browser URL (RN `GitOverviewSheet.tsx:173-182`, `useOpenPullRequest.ts:26-42`).
+    public func openPullRequestDestination(canOpenInApp: Bool) -> ThreadGitPullRequestDestination? {
+        ThreadGitPullRequestRouting.destination(
+            thread: thread,
+            status: status,
+            projectIdOverride: resolvedProjectId(preferring: nil),
+            canOpenInApp: canOpenInApp
+        )
+    }
+
+    /// Keeps `View PR` visible whenever the branch has an open PR (matching RN `GitOverviewSheet.tsx:151-167,
+    /// 290-299`, `P15C-03`, `P10T1-04`), opening in-app when available and falling back to the browser otherwise.
     public func visibleMenuRows(canOpenPullRequest: Bool) -> [ThreadGitSheetMenuRow] {
-        menuRows.filter { row in
-            if row.item.kind == .openPR {
-                return canOpenPullRequest && openPullRequestRoute != nil
-            }
-            return true
-        }
+        menuRows
     }
 
     public var pullLatestRow: ThreadGitPullLatestRow? {
@@ -144,6 +152,21 @@ public final class GitOverviewViewModel {
             status: status,
             urlOverride: link.url,
             projectIdOverride: resolvedProjectId(preferring: link.projectId)
+        )
+    }
+
+    /// Resolves a linked PR row tap to in-app `.pullRequest` or fail-closed external browser URL
+    /// (RN `LinkedPullRequestList.tsx:85-95`, `useOpenPullRequest.ts:26-42`, `P15C-03`, `P10T1-04`).
+    public func resolveLinkedPullRequestDestination(
+        _ link: ThreadGitLinkedPullRequest,
+        canOpenInApp: Bool
+    ) -> ThreadGitPullRequestDestination? {
+        ThreadGitPullRequestRouting.destination(
+            thread: thread,
+            status: status,
+            urlOverride: link.url,
+            projectIdOverride: resolvedProjectId(preferring: link.projectId),
+            canOpenInApp: canOpenInApp
         )
     }
 
@@ -197,6 +220,7 @@ public final class GitOverviewViewModel {
             connectionErrorMessage = nil
             allowsLoadRetry = true
             await resolveFallbackProjectIdIfNeeded()
+            feedbackStore.recordStatusChange(for: thread)
             if let refreshToken {
                 feedbackStore.dismissIfCurrent(for: thread, actionToken: refreshToken)
             }
@@ -222,8 +246,8 @@ public final class GitOverviewViewModel {
         connectionErrorMessage = nil
     }
 
-    /// Resolves a menu row tap into its RN-aligned navigation, alert, or background action effect.
-    /// Never falls back to Safari for `View PR` (P7T2a-02): navigates to `.pullRequest` when registered.
+    /// Resolves a menu row tap into its RN-aligned navigation, external browser fallback, alert, or
+    /// background action effect (`GitOverviewSheet.tsx:173-182`, `useOpenPullRequest.ts:26-42`, `P15C-03`, `P10T1-04`).
     public func resolveSelection(
         for row: ThreadGitSheetMenuRow,
         canOpenPullRequest: Bool = false
@@ -231,14 +255,25 @@ public final class GitOverviewViewModel {
         guard !row.item.disabled else { return .none }
 
         if row.item.kind == .openPR {
-            guard canOpenPullRequest else { return .none }
-            guard let route = openPullRequestRoute else {
+            guard status?.pr?.state == "open",
+                  let rawURL = status?.pr?.url,
+                  !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return .showAlert(
                     title: "No open \(terminology.shortLabel)",
                     message: "This branch does not have an open \(terminology.singular)."
                 )
             }
-            return .replaceAndNavigate(route)
+            switch openPullRequestDestination(canOpenInApp: canOpenPullRequest) {
+            case .inApp(let route):
+                return .replaceAndNavigate(route)
+            case .externalBrowser(let url):
+                return .openExternalURL(url)
+            case nil:
+                return .showAlert(
+                    title: "Unable to open \(terminology.shortLabel)",
+                    message: "The \(terminology.singular) could not be opened."
+                )
+            }
         }
 
         guard canWriteSourceControl else { return .none }
@@ -286,42 +321,13 @@ public final class GitOverviewViewModel {
         isBusy = true
         defer { isBusy = false }
         connectionErrorMessage = nil
-        let token = feedbackStore.beginRunning(
-            label: ThreadGitActionFeedbackStore.runningLabel(for: input.action),
-            for: thread
-        )
-        do {
-            let outcome = try await client.runThreadGitAction(
-                thread: thread,
-                input: input,
-                onProgress: { [feedbackStore, thread] event in
-                    feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
-                }
-            )
-            status = outcome.updatedStatus
-            connectionErrorMessage = nil
-            await resolveFallbackProjectIdIfNeeded()
-            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-            feedbackStore.recordSuccess(
-                title: title.isEmpty ? "Source control updated" : title,
-                description: outcome.description,
-                prUrl: outcome.prURL,
-                for: thread,
-                actionToken: token
-            )
-            return outcome
-        } catch is CancellationError {
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            return nil
-        } catch {
-            feedbackStore.recordFailure(
-                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                description: error.localizedDescription,
-                for: thread,
-                actionToken: token
-            )
+        guard let outcome = await feedbackStore.runTrackedAction(client: client, thread: thread, input: input) else {
             return nil
         }
+        status = outcome.updatedStatus
+        connectionErrorMessage = nil
+        await resolveFallbackProjectIdIfNeeded()
+        return outcome
     }
 
     @discardableResult
@@ -330,32 +336,23 @@ public final class GitOverviewViewModel {
         isBusy = true
         defer { isBusy = false }
         connectionErrorMessage = nil
-        let token = feedbackStore.beginRunning(label: "Pulling latest changes", for: thread)
+        guard let outcome = await feedbackStore.runTrackedPull(client: client, thread: thread) else {
+            return nil
+        }
+        status = outcome.updatedStatus
+        connectionErrorMessage = nil
+        await resolveFallbackProjectIdIfNeeded()
+        return outcome
+    }
+
+    private func runPullRequestLinkMutation(errorTitle: String, _ work: () async throws -> ThreadGitStatusSnapshot) async -> Bool {
         do {
-            let outcome = try await client.pullThreadGitBranch(thread: thread)
-            status = outcome.updatedStatus
-            connectionErrorMessage = nil
-            await resolveFallbackProjectIdIfNeeded()
-            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-            feedbackStore.recordSuccess(
-                title: title.isEmpty ? "Pulled latest" : title,
-                description: outcome.description,
-                prUrl: outcome.prURL,
-                for: thread,
-                actionToken: token
-            )
-            return outcome
-        } catch is CancellationError {
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            return nil
+            status = try await work()
+            feedbackStore.recordStatusChange(for: thread)
+            return true
         } catch {
-            feedbackStore.recordFailure(
-                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                description: error.localizedDescription,
-                for: thread,
-                actionToken: token
-            )
-            return nil
+            presentAlert(title: errorTitle, message: error.localizedDescription)
+            return false
         }
     }
 
@@ -364,53 +361,25 @@ public final class GitOverviewViewModel {
         let trimmed = reference.trimmingCharacters(in: .whitespacesAndNewlines)
         let singular = terminology.singular
         guard Self.isValidPullRequestReference(trimmed) else {
-            presentAlert(
-                title: "Couldn't link this \(singular)",
-                message: "Use a \(singular) URL, 123, or #123."
-            )
+            presentAlert(title: "Couldn't link this \(singular)", message: "Use a \(singular) URL, 123, or #123.")
             return false
         }
-        do {
-            status = try await client.linkThreadPullRequest(thread: thread, reference: trimmed)
-            return true
-        } catch {
-            presentAlert(
-                title: "Couldn't link this \(singular)",
-                message: error.localizedDescription
-            )
-            return false
+        return await runPullRequestLinkMutation(errorTitle: "Couldn't link this \(singular)") {
+            try await client.linkThreadPullRequest(thread: thread, reference: trimmed)
         }
     }
 
     @discardableResult
     public func unlinkPullRequest(_ link: ThreadGitLinkedPullRequest) async -> Bool {
-        do {
-            status = try await client.unlinkThreadPullRequest(thread: thread, url: link.url)
-            return true
-        } catch {
-            presentAlert(
-                title: "Couldn't unlink this \(terminology.singular)",
-                message: error.localizedDescription
-            )
-            return false
+        await runPullRequestLinkMutation(errorTitle: "Couldn't unlink this \(terminology.singular)") {
+            try await client.unlinkThreadPullRequest(thread: thread, url: link.url)
         }
     }
 
     @discardableResult
     public func toggleWatch(_ link: ThreadGitLinkedPullRequest) async -> Bool {
-        do {
-            status = try await client.setThreadPullRequestWatch(
-                thread: thread,
-                url: link.url,
-                watching: !link.isWatching
-            )
-            return true
-        } catch {
-            presentAlert(
-                title: "Couldn't update watch",
-                message: error.localizedDescription
-            )
-            return false
+        await runPullRequestLinkMutation(errorTitle: "Couldn't update watch") {
+            try await client.setThreadPullRequestWatch(thread: thread, url: link.url, watching: !link.isWatching)
         }
     }
 
@@ -421,5 +390,76 @@ public final class GitOverviewViewModel {
         }
         let digits = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
         return !digits.isEmpty && digits.allSatisfy(\.isNumber) && (Int(digits) ?? 0) > 0
+    }
+
+    // MARK: - PAR-11 Live VCS Status Subscription & PAR-13 Refresh Upstream
+
+    public private(set) var lastVcsStatusRevision: UInt64 = 0
+
+    /// Subscribes to `subscribe_vcs_status` while `GitOverviewSheetView` is open; unsubscribes cleanly on disappear.
+    public func observeLiveStatusChanges(
+        includePR: Bool? = true,
+        includeBranchChanges: Bool? = true,
+        cwdOverride: String? = nil
+    ) async {
+        guard let liveSubs = client as? any GoatLiveSubscriptionsClientProtocol,
+              let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cwd.isEmpty else {
+            return
+        }
+        let scopedThread = HostScopedThreadID.format(
+            environmentID: thread.environmentId,
+            threadID: thread.threadId
+        )
+        var seenInitial = false
+        for await event in liveSubs.subscribeVcsStatus(
+            environmentID: thread.environmentId,
+            cwd: cwd,
+            threadID: scopedThread,
+            includePR: includePR,
+            includeBranchChanges: includeBranchChanges
+        ) {
+            if Task.isCancelled { break }
+            if !seenInitial {
+                seenInitial = true
+                lastVcsStatusRevision = event.revision
+                if status != nil { continue }
+            } else if event.revision == lastVcsStatusRevision {
+                continue
+            }
+            lastVcsStatusRevision = event.revision
+            await refresh()
+        }
+    }
+
+    /// Calls `vcs_refresh_upstream` (`PAR-13`) and refreshes the overview snapshot.
+    @discardableResult
+    public func refreshUpstream(
+        includePR: Bool? = true,
+        includeBranchChanges: Bool? = true,
+        cwdOverride: String? = nil
+    ) async -> ThreadGitStatusSummary? {
+        guard let ops = client as? any GoatGitAndWorkspaceOpsClientProtocol,
+              let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cwd.isEmpty else {
+            return nil
+        }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        do {
+            let summary = try await ops.refreshVcsUpstream(
+                environmentID: thread.environmentId,
+                cwd: cwd,
+                threadID: HostScopedThreadID.format(environmentID: thread.environmentId, threadID: thread.threadId),
+                includePR: includePR,
+                includeBranchChanges: includeBranchChanges
+            )
+            feedbackStore.recordStatusChange(for: thread)
+            await refresh()
+            return summary
+        } catch {
+            presentAlert(title: "Could not refresh upstream", message: error.localizedDescription)
+            return nil
+        }
     }
 }

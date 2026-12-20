@@ -211,6 +211,16 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     keywords: ["fleet", "analysis", "threads", "load", "cordon", "drain"],
   }),
   defineExtraEntry({
+    id: "machines-labs",
+    titleKey: "settings.machines.penImpl.title",
+    descriptionKey: "settings.machines.penImpl.line",
+    sectionKey: "settings.machines.penImpl.labs",
+    path: SETTINGS_MACHINES_PATH,
+    pageLabelKey: "settings.section.machines",
+    targetId: "machines-labs",
+    keywords: ["labs", "experimental features", "rust", "pen", "go", "실험실", "실험 기능", "러스트 펜"],
+  }),
+  defineExtraEntry({
     id: "machines-home",
     titleKey: "settings.search.homeVoters.title",
     descriptionKey: "settings.search.homeVoters.description",

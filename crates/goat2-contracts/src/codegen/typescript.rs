@@ -46,6 +46,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadStartMcpResult>(&cfg)?;
         export::<ThreadLaunchMcpInput>(&cfg)?;
         export::<ThreadLaunchMcpResult>(&cfg)?;
+        export::<ThreadListMcpInput>(&cfg)?;
         export::<ThreadReplyWait>(&cfg)?;
         export::<ThreadReplyOutcome>(&cfg)?;
         export::<ThreadRepliesSnapshot>(&cfg)?;
@@ -573,6 +574,12 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<BoardSubscription>(&cfg)?;
         export::<BoardThreadBoard>(&cfg)?;
         export::<BoardThreadBoards>(&cfg)?;
+        export::<BoardStallClass>(&cfg)?;
+        export::<BoardStallStatus>(&cfg)?;
+        export::<BoardStatusMember>(&cfg)?;
+        export::<BoardStatusResult>(&cfg)?;
+        export::<BoardWakeInput>(&cfg)?;
+        export::<BoardWakeResult>(&cfg)?;
         export::<BotWaitsSnapshot>(&cfg)?;
         export::<BotWaitCancelResult>(&cfg)?;
         export::<TeamRoutinesListResult>(&cfg)?;

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="review_decisions_title">결정 받은함</string>
+    <string name="review_decisions_history_a11y">결정 기록</string>
+    <string name="review_decisions_back">뒤로</string>
+    <string name="review_decisions_intro">에이전트가 요청한 결정 사항입니다. 미해결 결정은 받은함 탭에서 응답하세요.</string>
+    <string name="review_decisions_show_open_only">미해결만 보기</string>
+    <string name="review_decisions_show_answered_expired">응답됨 및 만료됨 보기</string>
+    <string name="review_decisions_pair_prompt">에이전트가 요청하는 결정을 보려면 기기를 페어링하세요.</string>
+    <string name="review_decisions_pair_action">기기 페어링</string>
+    <string name="review_decisions_connect_prompt">페어링된 기기가 연결되면 결정 사항이 여기에 표시됩니다.</string>
+    <string name="review_decisions_filter_a11y">설정 환경 및 프로젝트 필터</string>
+    <string name="review_decisions_all_connected">연결된 모든 환경</string>
+    <string name="review_decisions_refresh">새로고침</string>
+    <string name="review_decisions_loading">결정 사항을 불러오는 중…</string>
+    <string name="review_decisions_some_hidden">일부 결정 사항이 표시되지 않았습니다.</string>
+    <string name="review_decisions_empty_all_title">아직 결정 사항이 없어요.</string>
+    <string name="review_decisions_empty_open_title">미해결 결정이 없어요.</string>
+    <string name="review_decisions_empty_all_body">이 기기의 에이전트가 요청한 결정 사항이 여기에 표시됩니다.</string>
+    <string name="review_decisions_empty_open_body">에이전트가 선택이나 승인을 요청하면 여기와 받은함 탭에 표시됩니다.</string>
+    <string name="review_decisions_status_open">미해결</string>
+    <string name="review_decisions_status_answered">응답됨</string>
+    <string name="review_decisions_status_expired">만료됨</string>
+    <string name="review_decisions_status_withdrawn">철회됨</string>
+    <string name="review_inline_ok">확인</string>
+    <string name="review_inline_close">닫기</string>
+    <string name="review_inline_add_comment">코멘트 추가</string>
+    <string name="review_inline_select_range_end">범위 끝 선택</string>
+    <string name="review_inline_no_selection">선택 없음</string>
+    <string name="review_inline_select_line_first">먼저 diff 줄 또는 범위를 선택해 주세요.</string>
+    <string name="review_inline_comment">코멘트</string>
+    <string name="review_inline_comment_placeholder">코멘트를 입력하세요…</string>
+</resources>

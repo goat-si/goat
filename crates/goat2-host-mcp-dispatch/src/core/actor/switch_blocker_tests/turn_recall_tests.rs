@@ -71,6 +71,7 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
         .unwrap();
     let created = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

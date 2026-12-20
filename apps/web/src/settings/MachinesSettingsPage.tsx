@@ -855,7 +855,7 @@ export function MachinesSettingsMain({
     >
       {/* With nothing to list, the detail holds the status (reading, not connected, unavailable): it opens first, and Back
           still shows the list with its Add a machine control. */}
-      <SettingsListDetail open={!listShown && ((machines.length === 0 && alerts.length === 0) || machineId !== null || activeSubpage !== null)}>
+      <SettingsListDetail open={!listShown && ((machines.length === 0 && alerts.length === 0) || machineId !== null || activeSubpage !== null || hash === "#machines-labs")}>
       <MachineList
         snapshot={feed.snapshot}
         live={live}
@@ -914,6 +914,7 @@ export function MachinesSettingsMain({
             <div role="status" style={mText(13, 18, MUTED)}>
               {feed.unavailable ?? (feed.live ? webT("settings.machines.readingMachine") : webT("settings.machines.notConnected"))}
             </div>
+            <OnThisMachineSection />
           </div>
         ) : (
           <Detail

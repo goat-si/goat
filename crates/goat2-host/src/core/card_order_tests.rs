@@ -39,17 +39,15 @@ fn created(title: &str) -> ThreadCreated {
         workspace: None,
         client_request_id: None,
         request_hash: None,
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: "codex".into(),
-            model_selection: ModelSelection {
+        engine: EngineConfig::new(
+            ModelSelection {
                 instance_id: "codex".into(),
                 model: "m".into(),
                 options: None,
             },
-            runtime_mode: RuntimeMode::FullAccess,
-            cwd: "/tmp".into(),
-        },
+            RuntimeMode::FullAccess,
+            "/tmp".into(),
+        ),
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
     }

@@ -97,6 +97,23 @@ pub(super) async fn handle_skill_list(host: &Host, caller: &Caller, args: Value)
                     "description": entry.description,
                 }))
             })
+            .chain(
+                crate::skills::builtin::EXTRA_NAMED_BUILT_IN_SKILLS
+                    .iter()
+                    .filter_map(|&(name, _, description)| {
+                        let enabled = !disabled_set.contains(name);
+                        if enabled_only && !enabled {
+                            return None;
+                        }
+                        Some(json!({
+                            "name": name,
+                            "scope": "built_in",
+                            "enabled": enabled,
+                            "kind": "named",
+                            "description": description,
+                        }))
+                    }),
+            )
             .collect()
     } else {
         Vec::new()

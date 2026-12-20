@@ -1,0 +1,563 @@
+import CoreGraphics
+import Foundation
+
+/// The two stages of the one composer picker sheet (owner Option A, RN `#6356` `ThreadSettingsStages.tsx`).
+public enum ComposerPickerStage: String, Sendable, Equatable {
+    /// Stage 1: the compact effort sheet that opens by default.
+    case effort
+    /// Stage 2: the same sheet expanded upward into the model picker.
+    case models
+}
+
+/// What a model offers in the picker. Models without explicit traits fall back to `inferred(from:)`.
+public struct ComposerModelTraits: Sendable, Equatable, Hashable {
+    /// Reasoning steps in ascending order; empty for models without reasoning levels.
+    public var effortLevels: [ReasoningEffortLevel]
+    /// The provider's default step (shown with a quiet `Default` tag).
+    public var defaultEffort: ReasoningEffortLevel?
+    /// Whether this model is the host's default model (quiet `Default` tag on its row).
+    public var isDefault: Bool
+
+    public init(
+        effortLevels: [ReasoningEffortLevel],
+        defaultEffort: ReasoningEffortLevel? = nil,
+        isDefault: Bool = false
+    ) {
+        self.effortLevels = effortLevels
+        self.defaultEffort = defaultEffort
+        self.isDefault = isDefault
+    }
+
+    /// Traits implied by `ComposerModelOption` alone: every effort step when it reasons, plus `isDefault`.
+    public static func inferred(from model: ComposerModelOption?) -> ComposerModelTraits {
+        guard let model else {
+            return ComposerModelTraits(effortLevels: [])
+        }
+        guard model.supportsReasoningEffort else {
+            return ComposerModelTraits(effortLevels: [], isDefault: model.isDefault)
+        }
+        return ComposerModelTraits(
+            effortLevels: ReasoningEffortLevel.allCases,
+            defaultEffort: ComposerConfiguration().effort,
+            isDefault: model.isDefault
+        )
+    }
+}
+
+/// Favorites and hidden overrides the configuration does not carry. Speed and Persistent live on `optionSelections`.
+public struct ComposerPickerExtras: Sendable, Equatable, Hashable {
+    public var favoriteModelIDs: Set<String>
+    public var hiddenModelIDs: Set<String>
+    /// Catalog-hidden models explicitly shown again by the person in "Manage hidden models".
+    public var unhiddenModelIDs: Set<String>
+
+    public init(
+        favoriteModelIDs: Set<String> = [],
+        hiddenModelIDs: Set<String> = [],
+        unhiddenModelIDs: Set<String> = []
+    ) {
+        self.favoriteModelIDs = favoriteModelIDs
+        self.hiddenModelIDs = hiddenModelIDs
+        self.unhiddenModelIDs = unhiddenModelIDs
+    }
+}
+
+/// One tab of the horizontal provider dock: `★` favorites, then one tab per provider.
+public enum ComposerProviderTab: Hashable, Sendable {
+    case favorites
+    case provider(String)
+}
+
+/// Pure state of the two-stage composer picker. Views render it; tests drive it directly.
+public struct ComposerPickerState: Sendable, Equatable {
+    public let models: [ComposerModelOption]
+    public let traitsByModelID: [String: ComposerModelTraits]
+    public let canUpdateRuntime: Bool
+    public let planModeEnabled: Bool
+    public private(set) var stage: ComposerPickerStage
+    public private(set) var config: ComposerConfiguration
+    public private(set) var extras: ComposerPickerExtras
+    public var searchQuery: String
+    /// RN `ThreadSettingsModelStage.tsx:257-263`: model filter menu toggles.
+    public var showLegacy: Bool
+    public var manageHidden: Bool
+    /// The tab the person picked; `nil` follows the current model's provider.
+    public internal(set) var chosenTab: ComposerProviderTab?
+
+    public init(
+        models: [ComposerModelOption],
+        config: ComposerConfiguration,
+        traits: [String: ComposerModelTraits] = [:],
+        extras: ComposerPickerExtras = ComposerPickerExtras(),
+        stage: ComposerPickerStage = .effort,
+        canUpdateRuntime: Bool = true,
+        planModeEnabled: Bool = ComposerPlanMode.isEnabled,
+        showLegacy: Bool = false,
+        manageHidden: Bool = false
+    ) {
+        self.models = models
+        self.traitsByModelID = traits
+        self.canUpdateRuntime = canUpdateRuntime
+        self.planModeEnabled = planModeEnabled
+        self.config = config
+        self.extras = extras
+        self.stage = stage
+        self.searchQuery = ""
+        self.showLegacy = showLegacy
+        self.manageHidden = manageHidden
+        self.chosenTab = nil
+    }
+
+    // MARK: Stage
+
+    /// Grows the sheet into the model picker on the current model's provider with an empty search.
+    public mutating func expand() {
+        searchQuery = ""
+        chosenTab = nil
+        stage = .models
+    }
+
+    /// Folds the picker back into the effort stage.
+    public mutating func collapse() {
+        stage = .effort
+    }
+
+    // MARK: Model & provider dock
+
+    public var selectedModel: ComposerModelOption? {
+        models.first { $0.id == config.modelID }
+    }
+
+    public func traits(for model: ComposerModelOption?) -> ComposerModelTraits {
+        guard let model else { return ComposerModelTraits(effortLevels: []) }
+        return traitsByModelID[model.id] ?? ComposerModelTraits.inferred(from: model)
+    }
+
+    public var activeTraits: ComposerModelTraits {
+        traits(for: selectedModel)
+    }
+
+    /// Provider labels in first-seen order.
+    public var providers: [String] {
+        var seen = Set<String>()
+        return models.compactMap { seen.insert($0.providerLabel).inserted ? $0.providerLabel : nil }
+    }
+
+    public var dockTabs: [ComposerProviderTab] {
+        [.favorites] + providers.map { .provider($0) }
+    }
+
+    public var activeTab: ComposerProviderTab {
+        if let chosenTab { return chosenTab }
+        if let provider = selectedModel?.providerLabel ?? providers.first { return .provider(provider) }
+        return .favorites
+    }
+
+    public mutating func selectTab(_ tab: ComposerProviderTab) {
+        searchQuery = ""
+        chosenTab = tab
+    }
+
+    private var trimmedQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Whether any model in the catalog is legacy (`ThreadSettingsModelStage.tsx:258`).
+    public var hasLegacyModels: Bool {
+        models.contains(where: \.isLegacy)
+    }
+
+    /// Whether any filter menu toggle is active (`ThreadSettingsModelStage.tsx:263`).
+    public var hasActiveModelFilter: Bool {
+        (hasLegacyModels && showLegacy) || manageHidden
+    }
+
+    public func isHidden(_ model: ComposerModelOption) -> Bool {
+        if extras.hiddenModelIDs.contains(model.id) { return true }
+        if extras.unhiddenModelIDs.contains(model.id) { return false }
+        return model.isHidden
+    }
+
+    /// RN `PickerModelRow` (`ThreadSettingsModelStage.tsx:151`): unavailable or hidden models cannot be picked.
+    public func isInert(_ model: ComposerModelOption) -> Bool {
+        model.isUnavailable || isHidden(model)
+    }
+
+    /// Rows of the open tab: one provider's models, or favorites (every model while searching),
+    /// respecting hidden/legacy filters and favorites-first ordering (RN `providerTabModels`, `visibleCatalogModels`).
+    public var visibleModels: [ComposerModelOption] {
+        let query = trimmedQuery
+        let searching = !query.isEmpty
+        let scoped: [ComposerModelOption]
+        switch activeTab {
+        case .favorites:
+            scoped = searching ? models : models.filter { extras.favoriteModelIDs.contains($0.id) }
+        case .provider(let provider):
+            scoped = models.filter { $0.providerLabel == provider }
+        }
+        let includeLegacy = manageHidden || showLegacy || (activeTab == .favorites && !searching) || searching
+        let filtered = scoped.filter { model in
+            if !manageHidden && isHidden(model) && !isSelected(model) {
+                return false
+            }
+            if !includeLegacy && model.isLegacy && !isSelected(model) && !isFavorite(model) {
+                return false
+            }
+            guard searching else { return true }
+            return model.displayName.localizedCaseInsensitiveContains(query)
+                || (model.subtitle?.localizedCaseInsensitiveContains(query) ?? false)
+                || model.providerLabel.localizedCaseInsensitiveContains(query)
+                || model.id.localizedCaseInsensitiveContains(query)
+        }
+        // RN `favoritesFirst` (`thread-settings-sheet-state.ts:8-18`): starred models rise to the top.
+        var favorites: [ComposerModelOption] = []
+        var others: [ComposerModelOption] = []
+        for model in filtered {
+            if isFavorite(model) {
+                favorites.append(model)
+            } else {
+                others.append(model)
+            }
+        }
+        return favorites + others
+    }
+
+    public var emptyStateText: String {
+        // RN ThreadSettingsModelStage.tsx:36-44: no models at all says so on every tab.
+        if models.isEmpty { return "No available models" }
+        if activeTab == .favorites && trimmedQuery.isEmpty { return "No favorite models" }
+        if !trimmedQuery.isEmpty { return "No matching models" }
+        return "No available models"
+    }
+
+    public var searchPlaceholder: String {
+        if case .provider(let provider) = activeTab { return "Search \(provider) models" }
+        return "Search all models"
+    }
+
+    /// A chosen row is marked once, by its selected fill (`PHIL-01`).
+    public func isSelected(_ model: ComposerModelOption) -> Bool {
+        model.id == config.modelID
+    }
+
+    public func isFavorite(_ model: ComposerModelOption) -> Bool {
+        extras.favoriteModelIDs.contains(model.id)
+    }
+
+    public func isDefaultModel(_ model: ComposerModelOption) -> Bool {
+        traits(for: model).isDefault || model.isDefault
+    }
+
+    public mutating func toggleFavorite(modelID: String) {
+        if extras.favoriteModelIDs.contains(modelID) {
+            extras.favoriteModelIDs.remove(modelID)
+        } else {
+            extras.favoriteModelIDs.insert(modelID)
+        }
+    }
+
+    public mutating func toggleHidden(modelID: String) {
+        let catalogHidden = models.first(where: { $0.id == modelID })?.isHidden ?? false
+        let currentlyHidden: Bool
+        if extras.hiddenModelIDs.contains(modelID) {
+            currentlyHidden = true
+        } else if extras.unhiddenModelIDs.contains(modelID) {
+            currentlyHidden = false
+        } else {
+            currentlyHidden = catalogHidden
+        }
+        if currentlyHidden {
+            extras.hiddenModelIDs.remove(modelID)
+            if catalogHidden {
+                extras.unhiddenModelIDs.insert(modelID)
+            }
+        } else {
+            extras.unhiddenModelIDs.remove(modelID)
+            if !catalogHidden {
+                extras.hiddenModelIDs.insert(modelID)
+            }
+        }
+    }
+
+    /// Applies a model and keeps effort, speed and Persistent inside what the new model offers.
+    public mutating func selectModel(id: String) {
+        guard let model = models.first(where: { $0.id == id }), !isInert(model) else { return }
+        config.modelID = model.id
+        config.modelLabel = model.displayName
+        config.optionSelections = ComposerProviderOptions.selections(validOn: model, from: config.optionSelections)
+        let hasDescriptor = model.optionDescriptors.contains(where: ComposerProviderOptions.isReasoning)
+        if !hasDescriptor {
+            let next = traits(for: model)
+            if !next.effortLevels.isEmpty, !next.effortLevels.contains(config.effort) {
+                config.effort = next.defaultEffort.flatMap { next.effortLevels.contains($0) ? $0 : nil }
+                    ?? next.effortLevels[next.effortLevels.count - 1]
+            }
+        }
+        config.runtimeMode = ComposerRuntimeOptions.displayed(
+            current: config.runtimeMode,
+            choices: ComposerRuntimeOptions.choices(for: model),
+            canUpdate: canUpdateRuntime
+        )
+        if !ComposerProviderOptions.showsInteractionMode(for: model, planModeEnabled: planModeEnabled) {
+            config.interactionMode = .build
+        }
+    }
+
+    // MARK: Effort
+
+    /// Effort model derived from the selected model's `role == .reasoning` descriptor (and Ultracode), if present.
+    public var effortModel: ComposerEffortModel? {
+        ComposerEffortModel.derive(
+            descriptors: selectedModel?.optionDescriptors ?? [],
+            selections: config.optionSelections
+        )
+    }
+
+    private var hasReasoningDescriptor: Bool {
+        selectedModel?.optionDescriptors.contains(where: ComposerProviderOptions.isReasoning) == true
+    }
+
+    public var isEffortAvailable: Bool {
+        !effortSteps.isEmpty
+    }
+
+    /// The model's selectable reasoning steps (from its reasoning descriptor, or legacy traits fallback).
+    public var effortSteps: [ComposerEffortStep] {
+        if let effortModel {
+            return effortModel.steps
+        }
+        if hasReasoningDescriptor {
+            return []
+        }
+        return activeTraits.effortLevels.map {
+            ComposerEffortStep(
+                id: $0.rawValue.lowercased(),
+                label: $0.rawValue,
+                isDefault: activeTraits.defaultEffort == $0
+            )
+        }
+    }
+
+    /// The stops the slider draws: the model's steps, or placeholder stops dimmed in place (`PHIL-04`).
+    public var displayedSliderSteps: [ComposerEffortStep] {
+        isEffortAvailable ? effortSteps : ComposerEffortStep.legacyPlaceholderSteps
+    }
+
+    /// The stops the slider draws: the model's steps, or every step dimmed in place when it has none (`PHIL-04`).
+    public var sliderSteps: [ReasoningEffortLevel] {
+        isEffortAvailable ? activeTraits.effortLevels : ReasoningEffortLevel.allCases
+    }
+
+    /// The stop the thumb sits on. An effort the model does not offer shows on the model's default step (else its
+    /// top step) without changing the saved value, so the slider and VoiceOver adjustment never go dead.
+    public var sliderIndex: Int? {
+        if let effortModel {
+            return effortModel.index
+        }
+        if hasReasoningDescriptor {
+            return nil
+        }
+        let steps = activeTraits.effortLevels
+        guard !steps.isEmpty else { return nil }
+        if let exact = steps.firstIndex(of: config.effort) { return exact }
+        if let fallback = activeTraits.defaultEffort, let index = steps.firstIndex(of: fallback) { return index }
+        return steps.count - 1
+    }
+
+    public var isSliderInteractive: Bool { isEffortAvailable }
+
+    /// The saved effort is not one of the model's steps, so the thumb shows a fallback stop; committing that stop
+    /// (even unchanged) saves it.
+    public var isSliderOnFallback: Bool {
+        if effortModel != nil || hasReasoningDescriptor { return false }
+        return isEffortAvailable && !activeTraits.effortLevels.contains(config.effort)
+    }
+
+    /// Persistent keeps the chosen step but shows the slider quiet until the person picks a step again.
+    public var isSliderDimmed: Bool { !isEffortAvailable || isPersistent }
+
+    public var effortTitle: String {
+        if isPersistent { return "Persistent" }
+        guard let index = sliderIndex, effortSteps.indices.contains(index) else { return "Standard" }
+        return effortSteps[index].label
+    }
+
+    public var showsDefaultTag: Bool {
+        showsDefaultTag(previewIndex: nil)
+    }
+
+    public func showsDefaultTag(previewIndex: Int?) -> Bool {
+        guard isEffortAvailable, !isPersistent else { return false }
+        guard let index = previewIndex ?? sliderIndex,
+              effortSteps.indices.contains(index) else { return false }
+        return effortSteps[index].isDefault
+    }
+
+    public var effortUnavailableNote: String? {
+        guard !isEffortAvailable else { return nil }
+        guard let selectedModel else { return "Choose a model to set its reasoning." }
+        return "\(selectedModel.displayName) has no reasoning levels to choose from."
+    }
+
+    /// Commits a step. A commit while Persistent leaves Persistent, like the RN slider.
+    public mutating func setEffort(_ level: ReasoningEffortLevel) {
+        if let effortModel {
+            guard let index = effortModel.steps.firstIndex(where: {
+                $0.id.caseInsensitiveCompare(level.rawValue) == .orderedSame
+                    || $0.label.caseInsensitiveCompare(level.rawValue) == .orderedSame
+            }) else { return }
+            setEffort(index: index)
+            return
+        }
+        guard isEffortAvailable, activeTraits.effortLevels.contains(level) else { return }
+        config.effort = level
+        if showsPersistentButton && isPersistent {
+            upsert(ProviderOptionSelection(id: "persistenceMode", value: .bool(false)))
+        }
+    }
+
+    public mutating func setEffort(index: Int) {
+        if let effortModel {
+            let changes = effortModel.changes(forStepAt: index, selections: config.optionSelections)
+            guard !changes.isEmpty else { return }
+            for change in changes {
+                upsert(change)
+            }
+            if effortModel.steps.indices.contains(index) {
+                let step = effortModel.steps[index]
+                if let matched = ReasoningEffortLevel.allCases.first(where: {
+                    $0.rawValue.caseInsensitiveCompare(step.id) == .orderedSame
+                        || $0.rawValue.caseInsensitiveCompare(step.label) == .orderedSame
+                }) {
+                    config.effort = matched
+                }
+            }
+            if showsPersistentButton && isPersistent {
+                upsert(ProviderOptionSelection(id: "persistenceMode", value: .bool(false)))
+            }
+            return
+        }
+        guard !hasReasoningDescriptor else { return }
+        let steps = activeTraits.effortLevels
+        guard steps.indices.contains(index) else { return }
+        setEffort(steps[index])
+    }
+
+    // MARK: Speed, Persistent, runtime, options
+
+    public var speedMenu: ComposerSpeedMenuModel? {
+        ComposerSpeedMenuModel.derive(
+            descriptors: selectedModel?.optionDescriptors ?? [],
+            selections: config.optionSelections
+        )
+    }
+
+    public var showsSpeedControl: Bool { speedMenu != nil }
+
+    /// Standard when the model has no speed descriptor (`thread-settings-traits-model.ts:61-113`).
+    public var speedLevel: ComposerSpeedTier { speedMenu?.level ?? .standard }
+
+    public mutating func setSpeed(choiceID: String) {
+        guard let change = speedMenu?.change(for: choiceID) else { return }
+        upsert(change)
+    }
+
+    public var showsPersistentButton: Bool {
+        ComposerProviderOptions.showsPersistence(selectedModel?.optionDescriptors ?? [])
+    }
+
+    public var isPersistent: Bool {
+        ComposerProviderOptions.isPersistent(
+            descriptors: selectedModel?.optionDescriptors ?? [],
+            selections: config.optionSelections
+        )
+    }
+
+    public mutating func togglePersistent() {
+        guard showsPersistentButton else { return }
+        upsert(ProviderOptionSelection(id: "persistenceMode", value: .bool(!isPersistent)))
+    }
+
+    public var runtimeChoices: [ComposerRuntimeOptions.Choice] {
+        ComposerRuntimeOptions.choices(for: selectedModel)
+    }
+
+    public var displayedRuntime: ComposerRuntimeMode {
+        ComposerRuntimeOptions.displayed(current: config.runtimeMode, choices: runtimeChoices, canUpdate: canUpdateRuntime)
+    }
+
+    public var runtimeLabel: String {
+        runtimeChoices.first { $0.mode == displayedRuntime }?.label ?? displayedRuntime.label
+    }
+
+    public mutating func setRuntime(_ mode: ComposerRuntimeMode) {
+        guard isRuntimeEditable, runtimeChoices.contains(where: { $0.mode == mode }) else { return }
+        config.runtimeMode = mode
+    }
+
+    public var isRuntimeEditable: Bool {
+        canUpdateRuntime && !runtimeChoices.isEmpty
+    }
+
+    public var showsReadOnlyRuntime: Bool {
+        !isRuntimeEditable
+    }
+
+    public var showsInteractionMode: Bool {
+        ComposerProviderOptions.showsInteractionMode(for: selectedModel, planModeEnabled: planModeEnabled)
+    }
+
+    public var showsFooterOptionsMenu: Bool {
+        !extraDescriptors.isEmpty || showsInteractionMode
+    }
+
+    public var showsOptionsCornerMenu: Bool {
+        showsFooterOptionsMenu || isRuntimeEditable || showsReadOnlyRuntime
+    }
+
+    public mutating func setInteractionMode(_ mode: ComposerInteractionMode) {
+        guard showsInteractionMode else { return }
+        config.interactionMode = mode
+    }
+
+    public var extraDescriptors: [ProviderOptionDescriptor] {
+        ComposerProviderOptions.extraDescriptors(
+            descriptors: selectedModel?.optionDescriptors ?? [],
+            selections: config.optionSelections
+        )
+    }
+
+    public var optionsSummary: String {
+        ComposerProviderOptions.optionsSummary(descriptors: extraDescriptors, selections: config.optionSelections)
+    }
+
+    public var optionsFooterLabel: String {
+        ComposerProviderOptions.footerLabel(for: optionsSummary)
+    }
+
+    /// One quiet dot while a non-default option or a non-default runtime is selected (`PHIL-02`).
+    public var optionsDeviateFromDefault: Bool {
+        !optionsSummary.isEmpty || config.runtimeMode != ComposerRuntimeMode.defaultMode
+    }
+
+    public mutating func setOption(id: String, value: ProviderOptionValue) {
+        guard let descriptor = extraDescriptors.first(where: { $0.id == id }) else { return }
+        switch (descriptor.kind, value) {
+        case (.boolean, .bool):
+            upsert(ProviderOptionSelection(id: id, value: value))
+        case (.select(let options, _, let injected), .string(let raw)):
+            guard options.contains(where: { $0.id == raw }), !injected.contains(raw) else { return }
+            upsert(ProviderOptionSelection(id: id, value: value))
+        default:
+            return
+        }
+    }
+
+    private mutating func upsert(_ selection: ProviderOptionSelection) {
+        if let index = config.optionSelections.firstIndex(where: { $0.id == selection.id }) {
+            config.optionSelections[index] = selection
+        } else {
+            config.optionSelections.append(selection)
+        }
+    }
+}

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_mount_thread_actions">线程操作</string>
+    <string name="w11f_mount_copy_thread">复制线程</string>
+    <string name="w11f_mount_open_side_chat">打开侧边聊天</string>
+    <string name="w11f_mount_computer_use_history">电脑操作历史</string>
+    <string name="w11f_mount_view_device">查看设备</string>
+    <string name="w11f_mount_view_browser">查看浏览器</string>
+    <string name="w11f_mount_view_prefix">查看</string>
+    <string name="w11f_mount_devices_word">设备</string>
+    <string name="w11f_mount_browser_tabs_words">浏览器标签页</string>
+</resources>

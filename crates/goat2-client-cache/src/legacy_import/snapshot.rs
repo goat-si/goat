@@ -38,6 +38,7 @@ pub(crate) fn encode_composite_key(
 pub(crate) fn decode_hot_shell_snapshot(
     raw: &str,
     fallback_ts: i64,
+    prefer_existing_drafts: bool,
     staged: &mut StagedLegacyImport,
 ) -> Result<(), CacheError> {
     let parsed: JsonValue = serde_json::from_str(raw).map_err(|err| {
@@ -78,7 +79,7 @@ pub(crate) fn decode_hot_shell_snapshot(
             if json_blob.len() > MAX_SHELL_CARD_JSON_BYTES {
                 continue;
             }
-            staged.push_card(ShellCardUpsert {
+            if staged.push_card(ShellCardUpsert {
                 environment_id: env_id.to_owned(),
                 thread_id: thread_id.to_owned(),
                 kind: "thread".to_owned(),
@@ -109,8 +110,9 @@ pub(crate) fn decode_hot_shell_snapshot(
                     .and_then(JsonValue::as_i64)
                     .unwrap_or(saved_at),
                 json_blob,
-            })?;
-            staged.imported_shell_cards += 1;
+            })? {
+                staged.imported_shell_cards += 1;
+            }
         }
     }
 
@@ -142,7 +144,7 @@ pub(crate) fn decode_hot_shell_snapshot(
                 .and_then(JsonValue::as_u64)
                 .and_then(|v| u32::try_from(v).ok())
                 .unwrap_or(0);
-            staged.push_card(ShellCardUpsert {
+            if staged.push_card(ShellCardUpsert {
                 environment_id: env_id.to_owned(),
                 thread_id: format!("bot:{bot_id}"),
                 kind: "bot".to_owned(),
@@ -158,8 +160,9 @@ pub(crate) fn decode_hot_shell_snapshot(
                 unread_count: unread,
                 sort_ts_ms: saved_at,
                 json_blob,
-            })?;
-            staged.imported_shell_cards += 1;
+            })? {
+                staged.imported_shell_cards += 1;
+            }
         }
     }
 
@@ -192,15 +195,22 @@ pub(crate) fn decode_hot_shell_snapshot(
                     "legacy composer draft {draft_key:?} exceeds MAX_KV_VALUE_BYTES; refusing incomplete cutover"
                 )));
             }
-            staged.push_kv(KvWrite {
+            let draft_write = KvWrite {
                 namespace: "composer_drafts".to_owned(),
                 key: draft_key.clone(),
                 value: text.to_owned(),
                 durability: KvDurability::Durable,
                 expires_at_ms: None,
                 updated_at_ms: saved_at,
-            })?;
-            staged.imported_drafts += 1;
+            };
+            if prefer_existing_drafts {
+                if staged.push_kv_if_absent(draft_write)? {
+                    staged.imported_drafts += 1;
+                }
+            } else {
+                staged.push_kv(draft_write)?;
+                staged.imported_drafts += 1;
+            }
         }
     }
     Ok(())

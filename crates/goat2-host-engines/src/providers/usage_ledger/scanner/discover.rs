@@ -2,12 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 
 use crate::providers::usage_ledger::types::{UsageLedgerConfig, UsageProvider};
 
-use super::{DiscoveredFile, FileFormat};
+use super::{DiscoveredFile, FileFormat, is_cancelled};
 
 /// Optional directory mtime cache for skipping unchanged historical `YYYY/MM/DD` directories
 /// on incremental scans (`full_sweep = false`).
@@ -67,7 +68,11 @@ pub(super) fn discover_jsonl_files(
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
     mut dir_cache: Option<&mut DirScanCache<'_>>,
+    cancel: &AtomicBool,
 ) -> bool {
+    if is_cancelled(cancel) {
+        return false;
+    }
     let root_meta = match std::fs::metadata(root) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
@@ -87,6 +92,9 @@ pub(super) fn discover_jsonl_files(
     let mut stack = vec![(root_canon.clone(), 0usize)];
     let mut root_read_ok = true;
     while let Some((dir, depth)) = stack.pop() {
+        if is_cancelled(cancel) {
+            return false;
+        }
         if depth > 0
             && let Some(cache) = dir_cache.as_deref_mut()
             && is_historical_dated_dir(&dir, cache.today_utc)
@@ -114,6 +122,9 @@ pub(super) fn discover_jsonl_files(
         entries.sort_by_key(std::fs::DirEntry::file_name);
 
         for entry in entries {
+            if is_cancelled(cancel) {
+                return false;
+            }
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
@@ -266,7 +277,11 @@ fn discover_antigravity_root(
     require_conversations_dir_for_db: bool,
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
+    cancel: &AtomicBool,
 ) -> bool {
+    if is_cancelled(cancel) {
+        return false;
+    }
     let root_meta = match std::fs::metadata(root) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
@@ -286,6 +301,9 @@ fn discover_antigravity_root(
     let mut root_read_ok = true;
 
     while let Some((dir, depth)) = stack.pop() {
+        if is_cancelled(cancel) {
+            return false;
+        }
         let read_dir = match std::fs::read_dir(&dir) {
             Ok(rd) => rd,
             Err(err) => {
@@ -301,6 +319,9 @@ fn discover_antigravity_root(
         entries.sort_by_key(std::fs::DirEntry::file_name);
 
         for entry in entries {
+            if is_cancelled(cancel) {
+                return false;
+            }
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
@@ -382,7 +403,11 @@ pub(super) fn discover_antigravity_files(
     config: &UsageLedgerConfig,
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
+    cancel: &AtomicBool,
 ) -> bool {
+    if is_cancelled(cancel) {
+        return false;
+    }
     if let Some(explicit) = config.antigravity_logs_dir.as_deref() {
         return discover_antigravity_root(
             explicit,
@@ -391,6 +416,7 @@ pub(super) fn discover_antigravity_files(
             false,
             seen_keys,
             out,
+            cancel,
         );
     }
 
@@ -403,7 +429,11 @@ pub(super) fn discover_antigravity_files(
         true,
         seen_keys,
         out,
+        cancel,
     );
+    if is_cancelled(cancel) {
+        return false;
+    }
     // 2. `<home_dir>/.gemini/antigravity` (JSONL + `conversations/*.db`).
     ok &= discover_antigravity_root(
         &config.home_dir.join(".gemini").join("antigravity"),
@@ -412,7 +442,11 @@ pub(super) fn discover_antigravity_files(
         true,
         seen_keys,
         out,
+        cancel,
     );
+    if is_cancelled(cancel) {
+        return false;
+    }
     // 3. `<home_dir>/.gemini/antigravity-cli` (JSONL + `conversations/*.db`).
     ok &= discover_antigravity_root(
         &config.home_dir.join(".gemini").join("antigravity-cli"),
@@ -421,7 +455,11 @@ pub(super) fn discover_antigravity_files(
         true,
         seen_keys,
         out,
+        cancel,
     );
+    if is_cancelled(cancel) {
+        return false;
+    }
     // 4. Per-instance ACP profiles under `<data_dir>/providers/antigravity/**/conversations/*.db`.
     if let Some(data_dir) = config.data_dir.as_deref() {
         ok &= discover_antigravity_root(
@@ -431,6 +469,7 @@ pub(super) fn discover_antigravity_files(
             true,
             seen_keys,
             out,
+            cancel,
         );
     }
     ok
@@ -452,10 +491,14 @@ pub(super) fn discover_gemini_files(
     config: &UsageLedgerConfig,
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
+    cancel: &AtomicBool,
 ) -> bool {
     let mut ok = true;
     for root in config.effective_gemini_dirs() {
-        ok &= discover_gemini_root(&root, config, seen_keys, out);
+        if is_cancelled(cancel) {
+            return false;
+        }
+        ok &= discover_gemini_root(&root, config, seen_keys, out, cancel);
     }
     ok
 }
@@ -465,7 +508,11 @@ fn discover_gemini_root(
     config: &UsageLedgerConfig,
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
+    cancel: &AtomicBool,
 ) -> bool {
+    if is_cancelled(cancel) {
+        return false;
+    }
     let root_meta = match std::fs::metadata(root) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
@@ -488,6 +535,9 @@ fn discover_gemini_root(
     let mut root_read_ok = true;
 
     while let Some((dir, depth)) = stack.pop() {
+        if is_cancelled(cancel) {
+            return false;
+        }
         let read_dir = match std::fs::read_dir(&dir) {
             Ok(rd) => rd,
             Err(err) => {
@@ -503,6 +553,9 @@ fn discover_gemini_root(
         entries.sort_by_key(std::fs::DirEntry::file_name);
 
         for entry in entries {
+            if is_cancelled(cancel) {
+                return false;
+            }
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
@@ -584,10 +637,14 @@ pub(super) fn discover_opencode_files(
     config: &UsageLedgerConfig,
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
+    cancel: &AtomicBool,
 ) -> bool {
     let mut ok = true;
     for root in config.effective_opencode_dirs() {
-        ok &= discover_opencode_root(&root, config, seen_keys, out);
+        if is_cancelled(cancel) {
+            return false;
+        }
+        ok &= discover_opencode_root(&root, config, seen_keys, out, cancel);
     }
     ok
 }
@@ -597,7 +654,11 @@ fn discover_opencode_root(
     config: &UsageLedgerConfig,
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
+    cancel: &AtomicBool,
 ) -> bool {
+    if is_cancelled(cancel) {
+        return false;
+    }
     let root_meta = match std::fs::metadata(root) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
@@ -619,6 +680,9 @@ fn discover_opencode_root(
             let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
             entries.sort_by_key(std::fs::DirEntry::file_name);
             for entry in entries {
+                if is_cancelled(cancel) {
+                    return false;
+                }
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
@@ -680,6 +744,9 @@ fn discover_opencode_root(
                 visited_dirs.insert(legacy_canon.clone());
                 let mut stack = vec![(legacy_canon, 0usize)];
                 while let Some((dir, depth)) = stack.pop() {
+                    if is_cancelled(cancel) {
+                        return false;
+                    }
                     let read_dir = match std::fs::read_dir(&dir) {
                         Ok(rd) => rd,
                         Err(err) => {
@@ -693,6 +760,9 @@ fn discover_opencode_root(
                     let mut entries: Vec<_> = read_dir.filter_map(Result::ok).collect();
                     entries.sort_by_key(std::fs::DirEntry::file_name);
                     for entry in entries {
+                        if is_cancelled(cancel) {
+                            return false;
+                        }
                         let Ok(file_type) = entry.file_type() else {
                             continue;
                         };
@@ -752,7 +822,11 @@ pub(super) fn discover_cursor_files(
     config: &UsageLedgerConfig,
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
+    cancel: &AtomicBool,
 ) -> bool {
+    if is_cancelled(cancel) {
+        return false;
+    }
     let root = config.effective_cursor_dir();
     if config.cursor_logs_dir.is_some() {
         let ok = discover_jsonl_files(
@@ -762,9 +836,18 @@ pub(super) fn discover_cursor_files(
             seen_keys,
             out,
             None,
+            cancel,
         );
-        let acp_ok =
-            discover_cursor_acp_store_dbs(&root.join("acp-sessions"), &root, seen_keys, out);
+        if is_cancelled(cancel) {
+            return false;
+        }
+        let acp_ok = discover_cursor_acp_store_dbs(
+            &root.join("acp-sessions"),
+            &root,
+            seen_keys,
+            out,
+            cancel,
+        );
         return ok && acp_ok;
     }
 
@@ -789,6 +872,9 @@ pub(super) fn discover_cursor_files(
             let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
             entries.sort_by_key(std::fs::DirEntry::file_name);
             for entry in entries {
+                if is_cancelled(cancel) {
+                    return false;
+                }
                 let Ok(file_type) = entry.file_type() else {
                     continue;
                 };
@@ -836,6 +922,9 @@ pub(super) fn discover_cursor_files(
     // Recursively scan `<home>/.cursor/usage` and `<home>/.cursor/sessions` only,
     // avoiding unrelated high-churn directories like `extensions/`.
     for sub in ["usage", "sessions"] {
+        if is_cancelled(cancel) {
+            return false;
+        }
         let sub_path = root_canon.join(sub);
         if let Ok(sub_meta) = std::fs::symlink_metadata(&sub_path)
             && sub_meta.file_type().is_symlink()
@@ -849,15 +938,20 @@ pub(super) fn discover_cursor_files(
             seen_keys,
             out,
             None,
+            cancel,
         );
     }
 
+    if is_cancelled(cancel) {
+        return false;
+    }
     // Discover `<home>/.cursor/acp-sessions/*/store.db` SQLite databases.
     ok &= discover_cursor_acp_store_dbs(
         &root_canon.join("acp-sessions"),
         &root_canon,
         seen_keys,
         out,
+        cancel,
     );
 
     ok
@@ -868,7 +962,11 @@ fn discover_cursor_acp_store_dbs(
     boundary_root: &Path,
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
+    cancel: &AtomicBool,
 ) -> bool {
+    if is_cancelled(cancel) {
+        return false;
+    }
     let boundary_canon =
         std::fs::canonicalize(boundary_root).unwrap_or_else(|_| boundary_root.to_path_buf());
     match std::fs::symlink_metadata(acp_dir) {
@@ -893,6 +991,9 @@ fn discover_cursor_acp_store_dbs(
     let mut entries: Vec<_> = read_dir.filter_map(Result::ok).collect();
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
+        if is_cancelled(cancel) {
+            return false;
+        }
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -945,6 +1046,7 @@ pub(super) fn discover_grok_files(
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
     dir_cache: Option<&mut DirScanCache<'_>>,
+    cancel: &AtomicBool,
 ) -> bool {
     let start_len = out.len();
     let ok = discover_jsonl_files(
@@ -954,7 +1056,11 @@ pub(super) fn discover_grok_files(
         seen_keys,
         out,
         dir_cache,
+        cancel,
     );
+    if is_cancelled(cancel) {
+        return false;
+    }
     let mut write_idx = start_len;
     for read_idx in start_len..out.len() {
         let is_non_usage = out[read_idx]
@@ -986,6 +1092,7 @@ pub(super) fn discover_muse_files(
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
     dir_cache: Option<&mut DirScanCache<'_>>,
+    cancel: &AtomicBool,
 ) -> bool {
     let start_len = out.len();
     let ok = discover_jsonl_files(
@@ -995,7 +1102,11 @@ pub(super) fn discover_muse_files(
         seen_keys,
         out,
         dir_cache,
+        cancel,
     );
+    if is_cancelled(cancel) {
+        return false;
+    }
     let mut write_idx = start_len;
     for read_idx in start_len..out.len() {
         let is_session = out[read_idx]

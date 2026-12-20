@@ -1045,6 +1045,7 @@ async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
 async fn start_thread_keyed(host: &Host, key: &str, cwd: &Path) -> String {
     let val = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -3142,6 +3143,7 @@ async fn linked_pr_threads_include_store_metadata_over_websocket() {
         .id;
     let thread_id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

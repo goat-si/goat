@@ -4,6 +4,9 @@
 
 mod g2_support;
 
+use std::net::TcpListener;
+use std::sync::Mutex;
+
 use g2_support::*;
 use serde_json::{Value, json};
 
@@ -167,13 +170,41 @@ fn masks(nodes: &[&Node], relays: &[&Relay], ports: &[(u16, &str)]) -> Vec<(Stri
     m
 }
 
-/// A free loopback port (bound, then released).
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+// Both CLIs bind a nonzero local port themselves. Keep other G2 forwards out of the
+// release-to-ready gap, and keep automatic listeners and outbound connects on other ports.
+static FORWARD_BIND: Mutex<()> = Mutex::new(());
+
+fn ephemeral_ports() -> std::ops::RangeInclusive<u16> {
+    #[cfg(target_os = "linux")]
+    {
+        let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").unwrap();
+        let (low, high) = range.trim().split_once(char::is_whitespace).unwrap();
+        low.parse().unwrap()..=high.trim().parse().unwrap()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Stay below the default dynamic ranges on macOS and BSD.
+        32768..=u16::MAX
+    }
+}
+
+fn reserve_forward_port() -> TcpListener {
+    let _guard = FORWARD_BIND.lock().unwrap();
+    let ephemeral = ephemeral_ports();
+    // Spread concurrent test binaries over the unprivileged ports. Only skip ports
+    // already taken at allocation. A child bind failure still fails the test.
+    let first = 1024 + (std::process::id() % 30000) as u16;
+    for port in (first..=u16::MAX).chain(1024..first) {
+        if ephemeral.contains(&port) {
+            continue;
+        }
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => return listener,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(e) => panic!("reserving forward port {port}: {e}"),
+        }
+    }
+    panic!("no free loopback port outside {ephemeral:?}");
 }
 
 /// A service registered on each side is reached with `pipe @service` and a TCP port with `forward` from the other,
@@ -188,7 +219,8 @@ fn services_both_ways(ia: Impl, ib: Impl) -> Vec<String> {
         let prog = ServiceProgram::start("echo", key);
         let holder = Holder::start(server, server.imp, &prog);
         let tcp = TcpEcho::start();
-        let local = free_port();
+        let reservation = reserve_forward_port();
+        let local = reservation.local_addr().unwrap().port();
         let m = masks(
             &[&a, &b],
             &[&relay],
@@ -243,8 +275,21 @@ fn services_both_ways(ia: Impl, ib: Impl) -> Vec<String> {
                     .collect::<Vec<_>>()
             ),
         );
+        // A competing listener must not have been able to take the port during the pipe checks.
+        assert_eq!(
+            TcpListener::bind(("127.0.0.1", local))
+                .expect_err("forward port was released during service setup")
+                .kind(),
+            std::io::ErrorKind::AddrInUse
+        );
         let target = format!("{}:{}", server.name, tcp.port);
-        let fwd = Forward::start(client, client.imp, &[&local.to_string(), &target]);
+        let fwd = {
+            let _guard = FORWARD_BIND.lock().unwrap();
+            assert!(!ephemeral_ports().contains(&local));
+            drop(reservation);
+            Forward::start(client, client.imp, &[&local.to_string(), &target])
+        };
+        assert_eq!(fwd.local, local);
         note(
             &mut t,
             format!(

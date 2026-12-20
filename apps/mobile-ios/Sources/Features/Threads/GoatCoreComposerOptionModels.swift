@@ -1,0 +1,298 @@
+import Foundation
+
+public enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Sendable, Equatable, Codable {
+    case low = "Low"
+    case medium = "Medium"
+    case high = "High"
+    case max = "Max"
+
+    public var id: String { rawValue }
+}
+
+public enum ComposerRuntimeMode: String, CaseIterable, Identifiable, Sendable, Equatable, Hashable, Codable {
+    /// RN `apps/mobile/src/features/threads/thread-settings-options.ts:8-12` (65516bca12).
+    case approvalRequired = "approval-required"
+    /// RN `thread-settings-options.ts:13-17`.
+    case autoAcceptEdits = "auto-accept-edits"
+    /// RN `thread-settings-options.ts:18-22`.
+    case auto = "auto"
+    /// RN `thread-settings-options.ts:23-27`.
+    case fullAccess = "full-access"
+
+    public var id: String { rawValue }
+
+    /// RN `packages/contracts/src/providerPolicy.ts:31` `DEFAULT_RUNTIME_MODE`.
+    public static let defaultMode: ComposerRuntimeMode = .fullAccess
+
+    /// Row title. Order is `ComposerRuntimeMode.allCases`, matching `RUNTIME_MODE_CHOICES`.
+    public var label: String {
+        switch self {
+        case .approvalRequired: return "Supervised"
+        case .autoAcceptEdits: return "Auto-accept edits"
+        case .auto: return "Auto"
+        case .fullAccess: return "Full access"
+        }
+    }
+
+    /// Row description (`thread-settings-options.ts:11-26`).
+    public var detail: String {
+        switch self {
+        case .approvalRequired: return "Ask before commands and file changes."
+        case .autoAcceptEdits: return "Auto-approve edits, ask before other actions."
+        case .auto: return "Supported providers approve routine actions; others still ask."
+        case .fullAccess: return "Allow commands and edits without prompts."
+        }
+    }
+}
+
+/// RN `packages/contracts/src/providerPolicy.ts:34` `ProviderInteractionMode` (`default` / `plan`).
+public enum ComposerInteractionMode: String, CaseIterable, Identifiable, Sendable, Equatable, Hashable, Codable {
+    /// RN `ThreadSettingsControls.tsx:230` Build row. Wire id is `default` (`providerPolicy.ts:35`).
+    case build = "default"
+    /// RN `ThreadSettingsControls.tsx:231` Plan row. Wire id is `plan`.
+    case plan = "plan"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .build: return "Build"
+        case .plan: return "Plan"
+        }
+    }
+}
+
+/// RN `packages/goat2-client/src/planMode.ts:7` `PLAN_MODE_ENABLED`.
+public enum ComposerPlanMode {
+    public static let isEnabled = false
+}
+
+/// RN `packages/contracts/src/model.ts:16-20` `ProviderOptionChoice`.
+public struct ProviderOptionChoice: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let label: String
+    public let description: String?
+    public let isDefault: Bool
+
+    public init(id: String, label: String, description: String? = nil, isDefault: Bool = false) {
+        self.id = id
+        self.label = label
+        self.description = description
+        self.isDefault = isDefault
+    }
+}
+
+/// RN `packages/contracts/src/model.ts:33` select `role: "reasoning"`.
+public enum ProviderOptionRole: String, Sendable, Equatable, Hashable, Codable {
+    case reasoning
+}
+
+/// RN `packages/contracts/src/model.ts:27-42` select or boolean descriptor body.
+public enum ProviderOptionKind: Sendable, Equatable, Hashable {
+    case select(options: [ProviderOptionChoice], currentValue: String?, promptInjectedValues: [String])
+    case boolean(currentValue: Bool?)
+}
+
+/// RN `packages/contracts/src/model.ts:10-44` `ProviderOptionDescriptor`, including select `role`.
+public struct ProviderOptionDescriptor: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let label: String
+    public let description: String?
+    public let kind: ProviderOptionKind
+    public let role: ProviderOptionRole?
+
+    public init(
+        id: String,
+        label: String,
+        description: String? = nil,
+        kind: ProviderOptionKind,
+        role: ProviderOptionRole? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.description = description
+        self.kind = kind
+        self.role = role
+    }
+
+    public static func select(
+        id: String,
+        label: String,
+        description: String? = nil,
+        options: [ProviderOptionChoice],
+        currentValue: String? = nil,
+        promptInjectedValues: [String] = [],
+        role: ProviderOptionRole? = nil
+    ) -> ProviderOptionDescriptor {
+        ProviderOptionDescriptor(
+            id: id,
+            label: label,
+            description: description,
+            kind: .select(options: options, currentValue: currentValue, promptInjectedValues: promptInjectedValues),
+            role: role
+        )
+    }
+
+    public static func boolean(
+        id: String,
+        label: String,
+        description: String? = nil,
+        currentValue: Bool? = nil
+    ) -> ProviderOptionDescriptor {
+        ProviderOptionDescriptor(
+            id: id,
+            label: label,
+            description: description,
+            kind: .boolean(currentValue: currentValue)
+        )
+    }
+}
+
+/// RN `packages/contracts/src/model.ts:45-52` `ProviderOptionSelection` value.
+public enum ProviderOptionValue: Sendable, Equatable, Hashable {
+    case string(String)
+    case bool(Bool)
+}
+
+/// RN `packages/contracts/src/model.ts:54-57` `ProviderOptionSelection`.
+public struct ProviderOptionSelection: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let value: ProviderOptionValue
+
+    public init(id: String, value: ProviderOptionValue) {
+        self.id = id
+        self.value = value
+    }
+}
+
+public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let displayName: String
+    public let providerLabel: String
+    public let supportsReasoningEffort: Bool
+    /// RN `packages/contracts/src/model.ts:130` `optionDescriptors`. Empty until the host reports them.
+    public let optionDescriptors: [ProviderOptionDescriptor]
+    /// RN `apps/mobile/src/lib/modelOptions.ts:44`. Empty means every runtime row (`thread-settings-options.ts:32-35`).
+    public let supportedRuntimeModes: [ComposerRuntimeMode]
+    /// RN `ServerProviderEntry.showInteractionModeToggle`, projected onto the model the picker is showing.
+    public let showsInteractionModeToggle: Bool
+    /// RN `ModelOption.isDefault` (`ThreadSettingsModelStage.tsx:190`).
+    public let isDefault: Bool
+    /// RN `ModelOption.subtitle` (sub-provider route disambiguation, `ThreadSettingsModelStage.tsx:195-199`).
+    public let subtitle: String?
+    /// RN `ModelOption.isLegacy` (`ThreadSettingsModelStage.tsx:191`, hidden unless "Show legacy models" or searching).
+    public let isLegacy: Bool
+    /// RN `ModelOption.isHidden` (`ThreadSettingsModelStage.tsx:192`, hidden unless "Manage hidden models").
+    public let isHidden: Bool
+    /// RN `ModelOption.canHide` (`ThreadSettingsModelStage.tsx:203`, allows toggling visibility in "Manage hidden models").
+    public let canHide: Bool
+    /// RN `ModelOption.isUnavailable` (`ThreadSettingsModelStage.tsx:193`, inert row).
+    public let isUnavailable: Bool
+
+    public init(
+        id: String,
+        displayName: String,
+        providerLabel: String,
+        supportsReasoningEffort: Bool = true,
+        optionDescriptors: [ProviderOptionDescriptor] = [],
+        supportedRuntimeModes: [ComposerRuntimeMode] = [],
+        showsInteractionModeToggle: Bool = false,
+        isDefault: Bool = false,
+        subtitle: String? = nil,
+        isLegacy: Bool = false,
+        isHidden: Bool = false,
+        canHide: Bool = true,
+        isUnavailable: Bool = false
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.providerLabel = providerLabel
+        self.supportsReasoningEffort = supportsReasoningEffort
+        self.optionDescriptors = optionDescriptors
+        self.supportedRuntimeModes = supportedRuntimeModes
+        self.showsInteractionModeToggle = showsInteractionModeToggle
+        self.isDefault = isDefault
+        self.subtitle = subtitle
+        self.isLegacy = isLegacy
+        self.isHidden = isHidden
+        self.canHide = canHide
+        self.isUnavailable = isUnavailable
+    }
+}
+
+public struct ComposerConfiguration: Sendable, Equatable, Hashable {
+    public var modelID: String
+    public var modelLabel: String
+    public var effort: ReasoningEffortLevel
+    public var runtimeMode: ComposerRuntimeMode
+    public var interactionMode: ComposerInteractionMode
+    public var optionSelections: [ProviderOptionSelection]
+
+    public init(
+        modelID: String = "default",
+        modelLabel: String = "Default",
+        effort: ReasoningEffortLevel = .high,
+        runtimeMode: ComposerRuntimeMode = .fullAccess,
+        interactionMode: ComposerInteractionMode = .build,
+        optionSelections: [ProviderOptionSelection] = []
+    ) {
+        self.modelID = modelID
+        self.modelLabel = modelLabel
+        self.effort = effort
+        self.runtimeMode = runtimeMode
+        self.interactionMode = interactionMode
+        self.optionSelections = optionSelections
+    }
+}
+
+public struct ComposerAttachmentItem: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let fileName: String
+    public let mimeType: String
+    public let sizeLabel: String
+    public let localURI: String
+
+    public init(
+        id: String,
+        fileName: String,
+        mimeType: String,
+        sizeLabel: String,
+        localURI: String
+    ) {
+        self.id = id
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.sizeLabel = sizeLabel
+        self.localURI = localURI
+    }
+}
+
+public enum ComposerAutocompleteTrigger: String, Sendable, Equatable, Hashable {
+    case mention = "@"
+    case slash = "/"
+}
+
+public struct ComposerAutocompleteItem: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let trigger: ComposerAutocompleteTrigger
+    public let insertText: String
+    public let title: String
+    public let subtitle: String
+    public let sfSymbol: String
+
+    public init(
+        id: String,
+        trigger: ComposerAutocompleteTrigger,
+        insertText: String,
+        title: String,
+        subtitle: String,
+        sfSymbol: String
+    ) {
+        self.id = id
+        self.trigger = trigger
+        self.insertText = insertText
+        self.title = title
+        self.subtitle = subtitle
+        self.sfSymbol = sfSymbol
+    }
+}

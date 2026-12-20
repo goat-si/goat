@@ -10,16 +10,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.PairingState
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.ui.theme.GoatTokens
-import si.goat.mobile.ui.workspace.WorkspaceTab
-import si.goat.mobile.ui.workspace.WorkspaceWindowLayout
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.auth.PairingState
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.navigation.WorkspaceTab
 
 class GoatTokensAndNavigationTest {
 
@@ -125,22 +124,6 @@ class GoatTokensAndNavigationTest {
         assertFalse(WorkspaceTab.BOTS.showsAttentionBadge(3))
         assertFalse(WorkspaceTab.THREADS.showsAttentionBadge(3))
         assertFalse(WorkspaceTab.LIBRARY.showsAttentionBadge(3))
-    }
-
-    @Test
-    fun adaptiveWindowBreakpointsFollowMaterial3Thresholds() {
-        assertEquals(WorkspaceWindowLayout.COMPACT, WorkspaceWindowLayout.fromWidth(360.dp))
-        assertEquals(WorkspaceWindowLayout.COMPACT, WorkspaceWindowLayout.fromWidth(599.dp))
-        assertEquals(WorkspaceWindowLayout.MEDIUM, WorkspaceWindowLayout.fromWidth(600.dp))
-        assertEquals(WorkspaceWindowLayout.MEDIUM, WorkspaceWindowLayout.fromWidth(839.dp))
-        assertEquals(WorkspaceWindowLayout.EXPANDED, WorkspaceWindowLayout.fromWidth(840.dp))
-        assertEquals(WorkspaceWindowLayout.EXPANDED, WorkspaceWindowLayout.fromWidth(1200.dp))
-
-        assertFalse(WorkspaceWindowLayout.COMPACT.usesNavigationRail)
-        assertTrue(WorkspaceWindowLayout.MEDIUM.usesNavigationRail)
-        assertFalse(WorkspaceWindowLayout.MEDIUM.usesWideRail)
-        assertTrue(WorkspaceWindowLayout.EXPANDED.usesWideRail)
-        assertTrue(WorkspaceWindowLayout.EXPANDED.showsSplitDetailPane)
     }
 
     @Test

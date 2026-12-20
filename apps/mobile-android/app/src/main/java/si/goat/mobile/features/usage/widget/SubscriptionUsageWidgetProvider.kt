@@ -15,7 +15,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
 import si.goat.mobile.BuildConfig
-import si.goat.mobile.MainActivity
+import si.goat.mobile.app.MainActivity
 import si.goat.mobile.R
 import java.time.ZoneId
 
@@ -68,11 +68,22 @@ class SubscriptionUsageWidgetProvider : AppWidgetProvider() {
 
     companion object {
 
+        /**
+         * Resolves the deep-link app scheme from [BuildConfig.APP_SCHEME] for the active flavor
+         * so the widget deep link and MainActivity intent filter share one source of truth
+         * (`AND-P0-7` / `S10-08`).
+         */
         fun defaultWidgetAppScheme(channel: String = BuildConfig.GOAT_APP_CHANNEL): String =
-            when (channel) {
-                "production" -> "goat2"
-                "dev" -> "goat2-native-dev"
-                else -> "goat2-native"
+            if (channel == BuildConfig.GOAT_APP_CHANNEL) {
+                BuildConfig.APP_SCHEME
+            } else {
+                when (channel) {
+                    "production" -> "goat2"
+                    "devCutover" -> "goat2-dev"
+                    "dev" -> "goat2-native-dev"
+                    "preview" -> "goat2-native"
+                    else -> "goat2-native"
+                }
             }
 
         fun defaultWidgetDeepLinkUrl(channel: String = BuildConfig.GOAT_APP_CHANNEL): String =
@@ -149,16 +160,28 @@ class SubscriptionUsageWidgetProvider : AppWidgetProvider() {
 
             val isDarkSurface = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
-            val primaryInk = context.getColor(R.color.widget_ink_primary)
-            val mutedInk = context.getColor(R.color.widget_ink_muted)
-            val dangerInk = context.getColor(R.color.widget_ink_danger)
+            val palette = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                snapshot.theme?.resolvePalette(isDarkSurface)
+            } else {
+                null
+            }
+            val surfaceColor = parseWidgetHexColor(palette?.background)
+                ?: context.getColor(R.color.widget_surface)
+            val primaryInk = parseWidgetHexColor(palette?.foreground)
+                ?: context.getColor(R.color.widget_ink_primary)
+            val mutedInk = parseWidgetHexColor(palette?.secondary)
+                ?: context.getColor(R.color.widget_ink_muted)
+            val accentInk = parseWidgetHexColor(palette?.accent)
+            val trackInk = parseWidgetHexColor(palette?.track)
+            val dangerInk = parseWidgetHexColor(palette?.danger)
+                ?: context.getColor(R.color.widget_ink_danger)
 
             val views = RemoteViews(context.packageName, R.layout.widget_subscription_usage)
-            if (isDarkSurface && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (palette != null || isDarkSurface)) {
                 views.setColorStateList(
                     R.id.widget_root,
                     "setBackgroundTintList",
-                    ColorStateList.valueOf(context.getColor(R.color.widget_surface)),
+                    ColorStateList.valueOf(surfaceColor),
                 )
             }
 
@@ -180,10 +203,40 @@ class SubscriptionUsageWidgetProvider : AppWidgetProvider() {
                             rowViews.setViewVisibility(R.id.widget_row_progress_normal, View.GONE)
                             rowViews.setViewVisibility(R.id.widget_row_progress_danger, View.VISIBLE)
                             rowViews.setProgressBar(R.id.widget_row_progress_danger, 100, progress, false)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && palette != null) {
+                                rowViews.setColorStateList(
+                                    R.id.widget_row_progress_danger,
+                                    "setProgressTintList",
+                                    ColorStateList.valueOf(dangerInk),
+                                )
+                                trackInk?.let { track ->
+                                    rowViews.setColorStateList(
+                                        R.id.widget_row_progress_danger,
+                                        "setProgressBackgroundTintList",
+                                        ColorStateList.valueOf(track),
+                                    )
+                                }
+                            }
                         } else {
                             rowViews.setViewVisibility(R.id.widget_row_progress_normal, View.VISIBLE)
                             rowViews.setViewVisibility(R.id.widget_row_progress_danger, View.GONE)
                             rowViews.setProgressBar(R.id.widget_row_progress_normal, 100, progress, false)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && palette != null) {
+                                accentInk?.let { accent ->
+                                    rowViews.setColorStateList(
+                                        R.id.widget_row_progress_normal,
+                                        "setProgressTintList",
+                                        ColorStateList.valueOf(accent),
+                                    )
+                                }
+                                trackInk?.let { track ->
+                                    rowViews.setColorStateList(
+                                        R.id.widget_row_progress_normal,
+                                        "setProgressBackgroundTintList",
+                                        ColorStateList.valueOf(track),
+                                    )
+                                }
+                            }
                         }
                         if (row.showAccountBreakdown && row.window.accounts.isNotEmpty()) {
                             rowViews.setViewVisibility(R.id.widget_row_accounts, View.VISIBLE)

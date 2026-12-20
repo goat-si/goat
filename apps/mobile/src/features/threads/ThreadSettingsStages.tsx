@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
-import { BackHandler, Platform, ScrollView, useWindowDimensions } from "react-native";
+import { useState } from "react";
+import { Platform, ScrollView, useWindowDimensions } from "react-native";
 import Animated, { FadeIn, useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useReduceMotionEnabled } from "../../lib/appState";
+import { useHardwareBack } from "../../lib/backHandler";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { ThreadSettingsModelStage } from "./ThreadSettingsModelStage";
@@ -54,15 +55,12 @@ export function ThreadSettingsStages(props: { readonly onClose: () => void }) {
     session.setProviderFilter(null);
     setStage("models");
   };
-  // Android Back folds the picker back into the effort stage before it closes the sheet.
-  useEffect(() => {
-    if (Platform.OS !== "android" || stage !== "models") return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      setStage("effort");
-      return true;
-    });
-    return () => subscription.remove();
-  }, [stage]);
+  // Android Back folds the picker back into the effort stage before it closes the sheet,
+  // only while this sheet itself is focused so covered sheets never swallow Back.
+  useHardwareBack(Platform.OS === "android" && stage === "models", () => {
+    setStage("effort");
+    return true;
+  });
   return (
     <>
       {Platform.OS === "ios" ? (
@@ -87,6 +85,7 @@ export function ThreadSettingsStages(props: { readonly onClose: () => void }) {
             entering={reducedMotion ? undefined : STAGE_ENTERING}
           >
             <ScrollView
+              nestedScrollEnabled
               className="bg-sheet ios:flex-1"
               style={Platform.OS === "android" ? { flexGrow: 0, maxHeight: height * 0.85 } : undefined}
               contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 12) }}

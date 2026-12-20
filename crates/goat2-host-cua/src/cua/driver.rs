@@ -23,6 +23,7 @@ use super::cursor_sync::{FrameOutcome, HOST_CURSOR_SESSION, HostCursorFrame};
 use super::{manifest, pin};
 
 mod calls;
+mod capabilities;
 #[cfg(unix)]
 mod child_process;
 mod daemon;
@@ -117,6 +118,7 @@ const PASSED_ENV: &[&str] = &[
     "GNOME_SHELL_SESSION_MODE",
     "AT_SPI_BUS_ADDRESS",
     "NIRI_SOCKET",
+    "UMBRIEL_SOCKET",
     "QT_ACCESSIBILITY",
     "GTK_MODULES",
 ];

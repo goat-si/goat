@@ -1169,3 +1169,324 @@ fn driver_boundary_refusals_map_cleanly_to_host_codes_and_tiers() {
         }
     }
 }
+
+#[test]
+fn computer_denylist_refused_418_envelope_is_tier1_hard_block() {
+    use crate::cua::engine::test_can_pass_through_refusal;
+    use crate::cua::refusal_routing::{RefusalTier, classify_refusal_tier};
+
+    // Exact #418 envelope: isError: true, no `effect` field, effect_started: false, dispatched: false.
+    let reply = json!({
+        "status": "settled",
+        "result": {
+            "isError": true,
+            "content": [{"type": "text", "text": "Refused by computer denylist rule 1password"}],
+            "structuredContent": {
+                "code": "computer_denylist_refused",
+                "operation": "click",
+                "matched_rule": "1password",
+                "effect_started": false,
+                "dispatched": false
+            }
+        }
+    });
+    let safety = driver_outcome_safety(Some("click"), &reply, Some(&json!({})));
+    assert!(
+        !safety.possible_commit,
+        "denylist refusal must not mark possible_commit"
+    );
+    let err = driver_error(&reply, Some("click"), Some(&json!({}))).expect("typed error");
+    assert_eq!(err.code, "app_excluded");
+    assert_eq!(err.refused, Some("appNotAllowed"));
+    assert_eq!(err.detail.as_deref(), Some("computer_denylist_refused"));
+    assert_eq!(err.recovery_action, Some(RecoveryAction::AskUser));
+    assert!(!err.effect_started);
+    assert_eq!(
+        classify_refusal_tier(driver_refusal_code(&reply), err.code),
+        RefusalTier::HardBlock
+    );
+    assert!(
+        !test_can_pass_through_refusal("click", &reply, &json!({}), &err),
+        "Tier 1 denylist refusal must never pass through"
+    );
+
+    // hard_denied_app routes identically.
+    let hard_denied = json!({
+        "status": "settled",
+        "result": {
+            "isError": true,
+            "structuredContent": {
+                "code": "hard_denied_app",
+                "effect": "refused"
+            }
+        }
+    });
+    let hd_err = driver_error(&hard_denied, Some("click"), None).expect("hard_denied_app");
+    assert_eq!(hd_err.code, "app_excluded");
+    assert_eq!(hd_err.refused, Some("appNotAllowed"));
+    assert_eq!(hd_err.detail.as_deref(), Some("hard_denied_app"));
+    assert_eq!(hd_err.recovery_action, Some(RecoveryAction::AskUser));
+    assert!(!hd_err.effect_started);
+    assert!(!test_can_pass_through_refusal(
+        "click",
+        &hard_denied,
+        &json!({}),
+        &hd_err
+    ));
+}
+
+#[test]
+fn hyprland_plugin_abi_mismatch_normalizes_detail_and_remediates() {
+    use crate::cua::engine::test_can_pass_through_refusal;
+    use crate::cua::refusal_routing::{RefusalTier, SafeRefusalCode, classify_refusal_tier};
+
+    let cases: Vec<(&str, &str, Value)> = vec![
+        (
+            "direct_hyphen_no_effect",
+            "click",
+            json!({
+                "status": "settled",
+                "result": {
+                    "isError": true,
+                    "content": [{"type": "text", "text": "Hyprland plugin ABI mismatch"}],
+                    "structuredContent": {
+                        "code": "linux-hyprland-plugin-abi"
+                    }
+                }
+            }),
+        ),
+        (
+            "direct_underscore_refused",
+            "click",
+            json!({
+                "status": "settled",
+                "result": {
+                    "isError": true,
+                    "structuredContent": {
+                        "code": "linux_hyprland_plugin_abi",
+                        "effect": "refused"
+                    }
+                }
+            }),
+        ),
+        (
+            "wrapped_background_unavailable",
+            "click",
+            json!({
+                "status": "settled",
+                "result": {
+                    "isError": true,
+                    "structuredContent": {
+                        "code": "background_unavailable",
+                        "reason": "linux-hyprland-plugin-abi",
+                        "effect": "refused"
+                    }
+                }
+            }),
+        ),
+        (
+            "prose_only_read_tool",
+            "get_window_state",
+            json!({
+                "status": "settled",
+                "result": {
+                    "isError": true,
+                    "content": [{"type": "text", "text": "failed to load Hyprland plugin: undefined symbol CWindow::getPID (linux-hyprland-plugin-abi)"}]
+                }
+            }),
+        ),
+    ];
+
+    for (label, tool, reply) in cases {
+        let err = driver_error(&reply, Some(tool), None).expect(label);
+        assert_eq!(err.code, "unsupported", "{label}");
+        assert_eq!(err.refused, Some("backgroundUnavailable"), "{label}");
+        assert_eq!(
+            err.detail.as_deref(),
+            Some("linux_hyprland_plugin_abi"),
+            "{label}"
+        );
+        assert!(
+            SafeRefusalCode::parse(err.detail.as_deref().unwrap()).is_some(),
+            "{label}: detail must be a valid SafeRefusalCode"
+        );
+        assert_eq!(
+            err.recovery_action,
+            Some(RecoveryAction::UseDifferentTool),
+            "{label}"
+        );
+        assert!(!err.effect_started, "{label}");
+        assert!(
+            err.next_step.contains("0.57")
+                && err.next_step.contains("window->backend().pid()")
+                && err.next_step.contains("bringToFront"),
+            "{label}: expected rebuild + AT-SPI/bringToFront remediation, got: {}",
+            err.next_step
+        );
+        assert_eq!(
+            classify_refusal_tier(
+                driver_refusal_code(&reply).or(err.detail.as_deref()),
+                err.code
+            ),
+            RefusalTier::PassThrough,
+            "{label}"
+        );
+        if tool == "click" {
+            assert!(
+                test_can_pass_through_refusal(tool, &reply, &json!({}), &err),
+                "{label}: live input refusal must actually pass through as Tier 2 RefusedResult"
+            );
+        }
+    }
+
+    // Prose containing CWindow::getPID on a write tool WITHOUT pre-dispatch proof stays fail-closed.
+    let risky_write = json!({
+        "status": "settled",
+        "result": {
+            "isError": true,
+            "content": [{"type": "text", "text": "undefined symbol CWindow::getPID"}]
+        }
+    });
+    assert!(driver_outcome_safety(Some("click"), &risky_write, None).possible_commit);
+    let risky_err = driver_error(&risky_write, Some("click"), None).unwrap();
+    assert_eq!(risky_err.code, "downstream_failure");
+
+    // Typed Tier 1 permission_denied whose prose quotes CWindow::getPID MUST NEVER be hijacked into
+    // Tier 2 linux_hyprland_plugin_abi.
+    let hijacked_perm = json!({
+        "status": "settled",
+        "result": {
+            "isError": true,
+            "content": [{"type": "text", "text": "Window 'CWindow::getPID notes' permission denied"}],
+            "structuredContent": {
+                "code": "permission_denied"
+            }
+        }
+    });
+    let perm_err = driver_error(&hijacked_perm, Some("click"), None).expect("permission_denied");
+    assert_eq!(perm_err.code, "permission_denied");
+    assert_ne!(
+        perm_err.detail.as_deref(),
+        Some("linux_hyprland_plugin_abi")
+    );
+    assert!(
+        !test_can_pass_through_refusal("click", &hijacked_perm, &json!({}), &perm_err),
+        "Tier 1 permission_denied must stay hard-blocked even if prose mentions CWindow::getPID"
+    );
+}
+
+#[test]
+fn input_cancelled_and_inter_field_fresh_view_blocked_route_correctly() {
+    use crate::cua::engine::test_can_pass_through_refusal;
+    use crate::cua::refusal_routing::{RefusalTier, classify_refusal_tier};
+
+    // #417 input_cancelled: Tier 1 HardBlock alongside aborted_by_user.
+    for structured in [
+        json!({"code": "input_cancelled", "effect": "refused"}),
+        json!({"code": "input_cancelled"}),
+    ] {
+        let reply = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": structured
+            }
+        });
+        assert!(!driver_outcome_safety(Some("type_text"), &reply, None).possible_commit);
+        let err = driver_error(&reply, Some("type_text"), None).unwrap();
+        assert_eq!(err.code, "stopped_by_person");
+        assert_eq!(err.refused, Some("userStoppedSession"));
+        assert_eq!(err.recovery_action, Some(RecoveryAction::Stop));
+        assert!(!err.effect_started);
+        assert_eq!(
+            classify_refusal_tier(driver_refusal_code(&reply), err.code),
+            RefusalTier::HardBlock
+        );
+        assert!(!test_can_pass_through_refusal(
+            "type_text",
+            &reply,
+            &json!({}),
+            &err
+        ));
+    }
+
+    // #418 inter_field_fresh_view_blocked: Tier 2 stale_reference, !possible_commit.
+    for structured in [
+        json!({"code": "inter_field_fresh_view_blocked", "effect": "refused"}),
+        json!({"code": "inter_field_fresh_view_blocked"}),
+    ] {
+        let reply = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": structured
+            }
+        });
+        assert!(!driver_outcome_safety(Some("type_text"), &reply, None).possible_commit);
+        let err = driver_error(&reply, Some("type_text"), None).unwrap();
+        assert_eq!(err.code, "stale_reference");
+        assert_eq!(err.refused, Some("staleElement"));
+        assert_eq!(
+            err.detail.as_deref(),
+            Some("inter_field_fresh_view_blocked")
+        );
+        assert!(!err.effect_started);
+        assert_eq!(
+            classify_refusal_tier(driver_refusal_code(&reply), err.code),
+            RefusalTier::PassThrough
+        );
+        assert!(test_can_pass_through_refusal(
+            "type_text",
+            &reply,
+            &json!({}),
+            &err
+        ));
+    }
+}
+
+#[test]
+fn input_safety_code_and_refusal_detail_preserve_input_cancelled_and_denylist() {
+    use crate::cua::driver::input_safety_code;
+    use crate::cua::driver_outcome::refusal_detail;
+
+    // input_cancelled has priority 4 (same as aborted_by_user), beating screen_locked & privacy.
+    assert_eq!(
+        input_safety_code([Some("computer_denylist_refused"), Some("input_cancelled")]),
+        Some("input_cancelled")
+    );
+    assert_eq!(
+        input_safety_code([Some("screen_locked"), Some("input_cancelled")]),
+        Some("input_cancelled")
+    );
+    assert_eq!(
+        input_safety_code([Some("computer_denylist_refused")]),
+        Some("computer_denylist_refused")
+    );
+    assert_eq!(
+        input_safety_code([Some("hard_denied_app")]),
+        Some("hard_denied_app")
+    );
+    // Permission denied (priority 2) still beats denylist privacy (priority 1).
+    assert_eq!(
+        input_safety_code([
+            Some("computer_denylist_refused"),
+            Some("accessibility_denied")
+        ]),
+        Some("accessibility_denied")
+    );
+
+    for code in [
+        "input_cancelled",
+        "computer_denylist_refused",
+        "hard_denied_app",
+        "inter_field_fresh_view_blocked",
+        "linux-hyprland-plugin-abi",
+        "linux_hyprland_plugin_abi",
+    ] {
+        assert_eq!(
+            refusal_detail(Some(&Value::String(code.to_owned()))),
+            Some(code),
+            "{code} must be preserved by refusal_detail"
+        );
+    }
+}

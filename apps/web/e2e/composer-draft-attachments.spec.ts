@@ -99,3 +99,20 @@ test("the bot chat keeps a pasted image in its draft after visiting Settings and
   })).toBe(true);
   await expect(chip).toHaveCount(0);
 });
+
+test("an unsent image or unfinished composition defers an update restart", async ({ page }) => {
+  await openThread(page);
+  const canRestart = () => page.evaluate(() => {
+    const detail = { ready: false };
+    const event = new CustomEvent("goat2:before-update-restart", { cancelable: true, detail });
+    return window.dispatchEvent(event) && detail.ready;
+  });
+  expect(await canRestart()).toBe(true);
+  await page.locator(composer).dispatchEvent("compositionstart");
+  expect(await canRestart()).toBe(false);
+  await page.locator(composer).dispatchEvent("compositionend");
+  expect(await canRestart()).toBe(true);
+  await pasteImage(page);
+  await expect(imageChip(page)).toHaveCount(1);
+  expect(await canRestart()).toBe(false);
+});

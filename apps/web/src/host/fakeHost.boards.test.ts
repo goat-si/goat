@@ -83,4 +83,31 @@ it("exercises typed v2 routing, compact reads, archives and negotiated updates",
   });
   expect(fake.action({ action: "channel", input: { boardId, op: "archive", channel: "test" } })).toMatchObject({ value: { result: { channel: { archived: true } } } });
   expect(fake.action({ action: "post", input: { ...input, clientRequestId: "after" } })).toMatchObject({ error: { reason: "invalid_input" } });
+
+  // Board status returns live roster + unread counts + healthy stall state while a member is working.
+  expect(fake.action({ action: "status", boardId })).toMatchObject({
+    value: {
+      action: "status",
+      result: {
+        boardId,
+        summary: { highWater: 15 },
+        roster: expect.arrayContaining([
+          expect.objectContaining({ memberId: "mem_1", isOwner: true, state: "waiting", readSeq: 9, unreadCount: 6 }),
+          expect.objectContaining({ memberId: "mem_2", state: "working" }),
+        ]),
+        stall: { stalled: false, alertsSent: 0, dormant: false },
+      },
+    },
+  });
+
+  // Explicit operator wake resolves owner (default), @alias, and refuses unknown targets.
+  expect(fake.action({ action: "wake", input: { boardId, urgent: true } })).toMatchObject({
+    value: { action: "wake", result: { boardId, memberId: "mem_1", threadKey: FAKE_BOARD_OWNER_THREAD_ID, urgent: true, delivered: true } },
+  });
+  expect(fake.action({ action: "wake", input: { boardId, member: "@release-bot" } })).toMatchObject({
+    value: { action: "wake", result: { boardId, memberId: "mem_2", urgent: false, delivered: true } },
+  });
+  expect(fake.action({ action: "wake", input: { boardId, member: "@nobody" } })).toMatchObject({
+    error: { reason: "invalid_input" },
+  });
 });

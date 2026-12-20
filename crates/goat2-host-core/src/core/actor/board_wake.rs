@@ -3,8 +3,13 @@
 
 use std::sync::Arc;
 
-use goat2_contracts::{BoardId, CreationSource, InputMode};
-use goat2_host_ports::board::{BoardEffects, BoardService, PostOutcome, TombstoneOutcome};
+use goat2_contracts::{
+    BoardErrorCode, BoardId, BoardWakeInput, BoardWakeResult, CreationSource, InputMode,
+};
+use goat2_host_ports::board::{
+    BoardEffects, BoardService, BoardServiceError, BoardServiceResult, BoardStore, PostOutcome,
+    StallDecision, TombstoneOutcome,
+};
 use goat2_host_ports::thread_rules::{self, BoardWake, ChildResult};
 
 use super::*;
@@ -40,10 +45,27 @@ pub(crate) fn start(h: &Host) {
     spawn(h.clone(), async move {
         let recovery = host
             .board()
-            .with_store(|st| Ok((st.all_owed_wakes()?, st.wait_deadlines()?)))
+            .with_store(|st| {
+                let owners = st.board_owners()?;
+                let mut active = Vec::new();
+                for owner in owners {
+                    let bid = BoardId::for_owner(&owner);
+                    if let Ok(Some(s)) = st.summary(&bid)
+                        && !s.tombstoned
+                        && s.high_water > 0
+                    {
+                        active.push((bid, s.high_water));
+                    }
+                }
+                Ok((st.all_owed_wakes()?, st.wait_deadlines()?, active))
+            })
             .await;
         match recovery {
-            Ok((owed, deadlines)) => {
+            Ok((owed, deadlines, active)) => {
+                let now = goat2_host_ports::thread_rules::now_ms().max(0) as u64;
+                for (board, hw) in active {
+                    host.board().note_board_post(&board, hw, now);
+                }
                 for (board, at) in deadlines {
                     host.board().effects().waiter_parked(&board, at);
                 }
@@ -52,6 +74,7 @@ pub(crate) fn start(h: &Host) {
             Err(e) => tracing::warn!(%e, "board wake recovery failed"),
         }
     });
+    spawn(h.clone(), run_stall_monitor(h.downgrade()));
     spawn(h.clone(), async move {
         loop {
             let (board, recover) = effects.next_due_board().await;
@@ -100,10 +123,7 @@ async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
                 continue;
             }
         };
-        let input = NewInput {
-            creation_source: Some(CreationSource::Server),
-            ..NewInput::system(wake.text.clone(), wake.request_id.clone())
-        };
+        let input = NewInput::system(wake.text.clone(), wake.request_id.clone());
         let make = |reply| Msg::BoardWake(input, wake.urgent, reply);
         let asked = crate::core::commands::ask(h, &wake.thread.clone(), make).await;
         if let Ok(ack) = asked {
@@ -116,12 +136,120 @@ async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
     }
 }
 
+/// Host-native 0-token stall monitor loop: wakes on board activity or poll interval, inspects only
+/// active (non-dormant) boards, and emits at most one `#seq`-citing wake per stalled board.
+async fn run_stall_monitor(weak: crate::core::WeakHost) {
+    loop {
+        let Some(host) = weak.upgrade() else { break };
+        let boards = host.board().active_stall_boards();
+        let notify = host.board().stall_notify().clone();
+        if boards.is_empty() {
+            drop(host);
+            notify.notified().await;
+            continue;
+        }
+        let now = goat2_host_ports::thread_rules::now_ms().max(0) as u64;
+        for board_id in boards {
+            let id = board_id.clone();
+            let Ok((_, mut snap)) = host
+                .board()
+                .with_store(move |st| st.stall_snapshot(&id))
+                .await
+            else {
+                continue;
+            };
+            for m in &mut snap.members {
+                let card = host.inner.store.card(&m.thread_key);
+                m.working = m.active
+                    && !m.muted
+                    && card.as_ref().is_some_and(|c| c.active_run_id.is_some());
+                m.held = thread_held(&host, &m.thread_key);
+                m.remote = card.is_none();
+            }
+            if let StallDecision::EmitWake { wake, .. } = host.board().evaluate_stall(&snap, now) {
+                hand_over(&host, vec![*wake]).await;
+            }
+        }
+        let interval = host.board().stall_poll_interval();
+        drop(host);
+        tokio::select! {
+            _ = notify.notified() => {},
+            _ = tokio::time::sleep(interval) => {},
+        }
+    }
+}
+
+/// True when `thread` is held by Stop or has open requests (UsageLimit / approval / handoff).
+pub(crate) fn thread_held(h: &Host, thread: &ThreadId) -> bool {
+    h.is_queue_held(thread)
+        || h.inner
+            .store
+            .fold(thread)
+            .is_some_and(|f| !f.open_requests.is_empty())
+}
+
+/// Delivers an explicit operator/CLI wake doorbell (`goat2 board wake`).
+pub(crate) async fn operator_wake(
+    h: &Host,
+    input: BoardWakeInput,
+) -> BoardServiceResult<BoardWakeResult> {
+    let board_id = input.board_id.clone();
+    let member = input.member.clone();
+    let (member_id, thread_key, high_water) = h
+        .board()
+        .with_store(move |st| st.resolve_wake_target(&board_id, member.as_deref()))
+        .await?;
+    if h.inner.store.card(&thread_key).is_none() {
+        return Err(BoardServiceError::new(
+            BoardErrorCode::NotFound,
+            "target member thread does not exist on this host",
+        ));
+    }
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let wake = BoardWake::operator_wake(
+        &input.board_id,
+        &thread_key,
+        &member_id,
+        high_water,
+        input.urgent,
+        &token,
+    );
+    let request_id = wake.request_id.clone();
+    let msg_input = NewInput {
+        creation_source: Some(CreationSource::Server),
+        ..NewInput::system(wake.text, wake.request_id)
+    };
+    let urgent = wake.urgent;
+    let asked = crate::core::commands::ask(h, &thread_key, move |tx| {
+        Msg::BoardWake(msg_input, urgent, tx)
+    })
+    .await;
+    match asked {
+        Ok(ack) => Ok(BoardWakeResult {
+            board_id: input.board_id,
+            member_id,
+            thread_key,
+            urgent: input.urgent,
+            delivered: true,
+            request_id,
+            input_id: Some(ack.input_id.0),
+        }),
+        Err(refusal) => Err(BoardServiceError::new(
+            BoardErrorCode::Busy,
+            refusal.message,
+        )),
+    }
+}
+
 /// The host's listener for committed board changes; a tombstone tells every cancelled waiter.
 struct Listener(crate::core::WeakHost);
 
 impl BoardEffects for Listener {
     fn post_committed(&self, board_id: &BoardId, outcome: &PostOutcome) {
         if let Some(h) = self.0.upgrade() {
+            let now = goat2_host_ports::thread_rules::now_ms().max(0) as u64;
+            h.board()
+                .note_board_post(board_id, outcome.result.event.seq, now);
             let wakes = outcome.wakes(board_id);
             spawn(h.clone(), async move { hand_over(&h, wakes).await });
         }
@@ -129,6 +257,7 @@ impl BoardEffects for Listener {
 
     fn tombstoned(&self, board_id: &BoardId, _: &TombstoneOutcome) {
         if let Some(h) = self.0.upgrade() {
+            h.board().note_board_tombstoned(board_id);
             let (board, host) = (board_id.clone(), h.clone());
             spawn(h, async move {
                 let owed = host.board().with_store(move |st| st.owed_wakes(&board));
@@ -141,8 +270,9 @@ impl BoardEffects for Listener {
 impl Actor {
     /// [Msg::BoardWake]: automatic, admitted once per request id, never releasing a Stop or usage-limit
     /// hold. A board with a wake still queued keeps that one row (made urgent by an urgent wake).
-    /// Only an urgent wake, or any wake during a goal run, steers into a running turn; any other
-    /// waits for the turn to end, so a working turn is not interrupted.
+    /// Urgent deliveries (including direct owner updates) and goal wakes may steer unless a pending
+    /// non-board-wake `Followup` turn sits ahead of them in the queue. Any other waits for the turn
+    /// to end, so a working turn is not interrupted and queued follow-up turns preserve FIFO order.
     pub(super) async fn board_wake(
         &mut self,
         mut input: NewInput,
@@ -151,19 +281,25 @@ impl Actor {
         if let Some(ack) = self.prior_wake(&input.client_request_id).await? {
             return Ok(ack);
         }
-        let mut queued = self.pending().into_iter();
-        let joins = queued.find(|q| thread_rules::same_board_wake(q, &input.text));
+        // Local and peer deliveries share the same automatic queue and restart marker.
+        input.creation_source = Some(CreationSource::Server);
+        let pending = self.pending();
+        let joins = pending
+            .iter()
+            .find(|q| thread_rules::same_board_wake(q, &input.text))
+            .cloned();
         if let Some(q) = joins.filter(|_| !self.bot_conversation) {
-            if urgent {
+            if urgent && !self.urgent_wakes.contains(&q.input_id) {
                 self.urgent_wakes.push(q.input_id.clone());
             }
-            self.steer_board_wakes().await; // the row goes in now if it may and nothing holds it
+            self.steer_board_wakes().await; // steers only if no pending Followup barrier sits ahead
             return Ok(InputAck {
                 input_id: q.input_id,
                 run_id: None,
             });
         }
-        let steer = (urgent || self.goal_run()) && self.wake_may_steer();
+        let blocked_by_followup = pending.iter().any(thread_rules::is_followup_barrier);
+        let steer = (urgent || self.goal_run()) && self.wake_may_steer() && !blocked_by_followup;
         input.mode = Some(if steer {
             InputMode::Steer
         } else {
@@ -173,7 +309,9 @@ impl Actor {
         self.steering_watch_wake = steer;
         let accepted = self.accept_with(input, Vec::new(), true).await;
         self.steering_watch_wake = false;
-        if let (true, Ok(ack)) = (urgent, &accepted) {
+        if let (true, Ok(ack)) = (urgent, &accepted)
+            && !self.urgent_wakes.contains(&ack.input_id)
+        {
             self.urgent_wakes.push(ack.input_id.clone());
         }
         accepted
@@ -197,16 +335,16 @@ impl Actor {
     }
 
     /// At each finished item or usage report of the running turn: queued board wakes that may steer
-    /// (urgent ones; all of them in a goal run) and are no longer held go in, oldest first.
+    /// (urgent ones; all of them in a goal run) and sit ahead of any pending `Followup` barrier go
+    /// in, oldest first.
     pub(super) async fn steer_board_wakes(&mut self) {
         if !self.wake_may_steer() {
             return;
         }
-        let (all, mut wakes) = (self.goal_run(), self.pending());
+        let (all, pending) = (self.goal_run(), self.pending());
         self.urgent_wakes
-            .retain(|id| wakes.iter().any(|q| &q.input_id == id));
-        let urgent = &self.urgent_wakes;
-        wakes.retain(|q| thread_rules::is_board_wake(q) && (all || urgent.contains(&q.input_id)));
+            .retain(|id| pending.iter().any(|q| &q.input_id == id));
+        let wakes = thread_rules::steerable_wakes_before_barrier(&pending, all, &self.urgent_wakes);
         for wake in &wakes {
             self.steering_watch_wake = true;
             let steered = self.wake_may_steer()

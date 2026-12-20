@@ -1191,3 +1191,88 @@ fn a_scan_that_frees_pages_reclaims_them_and_truncates_the_wal() {
     drop(conn);
     assert_eq!(ledger.cursor_store().files.len(), 0);
 }
+
+/// #6572: interrupting `UsageLedger::scan_with_cancel` mid-scan stops before subsequent files,
+/// rolls back uncommitted SQLite writes cleanly, keeps clean-close bookkeeping intact on drop,
+/// and lets a subsequent scan on the same ledger instance reload and commit every file cleanly.
+#[test]
+fn cancelled_scan_rolls_back_cleanly_preserves_clean_close_and_recovers_on_next_scan() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 1, 0, 2);
+
+    let cfg = config(&home, Some(&data));
+    let mut ledger = UsageLedger::open(cfg.clone());
+    ledger.scan().unwrap();
+    let baseline = ledger.snapshot_at(now());
+    let baseline_events = baseline.all.totals.event_count;
+    assert_eq!(baseline_events, 2);
+
+    // Add two more session files and cancel right as the scan enters the second file.
+    fixture(&home, 3, 0, 2);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_in_hook = cancel.clone();
+    let files_after_cancel = Arc::new(AtomicUsize::new(0));
+    let files_after_hook = files_after_cancel.clone();
+    let hook = super::scanner::scan_hook::install(&home, move |path| {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name == "sess-0001.jsonl" {
+            cancel_in_hook.store(true, Ordering::SeqCst);
+        } else if name == "sess-0002.jsonl" {
+            files_after_hook.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let err = ledger
+        .scan_with_cancel(&cancel)
+        .expect_err("mid-scan cancellation must return Interrupted");
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(
+        files_after_cancel.load(Ordering::SeqCst),
+        0,
+        "scan must stop before visiting later files"
+    );
+    drop(hook);
+
+    // Persisted state stayed rolled back to the baseline commit.
+    assert_eq!(ledger.snapshot_at(now()), baseline);
+
+    // A subsequent uncancelled scan on the SAME UsageLedger reloads store metadata and commits all files.
+    ledger.scan().unwrap();
+    let full = ledger.snapshot_at(now());
+    let mut mem = UsageLedger::in_memory(cfg.clone());
+    mem.scan().unwrap();
+    assert_eq!(full, mem.snapshot_at(now()));
+    assert_eq!(full.all.totals.event_count, 4);
+
+    // Cancel again on a fourth file, then drop immediately without scanning again: SQLite must still
+    // record a clean close so reopening does not need `PRAGMA quick_check`.
+    fixture(&home, 4, 0, 2);
+    cancel.store(false, Ordering::SeqCst);
+    let cancel_second = cancel.clone();
+    let hook2 = super::scanner::scan_hook::install(&home, move |path| {
+        if path.file_name().and_then(|n| n.to_str()) == Some("sess-0003.jsonl") {
+            cancel_second.store(true, Ordering::SeqCst);
+        }
+    });
+    let err2 = ledger
+        .scan_with_cancel(&cancel)
+        .expect_err("second cancellation must return Interrupted");
+    assert_eq!(err2.kind(), std::io::ErrorKind::Interrupted);
+    drop(hook2);
+    drop(ledger);
+
+    let (db, _) = LedgerDb::open(&legacy_path(&data)).unwrap();
+    assert!(
+        !db.integrity_checked_on_open(),
+        "a cancelled scan rolled back cleanly must still mark clean close on drop"
+    );
+    drop(db);
+
+    let reopened = UsageLedger::open(cfg);
+    assert_eq!(reopened.snapshot_at(now()), full);
+}

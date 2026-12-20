@@ -728,6 +728,8 @@ pub(super) fn classify_host_expr(
     end: usize,
     aliases: &SensitiveAliases,
 ) -> Option<HostKind> {
+    #[cfg(test)]
+    super::tokenizer::record_classify_call();
     if let Some(&(version, kind)) = aliases.classify_memo.borrow().get(&(start, end))
         && version == aliases.version
     {

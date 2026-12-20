@@ -85,6 +85,7 @@ export const SWAP_HELPER_SCRIPT = [
   'if [ -n "$SWAP_GEN" ] && [ -d "$STAGING" ]; then printf "%s:%s\\n" "$SWAP_GEN" "$$" >"$STAGING/helper.ready.tmp" 2>/dev/null && mv -f -- "$STAGING/helper.ready.tmp" "$STAGING/helper.ready" 2>/dev/null || true; fi',
   RELAUNCH_IDENTITY_SH,
   "relaunch() {",
+  '  [ "$ACTIVATION" != none ] || return 0',
   "  export_relaunch_identity",
   '  case "$KIND" in',
   "    open)",

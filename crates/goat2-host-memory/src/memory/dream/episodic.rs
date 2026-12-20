@@ -280,7 +280,11 @@ pub(super) fn parse_markdown_episodic_shard(
             // Thread-local and bot-private entries never belong in shared topics.
             if !entry_id.is_empty()
                 && (matches!(scope.as_str(), "shared" | "user")
-                    || (scope == "project" && current_project.is_some()))
+                    || (scope == "project"
+                        && current_project.as_deref().is_some_and(|key| {
+                            goat2_memory::paths::validate_slug(key, key).is_ok()
+                                && sanitize_slug(key) == key
+                        })))
             {
                 current = Some(CollectedEpisodicEntry {
                     entry_id,

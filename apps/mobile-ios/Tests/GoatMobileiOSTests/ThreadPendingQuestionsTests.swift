@@ -188,12 +188,10 @@ final class ThreadPendingQuestionsTests: XCTestCase {
         XCTAssertNil(viewModel.pendingQuestionDrafts["dec-q"])
     }
 
-    /// RN keeps the accepted request on screen, locked, until the projection drops it (`:471-473`): no local close.
-
-    /// #6667 review P2: a host update can drop the question before the answer call returns; the text being sent is not
-    /// returned to the composer as though unsent.
+    /// #6680 review P2: while this phone is still sending the answer, the drafts stay; if the call then fails, the typed
+    /// text goes back to the composer on the next update instead of being lost.
     @MainActor
-    func testAnAnswerStillInFlightIsNotReturnedToTheComposer() async throws {
+    func testAnInFlightAnswerKeepsItsDraftsUntilTheCallSettles() async throws {
         let (viewModel, client) = await loadedViewModel(request: request())
         guard case .loaded(let before) = viewModel.loadState else { return XCTFail("thread did not load") }
         viewModel.pendingQuestionDrafts["dec-q"] = ["note": ThreadUserInputDraftAnswer(customAnswer: "Ship it Friday")]
@@ -204,12 +202,16 @@ final class ThreadPendingQuestionsTests: XCTestCase {
             outboxEntries: before.outboxEntries, isStreamingActive: before.isStreamingActive, runState: before.runState
         )
         await viewModel.refreshSilently()
+        XCTAssertNotNil(viewModel.pendingQuestionDrafts["dec-q"], "kept while the call is out")
+        XCTAssertFalse(viewModel.draftText.contains("Ship it Friday"), "not returned as though unsent")
         ThreadDecisionInFlightBridge.shared.end("dec-q", scopeKey: viewModel.loadTaskKey)
+        await viewModel.refreshSilently()
         client.frozenThreadDetail = nil
-        XCTAssertFalse(viewModel.draftText.contains("Ship it Friday"))
+        XCTAssertTrue(viewModel.draftText.contains("Ship it Friday"), "the call failed: the text returns to the composer")
         XCTAssertNil(viewModel.pendingQuestionDrafts["dec-q"])
     }
 
+    /// RN keeps the accepted request on screen, locked, until the projection drops it (`:471-473`): no local close.
     @MainActor
     func testAnAcceptedAnswerIsNotClosedLocally() async throws {
         let (viewModel, client) = await loadedViewModel(request: request())

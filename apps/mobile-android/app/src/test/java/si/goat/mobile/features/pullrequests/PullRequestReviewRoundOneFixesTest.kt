@@ -25,21 +25,21 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestEditField
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestRefreshSignals
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.PullRequestUpdateInput
-import si.goat.mobile.features.pullrequests.detail.PullRequestAgentLogic
-import si.goat.mobile.features.pullrequests.detail.PullRequestAgentTask
-import si.goat.mobile.features.pullrequests.detail.PullRequestDetailViewModel
-import si.goat.mobile.features.pullrequests.sheets.PullRequestEditStateHolder
-import si.goat.mobile.features.pullrequests.ui.PullRequestRetainedHolders
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestEditField
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.PullRequestUpdateInput
+import si.goat.mobile.features.prs.detail.PullRequestAgentLogic
+import si.goat.mobile.features.prs.detail.PullRequestAgentTask
+import si.goat.mobile.features.prs.detail.PullRequestDetailViewModel
+import si.goat.mobile.features.prs.sheets.PullRequestEditStateHolder
+import si.goat.mobile.features.prs.ui.PullRequestRetainedHolders
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
 
 /** Regressions for review round 1: stale reads, refresh after writes, new-thread gating and retained holders. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -56,8 +56,8 @@ class PullRequestReviewRoundOneFixesTest {
         vmScopes.forEach { it.cancel() }
     }
 
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
-    private val target6550 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6550)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
+    private val target6550 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6550)
 
     /** Holds the first detail read until [release] completes, returning what the host said when it was asked. */
     private class FirstReadHeld(private val inner: PreviewGoatCoreClient) : GoatCoreClient by inner {
@@ -75,7 +75,7 @@ class PullRequestReviewRoundOneFixesTest {
     @Test
     fun aSlowOlderDetailReadNeverReplacesANewerOne() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val inner = PreviewGoatCoreClient()
+        val inner = previewClientWithOfflineMachine()
         val client = FirstReadHeld(inner)
         val vm = PullRequestDetailViewModel(target6537, client, ThreadDraftStore(), vmScope(), dispatcher)
         runCurrent()
@@ -93,7 +93,7 @@ class PullRequestReviewRoundOneFixesTest {
     @Test
     fun aWriteElsewhereRereadsTheDetailAndItsActivityTab() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val vm = PullRequestDetailViewModel(target6537, client, ThreadDraftStore(), vmScope(), dispatcher)
         advanceUntilIdle()
         val generation = vm.state.value.refreshGeneration
@@ -114,7 +114,7 @@ class PullRequestReviewRoundOneFixesTest {
         runCurrent()
         var dismissed = false
         val holder = PullRequestEditStateHolder(
-            coreClient = PreviewGoatCoreClient(),
+            coreClient = previewClientWithOfflineMachine(),
             target = target6537,
             field = PullRequestEditField.TITLE,
             comment = null,
@@ -135,7 +135,7 @@ class PullRequestReviewRoundOneFixesTest {
     @Test
     fun newThreadTasksStayClosedWhileTheDraftRouteCannotDraw() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val vm = PullRequestDetailViewModel(target6550, PreviewGoatCoreClient(), ThreadDraftStore(), vmScope(), dispatcher)
+        val vm = PullRequestDetailViewModel(target6550, previewClientWithOfflineMachine(), ThreadDraftStore(), vmScope(), dispatcher)
         advanceUntilIdle()
 
         assertTrue(vm.state.value.linkedThreads.isEmpty())

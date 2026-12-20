@@ -255,3 +255,58 @@ pub(super) async fn write_line<W: AsyncWrite + Unpin>(
         }
     }
 }
+
+pub(super) enum SpawnAttemptError {
+    PreCompactionRejected,
+    Fatal(String),
+}
+
+impl SpawnAttemptError {
+    pub(super) fn into_message(self) -> String {
+        match self {
+            Self::PreCompactionRejected => "Claude rejected precomputeCompactionEnabled".to_owned(),
+            Self::Fatal(msg) => msg,
+        }
+    }
+}
+
+/// A launch record made before its CLI starts; removed again unless [Self::keep] hands it to the
+/// started child.
+pub(super) struct RecordGuard {
+    registry: crate::process::orphans::ProcessRegistry,
+    pub(super) marker: String,
+    pub(super) prefix: PathBuf,
+    kept: bool,
+}
+
+impl RecordGuard {
+    pub(super) fn new(
+        registry: &crate::process::orphans::ProcessRegistry,
+        marker: &str,
+    ) -> Result<Self, String> {
+        let prefix = registry.register(marker).map_err(|error| {
+            format!(
+                "GOAT could not record the Claude process before starting it ({})",
+                error.kind()
+            )
+        })?;
+        Ok(Self {
+            registry: registry.clone(),
+            marker: marker.to_owned(),
+            prefix,
+            kept: false,
+        })
+    }
+
+    pub(super) fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for RecordGuard {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.registry.forget(&self.marker);
+        }
+    }
+}

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.files
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -28,24 +29,29 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PendingReviewComment
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffInput
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffResult
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewPosition
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.ThreadPullRequestLink
-import si.goat.mobile.features.pullrequests.thread.ThreadPullRequestsSheetContent
-import si.goat.mobile.features.pullrequests.thread.ThreadPullRequestsStateHolder
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PendingReviewComment
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestDiffInput
+import si.goat.mobile.features.prs.data.PullRequestDiffResult
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.prs.data.PullRequestReviewPosition
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.ThreadPullRequestLink
+import si.goat.mobile.features.prs.thread.ThreadPullRequestsSheetContent
+import si.goat.mobile.features.prs.thread.ThreadPullRequestsStateHolder
 import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.prs.files.PullRequestDiffRow
+import si.goat.mobile.features.prs.files.PullRequestFileDiffContent
+import si.goat.mobile.features.prs.files.PullRequestFileDiffStateHolder
+import si.goat.mobile.features.prs.files.PullRequestFileFilterPreferences
+import si.goat.mobile.features.prs.files.PullRequestFilesSheetContent
+import si.goat.mobile.features.prs.files.PullRequestFilesStateHolder
 
 /**
  * Headless Light/Dark renders for slice `files` (`PullRequestFiles`, `PullRequestFile`, `ThreadPullRequests`).
@@ -57,8 +63,8 @@ import si.goat.mobile.ui.theme.GoatTheme
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class PullRequestFilesHeadlessRenderTest {
 
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
-    private val targetOffline = PullRequestTarget("env-laptop", "proj-goat", "goat-si/goat", 6537)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
+    private val targetOffline = PullRequestTarget("host-cc03-ts", "proj-goat", "goat-si/goat", 6537)
 
     private fun idle() {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
@@ -67,7 +73,7 @@ class PullRequestFilesHeadlessRenderTest {
     private fun screens(): List<Pair<String, () -> (@Composable () -> Unit)>> = listOf(
         "files-sheet-loaded" to {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val client = PreviewGoatCoreClient()
+            val client = previewClientWithOfflineMachine()
             val holder = PullRequestFilesStateHolder(
                 target = target6537,
                 commit = null,
@@ -97,7 +103,7 @@ class PullRequestFilesHeadlessRenderTest {
         },
         "files-sheet-only-tests" to {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val base = PreviewGoatCoreClient()
+            val base = previewClientWithOfflineMachine()
             val onlyTestsClient = object : GoatCoreClient by base {
                 override suspend fun loadPullRequestDiff(input: PullRequestDiffInput): CoreValueResult<PullRequestDiffResult> =
                     CoreValueResult.Success(
@@ -136,7 +142,7 @@ class PullRequestFilesHeadlessRenderTest {
         },
         "file-diff-loaded" to {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val client = PreviewGoatCoreClient()
+            val client = previewClientWithOfflineMachine()
             val drafts = PullRequestReviewDraftStore()
             drafts.update(target6537) { draft ->
                 draft.copy(
@@ -200,7 +206,7 @@ class PullRequestFilesHeadlessRenderTest {
         },
         "file-diff-stale" to {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val base = PreviewGoatCoreClient()
+            val base = previewClientWithOfflineMachine()
             var sha = "sha-old-1"
             val client = object : GoatCoreClient by base {
                 override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> {
@@ -255,7 +261,7 @@ class PullRequestFilesHeadlessRenderTest {
         },
         "file-diff-unavailable" to {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val base = PreviewGoatCoreClient()
+            val base = previewClientWithOfflineMachine()
             val emptyDiffClient = object : GoatCoreClient by base {
                 override suspend fun loadPullRequestDiff(input: PullRequestDiffInput): CoreValueResult<PullRequestDiffResult> =
                     CoreValueResult.Success(PullRequestDiffResult(patch = "", truncated = false, nextCursor = null))
@@ -304,8 +310,8 @@ class PullRequestFilesHeadlessRenderTest {
         },
         "thread-prs-loaded" to {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val client = PreviewGoatCoreClient()
-            val holder = ThreadPullRequestsStateHolder(GoatThreadRef("env-office", "thread-1"), client, scope)
+            val client = previewClientWithOfflineMachine()
+            val holder = ThreadPullRequestsStateHolder(GoatThreadRef("host-mac-lan", "thread-1"), client, scope)
             holder.load()
             idle()
             val content: @Composable () -> Unit = {
@@ -326,14 +332,14 @@ class PullRequestFilesHeadlessRenderTest {
         },
         "thread-prs-empty" to {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val base = PreviewGoatCoreClient()
+            val base = previewClientWithOfflineMachine()
             val emptyClient = object : GoatCoreClient by base {
                 override suspend fun loadThreadPullRequests(
                     environmentId: String,
                     threadId: String,
                 ): CoreValueResult<List<ThreadPullRequestLink>> = CoreValueResult.Success(emptyList())
             }
-            val holder = ThreadPullRequestsStateHolder(GoatThreadRef("env-office", "thread-empty"), emptyClient, scope)
+            val holder = ThreadPullRequestsStateHolder(GoatThreadRef("host-mac-lan", "thread-empty"), emptyClient, scope)
             holder.load()
             idle()
             val content: @Composable () -> Unit = {
@@ -354,7 +360,7 @@ class PullRequestFilesHeadlessRenderTest {
         },
         "thread-prs-offline" to {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val client = PreviewGoatCoreClient()
+            val client = previewClientWithOfflineMachine()
             val holder = ThreadPullRequestsStateHolder(GoatThreadRef(targetOffline.environmentId, "thread-1"), client, scope)
             holder.load()
             idle()

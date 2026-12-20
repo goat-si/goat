@@ -474,6 +474,7 @@ struct Actor {
     options: CodexEngineOptions,
     spec_thread: ThreadId,
     cwd: String,
+    additional_workspace_roots: Vec<String>,
     /// GOAT's instructions as turn/start additionalContext (crate::context), sent with every turn.
     context: Option<Map<String, Value>>,
     process_generation: u64,
@@ -648,7 +649,11 @@ mod tail_tests {
 #[cfg(test)]
 mod bot_api_confinement_tests;
 #[cfg(test)]
+mod compaction_tests;
+#[cfg(test)]
 mod external_mcp_tests;
+#[cfg(test)]
+mod resume_fallback_tests;
 
 #[cfg(test)]
 mod goal_mapping_tests {

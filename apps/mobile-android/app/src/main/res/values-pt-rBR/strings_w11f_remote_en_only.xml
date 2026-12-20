@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_device_default_iphone">iPhone</string>
+    <string name="w11f_device_default_ios_simulator">Simulador iOS</string>
+    <string name="w11f_device_default_android_physical">Dispositivo Android</string>
+    <string name="w11f_device_default_android_emulator">Emulador Android</string>
+    <string name="w11f_device_screen_iphone">Tela do iPhone</string>
+    <string name="w11f_device_screen_ios_simulator">Tela do simulador iOS</string>
+    <string name="w11f_device_screen_android_physical">Tela de dispositivo Android</string>
+    <string name="w11f_device_screen_android_emulator">Tela do emulador Android</string>
+    <string name="w11f_device_reconnecting_controls">Reconectando os controles do dispositivo…</string>
+    <string name="w11f_device_ok">OK</string>
+    <string name="w11f_device_tools_ownership">O servidor GOAT deste ambiente escolhe as versões das ferramentas de dispositivo para si mesmo e para seus hosts SSH. Atualize esse servidor para receber versões mais novas; atualizar apenas o navegador ou o aplicativo móvel não atualiza um servidor remoto.</string>
+    <string name="w11f_device_tools_policy_unchecked">As versões ainda não foram verificadas. Reconecte o host e verifique as versões.</string>
+    <string name="w11f_device_tools_policy_update_pending">Atualização pendente. As ferramentas necessárias serão instaladas automaticamente no próximo uso. O host precisa de acesso à rede; uma instalação anterior não é usada como alternativa.</string>
+    <string name="w11f_device_tools_policy_auto">As ferramentas necessárias são instaladas automaticamente quando preciso. Verificar versões não instala nem inicia nada.</string>
+    <string name="w11f_device_tools_not_checked">As versões das ferramentas de dispositivo não foram verificadas.</string>
+    <string name="w11f_device_tools_hub_name">Hub de dispositivos</string>
+    <string name="w11f_device_tools_agent_name">Ferramentas do agente</string>
+    <string name="w11f_device_tools_none">nenhum</string>
+    <string name="w11f_device_tools_installed_word">instalado</string>
+    <string name="w11f_device_tools_required_word">obrigatório</string>
+    <string name="w11f_device_tools_running_word">em execução</string>
+    <string name="w11f_remote_could_not_release_control">Não foi possível liberar o controle.</string>
+    <string name="w11f_remote_could_not_take_control">Não foi possível assumir o controle.</string>
+</resources>

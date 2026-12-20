@@ -61,6 +61,9 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { isVisible: () => false, dismiss: vi.fn() },
+}));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 vi.mock("../../components/ui/Chip", () => ({

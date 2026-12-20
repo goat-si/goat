@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_subscription_usage_label">Использование подписки</string>
+    <string name="widget_subscription_usage_description">Квоты подписки из подключённых сред GOAT 2.</string>
+</resources>

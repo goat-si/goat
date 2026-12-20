@@ -59,6 +59,17 @@ describe("withAndroidCompatInsetsDispatch", () => {
     expect(result.match(/predictiveBackCompatCallback/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
   });
 
+  it("registers predictiveBackCompatCallback on Android 13-15 and Android 16 when targetSdk < 36 and re-enables in finally", async () => {
+    const result = await prebuildMainActivity(template);
+
+    expect(result).toContain(
+      "!(Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && applicationInfo.targetSdkVersion >= Build.VERSION_CODES.BAKLAVA)",
+    );
+    expect(result).toMatch(
+      /override fun handleOnBackPressed\(\) \{\s*isEnabled = false\s*try \{\s*onBackPressed\(\)\s*\} finally \{\s*isEnabled = true\s*\}\s*\}/,
+    );
+  });
+
   it("is strictly idempotent when prebuild runs twice", async () => {
     const once = await prebuildMainActivity(template);
     const twice = await prebuildMainActivity(once);

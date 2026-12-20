@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.sheets
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -26,22 +27,35 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.ChangeRequestTerminology
-import si.goat.mobile.features.pullrequests.data.PendingReviewComment
-import si.goat.mobile.features.pullrequests.data.PullRequestActor
-import si.goat.mobile.features.pullrequests.data.PullRequestEditField
-import si.goat.mobile.features.pullrequests.data.PullRequestLabelCandidate
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewMode
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewPosition
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewVerdict
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewerCandidate
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewerKind
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.prs.data.ChangeRequestTerminology
+import si.goat.mobile.features.prs.data.PendingReviewComment
+import si.goat.mobile.features.prs.data.PullRequestActor
+import si.goat.mobile.features.prs.data.PullRequestEditField
+import si.goat.mobile.features.prs.data.PullRequestLabelCandidate
+import si.goat.mobile.features.prs.data.PullRequestReviewMode
+import si.goat.mobile.features.prs.data.PullRequestReviewPosition
+import si.goat.mobile.features.prs.data.PullRequestReviewVerdict
+import si.goat.mobile.features.prs.data.PullRequestReviewerCandidate
+import si.goat.mobile.features.prs.data.PullRequestReviewerKind
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.prs.sheets.PullRequestEditSheetBody
+import si.goat.mobile.features.prs.sheets.PullRequestEditUiState
+import si.goat.mobile.features.prs.sheets.PullRequestInlineCommentArgs
+import si.goat.mobile.features.prs.sheets.PullRequestInlineCommentBody
+import si.goat.mobile.features.prs.sheets.PullRequestInlineCommentUiState
+import si.goat.mobile.features.prs.sheets.PullRequestLabelsBody
+import si.goat.mobile.features.prs.sheets.PullRequestLabelsUiState
+import si.goat.mobile.features.prs.sheets.PullRequestMentionsUiState
+import si.goat.mobile.features.prs.sheets.PullRequestReviewSheetBody
+import si.goat.mobile.features.prs.sheets.PullRequestReviewUiState
+import si.goat.mobile.features.prs.sheets.PullRequestReviewersBody
+import si.goat.mobile.features.prs.sheets.PullRequestReviewersUiState
+import si.goat.mobile.features.prs.sheets.ReviewerTruncation
+import si.goat.mobile.features.prs.sheets.pendingCommentRoute
 
 /**
  * Headless Light and Dark Robolectric renders for every screen and primary state in the A7 sheets slice.
@@ -53,7 +67,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class PullRequestSheetsHeadlessRenderTest {
 
-    private val target = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
+    private val target = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
     private val headSha = "a66bf5f200006537"
 
     private fun idle() {
@@ -61,7 +75,7 @@ class PullRequestSheetsHeadlessRenderTest {
     }
 
     private fun screens(): List<Pair<String, () -> (@Composable () -> Unit)>> {
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val detail = kotlinx.coroutines.runBlocking {
             (client.loadPullRequestDetail(target.ref) as CoreValueResult.Success).value
         }

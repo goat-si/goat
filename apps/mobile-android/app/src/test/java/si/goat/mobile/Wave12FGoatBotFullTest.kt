@@ -20,27 +20,27 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.features.goatbotfull.GoatBotApprovalCopy
-import si.goat.mobile.features.goatbotfull.GoatBotApprovalKind
-import si.goat.mobile.features.goatbotfull.GoatBotApprovalOption
-import si.goat.mobile.features.goatbotfull.GoatBotApprovalRequest
-import si.goat.mobile.features.goatbotfull.GoatBotChatRow
-import si.goat.mobile.features.goatbotfull.GoatBotComposerRules
-import si.goat.mobile.features.goatbotfull.GoatBotDelivery
-import si.goat.mobile.features.goatbotfull.GoatBotEntry
-import si.goat.mobile.features.goatbotfull.GoatBotFailureReason
-import si.goat.mobile.features.goatbotfull.GoatBotFullService
-import si.goat.mobile.features.goatbotfull.GoatBotFullSnapshot
-import si.goat.mobile.features.goatbotfull.GoatBotFullViewModel
-import si.goat.mobile.features.goatbotfull.GoatBotGroupPosition
-import si.goat.mobile.features.goatbotfull.GoatBotProposal
-import si.goat.mobile.features.goatbotfull.GoatBotProposalStatus
-import si.goat.mobile.features.goatbotfull.GoatBotQuestionCopy
-import si.goat.mobile.features.goatbotfull.GoatBotRoutine
-import si.goat.mobile.features.goatbotfull.GoatBotRoutineFormat
-import si.goat.mobile.features.goatbotfull.GoatBotRoutineSchedule
-import si.goat.mobile.features.goatbotfull.GoatBotRunConfirmation
-import si.goat.mobile.features.goatbotfull.GoatBotTimeline
+import si.goat.mobile.features.bots.chat.GoatBotApprovalCopy
+import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
+import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
+import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
+import si.goat.mobile.features.bots.chat.GoatBotChatRow
+import si.goat.mobile.features.bots.chat.GoatBotComposerRules
+import si.goat.mobile.features.bots.chat.GoatBotDelivery
+import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotFailureReason
+import si.goat.mobile.features.bots.chat.GoatBotFullService
+import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
+import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.GoatBotGroupPosition
+import si.goat.mobile.features.bots.chat.GoatBotProposal
+import si.goat.mobile.features.bots.chat.GoatBotProposalStatus
+import si.goat.mobile.features.bots.chat.GoatBotQuestionCopy
+import si.goat.mobile.features.bots.chat.GoatBotRoutine
+import si.goat.mobile.features.bots.chat.GoatBotRoutineFormat
+import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
+import si.goat.mobile.features.bots.chat.GoatBotRunConfirmation
+import si.goat.mobile.features.bots.chat.GoatBotTimeline
 import si.goat.mobile.features.settings.FailClosedM4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
@@ -376,12 +376,12 @@ class Wave12FGoatBotFullTest {
         val vm = loaded(service)
         vm.requestRunRoutine("digest")
         val pending = vm.uiState.value.pendingRunConfirmation
-        assertEquals("Run routine on Studio Mac?", pending?.title)
-        assertEquals("Start “Digest” now on Studio Mac?", pending?.message)
-        assertEquals("Run on Studio Mac", pending?.confirmLabel)
+        assertEquals("Run routine on Mac Studio (Office)?", pending?.title)
+        assertEquals("Start “Digest” now on Mac Studio (Office)?", pending?.message)
+        assertEquals("Run on Mac Studio (Office)", pending?.confirmLabel)
         assertEquals("Cancel", pending?.cancelLabel)
         assertEquals(0, service.runCount)
-        vm.confirmRunRoutine(GoatBotRunConfirmation("other", "Digest", "Studio Mac"))
+        vm.confirmRunRoutine(GoatBotRunConfirmation("other", "Digest", "Mac Studio (Office)"))
         assertEquals(pending, vm.uiState.value.pendingRunConfirmation)
         vm.cancelRunRoutine()
         assertNull(vm.uiState.value.pendingRunConfirmation)
@@ -470,7 +470,7 @@ class Wave12FGoatBotFullTest {
     private fun snap(
         entries: List<GoatBotEntry> = emptyList(),
         routines: List<GoatBotRoutine> = emptyList(),
-    ) = GoatBotFullSnapshot("GOAT Bot", "Studio Mac", true, entries, routines)
+    ) = GoatBotFullSnapshot("GOAT Bot", "Mac Studio (Office)", true, entries, routines)
 
     private fun routine(
         id: String,

@@ -502,9 +502,10 @@ impl Actor {
                                     no_cascade: false,
                                     cascade_hold: false,
                                     interrupted_by: None,
-                                    steers: RunSteers::default(),
+                                    steers: Box::default(),
                                     digest_capture: Box::default(),
                                     usage_limited: false,
+                                    retry_recovery: Box::default(),
                                 });
                             } else {
                                 self.host.refuse_start_gate(&self.id, &run_id);

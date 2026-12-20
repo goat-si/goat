@@ -715,9 +715,10 @@ impl Actor {
                         .as_ref()
                         .and_then(crate::core::StartStopCause::interruption)
                         .map(|(reason, stopped_by)| Box::new(InterruptedBy { reason, stopped_by })),
-                    steers: RunSteers::default(),
+                    steers: Box::default(),
                     digest_capture: Box::new(digest_capture),
                     usage_limited: false,
+                    retry_recovery: Box::default(),
                 });
                 if let Some(stop) = &start_stop {
                     if stop.holds_once_accepted() {
@@ -854,9 +855,10 @@ impl Actor {
                     no_cascade: false,
                     cascade_hold: false,
                     interrupted_by: None,
-                    steers: RunSteers::default(),
+                    steers: Box::default(),
                     digest_capture: Box::default(),
                     usage_limited: false,
+                    retry_recovery: Box::default(),
                 });
                 // Keep finish_run's large state out of the reused-session start future: this
                 // path is nested inside the actor handler on the worker's stack.

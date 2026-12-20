@@ -63,7 +63,7 @@ pub const POOL_CLOSE_IDLE_WAIT: Duration = Duration::from_secs(1);
 pub const POOL_CLOSE_BOUND: Duration = Duration::from_secs(10);
 
 pub const DEFAULT_HTTP_TIMEOUT_MS: u64 = 30_000;
-pub const MAX_HTTP_TIMEOUT_MS: u64 = 120_000;
+pub const MAX_HTTP_TIMEOUT_MS: u64 = 300_000;
 pub const MAX_HTTP_TRANSFER: Duration = Duration::from_secs(30 * 60);
 pub const DEFAULT_MAX_RESPONSE_BYTES: u64 = 128 * 1024 * 1024;
 pub const HARD_MAX_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;

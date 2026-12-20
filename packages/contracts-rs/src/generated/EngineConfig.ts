@@ -7,4 +7,8 @@ import type { RuntimeMode } from "./RuntimeMode.ts";
 /**
  * Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.
  */
-export type EngineConfig = { providerInstanceId: ProviderInstanceId, modelSelection: ModelSelection, runtimeMode: RuntimeMode, interactionMode?: ProviderInteractionMode, cwd: string, };
+export type EngineConfig = {
+/**
+ * Additional user-selected working directories for this thread, on the engine host.
+ */
+additionalWorkspaceRoots?: Array<string>, providerInstanceId: ProviderInstanceId, modelSelection: ModelSelection, runtimeMode: RuntimeMode, interactionMode?: ProviderInteractionMode, cwd: string, };

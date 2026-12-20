@@ -49,16 +49,33 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.time.ZoneId
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.UsageLimitAccount
-import si.goat.mobile.core.UsageLimitWindow
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsageResetCreditOption
-import si.goat.mobile.core.UsageResetCredits
-import si.goat.mobile.core.UsageTab
-import si.goat.mobile.ui.components.GoatProviderGlyph
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatProviderGlyph
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+
+internal sealed interface UsageAccountDisplayState {
+    data object Loading : UsageAccountDisplayState
+    data class NotAttached(val message: String) : UsageAccountDisplayState
+    data class Error(val message: String) : UsageAccountDisplayState
+    data object MissingAccount : UsageAccountDisplayState
+    data class Ready(val detail: ResolvedUsageAccountDetail) : UsageAccountDisplayState
+}
+
+internal fun resolveUsageAccountDisplayState(
+    detail: ResolvedUsageAccountDetail?,
+    isLoading: Boolean,
+    isNotAttached: Boolean,
+    errorMessage: String?,
+): UsageAccountDisplayState = when {
+    isLoading -> UsageAccountDisplayState.Loading
+    detail != null -> UsageAccountDisplayState.Ready(detail)
+    isNotAttached -> UsageAccountDisplayState.NotAttached(
+        errorMessage?.takeIf { it.isNotBlank() } ?: GoatCoreClient.USAGE_NOT_ATTACHED_REASON,
+    )
+    !errorMessage.isNullOrBlank() -> UsageAccountDisplayState.Error(errorMessage)
+    else -> UsageAccountDisplayState.MissingAccount
+}
 
 @Composable
 fun UsageAccountScreen(
@@ -90,10 +107,13 @@ fun UsageAccountScreen(
         nowEpochMs = state.nowEpochMs,
         zoneId = zoneId,
         isLoading = state.isLoading && state.snapshot == null,
+        isNotAttached = state.isNotAttached,
+        errorMessage = state.errorMessage,
         isResetting = detail != null && state.resettingAccountKey == detail.account.key,
         resetFeedback = state.resetCreditFeedback,
         resetFeedbackIsError = state.resetCreditIsError,
         onNavigateBack = onNavigateBack,
+        onRetry = { usageViewModel.load(refresh = false) },
         onRedeemCredit = { creditId ->
             val account = detail?.account ?: return@UsageAccountContent
             usageViewModel.redeemResetCredit(account.environmentId, account.accountId, account.key, creditId)
@@ -108,10 +128,13 @@ fun UsageAccountContent(
     nowEpochMs: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
     isLoading: Boolean = false,
+    isNotAttached: Boolean = false,
+    errorMessage: String? = null,
     isResetting: Boolean = false,
     resetFeedback: String? = null,
     resetFeedbackIsError: Boolean = false,
     onNavigateBack: () -> Unit,
+    onRetry: (() -> Unit)? = null,
     onRedeemCredit: (creditId: String?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -142,15 +165,25 @@ fun UsageAccountContent(
         }
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
-        when {
-            isLoading -> UsageCenteredMessage("Loading account…", Modifier.fillMaxSize())
-            detail == null -> UsageCenteredMessage(
+        when (val displayState = resolveUsageAccountDisplayState(detail, isLoading, isNotAttached, errorMessage)) {
+            UsageAccountDisplayState.Loading -> UsageCenteredMessage("Loading account…", Modifier.fillMaxSize())
+            is UsageAccountDisplayState.NotAttached -> UsageCenteredMessage(
+                message = displayState.message,
+                modifier = Modifier.fillMaxSize(),
+            )
+            is UsageAccountDisplayState.Error -> UsageCenteredMessage(
+                message = displayState.message,
+                actionLabel = if (onRetry != null) "Retry" else null,
+                onAction = onRetry,
+                modifier = Modifier.fillMaxSize(),
+            )
+            UsageAccountDisplayState.MissingAccount -> UsageCenteredMessage(
                 message = "This account is no longer reporting limits on the selected environments.",
                 modifier = Modifier.fillMaxSize(),
             )
-            else -> {
-                val account = detail.account
-                val selectedWindow = detail.selectedWindow
+            is UsageAccountDisplayState.Ready -> {
+                val account = displayState.detail.account
+                val selectedWindow = displayState.detail.selectedWindow
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),

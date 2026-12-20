@@ -29,50 +29,72 @@ struct UsageLimitsPane: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 48)
                     }
-                    .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
                 }
             } else {
                 List {
                     Section {
                         UsageTabPicker(viewModel: viewModel)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
                             .listRowBackground(Color.clear)
                     }
                     ForEach(accounts) { account in
-                        Section(account.provider.label) {
+                        Section {
                             if let action = usageAccountAction(account: account, environmentIDs: viewModel.selectedEnvironmentIDs.map { $0.sorted() }, canOpen: canOpenUsageAccount(), onOpen: onOpenUsageAccount) {
                                 Button(action: action) {
                                     limitRow(account)
                                 }
                                 .buttonStyle(.plain)
+                                .listRowBackground(palette.card.color)
                             } else {
                                 limitRow(account)
+                                    .listRowBackground(palette.card.color)
                             }
                             if let credits = account.resetCredits {
                                 resetCredits(account, credits)
+                                    .listRowBackground(palette.card.color)
                             }
+                        } header: {
+                            HStack(spacing: 6) {
+                                GoatProviderGlyph(provider: account.provider.rawValue, size: 14)
+                                Text(account.provider.label)
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                            }
+                            .textCase(nil)
                         }
                     }
                     // RN UsagePeerLimits.tsx:13-74: peer readings are read-only and remain under their machine.
                     ForEach(viewModel.visibleLimitPeers) { peer in
-                        Section(peer.name.isEmpty ? peer.id : peer.name) {
+                        Section {
                             let readings = (viewModel.snapshot.peerLimits[peer.id] ?? []).map { freshUsageAccount($0, now: viewModel.currentTime) }
                             if !peer.online || readings.isEmpty {
                                 Text(peer.online ? "No reading" : "Offline")
                                     .foregroundStyle(palette.foregroundMuted.color)
+                                    .listRowBackground(palette.card.color)
                             }
                             ForEach(readings) { account in
                                 if !peer.online && !account.windows.isEmpty {
                                     Text("Last known limits")
                                         .foregroundStyle(palette.foregroundMuted.color)
+                                        .listRowBackground(palette.card.color)
                                 }
                                 limitRow(account)
+                                    .listRowBackground(palette.card.color)
                             }
+                        } header: {
+                            Text(peer.name.isEmpty ? peer.id : peer.name)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .textCase(nil)
                         }
                     }
                     if let status = viewModel.resetCreditStatus {
                         Section {
                             Text(status)
                                 .foregroundStyle(palette.foreground.color)
+                                .listRowBackground(palette.card.color)
                         }
                     }
                 }
@@ -105,22 +127,38 @@ struct UsageLimitsPane: View {
     }
 
     private func limitRow(_ account: UsageLimitAccount) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let displayName = account.name.contains("@") ? UsageFormatting.maskedAccount(account.name) : account.name
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(account.name)
+                Text(displayName)
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
                 Spacer()
                 Text(account.status.label)
-                    .font(GoatTokens.Typography.caption)
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(statusColor(account.status))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(palette.screen.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             if let detail = detailLine(account) {
                 Text(detail)
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
+            if account.zeroSpendCap == true {
+                Text("Monthly spend: $0 cap")
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
             ForEach(account.windows) { window in
                 let remaining = UsageFormatting.percentLeft(usedPercent: window.usedPercent)
+                let fillInk: Color = remaining <= 10
+                    ? palette.danger.color
+                    : remaining <= 30
+                        ? palette.warning.color
+                        : usageProviderInk(account.provider, palette: palette)
                 HStack {
                     Text(window.label)
                         .font(GoatTokens.Typography.caption)
@@ -143,16 +181,18 @@ struct UsageLimitsPane: View {
                 GeometryReader { geometry in
                     ZStack(alignment: .leading) {
                         Capsule().fill(palette.foregroundMuted.color.opacity(0.15))
-                        Capsule().fill(usageProviderInk(account.provider, palette: palette))
-                            .frame(width: geometry.size.width * CGFloat(remaining) / 100)
+                            .frame(height: 6)
+                        Capsule().fill(fillInk)
+                            .frame(width: geometry.size.width * CGFloat(remaining) / 100, height: 6)
                         if let pace = window.evenPaceRemaining(now: viewModel.currentTime) {
                             Rectangle().fill(palette.foreground.color)
-                                .frame(width: 2, height: 12)
+                                .frame(width: 2, height: 10)
                                 .offset(x: min(max(0, geometry.size.width * CGFloat(pace) / 100 - 1), max(0, geometry.size.width - 2)))
                         }
                     }
+                    .frame(height: 10)
                 }
-                .frame(height: 6)
+                .frame(height: 10)
             }
         }
         .padding(.vertical, 4)
@@ -216,6 +256,7 @@ struct UsageAccountDetail: View {
                         .font(.title2.weight(.bold))
                         .foregroundStyle(palette.foreground.color)
                 }
+                .listRowBackground(palette.card.color)
                 if let email = account.email {
                     Button {
                         revealed.toggle()
@@ -224,58 +265,82 @@ struct UsageAccountDetail: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
                     .accessibilityLabel(revealed ? "Hide account email" : "Reveal account email")
+                    .listRowBackground(palette.card.color)
                 }
                 if let plan = account.plan {
                     Text(plan)
                         .foregroundStyle(palette.foregroundMuted.color)
+                        .listRowBackground(palette.card.color)
                 }
                 if account.zeroSpendCap == true {
                     Text("Monthly spend: $0 cap")
                         .foregroundStyle(palette.foregroundMuted.color)
+                        .listRowBackground(palette.card.color)
                 }
             }
             if let window = selectedWindow {
                 Section {
-                    Text(window.label)
-                    Text(UsageFormatting.percentLeftLabel(UsageFormatting.percentLeft(usedPercent: window.usedPercent)))
-                        .font(.title.bold())
-                    if let resetsAt = window.resetsAt {
-                        Text("Resets \(resetsAt.formatted(date: .abbreviated, time: .shortened))")
+                    Group {
+                        Text(window.label)
+                        Text(UsageFormatting.percentLeftLabel(UsageFormatting.percentLeft(usedPercent: window.usedPercent)))
+                            .font(.title.bold())
+                        if let resetsAt = window.resetsAt {
+                            Text("Resets \(resetsAt.formatted(date: .abbreviated, time: .shortened))")
+                        }
+                        if let pace = window.evenPaceRemaining(now: now) {
+                            Text("Even pace: \(pace)% left by now")
+                        }
+                        if let restored = window.restoresPercent, restored > 0 {
+                            Text("Restores \(String(format: "%g", restored))% of the pool")
+                        }
                     }
-                    if let pace = window.evenPaceRemaining(now: now) {
-                        Text("Even pace: \(pace)% left by now")
-                    }
-                    if let restored = window.restoresPercent, restored > 0 {
-                        Text("Restores \(String(format: "%g", restored))% of the pool")
-                    }
+                    .listRowBackground(palette.card.color)
                 }
             }
-            Section(account.signedInLabels.isEmpty ? "Source" : "Signed in") {
+            Section {
                 if account.signedInLabels.isEmpty {
                     Text(account.sourceLabel ?? "")
                         .foregroundStyle(palette.foregroundMuted.color)
+                        .listRowBackground(palette.card.color)
                 } else {
                     ForEach(account.signedInLabels, id: \.self) { label in
                         Text(label)
                             .foregroundStyle(palette.foregroundMuted.color)
+                            .listRowBackground(palette.card.color)
                     }
                 }
+            } header: {
+                Text(account.signedInLabels.isEmpty ? "Source" : "Signed in")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .textCase(nil)
             }
             if let credits = account.resetCredits {
-                Section("Reset credits") {
+                Section {
                     let choice = UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn)
                     Text(choice.summary)
+                        .listRowBackground(palette.card.color)
                     if credits.showsAction {
                         Button(redeeming ? "Using…" : choice.actionLabel) { confirmingCredit = true }
                             .disabled(credits.actionDisabled(busy: redeeming))
+                            .listRowBackground(palette.card.color)
                     }
                     // UsageLimitsSection.tsx:305-309.
                     if !credits.canManage {
                         Text("This connection cannot manage provider accounts.")
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
+                            .listRowBackground(palette.card.color)
                     }
-                    if let creditStatus { Text(creditStatus) }
+                    if let creditStatus {
+                        Text(creditStatus)
+                            .listRowBackground(palette.card.color)
+                    }
+                } header: {
+                    Text("Reset credits")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .textCase(nil)
                 }
             }
         }
@@ -285,7 +350,7 @@ struct UsageAccountDetail: View {
         #endif
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)
-        .confirmationDialog("Use a reset credit?", isPresented: $confirmingCredit, titleVisibility: .visible) {
+        .alert("Use a reset credit?", isPresented: $confirmingCredit) {
             Button("Use credit", action: onRedeem)
             Button("Cancel", role: .cancel) {}
         }

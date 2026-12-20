@@ -533,6 +533,7 @@ async fn unregister_waiting_for_caller_fence_does_not_block_actor_stop() {
                 parent: None,
                 launched_by: None,
                 engine: goat2_contracts::EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
@@ -822,6 +823,7 @@ async fn register_ui_holds_pr_watch_lock_before_linking_and_mcp_register_rejects
             parent: None,
             launched_by: None,
             engine: goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {

@@ -278,6 +278,7 @@ impl Engine {
             cell: String::new(),
             mode: CellMode::Screen,
             deadline_ms: 0,
+            cell_start: Instant::now(),
             next_id,
             count: 0,
             tool_counts: BTreeMap::new(),
@@ -328,7 +329,7 @@ impl Engine {
                 Ok(id)
             })?;
             let b=bridge.clone();
-            let goat_host=Function::new(ctx.clone(), move |ctx: Ctx<'_>, method:String, path:String, args:Option<String>, parallel:bool, call_line:Option<u32>| {
+            let goat_host=Function::new(ctx.clone(), move |ctx: Ctx<'_>, method:String, path:String, args:Option<String>, parallel:bool, call_line:Option<u32>, remaining_wall_ms:Option<f64>| {
                 let mut b=b.borrow_mut();
                 if b.aborted.get() {
                     return Err(throw_json_error(&ctx, r#"{"code":"aborted","reason":"aborted","message":"Cell aborted by host.","retryable":false,"effectStarted":false}"#));
@@ -397,6 +398,13 @@ impl Engine {
                     b.task_count += 1;
                 }
                 let id = b.next_id;
+                let effective_deadline_ms = match remaining_wall_ms {
+                    Some(rem) if rem.is_finite() && rem >= 0.0 => {
+                        let clamped = (rem.floor() as u64).min(b.limits.wall);
+                        b.deadline_ms.min(now_ms().saturating_add(clamped))
+                    }
+                    _ => b.deadline_ms,
+                };
                 let mut frame = json!({
                     "t": "call",
                     "runId": b.run,
@@ -406,7 +414,7 @@ impl Engine {
                     "method": method,
                     "path": path,
                     "args": data,
-                    "deadlineMs": b.deadline_ms
+                    "deadlineMs": effective_deadline_ms
                 });
                 if parallel {
                     frame["parallel"] = json!(true);
@@ -550,9 +558,32 @@ impl Engine {
             let native_clear_sleep=Function::new(ctx.clone(), move |id: f64| -> bool {
                 id.is_finite() && id >= 0.0 && b.borrow_mut().timers.remove(&(id as u64)).is_some()
             })?;
+            let b=bridge.clone();
+            let d_budget=deadline.clone();
+            // Returns [hostMaxCalls, hostMaxWallMs, hostMaxBytes, monotonicElapsedMs, cellRemainingWallMs].
+            let goat_budget_state=Function::new(ctx.clone(), move || -> Vec<f64> {
+                let b = b.borrow();
+                let now = Instant::now();
+                let elapsed_ms = now
+                    .saturating_duration_since(b.cell_start)
+                    .as_millis()
+                    .min(u64::MAX as u128) as f64;
+                let remaining_ms = d_budget.get().map_or(b.limits.wall, |end| {
+                    end.saturating_duration_since(now)
+                        .as_millis()
+                        .min(u64::MAX as u128) as u64
+                }) as f64;
+                vec![
+                    b.limits.calls as f64,
+                    b.limits.wall as f64,
+                    b.limits.output as f64,
+                    elapsed_ms,
+                    remaining_ms,
+                ]
+            })?;
             let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?; guest.set(3, guest_promise.restore(&ctx)?)?; guest.set(4, guest_error.restore(&ctx)?)?; guest.set(5, guest_regexp.restore(&ctx)?)?;
-            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?; native_fns.set(2, goat_can_batch)?; native_fns.set(3, goat_notify)?; native_fns.set(4, native_sleep)?; native_fns.set(5, native_clear_sleep)?;
-            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2], __goatNotify = __natives[3], __nativeSleep = __natives[4], __nativeClearSleep = __natives[5]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4], __guestRegExpPrototype = __guest[5]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __sleep = (ms) => {{ if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) throw new ScreenError('invalid_argument', 'sleep(ms) requires a finite non-negative number of milliseconds; nothing was sent.', true); const id=__nativeSleep(ms); return new Promise((resolve,reject)=>pending.set(id,[() => resolve(undefined),reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}, () => {{ __screenResults.length = 0; __resetCellTimers(); }}, () => {{ try {{ return __screenResults.length ? __jsonStringify(__screenResults) : ''; }} catch (_) {{ return ''; }} }}, () => {{ try {{ return __screenEmitted.length ? __jsonStringify(__screenEmitted) : ''; }} catch (_) {{ return ''; }} }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; let reset_results: Function=functions.get(2)?; let read_results: Function=functions.get(3)?; let read_emitted: Function=functions.get(4)?;
+            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?; native_fns.set(2, goat_can_batch)?; native_fns.set(3, goat_notify)?; native_fns.set(4, native_sleep)?; native_fns.set(5, native_clear_sleep)?; native_fns.set(6, goat_budget_state)?;
+            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2], __goatNotify = __natives[3], __nativeSleep = __natives[4], __nativeClearSleep = __natives[5], __goatBudgetState = __natives[6]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4], __guestRegExpPrototype = __guest[5]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine,remainingWallMs) => {{ const id=__goatNative(method,path,args,parallel,callLine,remainingWallMs); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __sleep = (ms) => {{ if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) throw new ScreenError('invalid_argument', 'sleep(ms) requires a finite non-negative number of milliseconds; nothing was sent.', true); const id=__nativeSleep(ms); return new Promise((resolve,reject)=>pending.set(id,[() => resolve(undefined),reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}, () => {{ __screenResults.length = 0; __resetCellTimers(); __resetGoatBudgets(); }}, () => {{ try {{ return __screenResults.length ? __jsonStringify(__screenResults) : ''; }} catch (_) {{ return ''; }} }}, () => {{ try {{ return __screenEmitted.length ? __jsonStringify(__screenEmitted) : ''; }} catch (_) {{ return ''; }} }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; let reset_results: Function=functions.get(2)?; let read_results: Function=functions.get(3)?; let read_emitted: Function=functions.get(4)?;
             let screen: Value = ctx.globals().get("screen")?;
             let sleep_fn: Value = ctx.globals().get("sleep")?;
             let timers = Array::new(ctx.clone())?;

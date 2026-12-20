@@ -33,6 +33,7 @@ pub(super) fn remote_task(task: &str, key: &str) -> TaskCreateArgs {
         role: None,
         continue_from: None,
         isolation: None,
+        workspace_strategy: None,
         mode: None,
         timeout_ms: None,
         client_request_id: Some(key.into()),

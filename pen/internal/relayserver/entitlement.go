@@ -132,6 +132,7 @@ type Entitlement struct {
 	AllowProxy         bool     `json:"allowProxy,omitempty"`
 	AllowProxySnake    bool     `json:"allow_proxy,omitempty"`
 	NodeID             string   `json:"nodeId,omitempty"`
+	RouteTokenHash     string   `json:"routeTokenHash,omitempty"`
 	Audience           string   `json:"aud,omitempty"`
 	IssuedAt           int64    `json:"iat,omitempty"`
 	NotBefore          int64    `json:"nbf,omitempty"`
@@ -735,6 +736,9 @@ func (v *EntitlementVerifier) VerifyAt(token string, now time.Time) (*Entitlemen
 	}
 	if e.VM != "" && !ValidVMID(e.VM) {
 		return nil, fmt.Errorf("%w: invalid vm", ErrEntitlementMalformed)
+	}
+	if e.RouteTokenHash != "" && !ValidRouteTokenHash(e.RouteTokenHash) {
+		return nil, fmt.Errorf("%w: invalid routeTokenHash", ErrEntitlementMalformed)
 	}
 	if len(e.Scopes) > maxEntitlementScopes {
 		return nil, fmt.Errorf("%w: too many scopes", ErrEntitlementMalformed)

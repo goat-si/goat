@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_device_default_iphone">iPhone</string>
+    <string name="w11f_device_default_ios_simulator">iOS シミュレーター</string>
+    <string name="w11f_device_default_android_physical">Android デバイス</string>
+    <string name="w11f_device_default_android_emulator">Android エミュレーター</string>
+    <string name="w11f_device_screen_iphone">iPhone 画面</string>
+    <string name="w11f_device_screen_ios_simulator">iOS シミュレーター画面</string>
+    <string name="w11f_device_screen_android_physical">Android デバイス画面</string>
+    <string name="w11f_device_screen_android_emulator">Android エミュレーター画面</string>
+    <string name="w11f_device_reconnecting_controls">デバイスコントロールに再接続中…</string>
+    <string name="w11f_device_ok">OK</string>
+    <string name="w11f_device_tools_ownership">この環境の GOAT サーバーが、自身と SSH ホストで使用するデバイスツールのバージョンを選択します。新しいツールバージョンを取得するにはそのサーバーを更新してください。ブラウザやモバイルアプリだけを更新しても、リモートサーバーは更新されません。</string>
+    <string name="w11f_device_tools_policy_unchecked">バージョンはまだ確認されていません。ホストに再接続してバージョンを確認してください。</string>
+    <string name="w11f_device_tools_policy_update_pending">更新が保留中です。必要なツールは次回使用時に自動インストールされます。ホストにネットワーク接続が必要で、古いインストールへのフォールバックは行われません。</string>
+    <string name="w11f_device_tools_policy_auto">必要なツールは必要に応じて自動インストールされます。バージョンの確認だけではインストールも起動も行われません。</string>
+    <string name="w11f_device_tools_not_checked">デバイスツールのバージョンは確認されていません。</string>
+    <string name="w11f_device_tools_hub_name">デバイスハブ</string>
+    <string name="w11f_device_tools_agent_name">エージェントツール</string>
+    <string name="w11f_device_tools_none">なし</string>
+    <string name="w11f_device_tools_installed_word">インストール済み</string>
+    <string name="w11f_device_tools_required_word">必須</string>
+    <string name="w11f_device_tools_running_word">実行中</string>
+    <string name="w11f_remote_could_not_release_control">操作権を解放できませんでした。</string>
+    <string name="w11f_remote_could_not_take_control">操作権を取得できませんでした。</string>
+</resources>

@@ -7,6 +7,9 @@ mod failure;
 mod mhc;
 #[cfg(all(test, unix))]
 mod mhc_tests;
+pub mod pre_compaction;
+#[cfg(test)]
+mod pre_compaction_tests;
 mod probe;
 mod session;
 mod text_generation;
@@ -41,8 +44,10 @@ pub(super) const LAUNCH_VALUE_OPTIONS: &[&str] = &[
 pub(super) const LAUNCH_FLAG_OPTIONS: &[&str] = &[
     "--approve",
     "-a",
+    "--disable-auto-compact",
     "--no-approve",
     "-na",
+    "--no-auto-compact",
     "--no-builtin-tools",
     "-nbt",
     "--no-context-files",
@@ -196,6 +201,22 @@ mod tests {
         assert_eq!(
             resolve_launch_args(&args(&["--custom", "value", "--verbose"]), "OmO").unwrap(),
             args(&["--custom", "value", "--verbose"])
+        );
+    }
+
+    #[test]
+    fn auto_compact_opt_out_flags_are_boolean_and_reject_positional_prompts() {
+        assert_eq!(
+            resolve_launch_args(
+                &args(&["--no-auto-compact", "--disable-auto-compact=false"]),
+                "Pi"
+            )
+            .unwrap(),
+            args(&["--no-auto-compact", "--disable-auto-compact=false"])
+        );
+        assert!(resolve_launch_args(&args(&["--no-auto-compact", "positional"]), "Pi").is_err());
+        assert!(
+            resolve_launch_args(&args(&["--disable-auto-compact", "positional"]), "Pi").is_err()
         );
     }
 }

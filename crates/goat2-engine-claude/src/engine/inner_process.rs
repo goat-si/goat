@@ -295,6 +295,49 @@ impl Inner {
             &self.launch,
             &self.cwd,
         );
+        for allow_pre_compaction in [true, false] {
+            match self
+                .spawn_once(
+                    &selected,
+                    prepared_cwd.as_deref(),
+                    identity,
+                    model,
+                    permission_mode,
+                    subagents,
+                    allow_pre_compaction,
+                )
+                .await
+            {
+                Ok(()) => return Ok(()),
+                Err(SpawnAttemptError::PreCompactionRejected) if allow_pre_compaction => {
+                    self.pre_compaction_latch
+                        .latch_off(&self.provider_instance_id);
+                    tracing::warn!(
+                        target: "goat2_engine_claude::engine",
+                        thread_id = ?self.thread_id,
+                        provider_instance_id = %self.provider_instance_id,
+                        "claude-precompaction-flag-rejected-latched-off"
+                    );
+                    self.kill_process().await;
+                    self.bump_generation();
+                }
+                Err(err) => return Err(err.into_message()),
+            }
+        }
+        Err("Claude rejected precomputeCompactionEnabled".into())
+    }
+
+    #[allow(clippy::too_many_arguments)] // reason: internal spawn helper sharing preflighted launch inputs across single pre-compaction fallback retry
+    async fn spawn_once(
+        self: &Arc<Self>,
+        selected: &LaunchOptions,
+        prepared_cwd: Option<&std::path::Path>,
+        identity: &SessionIdentity,
+        model: &CompiledModel,
+        permission_mode: PermissionMode,
+        subagents: SubagentPolicy,
+        allow_pre_compaction: bool,
+    ) -> Result<(), SpawnAttemptError> {
         // Project-relative launch files (`--settings ../settings.json`, MCP trust and tool-search
         // config) keep the project cwd as their base. Only the child process working directory moves
         // to the junction: resolving those files through the alias would make `..` the links folder.
@@ -312,17 +355,32 @@ impl Inner {
         // sweeps it after a crash), and its tool commands run through the record's shell prefix (#5684).
         let marker = util::uuid();
         let record = match &self.launch.processes {
-            Some(registry) => Some(RecordGuard::new(registry, &marker)?),
+            Some(registry) => {
+                Some(RecordGuard::new(registry, &marker).map_err(SpawnAttemptError::Fatal)?)
+            }
             None => None,
         };
         let (mut launch, folds, effective_mode) = if self.bot_api_confined {
-            crate::launch::build_bot_api_confined_launch(&selected, &req)?
+            crate::launch::build_bot_api_confined_launch(selected, &req)
+                .map_err(SpawnAttemptError::Fatal)?
         } else if let Some(allowed_tools) = &self.strict_mcp_only_tools {
-            crate::launch::build_strict_mcp_launch(&selected, &req, allowed_tools)?
+            crate::launch::build_strict_mcp_launch(selected, &req, allowed_tools)
+                .map_err(SpawnAttemptError::Fatal)?
         } else {
-            build_launch(&selected, &req)?
+            build_launch(selected, &req).map_err(SpawnAttemptError::Fatal)?
         };
-        crate::windows_cwd::use_process_cwd(&mut launch, prepared_cwd.as_deref());
+        let injected_pre_compaction = allow_pre_compaction
+            && !self.bot_api_confined
+            && self.strict_mcp_only_tools.is_none()
+            && crate::pre_compaction::apply_for_session(
+                &mut launch,
+                &folds.settings,
+                &self.cwd,
+                &self.provider_instance_id,
+                &self.pre_compaction_latch,
+                &|n| self.launch_env(n),
+            );
+        crate::windows_cwd::use_process_cwd(&mut launch, prepared_cwd);
         if let Some(record) = &record {
             crate::launch::route_tool_commands(
                 &mut launch,
@@ -340,27 +398,33 @@ impl Inner {
         // reopen refused here starts no CLI at all. The permit is held across the spawn only and
         // dropped before anything awaits (a second permit is never asked for while one is held).
         let permit = match &self.session_gate {
-            Some(gate) => Some(
-                gate.acquire()
-                    .await
-                    .map_err(|SendRefused| SEND_REFUSED_MEMORY_WITHDRAWN.to_string())?,
-            ),
+            Some(gate) => Some(gate.acquire().await.map_err(|SendRefused| {
+                SpawnAttemptError::Fatal(SEND_REFUSED_MEMORY_WITHDRAWN.to_string())
+            })?),
             None => None,
         };
         let spawned = ChildProcess::spawn(&launch);
         drop(permit);
         let mut child = spawned.map_err(|error| {
-            format!("could not start {}: {error}", self.launch.binary.display())
+            SpawnAttemptError::Fatal(format!(
+                "could not start {}: {error}",
+                self.launch.binary.display()
+            ))
         })?;
         // From here the child's own sweeps remove the record.
         if let Some(record) = record {
             record.keep();
         }
-        let stdin = child.take_stdin().ok_or("claude stdin unavailable")?;
-        let stdout = child.take_stdout().ok_or("claude stdout unavailable")?;
+        let stdin = child
+            .take_stdin()
+            .ok_or_else(|| SpawnAttemptError::Fatal("claude stdin unavailable".into()))?;
+        let stdout = child
+            .take_stdout()
+            .ok_or_else(|| SpawnAttemptError::Fatal("claude stdout unavailable".into()))?;
         let generation = self.bump_generation();
         self.pgid.store(child.pid(), Ordering::SeqCst);
         let startup_stderr = child.stderr_handle();
+        let mut startup_stderr_closed = child.stderr_closed();
         if let Ok(mut stderr) = self.stderr.lock() {
             *stderr = Some((generation, child.stderr_handle(), child.stderr_closed()));
         }
@@ -403,12 +467,16 @@ impl Inner {
                     writer.take();
                 }
                 child.shutdown().await;
-                return Err("Claude is shutting down".into());
+                return Err(SpawnAttemptError::Fatal("Claude is shutting down".into()));
             }
             *slot = Some(Process { child, generation });
         }
         let initialized = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let opened = Arc::clone(&initialized);
+        let boot_exit = Arc::new(crate::pre_compaction::BootExitPolicy::new(
+            injected_pre_compaction,
+        ));
+        let reader_boot_exit = Arc::clone(&boot_exit);
         let reader = Arc::clone(self);
         tokio::spawn(async move {
             let result = read_bounded_lines(
@@ -441,7 +509,11 @@ impl Inner {
                 );
             }
             reader
-                .on_eof(generation, opened.load(Ordering::Acquire))
+                .on_eof(
+                    generation,
+                    opened.load(Ordering::Acquire),
+                    &reader_boot_exit,
+                )
                 .await;
         });
 
@@ -460,25 +532,41 @@ impl Inner {
         }
         // P0-01.8: the request that carries the session's instructions (frozen memory included),
         // written only under a permit of the session's gate.
-        self.control_gated(
-            Value::Object(initialize),
-            self.options.boot_timeout,
-            self.session_gate.clone(),
-        )
-        .await
-        .map_err(|error| {
+        if let Err(error) = self
+            .control_gated(
+                Value::Object(initialize),
+                self.options.boot_timeout,
+                self.session_gate.clone(),
+            )
+            .await
+        {
             if is_send_refused(&error) {
-                error
-            } else {
-                let cause = startup_stderr
-                    .lock()
-                    .ok()
-                    .and_then(|tail| goat2_engine_api::cli::node_startup_cause(&tail.text()))
-                    .unwrap_or(error);
-                format!("Claude did not initialize: {cause}")
+                return Err(SpawnAttemptError::Fatal(error));
             }
-        })?;
+            if injected_pre_compaction
+                && crate::pre_compaction::startup_rejected_flag(
+                    &error,
+                    &startup_stderr,
+                    &mut startup_stderr_closed,
+                    STDERR_DRAIN,
+                )
+                .await
+            {
+                return Err(SpawnAttemptError::PreCompactionRejected);
+            }
+            let cause = startup_stderr
+                .lock()
+                .ok()
+                .and_then(|tail| goat2_engine_api::cli::node_startup_cause(&tail.text()))
+                .unwrap_or(error);
+            return Err(SpawnAttemptError::Fatal(format!(
+                "Claude did not initialize: {cause}"
+            )));
+        }
         initialized.store(true, Ordering::Release);
+        if boot_exit.release_after_init() {
+            self.finish_eof(generation, true).await;
+        }
         if self.bot_api_confined {
             return Ok(());
         }
@@ -517,15 +605,17 @@ impl Inner {
                     named
                 }
                 Err(error) if error.starts_with("Control request timeout") => {
-                    return Err(format!(
+                    return Err(SpawnAttemptError::Fatal(format!(
                         "Claude did not register the GOAT MCP server: {error}"
-                    ));
+                    )));
                 }
                 Err(_)
                     if self.state.lock().map(|s| s.exited).unwrap_or(true)
                         || self.writer.lock().map(|w| w.is_none()).unwrap_or(true) =>
                 {
-                    return Err("Claude exited while registering the GOAT MCP server".into());
+                    return Err(SpawnAttemptError::Fatal(
+                        "Claude exited while registering the GOAT MCP server".into(),
+                    ));
                 }
                 // Claude refused the request: every server counts as unavailable.
                 Err(_) => requested.clone(),
@@ -618,7 +708,26 @@ impl Inner {
         }
     }
 
-    pub(super) async fn on_eof(&self, generation: u64, initialized: bool) {
+    pub(super) async fn on_eof(
+        &self,
+        generation: u64,
+        initialized: bool,
+        boot_exit: &crate::pre_compaction::BootExitPolicy,
+    ) {
+        if generation != self.generation.load(Ordering::SeqCst) {
+            return;
+        }
+        if boot_exit.try_hold_eof() {
+            if let Ok(mut controls) = self.controls.lock() {
+                controls.clear();
+            }
+            self.reap(generation).await;
+            return;
+        }
+        self.finish_eof(generation, initialized).await;
+    }
+
+    async fn finish_eof(&self, generation: u64, initialized: bool) {
         if generation != self.generation.load(Ordering::SeqCst) {
             return;
         }
@@ -875,47 +984,6 @@ impl Inner {
             && let Some(mut process) = process.take()
         {
             process.child.terminate_group().await;
-        }
-    }
-}
-
-/// A launch record made before its CLI starts; removed again unless [Self::keep] hands it to the started child.
-struct RecordGuard {
-    registry: crate::process::orphans::ProcessRegistry,
-    marker: String,
-    prefix: PathBuf,
-    kept: bool,
-}
-
-impl RecordGuard {
-    fn new(
-        registry: &crate::process::orphans::ProcessRegistry,
-        marker: &str,
-    ) -> Result<Self, String> {
-        // The data dir's path stays out of the message (it reaches the thread).
-        let prefix = registry.register(marker).map_err(|error| {
-            format!(
-                "GOAT could not record the Claude process before starting it ({})",
-                error.kind()
-            )
-        })?;
-        Ok(Self {
-            registry: registry.clone(),
-            marker: marker.to_owned(),
-            prefix,
-            kept: false,
-        })
-    }
-
-    fn keep(mut self) {
-        self.kept = true;
-    }
-}
-
-impl Drop for RecordGuard {
-    fn drop(&mut self) {
-        if !self.kept {
-            self.registry.forget(&self.marker);
         }
     }
 }

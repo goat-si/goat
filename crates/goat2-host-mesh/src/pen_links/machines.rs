@@ -679,6 +679,15 @@ impl PenLinks {
     /// Resolve a user/MCP `host` target (bound device id, bound Pen node id, or unique bound member name)
     /// to `(pen_node_id, device_id)`. Never resolves unbound or non-member machines.
     pub fn resolve_host_target(&self, query: &str) -> Result<(String, String), PeerStatusError> {
+        self.resolve_host_target_named(query)
+            .map(|(node_id, device_id, _)| (node_id, device_id))
+    }
+
+    /// Like [Self::resolve_host_target], also returning the peer's configured Pen member name (alias).
+    pub fn resolve_host_target_named(
+        &self,
+        query: &str,
+    ) -> Result<(String, String, String), PeerStatusError> {
         let q = query.trim();
         if q.is_empty() {
             return Err(PeerStatusError::NotFound);
@@ -687,22 +696,24 @@ impl PenLinks {
         if let Some(node_id) = self.bindings.node_of(q)
             && self.has_member(&node_id)
         {
-            return Ok((node_id, q.to_owned()));
+            let name = self.member_name(&node_id).unwrap_or_default();
+            return Ok((node_id, q.to_owned(), name));
         }
         // 2. Exact match by Pen node id (must be both a current member and bound).
         if self.has_member(q)
             && let Some(device_id) = self.bindings.device_of(q)
         {
-            return Ok((q.to_owned(), device_id));
+            let name = self.member_name(q).unwrap_or_default();
+            return Ok((q.to_owned(), device_id, name));
         }
         // 3. Unique case-insensitive match by member name among bound current members.
         let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-        let mut matches: Vec<(String, String)> = Vec::new();
+        let mut matches: Vec<(String, String, String)> = Vec::new();
         for (node_id, m) in held.iter() {
             if m.info.name.eq_ignore_ascii_case(q)
                 && let Some(device_id) = self.bindings.device_of(node_id)
             {
-                matches.push((node_id.clone(), device_id));
+                matches.push((node_id.clone(), device_id, m.info.name.clone()));
             }
         }
         drop(held);

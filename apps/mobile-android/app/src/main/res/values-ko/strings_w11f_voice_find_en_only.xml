@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_voice_start_dictation">받아쓰기 시작</string>
+    <string name="w11f_voice_open_mic_settings">마이크 설정 열기</string>
+    <string name="w11f_voice_retry_dictation">받아쓰기 다시 시도</string>
+    <string name="w11f_voice_preparing_voice_input">음성 입력 준비 중</string>
+    <string name="w11f_voice_err_draft_unavailable">이 초안을 더 이상 사용할 수 없습니다.</string>
+    <string name="w11f_voice_err_already_active">다른 음성 녹음이 이미 진행 중입니다.</string>
+    <string name="w11f_voice_err_not_available">음성 변환을 사용할 수 없습니다.</string>
+    <string name="w11f_voice_err_mic_required">음성 입력을 사용하려면 마이크 접근 권한이 필요합니다.</string>
+    <string name="w11f_voice_err_busy">음성 변환이 아직 마무리되는 중입니다. 잠시 후 다시 시도하세요.</string>
+    <string name="w11f_voice_err_unsupported_locale">이 언어에서는 음성 변환을 사용할 수 없습니다.</string>
+    <string name="w11f_voice_err_prepare_failed">음성 변환을 준비할 수 없습니다.</string>
+    <string name="w11f_voice_err_start_failed">음성 녹음을 시작할 수 없습니다.</string>
+    <string name="w11f_voice_err_finish_failed">음성 녹음을 완료할 수 없습니다.</string>
+    <string name="w11f_voice_err_stale">음성 입력 중에 초안이 변경되어 변환 텍스트가 추가되지 않았습니다.</string>
+    <string name="w11f_voice_err_no_speech">음성이 감지되지 않았습니다.</string>
+    <string name="w11f_voice_err_transcribe_failed">이 녹음을 변환할 수 없습니다.</string>
+    <string name="w11f_voice_err_background">앱이 백그라운드로 이동하여 음성 입력이 중지되었습니다.</string>
+    <string name="w11f_voice_err_interrupted">음성 녹음이 중단되었습니다.</string>
+</resources>

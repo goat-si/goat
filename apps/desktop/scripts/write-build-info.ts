@@ -129,7 +129,7 @@ export function validateBuildInfo(info: BuildInfo): BuildInfo {
 
 export function serializeBuildInfo(info: BuildInfo): string {
   const v = validateBuildInfo(info);
-  const ordered: BuildInfo = {
+  const ordered = {
     commit: v.commit,
     sha: v.sha,
     branch: v.branch,
@@ -138,6 +138,7 @@ export function serializeBuildInfo(info: BuildInfo): string {
     inspect: v.inspect,
     channel: v.channel,
     hostVersion: v.hostVersion,
+    desktopHostCompatibility: readFileSync(new URL("../../../crates/goat2-host-kit/src/desktop-host-compatibility.txt", import.meta.url), "utf8").trim(),
   };
   return `${JSON.stringify(ordered, null, 2)}\n`;
 }

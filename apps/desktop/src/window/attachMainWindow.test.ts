@@ -8,6 +8,15 @@ import ts from "typescript";
 
 interface LoadedAttachMainWindow {
   readonly displayBounds: typeof import("./attachMainWindow.ts").displayBounds;
+  readonly attachMainWindowNavigation: (
+    win: unknown,
+    deps: {
+      readonly isAppUrl: (url: string | undefined) => boolean;
+      readonly isAllowedSubframeUrl?: (url: string | undefined) => boolean;
+      readonly openExternalIfSafe: (url: unknown) => Promise<boolean>;
+      readonly log: (line: string) => void;
+    },
+  ) => void;
   readonly attachPreviewWebviews: (
     win: unknown,
     deps: {
@@ -201,6 +210,120 @@ describe("attachPreviewWebviews", () => {
       /(?:^|[,{\s])previewManager(?:\s*,|\s*:|\s*$)/u,
       "main.ts must pass previewManager directly to attachPreviewWebviews so setMainWindow(win) runs",
     );
+  });
+
+  it("allows trusted sandbox shell subframes on main windows while blocking top-level, redirect, and external subframe navigations (#6835)", () => {
+    const { attachMainWindowNavigation } = loadAttachMainWindow();
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    let windowOpenHandler: ((details: Record<string, unknown>) => { action: string }) | undefined;
+    const win = {
+      on: () => undefined,
+      webContents: {
+        mainFrame: { url: "goat2://app/threads/t1" },
+        getURL: () => "goat2://app/threads/t1",
+        setWindowOpenHandler(handler: (details: Record<string, unknown>) => { action: string }) {
+          windowOpenHandler = handler;
+        },
+        on(event: string, listener: (...args: unknown[]) => void) {
+          listeners.set(event, listener);
+        },
+      },
+    };
+    const opened: unknown[] = [];
+    const logs: string[] = [];
+    const applicationUrl = "goat2-nightly://app/";
+    const isAppUrl = (url: string | undefined) =>
+      url !== undefined &&
+      url.startsWith("goat2-nightly://app/") &&
+      !url.startsWith("goat2-nightly://app/live-visual-shell.html") &&
+      !url.startsWith("goat2-nightly://app/artifact-shell.html");
+    const isAllowedSubframeUrl = (url: string | undefined) =>
+      url !== undefined &&
+      (url.startsWith("goat2-nightly://app/live-visual-shell.html") ||
+        url.startsWith("goat2-nightly://app/artifact-shell.html") ||
+        url.startsWith("http://127.0.0.1:3873/api/assets/") ||
+        url.startsWith("http://127.0.0.1:3873/api/artifacts/render/"));
+
+    attachMainWindowNavigation(win, {
+      isAppUrl,
+      isAllowedSubframeUrl,
+      openExternalIfSafe: async (url) => {
+        opened.push(url);
+        return true;
+      },
+      log: (line) => logs.push(line),
+    });
+
+    const willFrameNavigate = listeners.get("will-frame-navigate");
+    const willNavigate = listeners.get("will-navigate");
+    const willRedirect = listeners.get("will-redirect");
+    assert.equal(typeof willFrameNavigate, "function");
+    assert.equal(typeof willNavigate, "function");
+    assert.equal(typeof willRedirect, "function");
+    assert.equal(typeof windowOpenHandler, "function");
+
+    // 1. Live visual shell, artifact shell, html.render asset, and HTML Artifact Preview iframes are allowed in subframes.
+    for (const allowedSubframeUrl of [
+      `${applicationUrl}live-visual-shell.html?compact=1#goat-theme=%7B%7D`,
+      `${applicationUrl}artifact-shell.html`,
+      "http://127.0.0.1:3873/api/assets/tok-1/page.html#goat-theme=%7B%7D",
+      "http://127.0.0.1:3873/api/artifacts/render/tok-1/index.html",
+    ]) {
+      let prevented = false;
+      willFrameNavigate?.({
+        preventDefault: () => { prevented = true; },
+        isMainFrame: false,
+        url: allowedSubframeUrl,
+      });
+      assert.equal(prevented, false, `main window subframe must allow ${allowedSubframeUrl}`);
+    }
+
+    // 2. External subframe navigation remains blocked.
+    let subExternalPrevented = false;
+    willFrameNavigate?.({
+      preventDefault: () => { subExternalPrevented = true; },
+      isMainFrame: false,
+      url: "https://evil.example/live-visual-shell.html",
+    });
+    assert.equal(subExternalPrevented, true);
+
+    // 3. Top-level navigation to /live-visual-shell.html or /api/artifacts/render/... remains blocked.
+    for (const blockedTopUrl of [
+      `${applicationUrl}live-visual-shell.html`,
+      "http://127.0.0.1:3873/api/artifacts/render/tok-1/index.html",
+    ]) {
+      let topPrevented = false;
+      willNavigate?.({ preventDefault: () => { topPrevented = true; } }, blockedTopUrl);
+      assert.equal(topPrevented, true, `main window top-level must block ${blockedTopUrl}`);
+    }
+
+    // 4. Redirect to /live-visual-shell.html or /api/artifacts/render/... (main or subframe) remains blocked.
+    for (const blockedRedirectUrl of [
+      `${applicationUrl}live-visual-shell.html`,
+      "http://127.0.0.1:3873/api/artifacts/render/tok-1/index.html",
+    ]) {
+      let redirectPrevented = false;
+      willRedirect?.(
+        { preventDefault: () => { redirectPrevented = true; }, isMainFrame: false },
+        blockedRedirectUrl,
+      );
+      assert.equal(redirectPrevented, true, `main window redirect must block ${blockedRedirectUrl}`);
+    }
+
+    // 5. Subframe window.open from /live-visual-shell.html remains denied.
+    const openVerdict = windowOpenHandler?.({
+      url: "https://evil.example/",
+      disposition: "foreground-tab",
+      userGesture: true,
+      frame: { url: "goat2://app/live-visual-shell.html" },
+    });
+    assert.equal(openVerdict?.action, "deny");
+    assert.equal(opened.includes("https://evil.example/"), false);
+
+    // 6. Verify main.ts wires isAllowedSubframeUrl into attachMainWindowNavigation and createMainIpcHandlers.
+    const mainSource = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
+    assert.match(mainSource, /attachMainWindowNavigation\(\s*win\s*,\s*\{[^}]*isAllowedSubframeUrl[^}]*\}\s*\)/u);
+    assert.match(mainSource, /createMainIpcHandlers\(\{[\s\S]*?isAllowedSubframeUrl/u);
   });
 });
 

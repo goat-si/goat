@@ -140,6 +140,8 @@ fn registry_schema_fields_match_structs() {
                 full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
                 full["examples"][0]["args"]["capabilities"] =
                     json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
+                full["examples"][0]["args"]["workspaceStrategy"] =
+                    json!({"type": "worktree", "githubRepo": "owner/repo"});
                 fields::<api::TaskCreateArgs>(&full);
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
@@ -211,7 +213,11 @@ fn registry_schema_fields_match_structs() {
                     "runLimit": 1, "maxCharsPerItem": 1}),
             ),
             "thread.turn_diff" => fields_host::<api::ThreadTurnDiffArgs>(e),
-            "thread.list" => fields::<api::ThreadListArgs>(e),
+            "thread.list" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["clientRequestId"] = json!("req-1");
+                fields::<api::ThreadListArgs>(&full);
+            }
             "thread.replies_inbox" => fields::<api::ThreadRepliesInboxArgs>(e),
             "mailbox.register" => fields::<api::MailboxRegisterArgs>(e),
             "mailbox.send" => fields_of::<api::MailboxSendArgs>(
@@ -454,7 +460,7 @@ fn registry_schema_fields_match_structs() {
             ),
             "pull_request.create" => fields_of::<goat2_contracts::PullRequestCreateMcpInput>(
                 e,
-                json!({"title":"Open the change","clientRequestId":"k","threadId":"t",
+                json!({"title":"Open the change","clientRequestId":"k","threadId":"t","cwd":"subrepo",
                     "body":"Description","head":"topic","base":"main","expectedHeadSha":"a".repeat(40),
                     "draft":true,"link":false}),
             ),
