@@ -12,6 +12,7 @@ struct BotsRosterColumn: View {
     let now: Date
     /// The workspace's machines; a bot's machine is named from them by id.
     let machines: [MachineSummary]
+    var precomputedMachineNamesByID: [String: String]? = nil
     var loadAvatar: BotAvatarImageLoader? = nil
     let onOpen: (BotRosterEntry) -> Void
     let onPin: (BotRosterEntry) -> Void
@@ -19,7 +20,7 @@ struct BotsRosterColumn: View {
     let onToggleMore: () -> Void
 
     var body: some View {
-        let machineNamesByID: [String: String] = Dictionary(
+        let machineNamesByID: [String: String] = precomputedMachineNamesByID ?? Dictionary(
             machines.map { ($0.id, $0.name) },
             uniquingKeysWith: { first, _ in first }
         )
@@ -83,23 +84,46 @@ struct BotsRosterColumn: View {
                 Spacer(minLength: 0)
             }
         } else {
-            let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 3)
-            LazyVGrid(columns: columns, alignment: .center, spacing: 16) {
-                ForEach(sections.pinned) { entry in
-                    if let bot = botsByID[entry.id] {
-                        PinnedBotFace(
-                            bot: bot,
-                            isMain: entry.kind == .main,
-                            status: status(bot, isMain: entry.kind == .main, machineNamesByID: machineNamesByID),
-                            showsStatus: false,
-                            loadAvatar: loadAvatar,
-                            onUnpin: entry.kind == .member ? { onUnpin(entry) } : nil,
-                            onOpen: { onOpen(entry) }
-                        )
+            // RN BotsTabScreen.tsx:698-701 (`flex-row flex-wrap justify-around`) & GoatBotRosterCoreView.swift:283-325:
+            // Chunk pinned bots into rows of up to 3 and distribute free space evenly so 1 pinned bot is centered
+            // and 2 pinned bots are balanced instead of pinned to the left track of a 3-column grid.
+            let pinnedRows = Self.chunkedPinnedEntries(sections.pinned, rowSize: 3)
+            VStack(spacing: 16) {
+                ForEach(Array(pinnedRows.enumerated()), id: \.offset) { _, row in
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(row) { entry in
+                            if let bot = botsByID[entry.id] {
+                                Spacer(minLength: 0)
+                                PinnedBotFace(
+                                    bot: bot,
+                                    isMain: entry.kind == .main,
+                                    status: status(bot, isMain: entry.kind == .main, machineNamesByID: machineNamesByID),
+                                    showsStatus: false,
+                                    loadAvatar: loadAvatar,
+                                    onUnpin: entry.kind == .member ? { onUnpin(entry) } : nil,
+                                    onOpen: { onOpen(entry) }
+                                )
+                                Spacer(minLength: 0)
+                            }
+                        }
                     }
+                    .frame(maxWidth: .infinity)
                 }
             }
         }
+    }
+
+    nonisolated static func chunkedPinnedEntries(_ entries: [BotRosterEntry], rowSize: Int = 3) -> [[BotRosterEntry]] {
+        let size = max(1, rowSize)
+        var rows: [[BotRosterEntry]] = []
+        rows.reserveCapacity((entries.count + size - 1) / size)
+        var idx = 0
+        while idx < entries.count {
+            let end = min(idx + size, entries.count)
+            rows.append(Array(entries[idx..<end]))
+            idx = end
+        }
+        return rows
     }
 }
 

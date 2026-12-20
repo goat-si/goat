@@ -25,6 +25,7 @@ public protocol GoatCoreBotSettingsCalling: Sendable {
     func setSettingsBotModel(environmentID: String, botID: String, selection: SettingsBotModelChoice) async throws
     func setSettingsBotFallbacks(environmentID: String, botID: String, fallbacks: [SettingsBotFallback]) async throws
     func saveSettingsBotProfile(environmentID: String, botID: String, update: SettingsBotProfileUpdate) async throws
+    func createBotProfile(_ request: NewBotRequest) async throws -> BotCreateResult
     func loadSettingsBotProactive(environmentID: String) async throws -> SettingsBotProactiveSnapshot
     func saveSettingsBotProactive(environmentID: String, settings: SettingsBotProactiveSettings) async throws
     func runSettingsBotProactive(environmentID: String) async throws -> String
@@ -126,6 +127,9 @@ public extension GoatCoreBotSettingsCalling {
     }
     func saveSettingsBotProfile(environmentID: String, botID: String, update: SettingsBotProfileUpdate) async throws {
         throw GoatCoreError.coreBindingNotAttached(operation: "saveSettingsBotProfile")
+    }
+    func createBotProfile(_ request: NewBotRequest) async throws -> BotCreateResult {
+        throw GoatCoreError.coreBindingNotAttached(operation: "createBotProfile")
     }
     func loadSettingsBotAvatar(environmentID: String, path: String) async throws -> Data {
         throw GoatCoreError.coreBindingNotAttached(operation: "loadSettingsBotAvatar")

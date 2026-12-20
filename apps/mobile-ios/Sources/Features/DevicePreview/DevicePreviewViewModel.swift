@@ -65,6 +65,8 @@ public final class DevicePreviewViewModel {
     private var streamGeneration: UInt64 = 0
     private var activeStreamKey: String?
     private var streamTask: Task<Void, Never>?
+    private var frameDecodeTask: Task<Void, Never>?
+    private var pendingDecodeSeq: UInt64?
     private var bootstrapTask: Task<Void, Never>?
     private var drainTask: Task<Void, Never>?
     private var recoveredOnce = false
@@ -236,12 +238,29 @@ public final class DevicePreviewViewModel {
     private func accept(_ incoming: DevicePreviewFrame) {
         guard !liveAccessGate.isBlocked else { return }
         if let last = lastFrameSeq, incoming.seq <= last { return }
-        guard let image = Self.decodeImage(incoming.imageData) else { return }
-        frame = incoming
-        frameImage = image
-        lastFrameSeq = incoming.seq
-        stalledMessage = nil
-        if streamStatus == .connecting { handle(.status(.streaming)) }
+        if let pending = pendingDecodeSeq, incoming.seq <= pending { return }
+        frameDecodeTask?.cancel()
+        pendingDecodeSeq = incoming.seq
+        let generation = streamGeneration
+        let bytes = incoming.imageData
+        frameDecodeTask = Task { [weak self] in
+            let image = await Task.detached(priority: .userInitiated) {
+                Self.decodeImage(bytes)
+            }.value
+            guard let self, !Task.isCancelled, self.streamGeneration == generation, !self.liveAccessGate.isBlocked else {
+                return
+            }
+            if self.pendingDecodeSeq == incoming.seq {
+                self.pendingDecodeSeq = nil
+            }
+            if let last = self.lastFrameSeq, incoming.seq <= last { return }
+            guard let image else { return }
+            self.frame = incoming
+            self.frameImage = image
+            self.lastFrameSeq = incoming.seq
+            self.stalledMessage = nil
+            if self.streamStatus == .connecting { self.handle(.status(.streaming)) }
+        }
     }
 
     private func setInputConnected(_ connected: Bool) {
@@ -443,6 +462,9 @@ public final class DevicePreviewViewModel {
         streamGeneration &+= 1
         streamTask?.cancel()
         streamTask = nil
+        frameDecodeTask?.cancel()
+        frameDecodeTask = nil
+        pendingDecodeSeq = nil
         bootstrapTask?.cancel()
         bootstrapTask = nil
         if let drainTask {
@@ -524,9 +546,17 @@ public final class DevicePreviewViewModel {
 
     // MARK: Helpers
 
-    static func decodeImage(_ data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    nonisolated static func decodeImage(_ data: Data) -> CGImage? {
+        guard !data.isEmpty,
+              let source = CGImageSourceCreateWithData(
+                  data as CFData,
+                  [kCGImageSourceShouldCache: false] as CFDictionary
+              ) else { return nil }
+        return CGImageSourceCreateImageAtIndex(
+            source,
+            0,
+            [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        )
     }
 
     static func message(for error: any Error) -> String {

@@ -30,9 +30,20 @@ public struct BotsTabView: View {
         .onAppear {
             tabMounted = true
             syncComputer()
+            if let liveBots = workspace.snapshot?.bots, !liveBots.isEmpty {
+                viewModel.recordLiveRoster(liveBots)
+            }
             armRecovery()
         }
-        .onDisappear { tabMounted = false }
+        .onDisappear {
+            tabMounted = false
+            scheduler.cancel()
+        }
+        .onChange(of: workspace.snapshot?.bots) { _, liveBots in
+            if let liveBots, !liveBots.isEmpty {
+                viewModel.recordLiveRoster(liveBots)
+            }
+        }
         .onChange(of: workspace.snapshot?.activeMachine?.id) { _, machineID in
             viewModel.computerID = machineID ?? ""
             if let sheet, sheet.openedOnMachineID != viewModel.computerID {
@@ -107,40 +118,47 @@ public struct BotsTabView: View {
         case .pairCard:
             BotsPairCard(onScan: routes.addEnvironmentAvailable() ? { routes.openAddEnvironment() } : nil)
         case .roster(let strip):
-            if let bots = workspace.snapshot?.bots {
-                if bots.isEmpty, strip == nil, (workspace.snapshot?.machines.onlineCount ?? 0) > 0 {
-                    // Show a crisp loading skeleton while async multi-host `list_bots` hydration completes.
-                    BotsPendingSkeleton(
-                        bodyState: BotsPendingBody(
-                            facePlaceholders: BotRosterSections.defaultPinnedBots,
-                            rowPlaceholders: 0,
-                            showsMorePlaceholder: false,
-                            syncingLine: BotsBodyState.syncingLine,
-                            recovery: nil
-                        ),
-                        showRecovery: false,
-                        onRecover: nil
+            let machines = workspace.snapshot?.machines ?? []
+            let liveBots = workspace.snapshot?.bots ?? []
+            let effectiveBots = liveBots.isEmpty
+                ? viewModel.cachedOfflineBots(for: machines)
+                : liveBots
+            if effectiveBots.isEmpty, strip == nil, machines.onlineCount > 0 {
+                // Show a crisp loading skeleton while async multi-host `list_bots` hydration completes.
+                BotsPendingSkeleton(
+                    bodyState: BotsPendingBody(
+                        facePlaceholders: BotRosterSections.defaultPinnedBots,
+                        rowPlaceholders: 0,
+                        showsMorePlaceholder: false,
+                        syncingLine: BotsBodyState.syncingLine,
+                        recovery: nil
+                    ),
+                    showRecovery: false,
+                    onRecover: nil
+                )
+            } else if !effectiveBots.isEmpty {
+                let projection = viewModel.rosterProjection(for: effectiveBots)
+                let machineNamesByID = Dictionary(
+                    machines.map { ($0.id, $0.name) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                let avatarLoader = makeAvatarLoader()
+                // RN ticks working time once a minute only while visible and a bot is actively working.
+                TimelineView(ConditionalMinuteTimelineSchedule(isActive: isTabActive && projection.hasWorkingBot)) { context in
+                    BotsRosterColumn(
+                        botsByID: projection.botsByID,
+                        sections: projection.sections,
+                        onlyBot: effectiveBots.count == 1,
+                        showAll: viewModel.showAllUnpinned,
+                        now: context.date,
+                        machines: machines,
+                        precomputedMachineNamesByID: machineNamesByID,
+                        loadAvatar: avatarLoader,
+                        onOpen: { open($0, in: effectiveBots) },
+                        onPin: { viewModel.pin(botID: $0.id, in: effectiveBots) },
+                        onUnpin: { viewModel.unpin(botID: $0.id, in: effectiveBots) },
+                        onToggleMore: { viewModel.toggleShowAll() }
                     )
-                } else {
-                    let projection = viewModel.rosterProjection(for: bots)
-                    let machines = workspace.snapshot?.machines ?? []
-                    let avatarLoader = makeAvatarLoader()
-                    // RN ticks working time once a minute only while visible and a bot is actively working.
-                    TimelineView(ConditionalMinuteTimelineSchedule(isActive: isTabActive && projection.hasWorkingBot)) { context in
-                        BotsRosterColumn(
-                            botsByID: projection.botsByID,
-                            sections: projection.sections,
-                            onlyBot: bots.count == 1,
-                            showAll: viewModel.showAllUnpinned,
-                            now: context.date,
-                            machines: machines,
-                            loadAvatar: avatarLoader,
-                            onOpen: { open($0) },
-                            onPin: { viewModel.pin(botID: $0.id, in: workspace.snapshot?.bots ?? []) },
-                            onUnpin: { viewModel.unpin(botID: $0.id, in: workspace.snapshot?.bots ?? []) },
-                            onToggleMore: { viewModel.toggleShowAll() }
-                        )
-                    }
                 }
             }
             if let strip {
@@ -188,7 +206,7 @@ public struct BotsTabView: View {
                 onlineCount: online,
                 activeMachineName: active?.name,
                 activeMachineOnline: active?.status.countsAsOnline == true,
-                retryPossible: false
+                retryPossible: true
             )
         )
     }
@@ -254,10 +272,10 @@ public struct BotsTabView: View {
 
     @State private var newBotAlert: NewBotAlert?
 
-    private func open(_ entry: BotRosterEntry) {
+    private func open(_ entry: BotRosterEntry, in bots: [BotRosterItem]) {
         // RN selects GoatBot for every bot: no member id for the main bot, and a member with no session thread names
         // the roster's machine (BotsTabScreen.tsx:495-510).
-        guard let item = workspace.snapshot?.bots.first(where: { $0.id == entry.id }) else { return }
+        guard let item = bots.first(where: { $0.id == entry.id }) else { return }
         routes.openGoatBotRoute(BotsOpenRouting.goatBotRoute(kind: entry.kind, bot: item))
     }
 
