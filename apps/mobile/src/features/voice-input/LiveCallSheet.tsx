@@ -51,6 +51,13 @@ function useErrorCopy(cause: LiveErrorCause | undefined): { message: string; rec
         message: gt("This phone isn't allowed to use voice on that computer."),
         recovery: "close",
       };
+    case "setup_needed":
+      return {
+        message: gt(
+          "No Live Voice provider is configured on this computer. Add an API key (ElevenLabs, OpenAI, Gemini, or Grok) or install a local speech model in Settings.",
+        ),
+        recovery: "close",
+      };
     default:
       return { message: gt("Couldn't start the call."), recovery: "retry" };
   }

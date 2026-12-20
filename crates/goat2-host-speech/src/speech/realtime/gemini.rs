@@ -1,13 +1,14 @@
 //! Gemini Live v1beta. The host owns the key and the socket. Provider tool
 //! calls are proposals only, scoped by the host and never by model arguments.
 use super::{ConversationTextRole, ThreadRealtimeInitialItem};
+use std::path::Path;
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     LIVE_V2_CLIENT_MAX_BYTES, LIVE_V2_SERVER_MAX_BYTES, LiveV2Code as Code, LiveV2Id, LiveV2Input,
-    LiveV2Offer, LiveV2Op as Op, LiveV2Role as Role, LiveV2Start,
+    LiveV2Offer, LiveV2Op as Op, LiveV2Role as Role, LiveV2Start, LiveVoiceByokProvider,
 };
 use reqwest::{Client, StatusCode, header::HeaderValue};
 use serde::Deserialize;
@@ -25,6 +26,7 @@ use tokio_tungstenite::{
 };
 
 const ENDPOINT: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+pub const DEFAULT_GEMINI_LIVE_MODEL: &str = "gemini-2.5-flash-native-audio-preview-12-2025";
 const SETUP_TIMEOUT: Duration = Duration::from_secs(20);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const WORK: &str = "request_work";
@@ -90,17 +92,33 @@ fn model_name(model: &str) -> Option<&str> {
     .then_some(name)
 }
 
-fn configuration() -> Option<(HeaderValue, String)> {
-    let key = key_header(&std::env::var("GEMINI_API_KEY").ok()?)?;
-    let model = std::env::var("GEMINI_LIVE_MODEL").ok()?;
-    Some((key, model_name(&model)?.to_owned()))
+fn configuration(data_dir: &Path, model_override: Option<&str>) -> Option<(HeaderValue, String)> {
+    let resolved =
+        super::byok_vault::resolve_byok_api_key(data_dir, LiveVoiceByokProvider::Gemini).ok()?;
+    let key = key_header(resolved.expose())?;
+    let raw_model = std::env::var("GEMINI_LIVE_MODEL")
+        .ok()
+        .filter(|m| !m.trim().is_empty())
+        .or_else(|| {
+            model_override
+                .map(str::to_owned)
+                .filter(|m| !m.trim().is_empty())
+        })
+        .unwrap_or_else(|| DEFAULT_GEMINI_LIVE_MODEL.to_owned());
+    Some((key, model_name(&raw_model)?.to_owned()))
 }
 
-pub(super) fn available() -> bool {
-    configuration().is_some()
+pub(super) fn available(data_dir: &Path, model_override: Option<&str>) -> bool {
+    configuration(data_dir, model_override).is_some()
 }
 
-fn setup(req: &LiveV2Start, model: &str, tools: bool, with_history: bool) -> Result<Value> {
+fn setup_with_saved_voice(
+    req: &LiveV2Start,
+    model: &str,
+    tools: bool,
+    with_history: bool,
+    saved_voice: Option<&str>,
+) -> Result<Value> {
     if !matches!(&req.media, LiveV2Offer::GeminiPcm {sample_rate_hz, ..} if sample_rate_hz.get() == 16000)
     {
         return Err(Code::InvalidFrame);
@@ -123,15 +141,30 @@ fn setup(req: &LiveV2Start, model: &str, tools: bool, with_history: bool) -> Res
             setup["historyConfig"] = json!({"initialHistoryInClientContent":true});
         }
     }
-    if let Some(voice) = &req.voice {
-        let voice = voice.as_str();
-        if voice.len() > 64
-            || !voice
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        {
-            return Err(Code::InvalidFrame);
+    let resolved_voice: Option<&str> = match req.voice.as_ref().map(|v| v.as_str()) {
+        Some(voice) => {
+            if voice.len() > 64
+                || !voice
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            {
+                return Err(Code::InvalidFrame);
+            }
+            // If client sent an OpenAI-only realtime voice name (e.g. default "marin"),
+            // resolve to the user's saved Gemini voice or Gemini's default prebuilt voice.
+            if super::DEFAULT_REALTIME_VOICES.contains(&voice) {
+                Some(
+                    saved_voice
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(super::byok_vault::DEFAULT_GEMINI_VOICE_ID),
+                )
+            } else {
+                Some(voice)
+            }
         }
+        None => saved_voice.filter(|s| !s.trim().is_empty()),
+    };
+    if let Some(voice) = resolved_voice {
         setup["generationConfig"]["speechConfig"] = json!({
             "voiceConfig":{"prebuiltVoiceConfig":{"voiceName":voice}}
         });
@@ -158,6 +191,11 @@ fn setup(req: &LiveV2Start, model: &str, tools: bool, with_history: bool) -> Res
         setup["tools"] = json!([{"functionDeclarations":[work]}]);
     }
     Ok(json!({"setup":setup}))
+}
+
+#[cfg(test)]
+fn setup(req: &LiveV2Start, model: &str, tools: bool, with_history: bool) -> Result<Value> {
+    setup_with_saved_voice(req, model, tools, with_history, None)
 }
 
 // tungstenite 0.28's client handshake traces the serialized HTTP request,
@@ -198,12 +236,15 @@ pub(super) fn valid_upgrade(
 }
 
 pub(super) async fn connect(
+    data_dir: &Path,
+    model_override: Option<&str>,
+    saved_voice: Option<&str>,
     req: &LiveV2Start,
     tools: bool,
     items: &[ThreadRealtimeInitialItem],
 ) -> Result<Gemini> {
-    let (key, model) = configuration().ok_or(Code::TransportUnavailable)?;
-    let setup = setup(req, &model, tools, !items.is_empty())?;
+    let (key, model) = configuration(data_dir, model_override).ok_or(Code::TransportUnavailable)?;
+    let setup = setup_with_saved_voice(req, &model, tools, !items.is_empty(), saved_voice)?;
     timeout(SETUP_TIMEOUT, async {
         let client = Client::builder()
             .https_only(true)

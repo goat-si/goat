@@ -458,3 +458,133 @@ pub(super) async fn phone_live_ws_upgrade(
                 .await;
         })
 }
+
+fn phone_settings_write_allowed(phones: &Phones, delivery: &PhoneDeliveryClient) -> bool {
+    matches!(delivery, PhoneDeliveryClient::Client(_))
+        && delivery_session_grant(phones, delivery)
+            .is_some_and(|(_, scopes)| scopes.iter().any(|scope| scope == "settings:write"))
+}
+
+pub(super) async fn phone_live_providers(State(app): State<PhoneApp>) -> Response {
+    let Some(service) = app.services.speech.as_ref() else {
+        return speech_unavailable();
+    };
+    axum::Json(crate::speech::realtime::byok_http::providers_snapshot(
+        service,
+    ))
+    .into_response()
+}
+
+pub(super) async fn phone_live_put_settings(
+    State(app): State<PhoneApp>,
+    ConnectInfo(PhoneAddr(delivery)): ConnectInfo<PhoneAddr>,
+    body: Body,
+) -> Response {
+    if !phone_settings_write_allowed(&app.phones, &delivery) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(service) = app.services.speech.as_ref() else {
+        return speech_unavailable();
+    };
+    let Ok(bytes) = axum::body::to_bytes(body, 16 * 1024).await else {
+        return live_json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "Settings payload exceeds size limit.",
+        );
+    };
+    let Ok(next) = serde_json::from_slice::<goat2_contracts::LiveVoiceSettings>(&bytes) else {
+        return live_json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Invalid Live Voice settings payload.",
+        );
+    };
+    match crate::speech::realtime::byok_http::update_live_settings(service, next) {
+        Ok(snap) => axum::Json(snap).into_response(),
+        Err(err) => map_live_error(err),
+    }
+}
+
+pub(super) async fn phone_live_put_provider_key(
+    State(app): State<PhoneApp>,
+    ConnectInfo(PhoneAddr(delivery)): ConnectInfo<PhoneAddr>,
+    Path(provider): Path<String>,
+    body: Body,
+) -> Response {
+    if !phone_settings_write_allowed(&app.phones, &delivery) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(service) = app.services.speech.as_ref() else {
+        return speech_unavailable();
+    };
+    let Ok(bytes) = axum::body::to_bytes(body, 16 * 1024).await else {
+        return live_json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "API key payload exceeds size limit.",
+        );
+    };
+    let Ok(req) = serde_json::from_slice::<goat2_contracts::LiveVoiceKeySetRequest>(&bytes) else {
+        return live_json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Invalid API key request payload.",
+        );
+    };
+    match crate::speech::realtime::byok_http::set_provider_key(service, &provider, &req.api_key) {
+        Ok(snap) => axum::Json(snap).into_response(),
+        Err(err) => map_live_error(err),
+    }
+}
+
+pub(super) async fn phone_live_delete_provider_key(
+    State(app): State<PhoneApp>,
+    ConnectInfo(PhoneAddr(delivery)): ConnectInfo<PhoneAddr>,
+    Path(provider): Path<String>,
+) -> Response {
+    if !phone_settings_write_allowed(&app.phones, &delivery) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(service) = app.services.speech.as_ref() else {
+        return speech_unavailable();
+    };
+    match crate::speech::realtime::byok_http::delete_provider_key(service, &provider) {
+        Ok(snap) => axum::Json(snap).into_response(),
+        Err(err) => map_live_error(err),
+    }
+}
+
+pub(super) async fn phone_live_provider_voices(
+    State(app): State<PhoneApp>,
+    Path(provider): Path<String>,
+) -> Response {
+    let Some(service) = app.services.speech.as_ref() else {
+        return speech_unavailable();
+    };
+    match crate::speech::realtime::byok_http::fetch_provider_voices(service, &provider).await {
+        Ok(voices) => axum::Json(voices).into_response(),
+        Err(err) => map_live_error(err),
+    }
+}
+
+pub(super) async fn phone_live_tts(State(app): State<PhoneApp>, body: Body) -> Response {
+    let Some(service) = app.services.speech.as_ref() else {
+        return speech_unavailable();
+    };
+    let Ok(bytes) = axum::body::to_bytes(body, 32 * 1024).await else {
+        return live_json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "TTS payload exceeds 32 KiB limit.",
+        );
+    };
+    let Ok(req) = serde_json::from_slice::<goat2_contracts::LiveVoiceTtsRequest>(&bytes) else {
+        return live_json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Invalid TTS request payload.",
+        );
+    };
+    crate::speech::realtime::byok_http::run_tts(service, req).await
+}

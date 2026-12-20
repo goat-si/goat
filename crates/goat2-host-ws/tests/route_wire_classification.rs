@@ -130,6 +130,11 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/media-gen/capabilities", Wire::NoStore),
     ("/api/media-gen/library", Wire::NoStore),
     ("/api/media-gen/file/{token}", Wire::NoStore),
+    ("/api/speech/live/providers", Wire::NoStore),
+    (
+        "/api/speech/live/providers/{provider}/voices",
+        Wire::NoStore,
+    ),
     ("/api/pen/pair/result", Wire::NoStore),
     ("/api/control/proofs/{thread_id}", Wire::NoStore),
     (

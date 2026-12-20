@@ -19,6 +19,7 @@
   "liveVoiceOrb.collapse": "Réduire",
   "liveVoiceOrb.connectionApiKey": "Connexion : clé API. L'utilisation est facturée sur la clé.",
   "liveVoiceOrb.connectionGemini": "Connexion : clé API Gemini. L'utilisation est facturée sur la clé.",
+  "liveVoiceOrb.connectionGrok": "Grok Live (clé API xAI, facturée)",
   "liveVoiceOrb.connectionLocal": "Connexion : cet ordinateur",
   "liveVoiceOrb.connectionSignIn": "Connexion : identifiants ChatGPT",
   "liveVoiceOrb.correctAction": "Corriger cette phrase",

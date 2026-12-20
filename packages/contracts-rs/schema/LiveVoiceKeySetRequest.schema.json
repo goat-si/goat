@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Write-only request body for `PUT /api/speech/live/providers/{provider}/key`.",
+  "properties": {
+    "apiKey": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "apiKey"
+  ],
+  "title": "LiveVoiceKeySetRequest",
+  "type": "object"
+}

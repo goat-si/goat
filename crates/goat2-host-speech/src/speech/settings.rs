@@ -1,4 +1,6 @@
-//! Persistent speech model selection.
+//! Persistent speech model and non-secret Live Voice provider selection.
+//! API keys are NEVER stored in this file; they live exclusively in `ManagedSecretsVault`.
+use goat2_contracts::LiveVoiceSettings;
 use serde::{Deserialize, Serialize};
 use std::{io::Write, path::Path};
 
@@ -7,6 +9,8 @@ use std::{io::Write, path::Path};
 pub struct SpeechSettings {
     pub model_id: String,
     pub acceleration: SpeechAcceleration,
+    #[serde(default)]
+    pub live_voice: LiveVoiceSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +34,7 @@ impl Default for SpeechSettings {
         Self {
             model_id: super::catalog::DEFAULT_MODEL_ID.to_owned(),
             acceleration: SpeechAcceleration::Auto,
+            live_voice: LiveVoiceSettings::default(),
         }
     }
 }
@@ -79,6 +84,7 @@ mod tests {
         let settings = SpeechSettings {
             model_id: "example/model".into(),
             acceleration: SpeechAcceleration::Cpu,
+            live_voice: LiveVoiceSettings::default(),
         };
         settings.save(tmp.path()).unwrap();
         assert_eq!(SpeechSettings::load(tmp.path()).unwrap(), settings);
@@ -103,6 +109,7 @@ mod tests {
         let settings = SpeechSettings {
             model_id: "example/model".into(),
             acceleration: SpeechAcceleration::Cpu,
+            live_voice: LiveVoiceSettings::default(),
         };
         first.save_settings(settings.clone()).unwrap();
         let second = super::super::SpeechService::new(tmp.path().to_owned(), "token".into());
@@ -145,6 +152,7 @@ mod tests {
         SpeechSettings {
             model_id: "example/model".into(),
             acceleration: SpeechAcceleration::Cpu,
+            live_voice: LiveVoiceSettings::default(),
         }
         .save(cpu.path())
         .unwrap();

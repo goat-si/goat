@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { captureLocationAuthToken, resetCapturedHostAuthTokenForTest } from "../host/hostHttpBase.ts";
+import { resetLiveVoiceByokConfigForTest } from "../voice/liveVoiceByokApi.ts";
 import {
   VoiceSettingsMain,
   fetchSpeechStatus,
@@ -48,6 +49,7 @@ beforeEach(() => {
   setWebLocaleForTest("en");
   delete (window as { goat2Host?: unknown }).goat2Host;
   resetSpeechStatusForTest();
+  resetLiveVoiceByokConfigForTest();
 });
 
 afterEach(() => {
@@ -406,5 +408,225 @@ describe("VoiceSettingsMain", () => {
     const third = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
     expect(third.querySelector("[data-voice-live-transport-select]")).toBeNull();
+  });
+
+  it("renders all 4 BYOK providers (ElevenLabs, OpenAI, Gemini, Grok) and scrubs key inputs on save", async () => {
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
+    const byokConfig = {
+      consumerOauthProxyingAllowed: false,
+      providers: [
+        {
+          provider: "elevenlabs",
+          label: "ElevenLabs",
+          hasStoredKey: false,
+          keySource: "none",
+          ready: false,
+          supportsRealtime: false,
+          supportsStt: true,
+          supportsTts: true,
+          defaultVoice: "JBFqnCBsd6RMkjVDRZzb",
+          voices: [
+            { id: "JBFqnCBsd6RMkjVDRZzb", name: "George", category: "premade" },
+            { id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel", category: "premade" },
+          ],
+        },
+        {
+          provider: "openai",
+          label: "OpenAI",
+          hasStoredKey: true,
+          keySource: "vault",
+          ready: true,
+          supportsRealtime: true,
+          supportsStt: true,
+          supportsTts: true,
+          defaultVoice: "marin",
+          voices: [{ id: "marin", name: "Marin", category: "realtime" }],
+        },
+        {
+          provider: "gemini",
+          label: "Gemini",
+          hasStoredKey: false,
+          keySource: "none",
+          ready: false,
+          supportsRealtime: true,
+          supportsStt: true,
+          supportsTts: true,
+          defaultVoice: "Kore",
+          voices: [{ id: "Kore", name: "Kore", category: "prebuilt" }],
+        },
+        {
+          provider: "xai",
+          label: "Grok (xAI)",
+          hasStoredKey: true,
+          keySource: "vault",
+          ready: true,
+          supportsRealtime: true,
+          supportsStt: true,
+          supportsTts: true,
+          defaultVoice: "eve",
+          voices: [
+            { id: "eve", name: "Eve", category: "realtime" },
+            { id: "ara", name: "Ara", category: "realtime" },
+          ],
+        },
+      ],
+      settings: {
+        hearingProvider: "local",
+        speakingProvider: "auto",
+        voices: {},
+        models: {},
+      },
+    };
+    const savedBodies: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/speech/live/providers/elevenlabs/key") && init?.method === "PUT") {
+        savedBodies.push(String(init.body));
+        const next = {
+          ...byokConfig,
+          providers: byokConfig.providers.map((p) =>
+            p.provider === "elevenlabs"
+              ? { ...p, hasStoredKey: true, keySource: "vault", ready: true }
+              : p,
+          ),
+          settings: {
+            ...byokConfig.settings,
+            hearingProvider: "elevenlabs",
+            speakingProvider: "elevenlabs",
+          },
+        };
+        return new Response(JSON.stringify(next), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/speech/live/providers")) {
+        return new Response(JSON.stringify(byokConfig), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/speech/live/capabilities")) {
+        return new Response(
+          JSON.stringify({
+            consumerOauthProxyingAllowed: false,
+            modes: ["thread_live", "bot_live"],
+            transports: [
+              {
+                transport: "codex_webrtc_v3_byos",
+                available: false,
+                authPolicy: "official_app_server_only",
+                byokProviders: [],
+                voices: [],
+              },
+              {
+                transport: "byok_realtime",
+                available: true,
+                authPolicy: "explicit_api_key_only",
+                byokProviders: ["openai"],
+                voices: ["marin"],
+              },
+              {
+                transport: "composable_pipeline",
+                available: false,
+                authPolicy: "local_only",
+                byokProviders: [],
+                voices: [],
+              },
+            ],
+            activeSessionCount: 0,
+            maxConcurrentSessions: 4,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/speech/live/v2/capabilities")) {
+        return new Response(
+          JSON.stringify({
+            transports: ["xai_pcm"],
+            providers: ["xai"],
+            canType: true,
+            canSaveSummary: false,
+            workScopes: ["thread"],
+            playbackFeedback: false,
+            observations: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          backendAttached: false,
+          state: "unavailable",
+          accelerator: {
+            gpuAvailable: false,
+            activeBackend: { kind: "cpu" },
+            fallbackActive: false,
+            recentCrashCount: 0,
+          },
+          activeSessions: 0,
+          models: [],
+          liveVoice: {
+            consumerOauthProxyingAllowed: false,
+            modes: ["thread_live", "bot_live"],
+            transports: [
+              {
+                transport: "codex_webrtc_v3_byos",
+                available: false,
+                authPolicy: "official_app_server_only",
+                byokProviders: [],
+                voices: [],
+              },
+              {
+                transport: "byok_realtime",
+                available: true,
+                authPolicy: "explicit_api_key_only",
+                byokProviders: ["openai"],
+                voices: ["marin"],
+              },
+              {
+                transport: "composable_pipeline",
+                available: false,
+                authPolicy: "local_only",
+                byokProviders: [],
+                voices: [],
+              },
+            ],
+            activeSessionCount: 0,
+            maxConcurrentSessions: 4,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const host = render(createElement(VoiceSettingsMain));
+    await flushMicrotasks();
+
+    expect(host.querySelector("[data-voice-live-byok-card]")).not.toBeNull();
+    expect(host.querySelector('[data-voice-byok-provider="elevenlabs"]')).not.toBeNull();
+    expect(host.querySelector('[data-voice-byok-provider="openai"]')).not.toBeNull();
+    expect(host.querySelector('[data-voice-byok-provider="gemini"]')).not.toBeNull();
+    expect(host.querySelector('[data-voice-byok-provider="xai"]')).not.toBeNull();
+    expect(host.querySelector("[data-voice-live-grok]")).not.toBeNull();
+
+    const addButton = host.querySelector<HTMLButtonElement>('[data-voice-byok-edit="elevenlabs"]');
+    expect(addButton).not.toBeNull();
+    act(() => {
+      addButton?.click();
+    });
+    const input = host.querySelector<HTMLInputElement>('[data-voice-byok-input="elevenlabs"]');
+    expect(input?.type).toBe("password");
+    if (input) input.value = "sk_elevenlabs_ui_test_0123456789abcd";
+    const form = input?.closest("form");
+    expect(form).not.toBeNull();
+    act(() => {
+      form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flushMicrotasks();
+
+    expect(savedBodies).toEqual([JSON.stringify({ apiKey: "sk_elevenlabs_ui_test_0123456789abcd" })]);
+    expect(host.querySelector('[data-voice-byok-input="elevenlabs"]')).toBeNull();
+    expect(host.textContent).not.toContain("sk_elevenlabs_ui_test");
   });
 });

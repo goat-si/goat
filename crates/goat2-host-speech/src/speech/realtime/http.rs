@@ -409,17 +409,26 @@ pub fn capabilities(service: &SpeechService) -> LiveV2Capabilities {
             .configured_providers()
             .contains(&LiveVoiceByokProvider::Openai),
     );
+    let live_settings = service.settings().live_voice;
+    let gemini_model_override = live_settings.models.get("gemini").map(String::as_str);
     offer(
         "gemini_pcm",
         Transport::GeminiPcm,
         LiveV2Provider::Gemini,
-        gemini::available(),
+        gemini::available(service.data_dir(), gemini_model_override),
+    );
+    offer(
+        "xai_pcm",
+        Transport::XaiPcm,
+        LiveV2Provider::Xai,
+        super::grok_realtime::available(service.data_dir()),
     );
     offer(
         "local_stt",
         Transport::LocalStt,
         LiveV2Provider::Local,
-        service.local_stt_readiness().0,
+        live_settings.hearing_provider == goat2_contracts::LiveVoiceHearingProvider::Local
+            && service.local_stt_readiness().0,
     );
     if caps.transports.is_empty() {
         caps.unavailable_reason = Some(Code::TransportUnavailable);

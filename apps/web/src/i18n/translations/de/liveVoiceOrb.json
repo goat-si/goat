@@ -19,6 +19,7 @@
   "liveVoiceOrb.collapse": "Verkleinern",
   "liveVoiceOrb.connectionApiKey": "Verbindung: API-Schlüssel. Die Nutzung wird über den Schlüssel abgerechnet.",
   "liveVoiceOrb.connectionGemini": "Verbindung: Gemini-API-Schlüssel. Die Nutzung wird über den Schlüssel abgerechnet.",
+  "liveVoiceOrb.connectionGrok": "Grok Live (xAI-API-Schlüssel, kostenpflichtig)",
   "liveVoiceOrb.connectionLocal": "Verbindung: dieser Computer",
   "liveVoiceOrb.connectionSignIn": "Verbindung: ChatGPT-Anmeldung",
   "liveVoiceOrb.correctAction": "Diese Zeile korrigieren",

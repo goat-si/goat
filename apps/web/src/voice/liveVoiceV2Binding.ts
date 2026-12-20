@@ -80,30 +80,3 @@ export function liveV2ProposalTarget(snap: LiveVoiceUiSnapshot, channel: LiveV2C
   // Until the host's socket is open the session's features are not on this page yet; the host decides then.
   return channel === null || channel.canPropose(targetRef) ? targetRef : null;
 }
-
-/** The host answers a move within its own 10 s resolve bound (v2.rs RPC_TIMEOUT); this waits a little longer. */
-const SCOPE_SWITCH_TIMEOUT_MS = 12_000;
-
-/**
- * Gives up on a scope change the host never acknowledged: what the channel held is dropped and onStuck starts a
- * session on the target the screen names. current: the channel of the running session.
- */
-export function createLiveV2ScopeSwitchWatch(current: () => LiveV2Channel | null, onStuck: () => void) {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const clear = () => {
-    if (timer !== null) clearTimeout(timer);
-    timer = null;
-  };
-  return {
-    clear,
-    watch(channel: LiveV2Channel): void {
-      clear();
-      timer = setTimeout(() => {
-        timer = null;
-        if (current() !== channel || !channel.switching) return;
-        channel.abandonScopeSwitch();
-        onStuck();
-      }, SCOPE_SWITCH_TIMEOUT_MS);
-    },
-  };
-}
