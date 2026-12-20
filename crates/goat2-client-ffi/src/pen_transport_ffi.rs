@@ -835,12 +835,6 @@ impl PenTransportManager {
         self.inner.failback_paused.load(Ordering::Acquire)
     }
 
-    /// Rust-only diagnostic for tests: returns the shared `PenDirectHintCache` wired into this manager.
-    #[doc(hidden)]
-    pub fn direct_hint_cache(&self) -> Option<Arc<PenDirectHintCache>> {
-        self.inner.hint_store.clone()
-    }
-
     /// Rust-only: nodes with a failback schedule now (sockets on a relay other than the node's primary).
     pub fn failback_watched_nodes(&self) -> usize {
         self.inner.failback.watched_nodes()
@@ -1282,6 +1276,16 @@ impl PenTransportManager {
             self.inner.direct_cache.clear_all();
             Ok(())
         });
+    }
+
+    /// Returns the shared persistent `PenDirectHintCache` wired into this manager, if any, so
+    /// mobile callers can invoke `forget_nodes`, `clear`, or `note_network_changed` directly.
+    pub fn direct_hint_cache(&self) -> Option<Arc<PenDirectHintCache>> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            Ok(self.inner.hint_store.clone())
+        })
+        .ok()
+        .flatten()
     }
 
     pub fn stats(&self) -> PenTransportStats {
