@@ -164,3 +164,31 @@ pub(super) fn same_scope(a: &str, b: &str) -> bool {
         _ => false,
     }
 }
+
+impl MemoryDreamEngine {
+    pub(super) fn agentic_failure(
+        &self,
+        run_id: &str,
+        ts: &str,
+        epoch: u64,
+        scanned: u32,
+        reason: String,
+        dry_run: bool,
+    ) -> TransactionalDreamResult {
+        let mut report = failed_report(run_id.to_owned(), ts);
+        report.fallback_reason = Some(reason.clone());
+        report.executed_tier = Some("agentic".into());
+        report.turns_scanned = scanned;
+        if !dry_run {
+            self.store_last_report(report.clone());
+        }
+        TransactionalDreamResult {
+            report,
+            cancelled: false,
+            note: Some(reason.clone()),
+            executed_mode: "agentic".into(),
+            fallback_reason: Some(reason),
+            ..cancelled_transactional_result(run_id.to_owned(), ts, epoch)
+        }
+    }
+}

@@ -16,6 +16,7 @@ impl MemoryDreamEngine {
             &stage.pending_l1_list,
         )?;
         let DreamRun {
+            mixed_agentic,
             agentic_bindings: _,
             policy_generation,
             run_id,
@@ -132,15 +133,23 @@ impl MemoryDreamEngine {
         // land between members; a family stops at its first failed member, whose later members
         // only lose lines to earlier ones, and its main path stays skipped for a retry.
         let mut idx = 0;
-        while idx < gated_plans.len() {
-            let end = match &gated_plans[idx].family {
-                Some(root) => {
-                    idx + gated_plans[idx..]
-                        .iter()
-                        .take_while(|p| p.family.as_ref() == Some(root))
-                        .count()
+        // A mixed dream has one preflight and one rollback boundary, including L1
+        // approvals. The empty-plan case still needs to publish pending approvals.
+        let mut mixed_pending = mixed_agentic;
+        while idx < gated_plans.len() || mixed_pending {
+            mixed_pending = false;
+            let end = if mixed_agentic {
+                gated_plans.len()
+            } else {
+                match &gated_plans[idx].family {
+                    Some(root) => {
+                        idx + gated_plans[idx..]
+                            .iter()
+                            .take_while(|p| p.family.as_ref() == Some(root))
+                            .count()
+                    }
+                    None => idx + 1,
                 }
-                None => idx + 1,
             };
             let group = &gated_plans[idx..end];
             idx = end;
@@ -183,10 +192,60 @@ impl MemoryDreamEngine {
                 source_turn_id: None,
                 resolution: "skipped_concurrent_user_edit".to_owned(),
             };
-            let results = match service
-                .write_family_v2(writes, dream_commit_write_options())
-                .await
-            {
+            let result = if mixed_agentic {
+                let engine = Arc::clone(service.dream_engine());
+                let pending = pending_l1_list.clone();
+                service
+                    .write_mixed_dream(
+                        writes,
+                        dream_commit_write_options(),
+                        pending.clone(),
+                        move || {
+                            if pending.is_empty() {
+                                return Ok(());
+                            }
+                            let _guard = engine.lock_pending_l1()?;
+                            let (mut existing, cleanup) = engine.read_pending_l1_envelope()?;
+                            for item in pending {
+                                let path = item.path.as_deref().unwrap_or("MEMORY.md");
+                                if existing
+                                    .iter()
+                                    .any(|p| p.path.as_deref().unwrap_or("MEMORY.md") == path)
+                                {
+                                    return Err(MemoryError::Conflict {
+                                        current_revision: path.into(),
+                                        current_content: String::new(),
+                                    });
+                                }
+                                existing.push(item);
+                            }
+                            engine.write_pending_l1_approvals(
+                                &existing,
+                                cleanup || needs_cleanup_migration,
+                            )
+                        },
+                    )
+                    .await
+            } else {
+                service
+                    .write_family_v2(writes, dream_commit_write_options())
+                    .await
+            };
+            let results = match result {
+                Err(err) if mixed_agentic => {
+                    disk_staging.abort();
+                    if is_fatal_store_error(&err) {
+                        return Err(err);
+                    }
+                    return Ok(self.agentic_failure(
+                        &run_id,
+                        &ts_str,
+                        cursor.dream_epoch,
+                        entries.len() as u32,
+                        "agentic_commit_rejected".into(),
+                        opts.dry_run,
+                    ));
+                }
                 Ok(results) => results,
                 Err(MemoryError::Conflict { .. }) => {
                     for plan in group {
@@ -432,7 +491,7 @@ impl MemoryDreamEngine {
             skipped_paths.insert("MEMORY.md".to_owned());
             pending_l1_list.retain(|p| p.path.as_deref().unwrap_or("MEMORY.md") != "MEMORY.md");
         }
-        if !pending_l1_list.is_empty() {
+        if !mixed_agentic && !pending_l1_list.is_empty() {
             let on_disk_non_l1_claims: Option<BTreeSet<String>> = if needs_cleanup_migration {
                 let mut claims = BTreeSet::new();
                 if let Ok(files) = service.list_files(None, false).await {
@@ -762,7 +821,18 @@ impl MemoryDreamEngine {
             pending_l1_approvals: pending_l1_list,
             file_changes,
             cancelled: false,
-            note: opts.pressure_only.then(|| "pressure_dream".to_owned()),
+            note: if opts.pressure_only {
+                Some("pressure_dream".into())
+            } else if executed_mode == "agentic" && agent_turns.is_none() {
+                Some("no_clean_episodic_signal".into())
+            } else if executed_mode == "agentic"
+                && !entries.is_empty()
+                && entries.iter().all(|e| e.scope == "project")
+            {
+                Some("project_only".into())
+            } else {
+                None
+            },
             executed_tier,
             executed_mode,
             resolved_model,

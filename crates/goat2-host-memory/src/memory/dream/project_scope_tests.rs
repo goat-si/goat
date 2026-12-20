@@ -170,6 +170,19 @@ impl DreamAgenticRunner for ScopedRun {
                         .unwrap()
                         .contains(key)
                 );
+                assert!(sandbox.list_files(Some("concepts/".into())).await.is_err());
+                assert!(
+                    sandbox
+                        .list_files(Some(format!("projects/{other}/")))
+                        .await
+                        .is_err()
+                );
+                let prompt = build_agentic_dream_turn_prompt(&req);
+                assert!(
+                    prompt.contains(&main)
+                        && !prompt.contains("USER.md")
+                        && !prompt.contains("MEMORY.md")
+                );
                 let list = sandbox.list_files(None).await.unwrap();
                 assert_eq!(list["total"], 1);
                 assert_eq!(list["files"][0]["path"], part);
@@ -238,7 +251,7 @@ impl DreamAgenticRunner for ScopedRun {
             }
             _ => panic!("unexpected scope"),
         };
-        assert_eq!(entry.bullets, [fact.clone()]);
+        assert_eq!(entry.bullets, std::slice::from_ref(&fact));
         sandbox
             .propose_edit(
                 path.clone(),
@@ -367,4 +380,190 @@ async fn wildcard_revocation_keeps_only_explicit_codex_grant() {
         resolve_agentic_dream_model(&policy, &engine.current_consent().unwrap(), &candidates).tier,
         DreamExecutionTier::Tier0Deterministic
     ));
+}
+
+#[derive(Clone, Copy)]
+enum Interruption {
+    ForgedEdit,
+    ConcurrentEdit,
+    WriteRejected,
+    PendingConflict,
+}
+
+#[async_trait]
+impl DreamAgenticRunner for Interruption {
+    async fn run_agentic_dream(
+        &self,
+        req: AgenticDreamRequest,
+    ) -> Result<AgenticDreamOutput, DreamSemanticError> {
+        let sandbox = &req.sandbox;
+        if req.entries[0].scope == "shared" {
+            sandbox
+                .propose_edit(
+                    "concepts/tools.md".into(),
+                    "# Tools\n\n## Current\n- Use signed tags for releases.\n".into(),
+                    None,
+                )
+                .await
+                .unwrap();
+            sandbox
+                .propose_edit(
+                    "USER.md".into(),
+                    "# User\n- I prefer signed tags for releases.\n".into(),
+                    None,
+                )
+                .await
+                .unwrap();
+            return Ok(AgenticDreamOutput::default());
+        }
+        let path = "projects/alpha.md";
+        sandbox
+            .propose_edit(
+                path.into(),
+                "# Alpha\n\n## Current\n- Use cargo fmt for alpha.\n".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        match self {
+            Self::ForgedEdit => {
+                let mut edits = sandbox.snapshot_staged_edits();
+                edits[0].path = "MEMORY.md".into();
+                edits[0].is_l1 = true;
+                return Ok(AgenticDreamOutput {
+                    staged_edits: edits,
+                    ..Default::default()
+                });
+            }
+            Self::PendingConflict => (),
+            Self::ConcurrentEdit => fs::write(
+                sandbox.service.memory_root().join(path),
+                "# Concurrent edit\n",
+            )
+            .unwrap(),
+            Self::WriteRejected => fs::write(
+                sandbox.service.memory_root().join("projects/Alpha.md"),
+                "# Case collision\n",
+            )
+            .unwrap(),
+        }
+        Ok(AgenticDreamOutput::default())
+    }
+}
+
+#[tokio::test]
+async fn mixed_batch_rejection_preserves_all_scopes_and_cursor() {
+    for interruption in [
+        Interruption::ForgedEdit,
+        Interruption::ConcurrentEdit,
+        Interruption::WriteRejected,
+        Interruption::PendingConflict,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open(dir.path().to_owned(), "home", true, false).unwrap();
+        let engine = svc.dream_engine();
+        engine.set_provider_pool(Arc::new(AgentPool));
+        engine.set_agentic_runner(Arc::new(interruption));
+        let root = svc.memory_root();
+        fs::create_dir_all(root.join("projects")).unwrap();
+        fs::create_dir_all(root.join("episodic/2026-12-12")).unwrap();
+        fs::write(root.join("episodic/2026-12-12/home.md"),"## 10:00 UTC · thread:t1 · project:alpha\n<!-- e:example01 src:user observed:2026-12-12 scope:project -->\n- Use cargo fmt for alpha.\n## 11:00 UTC · thread:t2\n<!-- e:example02 src:user observed:2026-12-12 scope:shared -->\n- Use signed tags for releases.\n").unwrap();
+        if matches!(interruption, Interruption::PendingConflict) {
+            engine
+                .write_pending_l1_approvals(
+                    &[PendingL1Approval {
+                        run_id: "prior".into(),
+                        at: "2026-12-10".into(),
+                        base_sha256: sha256_str_hex(""),
+                        path: Some("USER.md".into()),
+                        proposed_content: "Keep the prior proposal.".into(),
+                        unified_diff: "+ prior".into(),
+                    }],
+                    false,
+                )
+                .unwrap();
+        }
+        let result = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.report.status, MemoryDreamStatus::Failed);
+        assert_eq!(result.entries_consumed, 0);
+        assert!(result.file_changes.is_empty());
+        assert_eq!(engine.cursor_store().load().unwrap().dream_epoch, 0);
+        if matches!(interruption, Interruption::PendingConflict) {
+            assert_eq!(engine.pending_l1_approvals().unwrap()[0].run_id, "prior");
+            assert!(!root.join("projects/alpha.md").exists());
+        } else {
+            assert!(engine.pending_l1_approvals().unwrap().is_empty());
+        }
+        for path in ["concepts/tools.md", "USER.md", "MEMORY.md"] {
+            assert!(!root.join(path).exists());
+        }
+        if matches!(interruption, Interruption::ConcurrentEdit) {
+            assert_eq!(
+                fs::read_to_string(root.join("projects/alpha.md")).unwrap(),
+                "# Concurrent edit\n"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn unavailable_agentic_dream_leaves_pending_recovery_and_history_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_owned(), "home", true, false).unwrap();
+    let root = svc.memory_root();
+    fs::create_dir_all(root.join("episodic/2026-12-12")).unwrap();
+    fs::write(root.join("episodic/2026-12-12/home.md"),"## 10:00 UTC · thread:t1 · project:alpha\n<!-- e:example01 src:user observed:2026-12-12 scope:project -->\n- Use cargo fmt for alpha.\n").unwrap();
+    let interrupted = root.join(".dream/dream-interrupted");
+    fs::create_dir_all(&interrupted).unwrap();
+    let pending = root.join(".dream/pending_l1_approval.json");
+    let original = r#"{"runId":"stale","at":"2026-12-12T00:00:00Z","baseSha256":"stale","proposedContent":"old","unifiedDiff":"old","path":"USER.md"}"#;
+    fs::write(&pending, original).unwrap();
+    let history = root.join(".history/runs.jsonl");
+    let before = fs::read(&history).ok();
+    let outcome = crate::memory::commands::dream_now(&svc, None)
+        .await
+        .unwrap()
+        .memory_dream
+        .unwrap();
+    assert_eq!(outcome.status, MemoryDreamStatus::Failed);
+    assert_eq!(outcome.executed_tier.as_deref(), Some("agentic"));
+    assert_eq!(
+        svc.refresh_status_now()
+            .await
+            .unwrap()
+            .dream_last_run_tier
+            .as_deref(),
+        Some("failed")
+    );
+    assert!(interrupted.exists());
+    assert_eq!(fs::read_to_string(pending).unwrap(), original);
+    assert_eq!(fs::read(history).ok(), before);
+}
+
+#[tokio::test]
+async fn filtered_noise_never_reaches_the_local_planner() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = MemoryService::open(dir.path().to_owned(), "home", true, false).unwrap();
+    let root = service.memory_root();
+    let shard = root.join("episodic/2026-12-12/home.md");
+    fs::create_dir_all(shard.parent().unwrap()).unwrap();
+    fs::write(shard,"## 10:00 UTC · thread:t1 · project:alpha\n<!-- e:noise01 src:assistant observed:2026-12-12 scope:project -->\n- Checking the project now.\n").unwrap();
+    let result = service
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.note.as_deref(), Some("no_clean_episodic_signal"));
+    assert_eq!(result.entries_consumed, 1);
+    assert!(result.agent_turns.is_none());
+    assert!(result.file_changes.is_empty());
+    assert!(!root.join("projects/alpha.md").exists());
 }

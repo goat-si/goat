@@ -580,3 +580,94 @@ impl MemoryService {
         self.run_blocking(|s| s.build_l1_context_block()).await
     }
 }
+
+impl MemoryService {
+    /// Commit all scopes under one store lock, including the final pending-approval
+    /// write. On rejection restore only pages written by this call that still
+    /// match our post-image. Never undo a concurrent user's change.
+    pub(crate) async fn write_mixed_dream(
+        &self,
+        writes: Vec<FamilyWrite>,
+        opts: WriteV2Options,
+        pending: Vec<MemoryPendingL1Approval>,
+        finish: impl FnOnce() -> Result<(), MemoryError> + Send + 'static,
+    ) -> Result<Vec<Result<FamilyWriteOutcome, MemoryError>>, MemoryError> {
+        let watcher = self.watcher_handle();
+        let root = self.memory_root.clone();
+        let out = self
+            .run_blocking(move |store| {
+                let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
+                let mut before = BTreeMap::new();
+                for write in &writes {
+                    let path = &write.req.path;
+                    goat2_memory::paths::check_path_collision(&root, path)?;
+                    let doc = match store.read_file(path, false) {
+                        Ok(doc) => Some(doc.content),
+                        Err(MemoryError::NotFound { .. }) => None,
+                        Err(err) => return Err(err),
+                    };
+                    before.insert(path.clone(), (doc, write.new_sha256.clone()));
+                }
+                let mut applied = Vec::new();
+                let result = (|| {
+                    let results = apply_family_writes(store, writes, &opts, |path| {
+                        applied.push(path.to_owned());
+                        if let Some(guard) = &mutation {
+                            guard.record_sync_from_disk(path);
+                        }
+                    })?
+                    .into_iter()
+                    .collect::<Result<Vec<_>, _>>()?;
+                    for item in pending {
+                        let path = item.path.as_deref().unwrap_or("MEMORY.md");
+                        if current_sha(store, path)? != item.base_sha256 {
+                            return Err(MemoryError::Conflict {
+                                current_revision: path.to_owned(),
+                                current_content: String::new(),
+                            });
+                        }
+                    }
+                    finish()?;
+                    Ok(results.into_iter().map(Ok).collect())
+                })();
+                if result.is_err() {
+                    for path in applied.into_iter().rev() {
+                        let (prior, ours) = &before[&path];
+                        if current_sha(store, &path)? != *ours {
+                            continue;
+                        }
+                        if let Some(content) = prior {
+                            let revision = store.read_file(&path, false)?.revision;
+                            store.write_file_v2(
+                                EditRequest {
+                                    path: path.clone(),
+                                    content: content.clone(),
+                                    base_revision: Some(revision),
+                                    require_base_if_exists: true,
+                                    allow_shrink: true,
+                                    actor: "memory-dream".into(),
+                                    source: Some("dream rollback".into()),
+                                },
+                                opts.clone(),
+                            )?;
+                            if let Some(guard) = &mutation {
+                                guard.record_sync_from_disk(&path);
+                            }
+                        } else {
+                            store.remove_file(&path, "memory-dream")?;
+                            if let Some(guard) = &mutation {
+                                guard.record_remove(&path);
+                            }
+                        }
+                    }
+                }
+                result
+            })
+            .await;
+        self.model_manager.mark_files_stale(1);
+        self.schedule_vector_sync();
+        self.mark_status_dirty();
+        let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        out
+    }
+}

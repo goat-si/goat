@@ -634,8 +634,18 @@ impl DreamMemorySandbox {
             {
                 return Err("Page outside dream scope".into());
             }
-            let rows:Vec<_>=self.project_pages(key,prefix).await?.into_iter().take(200)
-                .map(|(path,content,staged)|json!({"path":path,"kind":"project","title":null,"bytes":content.len(),"staged":staged})).collect();
+            let rows: Vec<_> = self
+                .project_pages(key, prefix)
+                .await?
+                .into_iter()
+                .take(200)
+                .map(|(path, content, staged)| {
+                    json!({
+                        "path": path, "kind": "project", "title": null,
+                        "bytes": content.len(), "staged": staged,
+                    })
+                })
+                .collect();
             return Ok(json!({"files":rows,"total":rows.len()}));
         }
         let entries = self
@@ -757,7 +767,12 @@ impl DreamMemorySandbox {
                         if hits.len() == capped {
                             return Ok(json!({"query":q,"hits":hits,"incomplete":true}));
                         }
-                        hits.push(json!({"path":path,"line":index+1,"excerpt":line.chars().take(512).collect::<String>(),"score":1.0}));
+                        hits.push(json!({
+                            "path": path,
+                            "line": index + 1,
+                            "excerpt": line.chars().take(512).collect::<String>(),
+                            "score": 1.0,
+                        }));
                     }
                 }
             }

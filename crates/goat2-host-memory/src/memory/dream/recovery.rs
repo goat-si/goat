@@ -31,7 +31,9 @@ impl MemoryDreamEngine {
             }
         }
         let _guard = RecoveryRunningGuard(&self.running, &self.running_tx);
-        self.recover_incomplete_dreams_inner(service).await
+        let summary = self.recover_incomplete_dreams_inner(service).await?;
+        self.expire_stale_pending_l1_approvals(service).await?;
+        Ok(summary)
     }
 
     pub(super) async fn recover_incomplete_dreams_inner(
@@ -252,7 +254,6 @@ impl MemoryDreamEngine {
             }
         }
 
-        let _ = self.expire_stale_pending_l1_approvals(service).await;
         Ok(summary)
     }
 

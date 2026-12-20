@@ -3445,6 +3445,7 @@ async fn model_unpinned_auto_failure_is_terminal_and_semantic_helpers_stay_direc
         &[],
     )
     .await;
+    assert!(unsafe_semantic.accepted_rewrites.is_empty());
     assert!(
         unsafe_semantic
             .conflicts

@@ -101,17 +101,8 @@ fn strip_forbidden_ui_jargon(text: &str) -> String {
 /// Formats a concise, secret-scrubbed, jargon-free summary for `.history/runs.jsonl` covering
 /// committed edits, L1-only proposals, clean no-ops, rejected 0-edit runs, and fallback runs.
 pub fn format_dream_history_summary(outcome: &TransactionalDreamResult) -> String {
-    if outcome.report.status == MemoryDreamStatus::Failed {
-        return format!(
-            "Agentic Dream failed · {} · no entries consumed",
-            sanitize_summary_fragment(
-                outcome
-                    .fallback_reason
-                    .as_deref()
-                    .unwrap_or("model_failure"),
-                160
-            )
-        );
+    if outcome.note.as_deref() == Some("no_clean_episodic_signal") {
+        return "No clean episodic signal · no model call or page edits".into();
     }
     let total_added: u32 = outcome.file_changes.iter().map(|f| f.facts_added).sum();
     let total_moved: u32 = outcome

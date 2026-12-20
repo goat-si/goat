@@ -23,6 +23,7 @@ struct DreamRun {
     bounded: bool,
     reached_tail: bool,
     tombstones: Vec<ForgetTombstone>,
+    mixed_agentic: bool,
     agentic_bindings: Option<BTreeMap<String, Option<String>>>,
     entry_target_paths: BTreeMap<String, Vec<String>>,
     facts_extracted: u32,
@@ -130,11 +131,6 @@ impl MemoryDreamEngine {
 
         // ---- Stage 1: COLLECT ----
         self.stage_tx.send_replace(Some(DreamStage::Collect));
-        if !opts.dry_run {
-            let _ = self.recover_incomplete_dreams_inner(service).await;
-            let _ = self.expire_stale_pending_l1_approvals(service).await;
-        }
-
         let cursor_store = self.cursor_store();
         let mut cursor = {
             let cs = cursor_store.clone();
@@ -258,21 +254,14 @@ impl MemoryDreamEngine {
         // or an exhausted retry is not permission to consolidate locally.
         let scanned = entries.len() as u32;
         let fail = |reason: String| {
-            let mut report = failed_report(run_id.clone(), &ts_str);
-            report.fallback_reason = Some(reason.clone());
-            report.executed_tier = Some("agentic".into());
-            report.turns_scanned = scanned;
-            if !opts.dry_run {
-                self.store_last_report(report.clone());
-            }
-            TransactionalDreamResult {
-                report,
-                cancelled: false,
-                note: Some(reason.clone()),
-                executed_mode: "agentic".into(),
-                fallback_reason: Some(reason),
-                ..cancelled_transactional_result(run_id.clone(), &ts_str, cursor.dream_epoch)
-            }
+            self.agentic_failure(
+                &run_id,
+                &ts_str,
+                cursor.dream_epoch,
+                scanned,
+                reason,
+                opts.dry_run,
+            )
         };
         let consent_cfg = match consent_cfg {
             Ok(cfg) => cfg,
@@ -291,6 +280,11 @@ impl MemoryDreamEngine {
         };
         let effective_policy = policy_now(&consent_cfg);
         let local = opts.pressure_only || effective_policy == DreamModelPolicy::DeterministicOnly;
+
+        if local && !opts.dry_run {
+            self.recover_incomplete_dreams_inner(service).await?;
+            self.expire_stale_pending_l1_approvals(service).await?;
+        }
 
         // Bound the original ordered scan before partitioning. All sessions share a single
         // manifest and cursor. A failed session discards every overlay before staging.
@@ -325,6 +319,7 @@ impl MemoryDreamEngine {
             None
         };
 
+        let mut mixed_agentic = false;
         let mut agentic_stage2 = if local {
             None
         } else {
@@ -343,6 +338,7 @@ impl MemoryDreamEngine {
             if needs_cleanup_migration {
                 groups.entry(None).or_default();
             }
+            mixed_agentic = groups.len() > 1;
             let mut batch = AgenticBatch::default();
             let agentic_runner = self.agentic_runner();
             let pool = self.provider_pool();
@@ -507,6 +503,16 @@ impl MemoryDreamEngine {
                         }
                     }
                 }
+            }
+            // A failed provider attempt must be read-only, including housekeeping. Boot
+            // recovery is independent. Only a successful shared run may maintain global state.
+            if !opts.dry_run
+                && batch.usage.turns > 0
+                && (entries.is_empty() || entries.iter().any(|e| e.scope != "project"))
+            {
+                self.recover_incomplete_dreams_inner(service).await?;
+                // A concurrent user edit may have changed an L1 base while the
+                // model ran. Preserve existing approvals for the commit gate.
             }
             Some(batch)
         };
@@ -797,6 +803,7 @@ impl MemoryDreamEngine {
                 .all(|p| p.path.as_deref().unwrap_or("MEMORY.md") != "MEMORY.md");
 
         let run = DreamRun {
+            mixed_agentic,
             agentic_bindings,
             policy_generation,
             run_id,
