@@ -449,6 +449,8 @@ pub struct ThreadListArgs {
     pub include_subagents: Option<bool>,
     #[serde(default)]
     pub detail: Option<ListDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
 }
 
 /// `thread.wait`.

@@ -12,7 +12,7 @@ use crate::model::{
 };
 use crate::shell_store;
 
-pub(crate) const SCHEMA_VERSION: i64 = 2;
+pub(crate) const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS scopes (
@@ -31,13 +31,14 @@ CREATE TABLE IF NOT EXISTS deltas (
 ) WITHOUT ROWID;
 ";
 
-/// Creates or migrates the schema on a fresh (v0) or v1 file. An existing file at the current version is only
-/// read, so a reopen while another process holds the write lock does not need a write transaction.
+/// Creates or migrates the schema on a fresh (v0), v1, or v2 file. An existing file at the current
+/// version is only read, so a reopen while another process holds the write lock does not need a
+/// write transaction.
 pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), CacheError> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
         SCHEMA_VERSION => Ok(()),
-        0 | 1 => {
+        0..=2 => {
             let tx = rusqlite::Transaction::new_unchecked(
                 conn,
                 rusqlite::TransactionBehavior::Immediate,
@@ -53,6 +54,10 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), CacheError> {
                 1 => {
                     tx.execute_batch(kv_store::KV_SCHEMA)?;
                     tx.execute_batch(shell_store::SHELL_SCHEMA)?;
+                    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                }
+                2 => {
+                    shell_store::migrate_v2_to_v3(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 }
                 SCHEMA_VERSION => {}

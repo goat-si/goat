@@ -81,6 +81,10 @@ pub const MESH_CAP_REMOTE_REPO_MAP: &str = "remote_dispatch.repo_map/1";
 /// decode `WorkspaceStrategy` with `deny_unknown_fields`, so a host sends a repo-bootstrapped
 /// worktree launch only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_REPO_BOOTSTRAP: &str = "remote_dispatch.repo_bootstrap/1";
+/// Peer accepts `clientRequestId` on `ThreadListArgs` in `PeerRpcBody::ListThreads` for
+/// read-only idempotent reconciliation of remote launches. Older peers decode `ThreadListArgs`
+/// with `deny_unknown_fields`, so `clientRequestId` is sent only to peers advertising this.
+pub const MESH_CAP_REMOTE_LIST_CLIENT_REQUEST_ID: &str = "remote_dispatch.list_client_request_id/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 /// Peer preserves interaction mode on person-origin remote starts.
 pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
@@ -428,6 +432,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_SET_MODEL,
     MESH_CAP_REMOTE_REPO_MAP,
     MESH_CAP_REMOTE_REPO_BOOTSTRAP,
+    MESH_CAP_REMOTE_LIST_CLIENT_REQUEST_ID,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
     MESH_CAP_UI_START_ATTACHMENTS,

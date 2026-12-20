@@ -188,6 +188,8 @@ pub struct PeerRpcClient {
     pub supports_remote_diagnostics: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP].
     pub supports_remote_repo_bootstrap: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_LIST_CLIENT_REQUEST_ID].
+    pub supports_remote_list_client_request_id: bool,
     pub supports_ui_start: bool,
     pub supports_ui_start_interaction: bool,
     pub supports_ui_new_thread_options: bool,

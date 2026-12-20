@@ -121,6 +121,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ThreadStartMcpResult>(&mut files, "ThreadStartMcpResult");
     schema_file::<ThreadLaunchMcpInput>(&mut files, "ThreadLaunchMcpInput");
     schema_file::<ThreadLaunchMcpResult>(&mut files, "ThreadLaunchMcpResult");
+    schema_file::<ThreadListMcpInput>(&mut files, "ThreadListMcpInput");
     schema_file::<ThreadReplyWait>(&mut files, "ThreadReplyWait");
     schema_file::<ThreadReplyOutcome>(&mut files, "ThreadReplyOutcome");
     schema_file::<ThreadRepliesSnapshot>(&mut files, "ThreadRepliesSnapshot");

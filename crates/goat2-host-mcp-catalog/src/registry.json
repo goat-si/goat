@@ -1200,6 +1200,10 @@
         "host": {
           "type": "string",
           "description": "Optional remote host target (local host when omitted)."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "description": "Optional idempotency key from an earlier thread.launch/thread.start/task.create call by this caller; filters read-only to the matching thread if it landed."
         }
       },
       "required": [],

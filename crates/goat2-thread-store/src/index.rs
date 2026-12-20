@@ -94,6 +94,15 @@ pub fn is_damaged_row(err: &rusqlite::Error) -> bool {
     )
 }
 
+fn flush_wal_before_backup(path: &Path) {
+    if let Ok(conn) = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) {
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+}
+
 fn backup_before_rebuild(path: &Path) {
     if !path.is_file() {
         return;
@@ -122,23 +131,45 @@ fn remove_files(path: &Path) -> std::io::Result<()> {
 }
 
 impl Index {
-    /// Open the index. Returns a fresh empty index plus the reason when it had to be recreated
-    /// (missing file, SQLITE_CORRUPT / NOTADB, schema version mismatch). Other errors fail.
+    /// Open the index with the default giant-SQLite migration preflight threshold (`32 GiB`).
+    /// Returns a fresh empty index plus the reason when it had to be recreated (missing file,
+    /// SQLITE_CORRUPT / NOTADB, schema version mismatch). Other errors fail.
+    #[cfg(test)]
     pub fn open(path: &Path, fsync: bool) -> Result<(Index, Option<RebuildReason>)> {
+        Self::open_with_preflight_limit(
+            path,
+            fsync,
+            crate::sqlite_space::DEFAULT_MIGRATION_PREFLIGHT_MAX_BYTES,
+        )
+    }
+
+    /// Open the index, failing closed before any destructive rebuild/migration if `path` + `-wal`
+    /// meets or exceeds `max_migration_bytes`.
+    pub fn open_with_preflight_limit(
+        path: &Path,
+        fsync: bool,
+        max_migration_bytes: u64,
+    ) -> Result<(Index, Option<RebuildReason>)> {
         if !path.exists() {
             return Ok((Self::create(path, fsync)?, Some(RebuildReason::Missing)));
         }
         match Self::open_existing(path, fsync) {
             Ok(Ok(index)) => Ok((index, None)),
             Ok(Err(Some(version))) => {
+                crate::sqlite_space::check_migration_preflight(path, max_migration_bytes)?;
+                flush_wal_before_backup(path);
                 backup_before_rebuild(path);
                 Ok((
                     Self::create(path, fsync)?,
                     Some(RebuildReason::SchemaMismatch(version)),
                 ))
             }
-            Ok(Err(None)) => Ok((Self::create(path, fsync)?, Some(RebuildReason::Incomplete))),
+            Ok(Err(None)) => {
+                crate::sqlite_space::check_migration_preflight(path, max_migration_bytes)?;
+                Ok((Self::create(path, fsync)?, Some(RebuildReason::Incomplete)))
+            }
             Err(e) if is_corruption(&e) || is_damaged_row(&e) => {
+                crate::sqlite_space::check_migration_preflight(path, max_migration_bytes)?;
                 backup_before_rebuild(path);
                 Ok((
                     Self::create(path, fsync)?,
@@ -159,8 +190,6 @@ impl Index {
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != SCHEMA_VERSION {
-            // Best-effort WAL flush so a pre-rebuild backup sees committed WAL frames.
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             drop(conn);
             return Ok(Err(Some(version)));
         }
@@ -191,8 +220,14 @@ impl Index {
     }
 
     /// Close this connection, capture a best-effort safety backup, delete the files and start an
-    /// empty index at `path`.
-    pub fn recreate(&mut self, path: &Path) -> Result<()> {
+    /// empty index at `path`, failing closed before touching disk when `path` + `-wal` meets or
+    /// exceeds `max_migration_bytes`.
+    pub fn recreate_with_preflight_limit(
+        &mut self,
+        path: &Path,
+        max_migration_bytes: u64,
+    ) -> Result<()> {
+        crate::sqlite_space::check_migration_preflight(path, max_migration_bytes)?;
         let placeholder = Connection::open_in_memory()?;
         drop(std::mem::replace(&mut self.conn, placeholder));
         backup_before_rebuild(path);

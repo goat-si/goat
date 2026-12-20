@@ -16,17 +16,45 @@ pub async fn thread_list_remote(
     }
     args.host = None;
     args.all_hosts = None;
-    match call_peer_rpc(
-        host.inner.mesh.remote_dispatch(),
-        peer_host,
-        PeerRpcBody::ListThreads {
-            caller_thread_id: caller.thread_id.clone(),
-            args,
-        },
-        BrainStamp::NotGated,
-    )
-    .await
-    {
+    let rpc = if args.client_request_id.is_some() {
+        let client =
+            match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+                Ok(c) => c,
+                Err(e) => return e,
+            };
+        if !client.supports_remote_list_client_request_id {
+            let mut socket = client.socket;
+            let _ = tokio::time::timeout(Duration::from_millis(500), socket.close(None)).await;
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "remote_outdated",
+                format!(
+                    "Peer '{peer_host}' does not support thread.list clientRequestId filtering; update GOAT 2 on that host."
+                ),
+                false,
+            );
+        }
+        send_peer_rpc(
+            client,
+            PeerRpcBody::ListThreads {
+                caller_thread_id: caller.thread_id.clone(),
+                args,
+            },
+        )
+        .await
+    } else {
+        call_peer_rpc(
+            host.inner.mesh.remote_dispatch(),
+            peer_host,
+            PeerRpcBody::ListThreads {
+                caller_thread_id: caller.thread_id.clone(),
+                args,
+            },
+            BrainStamp::NotGated,
+        )
+        .await
+    };
+    match rpc {
         Ok((resp, peer_node_id, _)) if resp.ok => {
             let mut value = resp.value.unwrap_or_else(|| json!({}));
             let Some(obj) = value.as_object_mut() else {
@@ -113,7 +141,8 @@ pub(super) async fn handle_remote_list(
         process_generation: 0,
         kind: ThreadKind::Bot,
     };
-    host.thread_list_peer_authorized(None, &caller, args).await
+    host.thread_list_with_peer_scope(None, &caller, Some(&peer.node_id), args)
+        .await
 }
 
 #[derive(Default, Serialize, Deserialize)]
