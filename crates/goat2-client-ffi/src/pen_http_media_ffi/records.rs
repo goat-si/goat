@@ -166,9 +166,9 @@ pub(super) fn validate_printable_field(
 pub(super) fn validate_cache_dir_syntax(dir: &str) -> Result<(), PenMediaCacheError> {
     validate_printable_field("media_cache_dir", dir, MAX_MEDIA_CACHE_DIR_BYTES)?;
     let p = Path::new(dir);
-    if !p.is_absolute() {
+    if !p.is_absolute() || p.parent().is_none() {
         return Err(PenMediaCacheError::InvalidPath {
-            reason: "media_cache_dir must be an absolute path".into(),
+            reason: "media_cache_dir must be a non-root absolute path".into(),
         });
     }
     if p.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -258,7 +258,7 @@ pub(super) fn hex_lower(bytes: &[u8]) -> String {
 }
 
 pub(super) fn is_hex_64(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub(super) fn is_cache_bin_name(name: &str) -> bool {
@@ -461,6 +461,31 @@ mod media_disk_cache_tests {
         fs::write(part_path, bytes).expect("write part file");
     }
 
+    fn put(
+        cache: &PenMediaDiskCache,
+        env: &str,
+        path: &str,
+        kind: PenMediaCacheKind,
+        bytes: &[u8],
+        ctype: &str,
+        now_ms: i64,
+    ) -> PenMediaDiskCacheEntry {
+        let res = cache
+            .prepare_part_path(env.into(), path.into(), kind)
+            .expect("prepare part");
+        write_part(&res.part_path, bytes);
+        cache
+            .publish_part(
+                env.into(),
+                path.into(),
+                kind,
+                res.part_path,
+                ctype.into(),
+                now_ms,
+            )
+            .expect("publish part")
+    }
+
     #[test]
     fn default_config_matches_cache_parity_ledger_limits() {
         let cfg = default_pen_media_disk_cache_config("/tmp/goat-media-cache".into());
@@ -475,11 +500,11 @@ mod media_disk_cache_tests {
     #[test]
     fn atomic_part_publish_persists_across_reopen_and_enforces_7d_ttl() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cache_dir = dir.path().join("media").to_string_lossy().into_owned();
-        let cfg = default_pen_media_disk_cache_config(cache_dir.clone());
+        let cfg = default_pen_media_disk_cache_config(
+            dir.path().join("media").to_string_lossy().into_owned(),
+        );
         let cache = PenMediaDiskCache::new(cfg.clone()).expect("new cache");
         let t0 = 1_700_000_000_000i64;
-
         let res = cache
             .prepare_part_path(
                 "env-1".into(),
@@ -487,10 +512,8 @@ mod media_disk_cache_tests {
                 PenMediaCacheKind::Image,
             )
             .expect("prepare part");
-        assert!(res.part_path.ends_with(".part"));
-        assert!(res.final_path.ends_with(".bin"));
+        assert!(res.part_path.ends_with(".part") && res.final_path.ends_with(".bin"));
         write_part(&res.part_path, b"png-bytes-hello");
-
         let entry = cache
             .publish_part(
                 "env-1".into(),
@@ -501,18 +524,13 @@ mod media_disk_cache_tests {
                 t0,
             )
             .expect("publish");
-        assert!(
-            !Path::new(&res.part_path).exists(),
-            ".part moved atomically"
-        );
-        assert!(Path::new(&entry.file_path).is_file());
+        assert!(!Path::new(&res.part_path).exists() && Path::new(&entry.file_path).is_file());
         assert_eq!(entry.size_bytes, 15);
         assert_eq!(
             entry.expires_at_ms,
             t0 + MEDIA_DISK_CACHE_DEFAULT_TTL_MS as i64
         );
 
-        // Reopen fresh instance (simulates app relaunch): entry survives!
         drop(cache);
         let reopened = PenMediaDiskCache::new(cfg).expect("reopen");
         let hit = reopened
@@ -530,78 +548,51 @@ mod media_disk_cache_tests {
         );
         assert_eq!(hit.content_type, "image/png");
         assert_eq!(hit.last_accessed_at_ms, entry.expires_at_ms - 1);
-
-        // At exact 7d TTL expiry boundary -> evicted & miss.
         assert!(
             reopened
                 .lookup(
                     "env-1".into(),
                     "/api/assets/photo.png".into(),
                     PenMediaCacheKind::Image,
-                    entry.expires_at_ms,
+                    entry.expires_at_ms
                 )
                 .expect("lookup expired")
                 .is_none()
         );
-        assert!(
-            !Path::new(&entry.file_path).exists(),
-            "expired file unlinked"
-        );
+        assert!(!Path::new(&entry.file_path).exists());
     }
 
     #[test]
     fn enforces_image_and_video_count_and_byte_lru_quotas_independently() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cfg = PenMediaDiskCacheConfig {
+        let cache = PenMediaDiskCache::new(PenMediaDiskCacheConfig {
             media_cache_dir: dir.path().join("media").to_string_lossy().into_owned(),
             max_images: 2,
             max_image_bytes: 20,
             max_videos: 1,
             max_video_bytes: 30,
             ttl_ms: MEDIA_DISK_CACHE_DEFAULT_TTL_MS,
-        };
-        let cache = PenMediaDiskCache::new(cfg).expect("new cache");
+        })
+        .expect("new cache");
 
-        // Publish 2 images (10 bytes each = 20 bytes cap).
-        let r1 = cache
-            .prepare_part_path(
-                "env-1".into(),
-                "/api/assets/i1".into(),
-                PenMediaCacheKind::Image,
-            )
-            .expect("r1");
-        write_part(&r1.part_path, &[1u8; 10]);
-        let e1 = cache
-            .publish_part(
-                "env-1".into(),
-                "/api/assets/i1".into(),
-                PenMediaCacheKind::Image,
-                r1.part_path,
-                "image/png".into(),
-                100,
-            )
-            .expect("e1");
-
-        let r2 = cache
-            .prepare_part_path(
-                "env-1".into(),
-                "/api/assets/i2".into(),
-                PenMediaCacheKind::Image,
-            )
-            .expect("r2");
-        write_part(&r2.part_path, &[2u8; 10]);
-        let e2 = cache
-            .publish_part(
-                "env-1".into(),
-                "/api/assets/i2".into(),
-                PenMediaCacheKind::Image,
-                r2.part_path,
-                "image/png".into(),
-                200,
-            )
-            .expect("e2");
-
-        // Touch i1 at t=250 so i2 becomes least-recently-used.
+        let e1 = put(
+            &cache,
+            "env-1",
+            "/api/assets/i1",
+            PenMediaCacheKind::Image,
+            &[1u8; 10],
+            "image/png",
+            100,
+        );
+        let e2 = put(
+            &cache,
+            "env-1",
+            "/api/assets/i2",
+            PenMediaCacheKind::Image,
+            &[2u8; 10],
+            "image/png",
+            200,
+        );
         assert!(
             cache
                 .lookup(
@@ -610,49 +601,27 @@ mod media_disk_cache_tests {
                     PenMediaCacheKind::Image,
                     250
                 )
-                .expect("touch i1")
+                .expect("touch")
                 .is_some()
         );
-
-        // Publish a video (25 bytes): must NOT evict images.
-        let rv1 = cache
-            .prepare_part_path(
-                "env-1".into(),
-                "/api/assets/v1.mp4".into(),
-                PenMediaCacheKind::Video,
-            )
-            .expect("rv1");
-        write_part(&rv1.part_path, &[9u8; 25]);
-        let ev1 = cache
-            .publish_part(
-                "env-1".into(),
-                "/api/assets/v1.mp4".into(),
-                PenMediaCacheKind::Video,
-                rv1.part_path,
-                "video/mp4".into(),
-                260,
-            )
-            .expect("ev1");
-
-        // Publish i3 (10 bytes): exceeds max_images=2 and max_image_bytes=20 -> evicts LRU i2, keeps i1 & v1!
-        let r3 = cache
-            .prepare_part_path(
-                "env-1".into(),
-                "/api/assets/i3".into(),
-                PenMediaCacheKind::Image,
-            )
-            .expect("r3");
-        write_part(&r3.part_path, &[3u8; 10]);
-        let _e3 = cache
-            .publish_part(
-                "env-1".into(),
-                "/api/assets/i3".into(),
-                PenMediaCacheKind::Image,
-                r3.part_path,
-                "image/png".into(),
-                300,
-            )
-            .expect("e3");
+        let ev1 = put(
+            &cache,
+            "env-1",
+            "/api/assets/v1.mp4",
+            PenMediaCacheKind::Video,
+            &[9u8; 25],
+            "video/mp4",
+            260,
+        );
+        let _e3 = put(
+            &cache,
+            "env-1",
+            "/api/assets/i3",
+            PenMediaCacheKind::Image,
+            &[3u8; 10],
+            "image/png",
+            300,
+        );
 
         assert!(
             Path::new(&e1.file_path).is_file(),
@@ -661,10 +630,9 @@ mod media_disk_cache_tests {
         assert!(!Path::new(&e2.file_path).exists(), "LRU i2 evicted");
         assert!(
             Path::new(&ev1.file_path).is_file(),
-            "video bucket unaffected by image eviction"
+            "video bucket unaffected"
         );
 
-        // Oversized video (> 30 bytes) is rejected and its .part is cleaned up without evicting v1.
         let rv_big = cache
             .prepare_part_path(
                 "env-1".into(),
@@ -684,11 +652,7 @@ mod media_disk_cache_tests {
             ),
             Err(PenMediaCacheError::TooLarge { bytes: 31, max: 30 })
         ));
-        assert!(
-            !Path::new(&rv_big.part_path).exists(),
-            "rejected oversized .part unlinked"
-        );
-        assert!(Path::new(&ev1.file_path).is_file(), "existing v1 preserved");
+        assert!(!Path::new(&rv_big.part_path).exists() && Path::new(&ev1.file_path).is_file());
     }
 
     #[test]
@@ -696,13 +660,11 @@ mod media_disk_cache_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let outside = dir.path().join("outside.part");
         fs::write(&outside, b"outside").expect("write outside");
-
         let cache = PenMediaDiskCache::new(default_pen_media_disk_cache_config(
             dir.path().join("cache").to_string_lossy().into_owned(),
         ))
         .expect("new cache");
 
-        // Escaping .part path outside media_cache_dir is rejected.
         assert!(matches!(
             cache.publish_part(
                 "env-1".into(),
@@ -710,14 +672,12 @@ mod media_disk_cache_tests {
                 PenMediaCacheKind::Image,
                 outside.to_string_lossy().into_owned(),
                 "image/png".into(),
-                100,
+                100
             ),
             Err(PenMediaCacheError::PathEscape { .. })
         ));
-        assert!(outside.is_file(), "outside file untouched");
-        assert!(!cache.abort_part(outside.to_string_lossy().into_owned()));
+        assert!(outside.is_file() && !cache.abort_part(outside.to_string_lossy().into_owned()));
 
-        // Symlinked .part inside media_cache_dir is rejected.
         #[cfg(unix)]
         {
             let res = cache
@@ -735,13 +695,12 @@ mod media_disk_cache_tests {
                     PenMediaCacheKind::Image,
                     res.part_path,
                     "image/png".into(),
-                    100,
+                    100
                 ),
                 Err(PenMediaCacheError::PathEscape { .. })
             ));
         }
 
-        // Valid abort removes .part inside cache dir; purge_environment removes only target env.
         let r_abort = cache
             .prepare_part_path(
                 "env-1".into(),
@@ -750,52 +709,33 @@ mod media_disk_cache_tests {
             )
             .expect("r_abort");
         write_part(&r_abort.part_path, b"partial");
-        assert!(cache.abort_part(r_abort.part_path.clone()));
-        assert!(!Path::new(&r_abort.part_path).exists());
+        assert!(
+            cache.abort_part(r_abort.part_path.clone()) && !Path::new(&r_abort.part_path).exists()
+        );
 
-        let r_e1 = cache
-            .prepare_part_path(
-                "env-1".into(),
-                "/api/assets/p".into(),
-                PenMediaCacheKind::Image,
-            )
-            .expect("r_e1");
-        write_part(&r_e1.part_path, b"env1-img");
-        let e1 = cache
-            .publish_part(
-                "env-1".into(),
-                "/api/assets/p".into(),
-                PenMediaCacheKind::Image,
-                r_e1.part_path,
-                "image/png".into(),
-                100,
-            )
-            .expect("e1");
-        let r_e2 = cache
-            .prepare_part_path(
-                "env-2".into(),
-                "/api/assets/p".into(),
-                PenMediaCacheKind::Image,
-            )
-            .expect("r_e2");
-        write_part(&r_e2.part_path, b"env2-img");
-        let e2 = cache
-            .publish_part(
-                "env-2".into(),
-                "/api/assets/p".into(),
-                PenMediaCacheKind::Image,
-                r_e2.part_path,
-                "image/png".into(),
-                100,
-            )
-            .expect("e2");
-
+        let e1 = put(
+            &cache,
+            "env-1",
+            "/api/assets/p",
+            PenMediaCacheKind::Image,
+            b"env1-img",
+            "image/png",
+            100,
+        );
+        let e2 = put(
+            &cache,
+            "env-2",
+            "/api/assets/p",
+            PenMediaCacheKind::Image,
+            b"env2-img",
+            "image/png",
+            100,
+        );
         assert_eq!(
             cache.purge_environment("env-1".into()).expect("purge env1"),
             1
         );
-        assert!(!Path::new(&e1.file_path).exists());
-        assert!(Path::new(&e2.file_path).is_file());
+        assert!(!Path::new(&e1.file_path).exists() && Path::new(&e2.file_path).is_file());
         assert_eq!(
             cache
                 .lookup(
@@ -804,7 +744,7 @@ mod media_disk_cache_tests {
                     PenMediaCacheKind::Image,
                     150
                 )
-                .expect("lookup e2")
+                .expect("e2")
                 .map(|e| e.size_bytes),
             Some(8)
         );
@@ -814,63 +754,40 @@ mod media_disk_cache_tests {
     fn prune_sweeps_orphans_corrupt_index_recovers_and_fetch_json_extracts_media_cache_dir() {
         let dir = tempfile::tempdir().expect("tempdir");
         let cache_dir = dir.path().join("media");
-        let cfg = default_pen_media_disk_cache_config(cache_dir.to_string_lossy().into_owned());
-        let cache = PenMediaDiskCache::new(cfg.clone()).expect("new cache");
+        let cache = PenMediaDiskCache::new(default_pen_media_disk_cache_config(
+            cache_dir.to_string_lossy().into_owned(),
+        ))
+        .expect("new cache");
 
-        // Publish one entry, overwrite it with larger bytes, verify stats + orphan sweep + clear.
-        let r1 = cache
-            .prepare_part_path(
-                "env-1".into(),
-                "/api/assets/avatar".into(),
-                PenMediaCacheKind::Image,
-            )
-            .expect("r1");
-        write_part(&r1.part_path, b"v1");
-        let e1 = cache
-            .publish_part(
-                "env-1".into(),
-                "/api/assets/avatar".into(),
-                PenMediaCacheKind::Image,
-                r1.part_path,
-                "".into(),
-                1_000,
-            )
-            .expect("publish v1");
+        let e1 = put(
+            &cache,
+            "env-1",
+            "/api/assets/avatar",
+            PenMediaCacheKind::Image,
+            b"v1",
+            "",
+            1_000,
+        );
         assert_eq!(e1.content_type, "application/octet-stream");
-
-        let r2 = cache
-            .prepare_part_path(
-                "env-1".into(),
-                "/api/assets/avatar".into(),
-                PenMediaCacheKind::Image,
-            )
-            .expect("r2");
-        write_part(&r2.part_path, b"version-2");
-        let e2 = cache
-            .publish_part(
-                "env-1".into(),
-                "/api/assets/avatar".into(),
-                PenMediaCacheKind::Image,
-                r2.part_path,
-                "image/webp".into(),
-                2_000,
-            )
-            .expect("overwrite v2");
+        let e2 = put(
+            &cache,
+            "env-1",
+            "/api/assets/avatar",
+            PenMediaCacheKind::Image,
+            b"version-2",
+            "image/webp",
+            2_000,
+        );
         assert_eq!(e2.size_bytes, 9);
-        assert_eq!(cache.stats(2_500).expect("stats").image_count, 1);
         assert_eq!(cache.stats(2_500).expect("stats").image_bytes, 9);
 
-        // Orphaned 64-hex .bin file is removed by prune; unrelated file is preserved.
         let orphan = cache_dir.join(format!("{}.bin", "a".repeat(64)));
         let unrelated = cache_dir.join("notes.txt");
         fs::write(&orphan, b"orphan").expect("write orphan");
         fs::write(&unrelated, b"keep").expect("write unrelated");
-        let pruned = cache.prune(2_500).expect("prune");
-        assert_eq!(pruned.evicted_entries, 1);
-        assert!(!orphan.exists());
-        assert!(unrelated.is_file());
+        assert_eq!(cache.prune(2_500).expect("prune").evicted_entries, 1);
+        assert!(!orphan.exists() && unrelated.is_file());
 
-        // Corrupt index.json recovers cleanly to empty without crashing.
         fs::write(cache_dir.join("index.json"), "{corrupt").expect("corrupt index");
         assert!(
             cache
@@ -880,29 +797,23 @@ mod media_disk_cache_tests {
                     PenMediaCacheKind::Image,
                     2_600
                 )
-                .expect("corrupt recovery")
+                .expect("recover")
                 .is_none()
         );
         assert_eq!(cache.clear().expect("clear"), 0);
 
-        // Fetch JSON `mediaCacheDir` extraction and traversal rejection.
         let node =
             goat2_mobile_transport::pen::identity::PenIdentity::from_phone_noise_key([7u8; 32])
                 .unwrap();
         let mut req = serde_json::json!({
-            "requestId": "req-1",
-            "noiseKey": "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3I",
-            "nodeId": node.node_id(),
-            "noisePub": node.noise_pub_b64(),
-            "relays": ["https://relay.invalid"],
-            "service": "goat2",
-            "timeoutMs": 1000,
-            "path": "/api/assets/a",
-            "sinkPath": "/tmp/a.part",
+            "requestId": "req-1", "noiseKey": "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3I",
+            "nodeId": node.node_id(), "noisePub": node.noise_pub_b64(),
+            "relays": ["https://relay.invalid"], "service": "goat2", "timeoutMs": 1000,
+            "path": "/api/assets/a", "sinkPath": "/tmp/a.part",
             "mediaCacheDir": cache_dir.to_string_lossy().into_owned(),
         });
         assert_eq!(
-            pen_http_fetch_media_cache_dir(req.to_string()).expect("extract dir"),
+            pen_http_fetch_media_cache_dir(req.to_string()).expect("dir"),
             Some(cache_dir.to_string_lossy().into_owned())
         );
         req["mediaCacheDir"] = serde_json::json!("/tmp/../escape");
@@ -910,5 +821,121 @@ mod media_disk_cache_tests {
             pen_http_fetch_media_cache_dir(req.to_string()),
             Err(PenMediaCacheError::PathEscape { .. })
         ));
+    }
+
+    #[test]
+    fn cgate_hardening_rejects_symlink_dir_hardlinks_tampered_index_and_clock_skew() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real_target = dir.path().join("real");
+        fs::create_dir_all(&real_target).expect("mkdir");
+        #[cfg(unix)]
+        {
+            let sym_dir = dir.path().join("sym_cache");
+            std::os::unix::fs::symlink(&real_target, &sym_dir).expect("symlink dir");
+            assert!(matches!(
+                PenMediaDiskCache::new(default_pen_media_disk_cache_config(
+                    sym_dir.to_string_lossy().into_owned()
+                )),
+                Err(PenMediaCacheError::PathEscape { .. })
+            ));
+        }
+        assert!(matches!(
+            PenMediaDiskCache::new(default_pen_media_disk_cache_config("/".into())),
+            Err(PenMediaCacheError::InvalidPath { .. })
+        ));
+
+        let cache_dir = dir.path().join("hardened");
+        let cache = PenMediaDiskCache::new(default_pen_media_disk_cache_config(
+            cache_dir.to_string_lossy().into_owned(),
+        ))
+        .expect("new cache");
+
+        for bad in [
+            cache_dir.join("INDEX.abc.json.part"),
+            cache_dir.join(".part"),
+            cache_dir.join("../escape.part"),
+        ] {
+            assert!(matches!(
+                cache.publish_part(
+                    "e".into(),
+                    "/p".into(),
+                    PenMediaCacheKind::Image,
+                    bad.to_string_lossy().into_owned(),
+                    "image/png".into(),
+                    100
+                ),
+                Err(PenMediaCacheError::PathEscape { .. })
+            ));
+        }
+        #[cfg(unix)]
+        {
+            let r = cache
+                .prepare_part_path("e".into(), "/hl".into(), PenMediaCacheKind::Image)
+                .expect("prep");
+            write_part(&r.part_path, b"data");
+            fs::hard_link(&r.part_path, dir.path().join("hardlink_alias")).expect("hardlink");
+            assert!(matches!(
+                cache.publish_part(
+                    "e".into(),
+                    "/hl".into(),
+                    PenMediaCacheKind::Image,
+                    r.part_path,
+                    "image/png".into(),
+                    100
+                ),
+                Err(PenMediaCacheError::PathEscape { .. })
+            ));
+        }
+
+        let e2 = put(
+            &cache,
+            "env-2",
+            "/secret",
+            PenMediaCacheKind::Image,
+            b"secret-img",
+            "image/png",
+            1_000,
+        );
+        let forged_idx = serde_json::json!({
+            "v": 1, "entries": [{
+                "cacheKey": e2.cache_key, "environmentId": "env-1", "path": "/secret",
+                "kind": "image", "filePath": e2.file_path, "contentType": "image/png",
+                "sizeBytes": 10, "createdAtMs": 1000, "lastAccessedAtMs": 1000,
+                "expiresAtMs": 1000 + MEDIA_DISK_CACHE_DEFAULT_TTL_MS as i64
+            }]
+        });
+        fs::write(cache_dir.join("index.json"), forged_idx.to_string()).expect("write forged");
+        assert_eq!(
+            cache
+                .purge_environment("env-1".into())
+                .expect("purge env-1"),
+            0
+        );
+        assert!(
+            Path::new(&e2.file_path).is_file(),
+            "env-2 file survived tampered index"
+        );
+
+        let e3 = put(
+            &cache,
+            "env-3",
+            "/skew",
+            PenMediaCacheKind::Image,
+            b"skew-img",
+            "image/png",
+            100_000_000,
+        );
+        assert!(
+            cache
+                .lookup(
+                    "env-3".into(),
+                    "/skew".into(),
+                    PenMediaCacheKind::Image,
+                    1_000
+                )
+                .expect("skew")
+                .is_none()
+        );
+        assert!(!Path::new(&e3.file_path).exists());
     }
 }

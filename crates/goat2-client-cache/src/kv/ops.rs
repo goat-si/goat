@@ -45,6 +45,8 @@ pub struct SealedKvEntry {
 #[serde(rename_all = "camelCase")]
 struct SealedKvEnvelope {
     v: u32,
+    namespace: String,
+    key: String,
     account_id: String,
     pairing_id: String,
     environment_id: String,
@@ -616,11 +618,19 @@ pub fn kv_set_with_ttl(
             "sealed kv ttl_ms ({ttl}) must be in 1..={MAX_SEALED_KV_TTL_MS}"
         )));
     }
+    if value.len() > MAX_KV_VALUE_BYTES {
+        return Err(CacheError::InvalidInput(format!(
+            "sealed kv value ({} bytes) exceeds MAX_KV_VALUE_BYTES ({MAX_KV_VALUE_BYTES})",
+            value.len()
+        )));
+    }
     let expires_at_ms = now_ms
         .checked_add(ttl)
         .ok_or_else(|| CacheError::InvalidInput("sealed kv expires_at_ms overflow".into()))?;
     let envelope = SealedKvEnvelope {
         v: SEALED_KV_ENVELOPE_VERSION,
+        namespace: namespace.to_owned(),
+        key: key.to_owned(),
         account_id: fence.account_id.clone(),
         pairing_id: fence.pairing_id.clone(),
         environment_id: fence.environment_id.clone(),
@@ -660,6 +670,7 @@ pub fn kv_get_valid(
         "SELECT value, expires_at_ms, updated_at_ms
          FROM kv_entries
          WHERE namespace = ?1 AND key = ?2
+           AND durable = 0
            AND expires_at_ms IS NOT NULL
            AND expires_at_ms > ?3",
     )?;
@@ -675,8 +686,13 @@ pub fn kv_get_valid(
         return Ok(None);
     };
     if envelope.v != SEALED_KV_ENVELOPE_VERSION
+        || envelope.namespace != namespace
+        || envelope.key != key
         || envelope.expires_at_ms != db_expires_at_ms
         || envelope.expires_at_ms <= now_ms
+        || db_expires_at_ms <= updated_at_ms
+        || db_expires_at_ms.saturating_sub(updated_at_ms) > MAX_SEALED_KV_TTL_MS
+        || db_expires_at_ms > now_ms.saturating_add(MAX_SEALED_KV_TTL_MS)
         || !constant_time_eq(&envelope.account_id, &expected_fence.account_id)
         || !constant_time_eq(&envelope.pairing_id, &expected_fence.pairing_id)
         || !constant_time_eq(&envelope.environment_id, &expected_fence.environment_id)

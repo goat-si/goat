@@ -765,6 +765,57 @@ mod sealed_writer_tests {
                 .expect("null ttl fails closed")
                 .is_none()
         );
+
+        // Tamper: durable = 1 row is rejected by kv_get_valid (strict volatile isolation).
+        crate::kv::ops::kv_set_with_ttl(
+            &conn,
+            "pr_cache",
+            "pr:123",
+            "ok",
+            &owner,
+            t0,
+            Some(60_000),
+        )
+        .expect("re-set");
+        conn.execute(
+            "UPDATE kv_entries SET durable = 1 WHERE namespace = 'pr_cache' AND key = ?1",
+            rusqlite::params![scoped],
+        )
+        .expect("mark durable");
+        assert!(
+            crate::kv::ops::kv_get_valid(&conn, "pr_cache", "pr:123", &owner, t0 + 1)
+                .expect("durable row rejected")
+                .is_none()
+        );
+
+        // Tamper: TTL exceeding MAX_SEALED_KV_TTL_MS or severe backward clock skew fails closed.
+        crate::kv::ops::kv_set_with_ttl(
+            &conn,
+            "pr_cache",
+            "pr:123",
+            "ok",
+            &owner,
+            t0,
+            Some(60_000),
+        )
+        .expect("re-set");
+        let far_future = t0 + crate::kv::ops::MAX_SEALED_KV_TTL_MS + 10;
+        let forged = serde_json::json!({
+            "v": 1, "namespace": "pr_cache", "key": "pr:123",
+            "accountId": "acct-A", "pairingId": "pair-1", "environmentId": "env-mac",
+            "expiresAtMs": far_future, "payload": "forged"
+        })
+        .to_string();
+        conn.execute(
+            "UPDATE kv_entries SET value = ?1, expires_at_ms = ?2 WHERE namespace = 'pr_cache' AND key = ?3",
+            rusqlite::params![forged, far_future, scoped],
+        )
+        .expect("forge far future");
+        assert!(
+            crate::kv::ops::kv_get_valid(&conn, "pr_cache", "pr:123", &owner, t0 + 1)
+                .expect("tampered TTL ceiling fails closed")
+                .is_none()
+        );
     }
 
     #[test]
