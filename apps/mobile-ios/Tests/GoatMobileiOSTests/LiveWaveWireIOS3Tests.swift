@@ -839,7 +839,7 @@ final class LiveWaveWireIOS3Tests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
 
-        let imageCacheSrc = try String(contentsOf: root.appendingPathComponent("Sources/DesignSystem/GoatImageCache.swift"), encoding: .utf8)
+        let imageCacheSrc = try String(contentsOf: root.appendingPathComponent("Sources/Core/Media/GoatImageCache.swift"), encoding: .utf8)
         for symbol in [
             "defaultPenMediaDiskCacheConfig",
             "PenMediaDiskCache(",
@@ -855,13 +855,13 @@ final class LiveWaveWireIOS3Tests: XCTestCase {
             XCTAssertTrue(imageCacheSrc.contains(symbol), "GoatImageCache.swift must wire Rust PenMediaDiskCache.\(symbol)")
         }
 
-        let mediaStudioSrc = try String(contentsOf: root.appendingPathComponent("Sources/Protocols/LiveGoatCoreClient+MediaStudio.swift"), encoding: .utf8)
+        let mediaStudioSrc = try String(contentsOf: root.appendingPathComponent("Sources/Core/Media/LiveGoatCoreClient+MediaStudio.swift"), encoding: .utf8)
         XCTAssertTrue(mediaStudioSrc.contains("registerMediaProxyRoute("))
         XCTAssertTrue(mediaStudioSrc.contains("unregisterMediaProxyRoute("))
         XCTAssertTrue(mediaStudioSrc.contains("fetchToSink("))
         XCTAssertFalse(mediaStudioSrc.contains("pruneTempDirectory"), "Local Swift pruneTempDirectory eviction must be deleted")
 
-        let filesSrc = try String(contentsOf: root.appendingPathComponent("Sources/Protocols/LiveGoatCoreClient+FilesAndTerminal.swift"), encoding: .utf8)
+        let filesSrc = try String(contentsOf: root.appendingPathComponent("Sources/Features/DevTools/LiveGoatCoreClient+FilesAndTerminal.swift"), encoding: .utf8)
         XCTAssertFalse(filesSrc.contains("pruneTempDirectory"), "Local Swift pruneTempDirectory eviction must be deleted")
     }
 }

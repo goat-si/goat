@@ -94,16 +94,16 @@ final class LiveWaveWireIOS4Tests: XCTestCase {
         }
 
         // Verify exact source wiring under #if canImport(GoatClientCore)
-        let avatarSource = try readSource("Features/Bots/BotFaceAvatarView.swift")
+        let avatarSource = try readSource("Features/Bots/Tab/BotFaceAvatarView.swift")
         XCTAssertTrue(avatarSource.contains("GoatClientCore.deriveBotFace(botId:"))
         XCTAssertTrue(avatarSource.contains("GoatClientCore.validateBotAvatarPath(path:"))
         XCTAssertTrue(avatarSource.contains("GoatClientCore.isValidBotAvatarPath(path:"))
 
-        let newBotSource = try readSource("Features/Bots/NewBotSheetModel.swift")
+        let newBotSource = try readSource("Features/Bots/Tab/NewBotSheetModel.swift")
         XCTAssertTrue(newBotSource.contains("BotFaceContractBridge.deriveBotFace("))
         XCTAssertFalse(newBotSource.contains("BotFacePresets.face("))
 
-        let settingsBotFaceSource = try readSource("Features/SettingsSuite/Bot/SettingsBotFace.swift")
+        let settingsBotFaceSource = try readSource("Features/Settings/Bot/SettingsBotFace.swift")
         XCTAssertTrue(settingsBotFaceSource.contains("BotFaceContractBridge") || settingsBotFaceSource.contains("BotFaceResolvedPresentation"))
     }
 
@@ -170,7 +170,7 @@ final class LiveWaveWireIOS4Tests: XCTestCase {
         XCTAssertFalse(LiveGoatCoreClient.isValidBotAvatarPath("/api/bots/avatars/not-valid.png"))
         XCTAssertFalse(LiveGoatCoreClient.isValidBotAvatarPath("/api/bots/avatars/../av_0123456789abcdef0123456789abcdef.png"))
 
-        let profilesSource = try readSource("Protocols/LiveGoatCoreClient+BotSettingsProfiles.swift")
+        let profilesSource = try readSource("Features/Bots/LiveGoatCoreClient+BotSettingsProfiles.swift")
         XCTAssertTrue(profilesSource.contains("BotFaceContractBridge.validateHostAvatarPath("))
         XCTAssertTrue(profilesSource.contains("BotFaceContractBridge.deriveBotFace("))
     }
@@ -295,14 +295,14 @@ final class LiveWaveWireIOS4Tests: XCTestCase {
         XCTAssertFalse(finalDoc.blocks.isEmpty)
 
         // Source contract verification for RS-7 wiring
-        let bridgeSource = try readSource("Features/Markdown/RustRichMarkdownBridge.swift")
+        let bridgeSource = try readSource("Features/RichContent/Markdown/RustRichMarkdownBridge.swift")
         XCTAssertTrue(bridgeSource.contains("GoatClientCore.parseRichMarkdownWithOptions("))
         XCTAssertTrue(bridgeSource.contains("GoatClientCore.StreamingMarkdownSession"))
 
-        let rendererSource = try readSource("Features/Thread/ThreadMarkdownRenderer.swift")
+        let rendererSource = try readSource("Features/Threads/Detail/ThreadMarkdownRenderer.swift")
         XCTAssertTrue(rendererSource.contains("RustRichMarkdownBridge.parseDocumentCached("))
 
-        let inlineSource = try readSource("Features/Thread/ThreadInlineMarkdownRenderer.swift")
+        let inlineSource = try readSource("Features/Threads/Detail/ThreadInlineMarkdownRenderer.swift")
         XCTAssertTrue(inlineSource.contains("RustRichMarkdownBridge.parseInlineSpansCached("))
     }
 
@@ -348,7 +348,7 @@ final class LiveWaveWireIOS4Tests: XCTestCase {
         XCTAssertTrue(quotedSpans.contains(.inlineCode("let ok = true")), "Code block inside blockquote must not be silently dropped")
 
         // P1-2 & P1-3 source contracts: CodeBlock preserves info + fenced check, StreamingMarkdownBridge recovers via rebuildSessionAndProject
-        let bridgeSource = try readSource("Features/Markdown/RustRichMarkdownBridge.swift")
+        let bridgeSource = try readSource("Features/RichContent/Markdown/RustRichMarkdownBridge.swift")
         XCTAssertTrue(bridgeSource.contains("fenceClosed: !fenced || fenceClosed"))
         XCTAssertTrue(bridgeSource.contains("trimmedInfo.isEmpty ? language : trimmedInfo"))
         XCTAssertTrue(bridgeSource.contains("rebuildSessionAndProject("))

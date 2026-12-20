@@ -24,7 +24,7 @@ final class S8P11ComposerSlotTests: XCTestCase {
     func testTheThreadScreenDrawsTheComposerOnlyWhenTheSlotIsShown() throws {
         let source = try String(
             contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .deletingLastPathComponent().appendingPathComponent("Sources/Features/Thread/ThreadDetailView.swift"),
+                .deletingLastPathComponent().appendingPathComponent("Sources/Features/Threads/Detail/ThreadDetailView.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(source.contains(".threadComposerSlotHidden(viewModel.isComposerSlotHidden)"))

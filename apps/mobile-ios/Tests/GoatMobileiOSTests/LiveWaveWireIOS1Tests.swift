@@ -197,7 +197,7 @@ final class LiveWaveWireIOS1Tests: XCTestCase {
         XCTAssertFalse(UniFFINativeClientBridge.isAssistantTextStreamKind("widget_html"))
 
         let bridgeSource = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Protocols/UniFFINativeClientBridge.swift"),
+            contentsOf: sourcesRoot().appendingPathComponent("Core/FFI/UniFFINativeClientBridge.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(bridgeSource.contains("handle.shellCardsSummary()"))
@@ -236,7 +236,7 @@ final class LiveWaveWireIOS1Tests: XCTestCase {
         XCTAssertEqual(descriptor.clientDBPath, clientPath)
 
         let cutoverSource = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Cutover/SQLiteHotShellCatalogMetadataProvider.swift"),
+            contentsOf: sourcesRoot().appendingPathComponent("Core/Storage/SQLiteHotShellCatalogMetadataProvider.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(cutoverSource.contains("FfiLegacyImportSources("))
@@ -262,11 +262,11 @@ final class LiveWaveWireIOS1Tests: XCTestCase {
         XCTAssertNotEqual(releasePath, devPath)
 
         let bridgeSource = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Protocols/UniFFINativeClientBridge.swift"),
+            contentsOf: sourcesRoot().appendingPathComponent("Core/FFI/UniFFINativeClientBridge.swift"),
             encoding: .utf8
         )
         let uploadSource = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Protocols/UniFFINativeClientBridge+HttpUpload.swift"),
+            contentsOf: sourcesRoot().appendingPathComponent("Core/FFI/UniFFINativeClientBridge+HttpUpload.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(bridgeSource.contains("config.directHintsPath = directHintsPath"))
@@ -380,7 +380,7 @@ final class LiveWaveWireIOS1Tests: XCTestCase {
 
         // 6. Verify UniFFINativeClientBridge delegates all lifecycle methods to NativeClientHandle.
         let bridgeSource = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Protocols/UniFFINativeClientBridge.swift"),
+            contentsOf: sourcesRoot().appendingPathComponent("Core/FFI/UniFFINativeClientBridge.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(bridgeSource.contains("handle.willResignActive(nowMs:"))
