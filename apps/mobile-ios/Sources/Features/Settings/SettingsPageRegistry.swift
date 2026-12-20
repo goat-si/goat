@@ -81,6 +81,7 @@ extension SettingsPageDestinations {
             .settingsLanguage: { _, open in AnyView(SettingsStatefulPage(SettingsLanguagePageModel(preferences: preferences, onOpen: open)) {
                 SettingsLanguagePage(model: $0, onOpen: open)
             }) },
+            .settingsNavigation: { _, _ in AnyView(SettingsNavigationPage()) },
             .settingsKeyboard: { _, open in AnyView(SettingsStatefulPage(SettingsKeyboardPageModel(preferences: preferences, onOpen: open)) {
                 SettingsKeyboardPage(model: $0, onOpen: open)
             }) },
@@ -160,6 +161,36 @@ extension SettingsPageDestinations {
                 canOpen: context.canOpenExternal,
                 onOpen: open
             )) { SettingsHubNodesPage(model: $0) })
+        }
+        let environmentControlRoutes: [SettingsRouteName] = [
+            .settingsEnvironmentNewThreads,
+            .settingsEnvironmentSourceControl,
+            .settingsEnvironmentAgentBehavior,
+            .settingsEnvironmentMaintenance,
+        ]
+        for route in environmentControlRoutes {
+            builders[route] = { request, open in
+                let localOpenable: Set<SettingsRouteName> = [
+                    .settingsThreads,
+                    .settingsProjectGrouping,
+                    .settingsFollowUp,
+                    .settingsEnvironments,
+                    .settingsEnvironmentDetail,
+                    .settingsClientStorage,
+                    .settingsDiagnostics,
+                    .settingsGoatBot,
+                    .settingsConnectors,
+                ]
+                return AnyView(SettingsEnvironmentControlsPage(
+                    route: route,
+                    focusedEnvironmentID: request.params["environmentId"],
+                    machines: context.machines(),
+                    canOpen: { name in
+                        context.hostedByNavigator ? context.canOpenExternal(name) : localOpenable.contains(name)
+                    },
+                    onOpen: open
+                ))
+            }
         }
         let usageService = ClientUsageService(client: context.client)
         for (name, builder) in usageBuilders(service: usageService) {
