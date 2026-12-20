@@ -18,7 +18,7 @@
     <string name="review_decisions_empty_open_title">Aucune décision en attente.</string>
     <string name="review_decisions_empty_all_body">Les décisions demandées par les agents sur cette machine apparaîtront ici.</string>
     <string name="review_decisions_empty_open_body">Lorsqu\'un agent a besoin d\'un choix ou d\'une approbation, cela apparaît ici et dans l\'onglet Boîte de réception.</string>
-    <string name="review_decisions_status_open">Ouvrir</string>
+    <string name="review_decisions_status_open">Ouverte</string>
     <string name="review_decisions_status_answered">Répondu</string>
     <string name="review_decisions_status_expired">Expiré</string>
     <string name="review_decisions_status_withdrawn">Retiré</string>

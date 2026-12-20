@@ -3,6 +3,7 @@ package si.goat.mobile.ui.adaptive
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import si.goat.mobile.features.composerattach.COMPOSER_MAX_ATTACHMENTS
 import si.goat.mobile.features.composerattach.COMPOSER_MAX_FILE_BYTES
@@ -100,14 +101,15 @@ data class AdaptiveDropResult(
 /**
  * Pure-logic payload extractor and safety guard for foldable/tablet split-pane drag-and-drop.
  * Enforces:
- * - `content://` URI scheme with non-empty authority (blocks `file://`, `javascript:`, `data:`, etc.)
- * - MIME type allowlist/denylist with parameter stripping (`; charset=...`)
- * - Executable/installer file extension blocklist (even when MIME is `application/octet-stream` or spoofed)
+ * - Lowercase `content://` URI scheme with non-empty authority and no control/DEL chars
+ * - Concrete MIME type allowlist/denylist with parameter stripping (`; charset=...`)
+ * - Executable/installer file extension blocklist across raw display name, sanitized name, and percent-decoded URI segment
  * - Per-file, per-image, cumulative image budget, per-drop count, and composer total attachment caps
- * - Path-traversal and control-character stripping on display names
+ * - Path-traversal and control-character stripping on display names (preserving extension on truncation)
  */
 object AdaptiveDragDropGuard {
     private const val MAX_DISPLAY_NAME_LENGTH = 160
+    private const val MAX_PRESERVED_EXT_LENGTH = 16
     private const val FALLBACK_DISPLAY_NAME = "attachment"
 
     private val BLOCKED_MIME_TYPES: Set<String> = setOf(
@@ -153,6 +155,15 @@ object AdaptiveDragDropGuard {
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     )
 
+    private val ALLOWED_WILDCARD_TYPES: Set<String> = setOf(
+        "*",
+        "image",
+        "video",
+        "audio",
+        "text",
+        "application",
+    )
+
     private val BLOCKED_EXTENSIONS: Set<String> = setOf(
         "apk",
         "aab",
@@ -181,29 +192,35 @@ object AdaptiveDragDropGuard {
         "appimage",
     )
 
-    private val CONTENT_URI_REGEX = Regex("^content://[^/\\s\\u0000-\\u001F]+(?:/[^\\s\\u0000-\\u001F]*)?$", RegexOption.IGNORE_CASE)
+    private val CONTENT_URI_REGEX =
+        Regex("^content://[^/?#@\\s\\u0000-\\u001F\\u007F]+(?:/[^\\s\\u0000-\\u001F\\u007F]*)?$")
 
-    /** Normalizes a MIME string by stripping optional `; param=...` suffixes and lowercasing. */
+    private val CONCRETE_MIME_REGEX =
+        Regex("^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$")
+
+    private val WILDCARD_MIME_REGEX =
+        Regex("^(\\*|[a-z0-9!#$&^_.+-]+)/\\*$")
+
+    /** Normalizes a concrete MIME string by stripping optional `; param=...` suffixes and lowercasing. */
     fun normalizeMimeType(rawMime: String?): String? {
-        val base = rawMime
-            ?.substringBefore(';')
-            ?.trim()
-            ?.lowercase(Locale.ROOT)
-            ?.takeIf { it.isNotEmpty() }
-            ?: return null
-        val slash = base.indexOf('/')
-        if (slash <= 0 || slash >= base.lastIndex) return null
-        return base
+        val base = stripMimeParams(rawMime) ?: return null
+        return base.takeIf { CONCRETE_MIME_REGEX.matches(it) }
     }
 
-    /** Returns true only for well-formed `content://` URIs with a non-empty authority and no control chars. */
+    /** Returns true when the raw MIME value is a valid wildcard descriptor (such as `image/…` or general wildcard). */
+    fun isWildcardMimeType(rawMime: String?): Boolean {
+        val base = stripMimeParams(rawMime) ?: return false
+        return WILDCARD_MIME_REGEX.matches(base)
+    }
+
+    /** Returns true only for well-formed lowercase `content://` URIs with a non-empty authority and no control/DEL chars. */
     fun isAllowedContentUri(uriString: String): Boolean {
         val trimmed = uriString.trim()
         if (trimmed.isEmpty()) return false
         return CONTENT_URI_REGEX.matches(trimmed)
     }
 
-    /** Returns true when the normalized MIME type is allowed for drop handoff. */
+    /** Returns true when the normalized concrete (non-wildcard) MIME type is allowed for drop handoff. */
     fun isAllowedMimeType(rawMime: String?): Boolean {
         val mime = normalizeMimeType(rawMime) ?: return false
         if (mime in BLOCKED_MIME_TYPES) return false
@@ -216,46 +233,56 @@ object AdaptiveDragDropGuard {
         return false
     }
 
-    /** Returns true when the filename's final extension is on the executable/installer denylist. */
+    /**
+     * Returns true when the filename's final extension is on the executable/installer denylist.
+     * Strips control characters and trailing dots/whitespace so names like `evil.apk.` or `.apk` cannot bypass.
+     */
     fun hasBlockedExtension(fileName: String?): Boolean {
-        val sanitized = fileName?.trim().orEmpty()
-        val dot = sanitized.lastIndexOf('.')
-        if (dot <= 0 || dot >= sanitized.lastIndex) return false
-        val ext = sanitized.substring(dot + 1).lowercase(Locale.ROOT)
+        val raw = fileName ?: return false
+        val cleaned = stripControlChars(raw)
+            .replace('\\', '/')
+            .substringAfterLast('/')
+            .trimEnd('.', ' ', '\t')
+        val dot = cleaned.lastIndexOf('.')
+        if (dot < 0 || dot >= cleaned.lastIndex) return false
+        val ext = cleaned.substring(dot + 1).lowercase(Locale.ROOT)
         return ext in BLOCKED_EXTENSIONS
     }
 
     /**
      * Fast pre-check for `ClipDescription` MIME types on drag start (`onStarted`).
-     * Accepts image/video/audio/text/allowed-application types and general wildcards,
+     * Accepts image/video/audio/text/application wildcards and concrete allowed types,
      * rejecting empty lists and lists containing only blocked types.
      */
     fun canAcceptMimeDescriptions(mimeTypes: Collection<String>): Boolean {
         if (mimeTypes.isEmpty()) return false
         return mimeTypes.any { raw ->
-            val mime = normalizeMimeType(raw) ?: return@any false
-            mime == "*/*" || isAllowedMimeType(mime)
+            val base = stripMimeParams(raw) ?: return@any false
+            if (WILDCARD_MIME_REGEX.matches(base)) {
+                val topType = base.substringBefore('/')
+                topType in ALLOWED_WILDCARD_TYPES
+            } else {
+                isAllowedMimeType(base)
+            }
         }
     }
 
-    /** Strips control characters, path separators, and traversal segments from an untrusted display name. */
+    /**
+     * Strips control characters, path separators, and traversal segments from an untrusted display name.
+     * Preserves the file extension when truncating names longer than [MAX_DISPLAY_NAME_LENGTH].
+     */
     fun sanitizeDisplayName(rawName: String?, fallbackUri: String = ""): String {
         val source = rawName?.takeIf { it.isNotBlank() }
-            ?: fallbackUri.substringBefore('?').substringBefore('#').substringAfterLast('/', "")
-        val cleaned = buildString(source.length) {
-            for (ch in source) {
-                if (ch.code < 0x20 || ch.code == 0x7F) continue
-                append(ch)
-            }
-        }
+            ?: percentDecode(fallbackUri.substringBefore('?').substringBefore('#').substringAfterLast('/', ""))
+        val cleaned = stripControlChars(source)
             .replace('\\', '/')
             .substringAfterLast('/')
             .trim()
             .trimStart('.')
             .replace("..", "_")
             .trim()
-            .take(MAX_DISPLAY_NAME_LENGTH)
-        return cleaned.ifEmpty { FALLBACK_DISPLAY_NAME }
+        val truncated = truncatePreservingExtension(cleaned, MAX_DISPLAY_NAME_LENGTH)
+        return truncated.ifEmpty { FALLBACK_DISPLAY_NAME }
     }
 
     /**
@@ -293,8 +320,12 @@ object AdaptiveDragDropGuard {
 
             when (candidate) {
                 is AdaptiveDropCandidate.TextItem -> {
-                    val mime = normalizeMimeType(candidate.mimeType) ?: "text/plain"
-                    if (!isAllowedMimeType(mime)) {
+                    val mime = if (candidate.mimeType.isBlank()) {
+                        "text/plain"
+                    } else {
+                        normalizeMimeType(candidate.mimeType)
+                    }
+                    if (mime == null || !isAllowedMimeType(mime)) {
                         rejected += AdaptiveRejectedDropItem("text", AdaptiveDropRejectionReason.DISALLOWED_MIME_TYPE)
                         continue
                     }
@@ -317,12 +348,23 @@ object AdaptiveDragDropGuard {
                         rejected += AdaptiveRejectedDropItem(safeName, AdaptiveDropRejectionReason.UNSUPPORTED_URI_SCHEME)
                         continue
                     }
-                    if (hasBlockedExtension(safeName)) {
+                    val decodedUriLeaf = percentDecode(
+                        trimmedUri.substringBefore('?').substringBefore('#').substringAfterLast('/', ""),
+                    )
+                    if (
+                        hasBlockedExtension(candidate.displayName) ||
+                        hasBlockedExtension(safeName) ||
+                        hasBlockedExtension(decodedUriLeaf)
+                    ) {
                         rejected += AdaptiveRejectedDropItem(safeName, AdaptiveDropRejectionReason.DISALLOWED_FILE_EXTENSION)
                         continue
                     }
-                    val normalizedMime = normalizeMimeType(candidate.mimeType) ?: inferFallbackMime(safeName)
-                    if (!isAllowedMimeType(normalizedMime)) {
+                    val rawMime = candidate.mimeType
+                    val concreteMime = when {
+                        rawMime.isNullOrBlank() || isWildcardMimeType(rawMime) -> inferFallbackMime(safeName)
+                        else -> normalizeMimeType(rawMime)
+                    }
+                    if (concreteMime == null || !isAllowedMimeType(concreteMime)) {
                         rejected += AdaptiveRejectedDropItem(safeName, AdaptiveDropRejectionReason.DISALLOWED_MIME_TYPE)
                         continue
                     }
@@ -331,8 +373,12 @@ object AdaptiveDragDropGuard {
                         rejected += AdaptiveRejectedDropItem(safeName, AdaptiveDropRejectionReason.INVALID_SIZE)
                         continue
                     }
-                    val isVideo = isVideoMimeOrExtension(safeName, normalizedMime)
-                    val isImage = !isVideo && isImageMimeOrExtension(safeName, normalizedMime)
+                    val isVideo = isVideoMimeOrExtension(safeName, concreteMime)
+                    val isImage = !isVideo && isImageMimeOrExtension(safeName, concreteMime)
+                    if (isImage && cumulativeImageBytes > limits.maxTotalImageBytes) {
+                        rejected += AdaptiveRejectedDropItem(safeName, AdaptiveDropRejectionReason.EXCEEDS_TOTAL_IMAGE_BUDGET)
+                        continue
+                    }
                     if (size != null) {
                         if (isImage && size > limits.maxImageBytes) {
                             rejected += AdaptiveRejectedDropItem(safeName, AdaptiveDropRejectionReason.EXCEEDS_IMAGE_SIZE_LIMIT)
@@ -342,7 +388,7 @@ object AdaptiveDragDropGuard {
                             rejected += AdaptiveRejectedDropItem(safeName, AdaptiveDropRejectionReason.EXCEEDS_FILE_SIZE_LIMIT)
                             continue
                         }
-                        if (isImage && (cumulativeImageBytes > limits.maxTotalImageBytes || size > limits.maxTotalImageBytes - cumulativeImageBytes)) {
+                        if (isImage && size > limits.maxTotalImageBytes - cumulativeImageBytes) {
                             rejected += AdaptiveRejectedDropItem(safeName, AdaptiveDropRejectionReason.EXCEEDS_TOTAL_IMAGE_BUDGET)
                             continue
                         }
@@ -354,7 +400,7 @@ object AdaptiveDragDropGuard {
                     accepted += AdaptiveDropPayload.Attachment(
                         uriString = trimmedUri,
                         displayName = safeName,
-                        mimeType = normalizedMime,
+                        mimeType = concreteMime,
                         sizeBytes = size,
                         isImage = isImage,
                         isVideo = isVideo,
@@ -369,6 +415,51 @@ object AdaptiveDragDropGuard {
         }
 
         return AdaptiveDropResult(accepted = accepted, rejected = rejected)
+    }
+
+    private fun stripMimeParams(rawMime: String?): String? =
+        rawMime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+
+    private fun stripControlChars(input: String): String = buildString(input.length) {
+        for (ch in input) {
+            if (ch.code < 0x20 || ch.code == 0x7F) continue
+            append(ch)
+        }
+    }
+
+    private fun truncatePreservingExtension(name: String, maxLength: Int): String {
+        if (name.length <= maxLength) return name
+        val dot = name.lastIndexOf('.')
+        if (dot > 0 && dot < name.lastIndex) {
+            val extWithDot = name.substring(dot)
+            if (extWithDot.length in 2..(MAX_PRESERVED_EXT_LENGTH + 1) && extWithDot.length < maxLength) {
+                val stemLen = maxLength - extWithDot.length
+                return name.substring(0, stemLen) + extWithDot
+            }
+        }
+        return name.take(maxLength)
+    }
+
+    private fun percentDecode(input: String): String {
+        if ('%' !in input) return input
+        val out = ByteArrayOutputStream(input.length)
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (ch == '%' && i + 2 < input.length) {
+                val hi = Character.digit(input[i + 1], 16)
+                val lo = Character.digit(input[i + 2], 16)
+                if (hi >= 0 && lo >= 0) {
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            val bytes = ch.toString().toByteArray(Charsets.UTF_8)
+            out.write(bytes)
+            i += 1
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     private fun inferFallbackMime(fileName: String): String {
@@ -393,9 +484,28 @@ object AdaptiveDragDropGuard {
 }
 
 /**
+ * Ownership wrapper returned by [AdaptiveDragDropHandoffChannel.consumeDropWithRelease] so the
+ * composer can read dropped `content://` URIs and deterministically release Android's temporary
+ * drag-and-drop URI permission grant once ingestion finishes.
+ */
+class AdaptiveConsumedDrop(
+    val result: AdaptiveDropResult,
+    private val onRelease: (() -> Unit)? = null,
+) {
+    private var released = false
+
+    fun release() {
+        if (released) return
+        released = true
+        runCatching { onRelease?.invoke() }
+    }
+}
+
+/**
  * Stateful cross-pane drag-and-drop handoff channel attached to [AdaptiveWorkspaceController].
  * The split detail pane publishes validated drop batches here; the active composer observes
- * [pendingDrop] and calls [consumeDrop] once ingested.
+ * [pendingDrop] and calls [consumeDropWithRelease] (or [consumeDrop]) once ingested.
+ * Manages temporary Android URI permission grant lifecycles so grants are never leaked.
  */
 class AdaptiveDragDropHandoffChannel {
     var isDragHovering by mutableStateOf(false)
@@ -404,25 +514,60 @@ class AdaptiveDragDropHandoffChannel {
     var pendingDrop by mutableStateOf<AdaptiveDropResult?>(null)
         private set
 
+    private var pendingRelease: (() -> Unit)? = null
+
     fun onDragHoverChanged(hovering: Boolean) {
         isDragHovering = hovering
     }
 
-    fun submitDrop(result: AdaptiveDropResult): Boolean {
+    fun submitDrop(
+        result: AdaptiveDropResult,
+        onRelease: (() -> Unit)? = null,
+    ): Boolean {
         isDragHovering = false
-        if (!result.hasAccepted && !result.hasRejected) return false
+        releasePendingPermissions()
+        if (!result.hasAccepted && !result.hasRejected) {
+            runCatching { onRelease?.invoke() }
+            return false
+        }
+        val hasAcceptedAttachments = result.accepted.any { it is AdaptiveDropPayload.Attachment }
+        if (hasAcceptedAttachments) {
+            pendingRelease = onRelease
+        } else {
+            runCatching { onRelease?.invoke() }
+        }
         pendingDrop = result
         return result.hasAccepted
     }
 
-    fun consumeDrop(): AdaptiveDropResult? {
+    /**
+     * Consumes the pending drop and transfers URI permission release ownership to the caller.
+     * The caller MUST invoke [AdaptiveConsumedDrop.release] after copying/ingesting URI bytes.
+     */
+    fun consumeDropWithRelease(): AdaptiveConsumedDrop? {
         val current = pendingDrop ?: return null
+        val release = pendingRelease
         pendingDrop = null
-        return current
+        pendingRelease = null
+        return AdaptiveConsumedDrop(result = current, onRelease = release)
+    }
+
+    /** Consumes the pending drop and immediately releases any held temporary URI permissions. */
+    fun consumeDrop(): AdaptiveDropResult? {
+        val consumed = consumeDropWithRelease() ?: return null
+        consumed.release()
+        return consumed.result
     }
 
     fun clear() {
         isDragHovering = false
         pendingDrop = null
+        releasePendingPermissions()
+    }
+
+    private fun releasePendingPermissions() {
+        val release = pendingRelease
+        pendingRelease = null
+        runCatching { release?.invoke() }
     }
 }

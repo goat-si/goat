@@ -18,7 +18,7 @@
     <string name="review_decisions_empty_open_title">Nenhuma decisão aberta.</string>
     <string name="review_decisions_empty_all_body">As decisões solicitadas por agentes nesta máquina aparecerão aqui.</string>
     <string name="review_decisions_empty_open_body">Quando um agente precisar de escolha ou aprovação, ela aparece aqui e na aba Caixa de entrada.</string>
-    <string name="review_decisions_status_open">Abrir</string>
+    <string name="review_decisions_status_open">Aberta</string>
     <string name="review_decisions_status_answered">Respondida</string>
     <string name="review_decisions_status_expired">Expirada</string>
     <string name="review_decisions_status_withdrawn">Retirada</string>

@@ -142,7 +142,7 @@ internal fun AdaptiveSplitHost(
                         .background(colors.screen)
                         .adaptiveSplitPaneDropTarget(
                             handoff = controller.dragDropHandoff,
-                            enabled = projection.overlays.isEmpty(),
+                            enabled = projection.overlays.isEmpty() && !railExpanded,
                         ),
                 ) {
                     DetailColumn(navigator, router, holder, projection, panes, hubConnected, newThread, homeContent)

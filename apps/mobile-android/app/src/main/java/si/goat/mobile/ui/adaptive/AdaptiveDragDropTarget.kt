@@ -10,7 +10,10 @@ import android.provider.OpenableColumns
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draganddrop.DragAndDropEvent
@@ -24,28 +27,37 @@ import si.goat.mobile.ui.theme.GoatTheme
 
 /**
  * Extracts raw [AdaptiveDropCandidate] items from an Android [ClipData], querying [ContentResolver]
- * for display name, byte size, and MIME type on every `content://` URI item.
+ * only for valid `content://` URIs and bounding synchronous metadata queries to [maxMetadataQueries].
  */
 internal fun extractDropCandidatesFromClipData(
     clipData: ClipData?,
     contentResolver: ContentResolver?,
+    maxMetadataQueries: Int = AdaptiveDragDropLimits.DEFAULT_MAX_ITEMS_PER_DROP,
 ): List<AdaptiveDropCandidate> {
     if (clipData == null || clipData.itemCount <= 0) return emptyList()
     val description = clipData.description
     val singleDescriptionMime = if (description != null && description.mimeTypeCount == 1) {
-        description.getMimeType(0)
+        description.getMimeType(0)?.takeUnless { it.contains('*') }
     } else {
         null
     }
 
+    val queryCap = maxMetadataQueries.coerceAtLeast(0)
+    var queriesUsed = 0
     val candidates = ArrayList<AdaptiveDropCandidate>(clipData.itemCount)
     for (index in 0 until clipData.itemCount) {
         val item = clipData.getItemAt(index) ?: continue
         val uri = item.uri
         if (uri != null) {
-            val meta = queryUriMetadata(uri, contentResolver)
+            val uriString = uri.toString()
+            val meta = if (queriesUsed < queryCap && AdaptiveDragDropGuard.isAllowedContentUri(uriString)) {
+                queriesUsed += 1
+                queryUriMetadata(uri, contentResolver)
+            } else {
+                DroppedUriMeta(displayName = null, sizeBytes = null, mimeType = null)
+            }
             candidates += AdaptiveDropCandidate.UriItem(
-                uriString = uri.toString(),
+                uriString = uriString,
                 displayName = meta.displayName,
                 mimeType = meta.mimeType ?: singleDescriptionMime,
                 sizeBytes = meta.sizeBytes,
@@ -53,14 +65,14 @@ internal fun extractDropCandidatesFromClipData(
             continue
         }
         val plainText = item.text?.toString()
-        if (plainText != null) {
+        val htmlText = item.htmlText
+        if (plainText != null && (plainText.isNotBlank() || htmlText.isNullOrBlank())) {
             candidates += AdaptiveDropCandidate.TextItem(
                 text = plainText,
                 mimeType = "text/plain",
             )
             continue
         }
-        val htmlText = item.htmlText
         if (htmlText != null) {
             candidates += AdaptiveDropCandidate.TextItem(
                 text = htmlText,
@@ -110,21 +122,34 @@ private fun queryUriMetadata(
 
 /**
  * Attaches a split-pane drag-and-drop target onto the adaptive detail column (PAR-15).
- * Validates every dropped URI/text item through [AdaptiveDragDropGuard] and publishes the result
- * to [handoff] so the active composer can ingest safe attachments or snippets.
+ * Validates every dropped URI/text item through [AdaptiveDragDropGuard], manages temporary
+ * cross-app URI permission grants cleanly, and publishes the result to [handoff] so the active
+ * composer can ingest safe attachments or snippets.
  */
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.adaptiveSplitPaneDropTarget(
     handoff: AdaptiveDragDropHandoffChannel,
     enabled: Boolean = true,
     limits: AdaptiveDragDropLimits = AdaptiveDragDropLimits(),
+    existingAttachmentCount: () -> Int = { 0 },
+    existingImageBytes: () -> Long = { 0L },
     onDropEvaluated: ((AdaptiveDropResult) -> Unit)? = null,
 ): Modifier = composed {
+    DisposableEffect(handoff, enabled) {
+        if (!enabled) handoff.onDragHoverChanged(false)
+        onDispose { handoff.onDragHoverChanged(false) }
+    }
     if (!enabled) return@composed Modifier
+
     val context = LocalContext.current
     val activity = remember(context) { context.findActivityOrNull() }
     val colors = GoatTheme.colors
-    val target = remember(handoff, context, activity, limits, onDropEvaluated) {
+    val currentLimits by rememberUpdatedState(limits)
+    val currentExistingCount by rememberUpdatedState(existingAttachmentCount)
+    val currentExistingImageBytes by rememberUpdatedState(existingImageBytes)
+    val currentOnDropEvaluated by rememberUpdatedState(onDropEvaluated)
+
+    val target = remember(handoff, context, activity) {
         object : DragAndDropTarget {
             override fun onEntered(event: DragAndDropEvent) {
                 handoff.onDragHoverChanged(true)
@@ -142,23 +167,37 @@ fun Modifier.adaptiveSplitPaneDropTarget(
                 handoff.onDragHoverChanged(false)
                 val androidEvent = event.toAndroidDragEvent()
                 val clipData = androidEvent.clipData
+                val activeLimits = currentLimits
                 val hasContentUri = clipData != null && (0 until clipData.itemCount).any { idx ->
                     val uriStr = clipData.getItemAt(idx)?.uri?.toString().orEmpty()
                     AdaptiveDragDropGuard.isAllowedContentUri(uriStr)
                 }
-                if (activity != null && hasContentUri) {
-                    runCatching { ActivityCompat.requestDragAndDropPermissions(activity, androidEvent) }
+                val dropPermissions = if (
+                    activity != null &&
+                    !activity.isFinishing &&
+                    !activity.isDestroyed &&
+                    hasContentUri
+                ) {
+                    runCatching { ActivityCompat.requestDragAndDropPermissions(activity, androidEvent) }.getOrNull()
+                } else {
+                    null
                 }
                 val candidates = extractDropCandidatesFromClipData(
                     clipData = clipData,
                     contentResolver = context.contentResolver,
+                    maxMetadataQueries = activeLimits.maxItemsPerDrop,
                 )
                 val result = AdaptiveDragDropGuard.validateCandidates(
                     candidates = candidates,
-                    limits = limits,
+                    existingAttachmentCount = currentExistingCount(),
+                    existingImageBytes = currentExistingImageBytes(),
+                    limits = activeLimits,
                 )
-                onDropEvaluated?.invoke(result)
-                return handoff.submitDrop(result)
+                currentOnDropEvaluated?.invoke(result)
+                return handoff.submitDrop(
+                    result = result,
+                    onRelease = dropPermissions?.let { perms -> { runCatching { perms.release() } } },
+                )
             }
         }
     }

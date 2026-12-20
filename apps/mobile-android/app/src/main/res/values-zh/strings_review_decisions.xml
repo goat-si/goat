@@ -18,7 +18,7 @@
     <string name="review_decisions_empty_open_title">没有未决的决策。</string>
     <string name="review_decisions_empty_all_body">此设备上的代理请求的决策将显示在这里。</string>
     <string name="review_decisions_empty_open_body">当代理需要你做出选择或审批时，会显示在此处和收件箱标签页中。</string>
-    <string name="review_decisions_status_open">打开</string>
+    <string name="review_decisions_status_open">未决</string>
     <string name="review_decisions_status_answered">已回答</string>
     <string name="review_decisions_status_expired">已过期</string>
     <string name="review_decisions_status_withdrawn">已撤回</string>

@@ -18,7 +18,7 @@
     <string name="review_decisions_empty_open_title">Открытых решений нет.</string>
     <string name="review_decisions_empty_all_body">Решения, запрошенные агентами на этой машине, появятся здесь.</string>
     <string name="review_decisions_empty_open_body">Когда агенту понадобится выбор или подтверждение, это появится здесь и на вкладке «Входящие».</string>
-    <string name="review_decisions_status_open">Открыть</string>
+    <string name="review_decisions_status_open">Открыто</string>
     <string name="review_decisions_status_answered">Отвечено</string>
     <string name="review_decisions_status_expired">Истекло</string>
     <string name="review_decisions_status_withdrawn">Отозвано</string>

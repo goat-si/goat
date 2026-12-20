@@ -18,7 +18,7 @@
     <string name="review_decisions_empty_open_title">未回答の決定はありません。</string>
     <string name="review_decisions_empty_all_body">このマシンのエージェントがリクエストした決定事項がここに表示されます。</string>
     <string name="review_decisions_empty_open_body">エージェントが選択や承認を求めると、ここと受信トレイタブに表示されます。</string>
-    <string name="review_decisions_status_open">開く</string>
+    <string name="review_decisions_status_open">未回答</string>
     <string name="review_decisions_status_answered">回答済み</string>
     <string name="review_decisions_status_expired">期限切れ</string>
     <string name="review_decisions_status_withdrawn">取り下げ済み</string>

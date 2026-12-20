@@ -18,7 +18,7 @@
     <string name="review_decisions_empty_open_title">No hay decisiones abiertas.</string>
     <string name="review_decisions_empty_all_body">Las decisiones que soliciten los agentes en este equipo aparecerán aquí.</string>
     <string name="review_decisions_empty_open_body">Cuando un agente necesite una decisión o aprobación, aparecerá aquí y en la pestaña Bandeja de entrada.</string>
-    <string name="review_decisions_status_open">Abrir</string>
+    <string name="review_decisions_status_open">Abierta</string>
     <string name="review_decisions_status_answered">Respondida</string>
     <string name="review_decisions_status_expired">Caducada</string>
     <string name="review_decisions_status_withdrawn">Retirada</string>

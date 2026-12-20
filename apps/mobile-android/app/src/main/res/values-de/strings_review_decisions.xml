@@ -18,7 +18,7 @@
     <string name="review_decisions_empty_open_title">Keine offenen Entscheidungen.</string>
     <string name="review_decisions_empty_all_body">Entscheidungen, die Agenten auf diesem Gerät anfordern, erscheinen hier.</string>
     <string name="review_decisions_empty_open_body">Wenn ein Agent eine Auswahl oder Genehmigung benötigt, erscheint sie hier und im Posteingang.</string>
-    <string name="review_decisions_status_open">Öffnen</string>
+    <string name="review_decisions_status_open">Offen</string>
     <string name="review_decisions_status_answered">Beantwortet</string>
     <string name="review_decisions_status_expired">Abgelaufen</string>
     <string name="review_decisions_status_withdrawn">Zurückgezogen</string>
