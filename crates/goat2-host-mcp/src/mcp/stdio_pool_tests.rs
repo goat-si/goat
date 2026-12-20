@@ -1,7 +1,10 @@
 use super::*;
+#[cfg(unix)]
 use serde_json::json;
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -52,6 +55,7 @@ fn mock_spec(
     }
 }
 
+#[cfg(unix)]
 async fn wait_until<F>(pool: &SharedMcpStdioPool, timeout: Duration, mut pred: F)
 where
     F: FnMut(&PoolStatsSnapshot) -> bool,
