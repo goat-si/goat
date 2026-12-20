@@ -359,6 +359,14 @@ data class GoatBotFullSnapshot(
     val workErrorMessage: String? = null,
     /** Access denied reading this bot's work (`MobileBotWork.tsx:589`). */
     val workAccessDenied: Boolean = false,
+    /** Custom bot face shape preset (`cat`, `bean`, etc.), `"goat"`, or emoji picture (`crates/goat2-contracts/src/bot.rs`). */
+    val avatar: String = "",
+    /** Custom bot face hex color (`#RRGGBB`) for member bots. */
+    val avatarColor: String? = null,
+    /** Host-managed custom bot avatar path (`/api/bots/avatars/av_<32hex>.<ext>`). */
+    val avatarImageUrl: String? = null,
+    /** Custom avatar framing crop (`circle` | `rounded` | `square`). */
+    val avatarCrop: String? = null,
 )
 
 /** Bot connection and chat readiness state matching RN `GoatBotEmptyChat.tsx:26,51-85`. */

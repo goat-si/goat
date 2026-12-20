@@ -209,6 +209,14 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun stopFollowingThread(environmentId: String, threadId: String) = gatedM4c { svc(it).stopFollowingThread(environmentId, threadId) }
         override suspend fun hideSuggestion(suggestionId: GoatBotSuggestionId) = gatedM4c { svc(it).hideSuggestion(suggestionId) }
         override suspend fun loadTaskPeek(taskId: String): M4CResult<GoatBotTaskPeek?> = gatedM4c { svc(it).loadTaskPeek(taskId) }
+        override suspend fun loadAvatarImage(url: String): ByteArray? = resolveClient()?.let { svc(it).loadAvatarImage(url) }
+        override fun observeUpdates(): kotlinx.coroutines.flow.Flow<Unit> =
+            combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
+                .flatMapLatest { (state, client) ->
+                    if (isAllowed(state) && client != null) svc(client).observeUpdates() else flowOf()
+                }
+        override suspend fun refreshFromLocalState(): M4CResult<GoatBotFullSnapshot> =
+            gatedM4c { svc(it).refreshFromLocalState() }
     }
 
     // LiveViewHostRpc
