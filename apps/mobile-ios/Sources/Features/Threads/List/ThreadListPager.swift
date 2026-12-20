@@ -43,12 +43,13 @@ public final class ThreadListPager {
     public init() {}
 
     /// Remaining unread host rows for the scope, for the "Show more (N)" label.
-    /// When `totalCount` exceeds `hostCount`, returns the exact remainder (`totalCount - hostCount`).
+    /// Accounts for unique rescued active rows (`max(hostCount, threads.count)`) so rescued active threads
+    /// are never double-counted as still unloaded.
     /// When `hasMore` is true without a larger `totalCount`, returns `0` and `hasUnknownMore` is `true`
     /// so the footer reads `"Show more"` instead of a fake `"+1"`.
     public var unloadedCount: Int {
         guard hasMore else { return 0 }
-        return max(0, totalCount - hostCount)
+        return max(0, totalCount - max(hostCount, threads.count))
     }
 
     /// True when the host indicates more rows exist without a known remaining count (`totalCount <= hostCount`).

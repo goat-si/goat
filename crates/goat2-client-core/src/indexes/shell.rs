@@ -243,8 +243,9 @@ struct LauncherCounts {
 }
 
 fn launcher_counter_flags(eff_flags: u32) -> (bool, bool, bool, bool) {
-    let running = (eff_flags & (PRIORITY_FLAG_RUNNING | PRIORITY_FLAG_PROVIDER_WAIT)) != 0;
     let needs_you = (eff_flags & PRIORITY_FLAG_NEEDS_YOU) != 0;
+    let running =
+        !needs_you && (eff_flags & (PRIORITY_FLAG_RUNNING | PRIORITY_FLAG_PROVIDER_WAIT)) != 0;
     let remote_delegated = (eff_flags & PRIORITY_FLAG_REMOTE_DELEGATED) != 0;
     let unread =
         (eff_flags & (PRIORITY_FLAG_UNREAD | PRIORITY_FLAG_WOKE)) != 0 && !remote_delegated;

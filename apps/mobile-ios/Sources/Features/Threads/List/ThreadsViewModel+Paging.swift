@@ -151,8 +151,10 @@ extension ThreadsViewModel {
         }
         guard browsing else { return listed }
         var seen = Set(listed.map(\.id))
-        let candidates = liveThreads.filter { thread in
-            !thread.isArchived && (selectedMachineID == nil || thread.machineID == selectedMachineID)
+        let allNonArchived = liveThreads.filter { !$0.isArchived }
+        let machineID = selectedMachineID
+        let candidates = allNonArchived.filter { thread in
+            machineID == nil || thread.machineID == machineID
         }
         func add(where include: (ThreadSummary) -> Bool) {
             for thread in candidates
@@ -162,13 +164,14 @@ extension ThreadsViewModel {
                 listed.append(thread)
             }
         }
-        add { $0.isTopLevelRoot && priorityHolds[$0.id] != nil }
-        if let selectedThreadID { add { $0.isTopLevelRoot && $0.id == selectedThreadID } }
-        add { $0.isTopLevelRoot && lifecycle.lifecycle(for: $0.id).hasQueuedSend }
+        add { $0.isVisibleBrowseRoot(inMachineID: machineID) && priorityHolds[$0.id] != nil }
+        if let selectedThreadID { add { $0.isVisibleBrowseRoot(inMachineID: machineID) && $0.id == selectedThreadID } }
+        add { $0.isVisibleBrowseRoot(inMachineID: machineID) && lifecycle.lifecycle(for: $0.id).hasQueuedSend }
 
-        // Rescue quiet top-level parent launchers in `snapshot.threads` when any folded child is active,
-        // selected, or has a queued send, so active child work is never orphaned off page 1.
-        let childrenNeedingLauncher = candidates.filter { thread in
+        // Scan ALL non-archived `snapshot.threads` when rescuing quiet top-level parent launchers belonging
+        // to `selectedMachineID` whose local or remote folded child is running, needs approval, selected,
+        // or has a queued send, so active child work is never orphaned off page 1.
+        let childrenNeedingLauncher = allNonArchived.filter { thread in
             guard !thread.isTopLevelRoot else { return false }
             let life = lifecycle.lifecycle(for: thread.id)
             return thread.runState == .running
@@ -180,15 +183,22 @@ extension ThreadsViewModel {
         if !childrenNeedingLauncher.isEmpty {
             var byID: [String: ThreadSummary] = [:]
             var byScopedKey: [String: ThreadSummary] = [:]
-            byID.reserveCapacity(candidates.count)
-            byScopedKey.reserveCapacity(candidates.count)
-            for thread in candidates {
+            byID.reserveCapacity(allNonArchived.count)
+            byScopedKey.reserveCapacity(allNonArchived.count)
+            for thread in allNonArchived {
                 byID[thread.id] = thread
                 let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
                 byScopedKey[HostScopedThreadID.format(environmentID: thread.machineID, threadID: rawID)] = thread
             }
             for child in childrenNeedingLauncher {
+                if let machineID, child.machineID == machineID, child.isVisibleBrowseRoot(inMachineID: machineID) {
+                    if seen.insert(child.id).inserted && seenCanonical.insert(canonicalDedupKey(child)).inserted {
+                        listed.append(child)
+                    }
+                    continue
+                }
                 if let launcher = ThreadSummary.rootLauncher(for: child, byID: byID, byScopedKey: byScopedKey),
+                   (machineID == nil || launcher.machineID == machineID),
                    seen.insert(launcher.id).inserted,
                    seenCanonical.insert(canonicalDedupKey(launcher)).inserted {
                     listed.append(launcher)
@@ -198,7 +208,7 @@ extension ThreadsViewModel {
         // Only overlay new live active/child cards once the host page has hydrated at least one row
         // (or when the host page finished non-pending with empty/partial data), preserving fail-closed tests.
         if !pager.isPending || !pager.threads.isEmpty {
-            add { $0.isTopLevelRoot && [.approval, .input, .working, .waiting].contains($0.status) }
+            add { $0.isVisibleBrowseRoot(inMachineID: machineID) && [.approval, .input, .working, .waiting].contains($0.status) }
             // C-Gate P1-2: resolve only foldable descendants whose ancestor is already in `listed`
             // (spanning machines so cross-machine children stay attached to their launcher when a
             // machine filter is active, without injecting orphaned/detached children past pagination).

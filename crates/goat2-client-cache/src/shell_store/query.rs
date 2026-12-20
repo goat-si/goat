@@ -605,11 +605,13 @@ pub(crate) fn verify_shell_counts(
     let mut launcher_stmt = conn.prepare_cached(
         "SELECT launcher_key,
                 COUNT(*),
-                SUM(CASE WHEN ((priority_flags | (CASE WHEN needs_you != 0 THEN 1 ELSE 0 END) | (CASE WHEN running != 0 THEN 2 ELSE 0 END)) & ?1) != 0 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN ((priority_flags | (CASE WHEN needs_you != 0 THEN 1 ELSE 0 END) | (CASE WHEN running != 0 THEN 2 ELSE 0 END)) & ?2) = 0
+                          AND ((priority_flags | (CASE WHEN needs_you != 0 THEN 1 ELSE 0 END) | (CASE WHEN running != 0 THEN 2 ELSE 0 END)) & ?1) != 0 THEN 1 ELSE 0 END),
                 SUM(CASE WHEN ((priority_flags | (CASE WHEN needs_you != 0 THEN 1 ELSE 0 END) | (CASE WHEN running != 0 THEN 2 ELSE 0 END)) & ?2) != 0 THEN 1 ELSE 0 END),
                 SUM(CASE WHEN ((priority_flags | (CASE WHEN needs_you != 0 THEN 1 ELSE 0 END) | (CASE WHEN running != 0 THEN 2 ELSE 0 END)) & ?3) != 0
                           AND ((priority_flags | (CASE WHEN needs_you != 0 THEN 1 ELSE 0 END) | (CASE WHEN running != 0 THEN 2 ELSE 0 END)) & ?4) = 0 THEN 1 ELSE 0 END),
-                SUM(CASE WHEN ((priority_flags | (CASE WHEN needs_you != 0 THEN 1 ELSE 0 END) | (CASE WHEN running != 0 THEN 2 ELSE 0 END)) & ?1) != 0
+                SUM(CASE WHEN ((priority_flags | (CASE WHEN needs_you != 0 THEN 1 ELSE 0 END) | (CASE WHEN running != 0 THEN 2 ELSE 0 END)) & ?2) = 0
+                          AND ((priority_flags | (CASE WHEN needs_you != 0 THEN 1 ELSE 0 END) | (CASE WHEN running != 0 THEN 2 ELSE 0 END)) & ?1) != 0
                           AND ((priority_flags | (CASE WHEN needs_you != 0 THEN 1 ELSE 0 END) | (CASE WHEN running != 0 THEN 2 ELSE 0 END)) & ?4) = 0 THEN 1 ELSE 0 END),
                 MAX(updated_at_ms)
          FROM shell_cards

@@ -269,8 +269,9 @@ class GoatConversationCacheModule : Module() {
     val updatedAtMs = signedTimestamp((raw["updatedAtMs"] as? Number)?.toDouble() ?: 0.0)
     val cardSeq = seq((raw["cardSeq"] as? Number)?.toDouble() ?: 0.0)
     val payload = (raw["payload"] as? String)?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
-    val priorityFlags = (raw["priorityFlags"] as? Number)?.toLong()
-      ?.takeIf { it in 0L..UInt.MAX_VALUE.toLong() }
+    val priorityFlags = (raw["priorityFlags"] as? Number)?.toDouble()
+      ?.takeIf { it.isFinite() && it >= 0.0 && it <= UInt.MAX_VALUE.toDouble() }
+      ?.toLong()
       ?.toUInt()
       ?: 0u
     return FfiShellCardRecord(
@@ -324,7 +325,10 @@ class GoatConversationCacheModule : Module() {
     val threadId = raw["threadId"] as? String ?: return null
     val machineId = raw["machineId"] as? String ?: return null
     val updatedAtMs = signedTimestamp((raw["updatedAtMs"] as? Number)?.toDouble() ?: 0.0)
-    val sortRank = (raw["sortRank"] as? Number)?.toInt()?.takeIf { it in 0..255 }?.toUByte()
+    val sortRank = (raw["sortRank"] as? Number)?.toDouble()
+      ?.takeIf { it.isFinite() && it >= 0.0 && it <= UByte.MAX_VALUE.toDouble() }
+      ?.toInt()
+      ?.toUByte()
     return FfiCardQueryCursor(updatedAtMs, threadId, machineId, sortRank)
   }
 }

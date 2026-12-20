@@ -452,7 +452,8 @@ pub(crate) fn migrate_v3_to_v4(tx: &Transaction<'_>) -> Result<(), CacheError> {
                  WHEN needs_you != 0 THEN 0
                  WHEN running != 0 THEN 1
                  ELSE 3
-             END;
+             END
+         WHERE needs_you != 0 OR running != 0;
 
          UPDATE shell_machine_counts
          SET root_count = COALESCE((
@@ -554,8 +555,9 @@ struct LauncherDelta {
 }
 
 fn launcher_counter_flags(eff_flags: u32) -> (bool, bool, bool, bool) {
-    let running = (eff_flags & (PRIORITY_FLAG_RUNNING | PRIORITY_FLAG_PROVIDER_WAIT)) != 0;
     let needs_you = (eff_flags & PRIORITY_FLAG_NEEDS_YOU) != 0;
+    let running =
+        !needs_you && (eff_flags & (PRIORITY_FLAG_RUNNING | PRIORITY_FLAG_PROVIDER_WAIT)) != 0;
     let remote_delegated = (eff_flags & PRIORITY_FLAG_REMOTE_DELEGATED) != 0;
     let unread =
         (eff_flags & (PRIORITY_FLAG_UNREAD | PRIORITY_FLAG_WOKE)) != 0 && !remote_delegated;
@@ -997,6 +999,18 @@ fn apply_machine_deltas(
             continue;
         }
 
+        if let Some(prev_latest) = base_latest
+            && delta.active == 0
+            && delta.archived == 0
+            && delta.running == 0
+            && delta.needs_you == 0
+            && delta.root == 0
+            && !delta.recompute_latest
+            && delta.max_added_ts.is_none_or(|added| added <= prev_latest)
+        {
+            continue;
+        }
+
         let next_latest = if delta.recompute_latest {
             conn.prepare_cached(
                 "SELECT COALESCE(MAX(updated_at_ms), 0) FROM shell_cards WHERE machine_id = ?1",
@@ -1074,6 +1088,18 @@ fn apply_launcher_deltas(
                 conn.prepare_cached("DELETE FROM shell_launcher_counts WHERE launcher_key = ?1")?
                     .execute(params![launcher_key])?;
             }
+            continue;
+        }
+
+        if let Some(prev_latest) = base_latest
+            && delta.total == 0
+            && delta.running == 0
+            && delta.needs_you == 0
+            && delta.unread == 0
+            && delta.lift_running == 0
+            && !delta.recompute_latest
+            && delta.max_added_ts.is_none_or(|added| added <= prev_latest)
+        {
             continue;
         }
 

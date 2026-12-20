@@ -37,6 +37,7 @@ export abstract class HostClientConnection extends HostClientForge {
     }
     const wantLaunch = this.hostFlags.launchPages && !this.launchRefused;
     const wantCrossMachine = wantLaunch && this.hostFlags.crossMachineLaunchPages && !this.crossMachineLaunchRefused;
+    this.projectPages.setCrossMachineLaunchSupport(wantCrossMachine);
     if (!wantLaunch) return;
     if (this.subscribedLaunchPages && (!wantCrossMachine || this.subscribedCrossMachineLaunchPages)) return;
     this.resubscribeCards(true, wantCrossMachine);
@@ -48,9 +49,11 @@ export abstract class HostClientConnection extends HostClientForge {
     if (frame.type !== "error" || frame.code !== "bad_frame" || frame.subId === undefined || frame.subId !== this.launchSubId) return false;
     if (this.subscribedCrossMachineLaunchPages) {
       this.crossMachineLaunchRefused = true;
+      this.projectPages.setCrossMachineLaunchSupport(false);
       this.resubscribeCards(true, false);
     } else {
       this.launchRefused = true;
+      this.projectPages.setCrossMachineLaunchSupport(false);
       this.resubscribeCards(false, false);
     }
     return true;
@@ -60,6 +63,7 @@ export abstract class HostClientConnection extends HostClientForge {
   private resubscribeCards(launchChildren: boolean, crossMachineLaunchChildren: boolean) {
     this.subscribedLaunchPages = launchChildren;
     this.subscribedCrossMachineLaunchPages = launchChildren && crossMachineLaunchChildren;
+    this.projectPages.setCrossMachineLaunchSupport(this.subscribedCrossMachineLaunchPages);
     const previous = this.snapshot.state.cardsSubId;
     if (previous) this.send({ type: "unsubscribe", subId: previous });
     const subId = `cards-${++this.subCounter}`;

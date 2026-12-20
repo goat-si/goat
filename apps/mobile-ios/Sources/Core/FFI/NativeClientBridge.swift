@@ -293,6 +293,56 @@ public struct NativeShellCardRecord: Sendable, Equatable {
     }
 }
 
+public extension NativeShellCardRecord {
+    var isHiddenLineageChild: Bool {
+        ThreadSummary.isHiddenLineageChild(
+            sideChatOfThreadID: sideChatOfThreadID,
+            lineageRelationship: lineageRelationship,
+            botWorkKind: botWorkKind
+        )
+    }
+
+    var isFoldedLaunchedChild: Bool {
+        ThreadSummary.isFoldedLaunchedChild(
+            isPinned: pinned,
+            launchedBy: launchedBy,
+            launchedByVia: launchedByVia,
+            launchedByEnvironmentID: launchedByEnvironmentID,
+            sideChatOfThreadID: sideChatOfThreadID,
+            lineageRelationship: lineageRelationship,
+            botWorkKind: botWorkKind
+        )
+    }
+
+    var isTopLevelRoot: Bool {
+        !isHiddenLineageChild && !isFoldedLaunchedChild
+    }
+
+    func isVisibleBrowseRoot(inEnvironmentID environmentID: String?) -> Bool {
+        if isTopLevelRoot {
+            return true
+        }
+        guard let environmentID, !environmentID.isEmpty,
+              isFoldedLaunchedChild,
+              let launcherEnv = launchedByEnvironmentID, !launcherEnv.isEmpty else {
+            return false
+        }
+        return launcherEnv != environmentID
+    }
+}
+
+public struct NativeShellCardPageResult: Sendable, Equatable {
+    public let cards: [NativeShellCardRecord]
+    public let hasMore: Bool
+    public let totalRoots: Int?
+
+    public init(cards: [NativeShellCardRecord], hasMore: Bool, totalRoots: Int? = nil) {
+        self.cards = cards
+        self.hasMore = hasMore
+        self.totalRoots = totalRoots
+    }
+}
+
 public struct NativeActivityItemRecord: Sendable, Equatable {
     public let id: String
     public let environmentID: String
@@ -499,6 +549,7 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
     // Optional real-hub extensions (default implementations keep existing test doubles compiling)
     func compiledRelays() -> [String]
     func shellSummary() -> NativeShellSummaryRecord?
+    func queryShellCardsPage(environmentID: String?, rootOnly: Bool, limit: UInt32) throws -> NativeShellCardPageResult
     func setInboundFrameHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?)
     func setSocketCloseDetailHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ code: UInt16, _ reason: String, _ refusalReason: String?) -> Void)?)
     func penHttpUpload(
@@ -534,6 +585,48 @@ public extension NativeClientBridgeProtocol {
     func cancelRpcRequest(requestID: String) {}
     func compiledRelays() -> [String] { PairingLinkParser.defaultPenRelays }
     func shellSummary() -> NativeShellSummaryRecord? { nil }
+    func queryShellCardsPage(environmentID: String?, rootOnly: Bool, limit: UInt32) throws -> NativeShellCardPageResult {
+        let target = max(1, Int(limit))
+        let fetchLimit = rootOnly ? UInt32(clamping: max(min(target, 1_000_000) * 4, 200)) : UInt32(clamping: target)
+        let rawCards = try queryShellCards(environmentID: environmentID, limit: fetchLimit)
+        let summaryRoots: Int? = shellSummary().flatMap { summary in
+            if let environmentID, !environmentID.isEmpty {
+                return summary.machines.first(where: { $0.machineID == environmentID })?.rootCards.map { Int(clamping: $0) }
+            }
+            return summary.totalRoots.map { Int(clamping: $0) }
+        }
+        guard rootOnly else {
+            let sliced = Array(rawCards.prefix(target))
+            return NativeShellCardPageResult(
+                cards: sliced,
+                hasMore: rawCards.count > sliced.count,
+                totalRoots: nil
+            )
+        }
+        let visibleRoots = rawCards.filter { card in
+            !card.archived && card.isVisibleBrowseRoot(inEnvironmentID: environmentID)
+        }
+        let sliced = Array(visibleRoots.prefix(target))
+        let hasMoreFromSummary = summaryRoots.map { $0 > sliced.count } ?? false
+        let hasMore = visibleRoots.count > sliced.count || hasMoreFromSummary
+        let resolvedTotalRoots: Int?
+        if let summaryRoots {
+            if summaryRoots > sliced.count {
+                resolvedTotalRoots = summaryRoots
+            } else if !hasMore {
+                resolvedTotalRoots = max(summaryRoots, sliced.count)
+            } else {
+                resolvedTotalRoots = nil
+            }
+        } else {
+            resolvedTotalRoots = nil
+        }
+        return NativeShellCardPageResult(
+            cards: sliced,
+            hasMore: hasMore,
+            totalRoots: resolvedTotalRoots
+        )
+    }
     func setInboundFrameHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?) {}
     func setSocketCloseDetailHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ code: UInt16, _ reason: String, _ refusalReason: String?) -> Void)?) {}
     func penHttpUpload(

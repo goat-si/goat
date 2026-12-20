@@ -309,13 +309,33 @@ final class Wave12BAgentAwarenessTests: XCTestCase {
     }
 
     func testLaunchSummaryAndLayoutWithAuthoritativeTotalAndUnloadedCounts() {
-        // Collapsed group with zero loaded rows displays authoritative totals without loading 1,000 rows.
+        // Collapsed group with zero loaded rows displays authoritative totals and synthesizes up to 8 dots
+        // (attention first, then working, then finished) without loading 1,000 rows.
         let collapsedSummary = summarizeLaunchGroup([], totalCount: 1_000, runningCount: 25, attentionCount: 3)
         XCTAssertEqual(collapsedSummary.count, 1_000)
         XCTAssertEqual(collapsedSummary.running, 25)
         XCTAssertEqual(collapsedSummary.attention, 3)
-        XCTAssertEqual(collapsedSummary.dots, [])
+        XCTAssertEqual(collapsedSummary.dots, [
+            .attention, .attention, .attention,
+            .working, .working, .working, .working, .working,
+        ])
         XCTAssertEqual(collapsedSummary.text, "1000 threads · 25 running · 3 need you")
+
+        // Smaller collapsed group synthesizes attention, working, then finished dots up to min(8, count).
+        let smallCollapsed = summarizeLaunchGroup([], totalCount: 5, runningCount: 1, attentionCount: 2)
+        XCTAssertEqual(smallCollapsed.count, 5)
+        XCTAssertEqual(smallCollapsed.dots, [.attention, .attention, .working, .finished, .finished])
+
+        // P2-1: Overlapping running + attention counts never inflate count past authoritative totalCount.
+        let overlapping = summarizeLaunchGroup([], totalCount: 10, runningCount: 6, attentionCount: 7)
+        XCTAssertEqual(overlapping.count, 10)
+        XCTAssertEqual(overlapping.attention, 7)
+        XCTAssertEqual(overlapping.running, 3)
+        XCTAssertEqual(overlapping.dots, [
+            .attention, .attention, .attention, .attention,
+            .attention, .attention, .attention, .working,
+        ])
+        XCTAssertEqual(overlapping.text, "10 threads · 3 running · 7 need you")
 
         // Partially loaded group (25 of 1,000 loaded) avoids double counting when both totalCount and unloadedCount are supplied.
         let partialStates = Array(repeating: LaunchChildState.working, count: 5)

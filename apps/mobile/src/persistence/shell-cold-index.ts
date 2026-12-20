@@ -14,7 +14,12 @@
 // subscribe. Nothing here throws. The hash is a JS loop (about 12 ms per 650 KB without a JIT), which is why the
 // caller keeps baselines that fit the legacy 512 KiB string in that format and uses this index only past it.
 // Hermes-safe: JSON, Map, Set, Array, Math.imul, Math.random and Date.now only.
-import { encodeRemoteMachineThreadId, utf8ByteLength } from "@goat2/client";
+import {
+  encodeRemoteMachineThreadId,
+  makeLauncherOwnerIndex,
+  utf8ByteLength,
+  type LauncherOwnerIndex,
+} from "@goat2/client";
 
 export const SHELL_COLD_INDEX_VERSION = 2 as const;
 export const SHELL_COLD_INDEX_CHUNK_CARDS = 128;
@@ -560,11 +565,16 @@ const RAW_CARD_ACTIVE_STATUSES: ReadonlySet<string> = new Set([
   "starting",
   "preparing",
   "waiting",
+  "retrying",
 ]);
 
-function mapRawCardToRustRecord(
+export function mapRawCardToRustRecord(
   environmentId: string,
   raw: Record<string, unknown>,
+  options?: {
+    readonly launchers?: LauncherOwnerIndex;
+    readonly hostNodeId?: string;
+  },
 ): RustShellCardRecord | null {
   if (typeof raw.id !== "string" || raw.id.length === 0) return null;
   const isRemoteCard =
@@ -594,20 +604,20 @@ function mapRawCardToRustRecord(
       ? launchedBy.threadId
       : null;
   const launchedByEnvId =
-    launchedBy && typeof launchedBy.environmentId === "string" && launchedBy.environmentId.length > 0
-      ? launchedBy.environmentId
+    launchedBy && typeof launchedBy.environmentId === "string" && launchedBy.environmentId.trim().length > 0
+      ? launchedBy.environmentId.trim()
       : null;
   const isRemoteDelegated =
     !isSubagent &&
     launchedByKind === "launch" &&
     launchedByVia === "delegate_task" &&
-    launchedByEnvId !== null;
+    (launchedByEnvId !== null || isRemoteCard);
   const foldsUnder =
     !isSubagent &&
     !pinned &&
     launchedByKind === "launch" &&
     launchedByThreadId !== null &&
-    (launchedByVia !== "delegate_task" || launchedByEnvId !== null);
+    (launchedByVia !== "delegate_task" || launchedByEnvId !== null || isRemoteCard);
 
   let launcherKey: string | null = null;
   const organizedParent = raw.organizedParentThreadId;
@@ -622,13 +632,29 @@ function mapRawCardToRustRecord(
   } else if (foldsUnder && launchedByThreadId !== null) {
     if (isRemoteCard) {
       if (launchedByThreadId.startsWith("goat2-remote:")) {
-        launcherKey = `${launchedByEnvId ?? environmentId}:${launchedByThreadId}`;
-      } else if (launchedByEnvId === null) {
-        launcherKey = `${environmentId}:${encodeRemoteMachineThreadId(rawNode, launchedByThreadId)}`;
-      } else if (launchedByEnvId === environmentId) {
         launcherKey = `${environmentId}:${launchedByThreadId}`;
       } else {
-        launcherKey = `${launchedByEnvId}:${launchedByThreadId}`;
+        // Mirror `mapRemoteLaunchedBy` in `packages/client-runtime/src/goat2/shellMethod.ts`:
+        // relayed remote cards always resolve their launcher under the relay `environmentId`,
+        // encoding non-local owners with `encodeRemoteMachineThreadId(ownerNode, threadId)`.
+        const owner = options?.launchers
+          ? options.launchers.ownerOf(
+              { threadId: launchedByThreadId, environmentId: launchedByEnvId },
+              { machine: { nodeId: rawNode } },
+            )
+          : launchedByEnvId === null
+            ? rawNode
+            : launchedByEnvId === "local" ||
+                launchedByEnvId === environmentId ||
+                (options?.hostNodeId !== undefined && launchedByEnvId === options.hostNodeId)
+              ? null
+              : undefined;
+        const ownerNode = owner === undefined ? launchedByEnvId || rawNode : owner;
+        const mappedThreadId =
+          ownerNode === null
+            ? launchedByThreadId
+            : encodeRemoteMachineThreadId(ownerNode, launchedByThreadId);
+        launcherKey = `${environmentId}:${mappedThreadId}`;
       }
     } else {
       launcherKey = `${launchedByEnvId ?? environmentId}:${launchedByThreadId}`;
@@ -645,22 +671,25 @@ function mapRawCardToRustRecord(
     !archived &&
     ((isPlainObject(raw.needsYou) && typeof raw.needsYou.kind === "string") ||
       raw.needsYou === true ||
-      (typeof raw.openAsks === "number" && raw.openAsks > 0));
+      (typeof raw.openAsks === "number" && raw.openAsks > 0) ||
+      (typeof raw.openResends === "number" && raw.openResends > 0));
 
   let priorityFlags = 0;
-  if (!archived && !fenced) {
-    if (needsYou) priorityFlags |= RUST_PRIORITY_FLAG_NEEDS_YOU;
-    if (running) priorityFlags |= RUST_PRIORITY_FLAG_RUNNING;
-    if (raw.unread === true) priorityFlags |= RUST_PRIORITY_FLAG_UNREAD;
+  if (!archived) {
     if (pinned) priorityFlags |= RUST_PRIORITY_FLAG_PINNED;
+    if (raw.unread === true) priorityFlags |= RUST_PRIORITY_FLAG_UNREAD;
     if (raw.settledOverride === "active") priorityFlags |= RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE;
-    if (raw.providerWait != null || raw.queueHeld === true) {
-      priorityFlags |= RUST_PRIORITY_FLAG_PROVIDER_WAIT;
-    }
-    if (raw.wokeAt != null && raw.wokeAt !== "" && raw.settledOverride !== "settled") {
-      priorityFlags |= RUST_PRIORITY_FLAG_WOKE;
-    }
     if (isRemoteDelegated) priorityFlags |= RUST_PRIORITY_FLAG_REMOTE_DELEGATED;
+    if (!fenced) {
+      if (needsYou) priorityFlags |= RUST_PRIORITY_FLAG_NEEDS_YOU;
+      if (running) priorityFlags |= RUST_PRIORITY_FLAG_RUNNING;
+      if (raw.providerWait != null || raw.queueHeld === true) {
+        priorityFlags |= RUST_PRIORITY_FLAG_PROVIDER_WAIT;
+      }
+      if (raw.wokeAt != null && raw.wokeAt !== "" && raw.settledOverride !== "settled") {
+        priorityFlags |= RUST_PRIORITY_FLAG_WOKE;
+      }
+    }
   }
 
   const updatedAtMs = Math.max(
@@ -704,15 +733,40 @@ export async function writeShellColdIndexOrRustDelta(
   baseline: ShellColdIndexBaseline,
   memo: ShellColdIndexMemo,
   rustStore?: Pick<ActiveRustShellStore, "cardSync"> | null,
-  options?: { readonly essential?: boolean; readonly nowMs?: number },
+  options?: {
+    readonly essential?: boolean;
+    readonly nowMs?: number;
+    readonly hostNodeId?: string;
+  },
 ): Promise<ShellColdPersistResult> {
   if (rustStore != null) {
     const nowMs = options?.nowMs ?? Date.now();
+    const rawObjects: Array<Record<string, unknown>> = [];
+    const heldCards: Array<{
+      readonly id: string;
+      readonly machine?: { readonly nodeId: string } | null;
+    }> = [];
+    for (const raw of baseline.cards) {
+      if (isPlainObject(raw) && typeof raw.id === "string" && raw.id.length > 0) {
+        rawObjects.push(raw);
+        const machine =
+          isPlainObject(raw.machine) && typeof raw.machine.nodeId === "string" && raw.machine.nodeId.length > 0
+            ? { nodeId: raw.machine.nodeId }
+            : null;
+        heldCards.push({ id: raw.id, machine });
+      }
+    }
+    const launchers = makeLauncherOwnerIndex(heldCards, {
+      environmentId,
+      ...(options?.hostNodeId !== undefined ? { hostNodeId: options.hostNodeId } : {}),
+    });
     const mapped: Array<RustShellCardRecord> = [];
     const machineSet = new Set<string>();
-    for (const raw of baseline.cards) {
-      if (!isPlainObject(raw)) continue;
-      const record = mapRawCardToRustRecord(environmentId, raw);
+    for (const raw of rawObjects) {
+      const record = mapRawCardToRustRecord(environmentId, raw, {
+        launchers,
+        ...(options?.hostNodeId !== undefined ? { hostNodeId: options.hostNodeId } : {}),
+      });
       if (record === null) continue;
       mapped.push(record);
       machineSet.add(record.machineId);

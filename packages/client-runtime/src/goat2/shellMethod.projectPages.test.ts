@@ -122,6 +122,7 @@ describe("GOAT 2 mobile project pages", () => {
       ]);
       expect(host.sent.find(frame => frame.type === "subscribe_cards")?.projectPage).not.toHaveProperty("crossMachineLaunchChildren");
       expect(projectCardPagerFor("machine").launchPage("first")).toMatchObject({ totalCount: 1344, remaining: 1334 });
+      expect(projectCardPagerFor("machine").crossMachineLaunchSupported).toBe(false);
     }));
 
   it.effect("opts into crossMachineLaunchChildren when phone_hello advertises launch_pages/2", () =>
@@ -151,14 +152,18 @@ describe("GOAT 2 mobile project pages", () => {
           push({ ...caught, subId: frame.subId });
         },
       });
-      yield* open(host);
+      const { fiber } = yield* open(host);
       expect(host.sent.filter(frame => frame.type === "subscribe_cards")).toEqual([
         expect.objectContaining({
           after: null,
           projectPage: { kind: "initial", sort: "settled", launchChildren: true, crossMachineLaunchChildren: true },
         }),
       ]);
-      expect(projectCardPagerFor("machine").launchPage("GOAT2GOAT")).toMatchObject({ totalCount: 1000, remaining: 990 });
+      const pager = projectCardPagerFor("machine");
+      expect(pager.launchPage("GOAT2GOAT")).toMatchObject({ totalCount: 1000, remaining: 990 });
+      expect(pager.crossMachineLaunchSupported).toBe(true);
+      yield* Fiber.interrupt(fiber);
+      expect(pager.crossMachineLaunchSupported).toBe(false);
     }));
 
   it.effect("hydrates a remote body hit before folder filtering despite a same-id local card", () =>

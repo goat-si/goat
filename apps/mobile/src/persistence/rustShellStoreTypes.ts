@@ -136,6 +136,10 @@ export interface RustLauncherCardSummary {
   readonly unreadCards: number;
   readonly liftRunningCards: number;
   readonly latestUpdatedAtMs: number;
+  /** Subtree lift urgency propagated from nested descendants (kept separate from direct-child badge counts). */
+  readonly liftedAttention?: boolean;
+  readonly liftedWorking?: boolean;
+  readonly liftedUnseen?: boolean;
 }
 
 export interface RustProjectRootSummary {
@@ -552,8 +556,10 @@ export function summarizeCardsInMemoryFallback(
         l.latestUpdatedAtMs = card.updatedAtMs;
       }
       const flags = effectiveRustPriorityFlags(card);
-      const isRunning = card.running || (flags & RUST_PRIORITY_FLAG_RUNNING) !== 0;
       const isNeedsYou = card.needsYou || (flags & RUST_PRIORITY_FLAG_NEEDS_YOU) !== 0;
+      const isRunning =
+        !isNeedsYou &&
+        (card.running || (flags & (RUST_PRIORITY_FLAG_RUNNING | RUST_PRIORITY_FLAG_PROVIDER_WAIT)) !== 0);
       const isRemoteDelegated = (flags & RUST_PRIORITY_FLAG_REMOTE_DELEGATED) !== 0;
       const isUnread =
         !isRemoteDelegated && (flags & (RUST_PRIORITY_FLAG_UNREAD | RUST_PRIORITY_FLAG_WOKE)) !== 0;

@@ -52,7 +52,7 @@ import {
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
 import { encodeRemoteMachineThreadId, rememberRemoteMachine, REMOTE_MACHINE_ID_PREFIX, wireThread } from "./remoteThreadIdentity.ts";
-import { bindProjectPages, withProjectSelection } from "./searchMethods.ts";
+import { bindProjectPages, projectCardPagerFor, withProjectSelection } from "./searchMethods.ts";
 import { enableGoat2Push } from "./push.ts";
 import {
   isPromiseLike,
@@ -1093,6 +1093,10 @@ export function subscribeGoat2Shell(
                 return;
               } else if (f.type === "cards_caught_up") {
                 pages.caughtUp();
+                if (pages.current) {
+                  const pager = projectCardPagerFor(envId);
+                  pager.setCrossMachineLaunchSupport(pager.supported && crossMachineLaunchPages);
+                }
                 markGoat2BotsSnapshotReady(wire);
                 roster.answer.caughtUp(f);
                 const cursor = applyCardCursorCaughtUp(lastCursor, f.cursor, f.delta);

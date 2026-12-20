@@ -1275,12 +1275,14 @@ fn goat2goat_launcher_1000_children_and_500_roots_across_20_machines() {
             2 => (false, false, PRIORITY_FLAG_PROVIDER_WAIT),
             3 => (false, false, PRIORITY_FLAG_UNREAD),
             4 => (false, false, PRIORITY_FLAG_WOKE),
+            // Dual-state (needs_you && running) must count in needs_you ONLY (exclusive of running/lift_running).
+            5 => (true, true, PRIORITY_FLAG_NEEDS_YOU | PRIORITY_FLAG_RUNNING),
             _ => (false, false, 0),
         };
         let priority_flags = base_flags | remote_bit;
         let eff = effective_priority_flags(priority_flags, needs_you, running);
-        let is_run = (eff & (PRIORITY_FLAG_RUNNING | PRIORITY_FLAG_PROVIDER_WAIT)) != 0;
         let is_ny = (eff & PRIORITY_FLAG_NEEDS_YOU) != 0;
+        let is_run = !is_ny && (eff & (PRIORITY_FLAG_RUNNING | PRIORITY_FLAG_PROVIDER_WAIT)) != 0;
         let is_unr = (eff & (PRIORITY_FLAG_UNREAD | PRIORITY_FLAG_WOKE)) != 0 && !is_remote;
         let is_lift = is_run && !is_remote;
         if is_run {

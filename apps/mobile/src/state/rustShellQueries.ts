@@ -826,7 +826,13 @@ const ACTIVE_CHILD_UNFOLD_MASK =
   RUST_PRIORITY_FLAG_NEEDS_YOU |
   RUST_PRIORITY_FLAG_RUNNING |
   RUST_PRIORITY_FLAG_UNREAD |
-  RUST_PRIORITY_FLAG_WOKE;
+  RUST_PRIORITY_FLAG_WOKE |
+  RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE |
+  RUST_PRIORITY_FLAG_PROVIDER_WAIT;
+
+const LIFT_BIT_ATTENTION = 1 << 0;
+const LIFT_BIT_WORKING = 1 << 1;
+const LIFT_BIT_UNSEEN = 1 << 2;
 
 const MAX_ANCESTOR_WALK_DEPTH = 16;
 const SNOOZED_LAUNCHER_ACTIVE_CHILDREN_CAP = 50;
@@ -955,9 +961,13 @@ export async function queryRustLauncherChildrenPage(
     input.cursor ?? null,
     limit,
   );
+  const filteredCards: Array<RustShellCardRecord> = [];
   const threads: Array<EnvironmentThreadShell> = [];
   const seenKeys = new Set<string>();
   for (const card of page.cards) {
+    // Defensive guard against legacy v2 native binaries that ignore the `launcherKey` filter.
+    if (card.launcherKey !== undefined && card.launcherKey !== input.launcherKey) continue;
+    filteredCards.push(card);
     const key = resolveRustCardShellKey(card);
     if (seenKeys.has(key)) continue;
     const shell = input.threadByKey.get(key) ?? input.decodeColdCard?.(card) ?? null;
@@ -968,7 +978,7 @@ export async function queryRustLauncherChildrenPage(
   }
   return {
     threads,
-    cards: page.cards,
+    cards: filteredCards,
     nextCursor: page.nextCursor,
     hasMore: page.hasMore,
   };
@@ -985,8 +995,81 @@ function buildLauncherRollupMap(
   return map;
 }
 
+function rollupLiftBits(entry: RustLauncherCardSummary): number {
+  let bits = 0;
+  if (entry.needsYouCards > 0 || entry.liftedAttention === true) bits |= LIFT_BIT_ATTENTION;
+  if (entry.liftRunningCards > 0 || entry.liftedWorking === true) bits |= LIFT_BIT_WORKING;
+  if (entry.unreadCards > 0 || entry.liftedUnseen === true) bits |= LIFT_BIT_UNSEEN;
+  return bits;
+}
+
 function launcherRollupIsActive(entry: RustLauncherCardSummary): boolean {
-  return entry.needsYouCards > 0 || entry.liftRunningCards > 0 || entry.unreadCards > 0;
+  return rollupLiftBits(entry) !== 0;
+}
+
+/**
+ * Resolves the enclosing row key for a hidden subagent owner (`!isRoot`, no `launcherKey`,
+ * non-empty `parentThreadId`) so trees launched by a subagent rescue and lift their owning root.
+ */
+function resolveHiddenOwnerLauncherKey(card: RustShellCardRecord): string | null {
+  if (isRustCardRoot(card) || (card.launcherKey != null && card.launcherKey.length > 0)) {
+    return null;
+  }
+  const parentId = card.parentThreadId;
+  if (parentId == null || parentId.length === 0) return null;
+  const parsed = parseRustShellScopedMachineId(card.machineId);
+  if (parsed === null) {
+    return `${card.machineId}:${parentId}`;
+  }
+  const uiParentThreadId =
+    parsed.environmentId !== parsed.nodeId && !parentId.startsWith("goat2-remote:")
+      ? encodeRemoteMachineThreadId(parsed.nodeId, parentId)
+      : parentId;
+  return `${parsed.environmentId}:${uiParentThreadId}`;
+}
+
+function mergePropagatedLift(
+  launcherRollup: Map<string, RustLauncherCardSummary>,
+  parentLk: string,
+  bits: number,
+  latestUpdatedAtMs: number,
+): void {
+  const addAttention = (bits & LIFT_BIT_ATTENTION) !== 0;
+  const addWorking = (bits & LIFT_BIT_WORKING) !== 0;
+  const addUnseen = (bits & LIFT_BIT_UNSEEN) !== 0;
+  if (!addAttention && !addWorking && !addUnseen) return;
+  const existing = launcherRollup.get(parentLk);
+  if (existing !== undefined) {
+    const nextAttention = existing.liftedAttention === true || addAttention;
+    const nextWorking = existing.liftedWorking === true || addWorking;
+    const nextUnseen = existing.liftedUnseen === true || addUnseen;
+    if (
+      nextAttention === (existing.liftedAttention === true) &&
+      nextWorking === (existing.liftedWorking === true) &&
+      nextUnseen === (existing.liftedUnseen === true)
+    ) {
+      return;
+    }
+    launcherRollup.set(parentLk, {
+      ...existing,
+      ...(nextAttention ? { liftedAttention: true } : {}),
+      ...(nextWorking ? { liftedWorking: true } : {}),
+      ...(nextUnseen ? { liftedUnseen: true } : {}),
+    });
+  } else {
+    launcherRollup.set(parentLk, {
+      launcherKey: parentLk,
+      totalCards: 0,
+      runningCards: 0,
+      needsYouCards: 0,
+      unreadCards: 0,
+      liftRunningCards: 0,
+      latestUpdatedAtMs,
+      ...(addAttention ? { liftedAttention: true } : {}),
+      ...(addWorking ? { liftedWorking: true } : {}),
+      ...(addUnseen ? { liftedUnseen: true } : {}),
+    });
+  }
 }
 
 /**
@@ -1205,50 +1288,80 @@ export async function queryRustShellThreadPage(
     }
 
     // O(active_launchers) Ancestor Launcher Root Rescue: ensure every quiet parent launcher (up to
-    // depth 16, cycle-protected) whose folded children have active/needsYou/unread work appears on Page 1.
+    // depth 16, cycle-protected, including hidden subagent owners) whose folded descendants have
+    // active/needsYou/unread work appears on Page 1 and receives subtree Priority lift without
+    // polluting direct-child badge counts.
     if (launcherRollup !== null && launcherRollup.size > 0) {
       let frontier: Array<{
         readonly launcherKey: string;
-        readonly childRollup: RustLauncherCardSummary;
+        readonly bits: number;
+        readonly latestUpdatedAtMs: number;
       }> = [];
       for (const entry of launcherRollup.values()) {
-        if (launcherRollupIsActive(entry)) {
-          frontier.push({ launcherKey: entry.launcherKey, childRollup: entry });
+        const bits = rollupLiftBits(entry);
+        if (bits !== 0) {
+          frontier.push({
+            launcherKey: entry.launcherKey,
+            bits,
+            latestUpdatedAtMs: entry.latestUpdatedAtMs,
+          });
         }
       }
-      const visited = new Set<string>();
+      const processedBits = new Map<string, number>();
+      const resolvedCardCache = new Map<string, RustShellCardRecord>();
       for (let depth = 0; depth < MAX_ANCESTOR_WALK_DEPTH && frontier.length > 0; depth += 1) {
-        const stepItems: Array<{
-          readonly launcherKey: string;
-          readonly childRollup: RustLauncherCardSummary;
-          readonly parsed: NonNullable<ReturnType<typeof parseLauncherKeyToCardKey>>;
-        }> = [];
+        const stepByKey = new Map<
+          string,
+          {
+            readonly launcherKey: string;
+            bits: number;
+            latestUpdatedAtMs: number;
+            readonly parsed: NonNullable<ReturnType<typeof parseLauncherKeyToCardKey>>;
+          }
+        >();
         for (const item of frontier) {
-          if (visited.has(item.launcherKey)) continue;
-          visited.add(item.launcherKey);
+          const prevBits = processedBits.get(item.launcherKey) ?? 0;
+          const newBits = item.bits & ~prevBits;
+          if (newBits === 0) continue;
           const parsed = parseLauncherKeyToCardKey(item.launcherKey);
-          if (parsed !== null) {
-            stepItems.push({ ...item, parsed });
+          if (parsed === null) continue;
+          const existingStep = stepByKey.get(item.launcherKey);
+          if (existingStep !== undefined) {
+            existingStep.bits |= newBits;
+            if (item.latestUpdatedAtMs > existingStep.latestUpdatedAtMs) {
+              existingStep.latestUpdatedAtMs = item.latestUpdatedAtMs;
+            }
+          } else {
+            stepByKey.set(item.launcherKey, {
+              launcherKey: item.launcherKey,
+              bits: newBits,
+              latestUpdatedAtMs: item.latestUpdatedAtMs,
+              parsed,
+            });
           }
         }
-        if (stepItems.length === 0) break;
+        if (stepByKey.size === 0) break;
+        const stepItems = [...stepByKey.values()];
+        for (const item of stepItems) {
+          processedBits.set(item.launcherKey, (processedBits.get(item.launcherKey) ?? 0) | item.bits);
+        }
 
-        // Resolve launcher records in O(1) from already-loaded cards or `threadByKey`, batching
-        // any cold misses into a single `getShellCards` PK lookup.
-        const resolvedByLauncherKey = new Map<string, RustShellCardRecord>();
+        // Resolve launcher records in O(1) from cache, already-loaded cards, or `threadByKey`,
+        // batching any cold misses into a single `getShellCards` PK lookup.
         const missingKeys: Array<RustShellCardKey> = [];
         const missingByPk = new Map<string, string>();
         for (const { launcherKey, parsed } of stepItems) {
+          if (resolvedCardCache.has(launcherKey)) continue;
           const pk = `${parsed.cardKey.machineId}\0${parsed.cardKey.threadId}`;
           const existing = cardByPk.get(pk);
           if (existing !== undefined) {
-            resolvedByLauncherKey.set(launcherKey, existing);
+            resolvedCardCache.set(launcherKey, existing);
             continue;
           }
           const shell = input.threadByKey.get(parsed.lookupKey);
           if (shell !== undefined) {
             const projected = projectLiveShellToRustCard(shell);
-            resolvedByLauncherKey.set(launcherKey, projected);
+            resolvedCardCache.set(launcherKey, projected);
             continue;
           }
           if (!missingByPk.has(pk)) {
@@ -1262,41 +1375,30 @@ export async function queryRustShellThreadPage(
             const pk = `${rec.machineId}\0${rec.threadId}`;
             const lk = missingByPk.get(pk);
             if (lk !== undefined) {
-              resolvedByLauncherKey.set(lk, rec);
+              resolvedCardCache.set(lk, rec);
             }
           }
         }
 
         const nextFrontier: Array<{
           readonly launcherKey: string;
-          readonly childRollup: RustLauncherCardSummary;
+          readonly bits: number;
+          readonly latestUpdatedAtMs: number;
         }> = [];
-        for (const { launcherKey, childRollup } of stepItems) {
-          const card = resolvedByLauncherKey.get(launcherKey);
+        for (const { launcherKey, bits, latestUpdatedAtMs } of stepItems) {
+          const card = resolvedCardCache.get(launcherKey);
           if (card === undefined || card.archived) continue;
-          const parentLk = card.launcherKey ?? null;
-          if (parentLk !== null && parentLk.length > 0 && !visited.has(parentLk)) {
-            // Propagate nested active lift counts up to the enclosing launcher so collapsed
-            // top-level ancestors receive Priority lift even when intermediate launchers stay collapsed.
-            const existingParentRollup = launcherRollup.get(parentLk);
-            if (existingParentRollup !== undefined) {
-              launcherRollup.set(parentLk, {
-                ...existingParentRollup,
-                needsYouCards: Math.max(
-                  existingParentRollup.needsYouCards,
-                  childRollup.needsYouCards,
-                ),
-                liftRunningCards: Math.max(
-                  existingParentRollup.liftRunningCards,
-                  childRollup.liftRunningCards,
-                ),
-                unreadCards: Math.max(
-                  existingParentRollup.unreadCards,
-                  childRollup.unreadCards,
-                ),
-              });
+          const directParentLk =
+            card.launcherKey != null && card.launcherKey.length > 0 ? card.launcherKey : null;
+          const parentLk = directParentLk ?? resolveHiddenOwnerLauncherKey(card);
+          if (parentLk !== null && parentLk.length > 0 && parentLk !== launcherKey) {
+            // Always merge propagated subtree lift urgency into `parentLk` even if already visited;
+            // guard ONLY `nextFrontier` against cycles using monotonic bit tracking.
+            mergePropagatedLift(launcherRollup, parentLk, bits, latestUpdatedAtMs);
+            const parentProcessed = processedBits.get(parentLk) ?? 0;
+            if ((bits & ~parentProcessed) !== 0) {
+              nextFrontier.push({ launcherKey: parentLk, bits, latestUpdatedAtMs });
             }
-            nextFrontier.push({ launcherKey: parentLk, childRollup });
           } else if (
             isRustCardRoot(card) &&
             (machineFilter === null || card.machineId === machineFilter)

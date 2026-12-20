@@ -344,6 +344,9 @@ extension UniFFINativeClientBridge {
     public func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] {
         throw GoatCoreError.coreBindingNotAttached(operation: "queryShellCards")
     }
+    public func queryShellCardsPage(environmentID: String?, rootOnly: Bool, limit: UInt32) throws -> NativeShellCardPageResult {
+        throw GoatCoreError.coreBindingNotAttached(operation: "queryShellCardsPage")
+    }
     public func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] {
         throw GoatCoreError.coreBindingNotAttached(operation: "listActivityItems")
     }

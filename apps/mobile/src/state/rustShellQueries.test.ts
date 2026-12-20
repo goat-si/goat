@@ -1223,16 +1223,54 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
     const exp1Keys = new Set(exp1.threads.map((t) => `${t.environmentId}:${t.id}`));
     expect(exp2.threads.every((t) => !exp1Keys.has(`${t.environmentId}:${t.id}`))).toBe(true);
 
-    // Exact host/SQLite count deduplication formula (launch_pages/2, reconnect, legacy launch_pages/1, offline)
+    // Exact host/SQLite count deduplication formula (all 5 P1-1 cases: launch_pages/1, launch_pages/2, reconnect, stale SQLite, unfolded)
     expect(
-      resolveLauncherChildCounts({ loadedCount: 0, sqliteTotal: 10, unsent: 990, hostTotal: 1000 }),
-    ).toEqual({ localTotal: 10, hostUnsent: 990, totalCount: 1000 });
+      resolveLauncherChildCounts({
+        loadedCount: 0,
+        sqliteTotal: 879,
+        unsent: 121,
+        hostTotal: 131,
+        hostCrossMachine: false,
+      }),
+    ).toEqual({ localTotal: 879, hostUnsent: 121, totalCount: 1000 });
     expect(
-      resolveLauncherChildCounts({ loadedCount: 0, sqliteTotal: 200, unsent: 990, hostTotal: 1000 }),
+      resolveLauncherChildCounts({
+        loadedCount: 5,
+        sqliteTotal: 25,
+        unsent: 95,
+        hostTotal: 100,
+        hostCrossMachine: false,
+        sameMachineLoadedCount: 5,
+      }),
+    ).toEqual({ localTotal: 25, hostUnsent: 95, totalCount: 120 });
+    expect(
+      resolveLauncherChildCounts({
+        loadedCount: 0,
+        sqliteTotal: 105,
+        unsent: 95,
+        hostTotal: 100,
+        hostCrossMachine: true,
+      }),
+    ).toEqual({ localTotal: 105, hostUnsent: 0, totalCount: 105 });
+    expect(
+      resolveLauncherChildCounts({
+        loadedCount: 0,
+        sqliteTotal: 200,
+        unsent: 990,
+        hostTotal: 1000,
+        hostCrossMachine: true,
+      }),
     ).toEqual({ localTotal: 200, hostUnsent: 800, totalCount: 1000 });
     expect(
-      resolveLauncherChildCounts({ loadedCount: 0, sqliteTotal: 879, unsent: 121, hostTotal: 131 }),
-    ).toEqual({ localTotal: 879, hostUnsent: 121, totalCount: 1000 });
+      resolveLauncherChildCounts({
+        loadedCount: 7,
+        sqliteTotal: 7,
+        unsent: 90,
+        hostTotal: 100,
+        hostCrossMachine: true,
+        unfoldedCount: 3,
+      }),
+    ).toEqual({ localTotal: 7, hostUnsent: 90, totalCount: 97 });
     expect(
       resolveLauncherChildCounts({ loadedCount: 0, sqliteTotal: 1000, unsent: 0 }),
     ).toEqual({ localTotal: 1000, hostUnsent: 0, totalCount: 1000 });
@@ -1249,5 +1287,297 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
     expect(legacyPage.pageThreads.length).toBe(8);
     expect(legacyPage.launcherRollup).toBeNull();
     expect(computeRustScopeTotalRoots(legacyPage.summary, { environmentId: null })).toBeNull();
+  });
+
+  it("P1-3, P1-4, P2-5: filters mismatched launcherKey defensively, separates subtree lift from direct-child counts, merges higher urgency into already-visited ancestors, rescues hidden subagent roots, and unfolds activeOverride/providerWait children", async () => {
+    const NOW = "2026-12-18T12:00:00.000Z";
+    const NOW_MS = Date.parse(NOW);
+    const ENV = "env-00" as EnvironmentId;
+    const PROJ = "proj-00" as ProjectId;
+
+    const makeShell = (
+      id: string,
+      opts?: {
+        updatedOffsetMs?: number;
+        needsYou?: boolean;
+        running?: boolean;
+        unread?: boolean;
+        snoozed?: boolean;
+        settledOverride?: "active" | "settled" | null;
+        providerWait?: boolean;
+        launchedBy?: { threadId: string; environmentId?: string; via?: "thread_launch" | "delegate_task" };
+        subagentParentId?: string;
+      },
+    ): EnvironmentThreadShell => {
+      const updatedIso = new Date(NOW_MS - (opts?.updatedOffsetMs ?? 0)).toISOString();
+      const visitIso = opts?.unread
+        ? new Date(NOW_MS - (opts?.updatedOffsetMs ?? 0) - 60_000).toISOString()
+        : updatedIso;
+      return {
+        environmentId: ENV,
+        id: id as ThreadId,
+        projectId: PROJ,
+        title: `Thread ${id}`,
+        createdAt: updatedIso,
+        updatedAt: updatedIso,
+        latestUserMessageAt: updatedIso,
+        lastVisitedAt: visitIso,
+        archivedAt: null,
+        pinnedAt: null,
+        snoozedUntil: opts?.snoozed ? "2026-12-19T12:00:00.000Z" : null,
+        settledOverride: opts?.settledOverride ?? null,
+        hasPendingApprovals: opts?.needsYou === true,
+        hasPendingUserInput: false,
+        pendingSubagentRequest: null,
+        pendingBackgroundTasks: [],
+        runtime: opts?.running ? { status: "running" } : null,
+        latestRun: opts?.unread
+          ? { status: "completed", completedAt: updatedIso }
+          : opts?.running
+            ? { status: "running" }
+            : null,
+        lineage: {
+          parentThreadId: opts?.subagentParentId ? (opts.subagentParentId as ThreadId) : null,
+          relationshipToParent: opts?.subagentParentId ? "subagent" : null,
+          rootThreadId: (opts?.subagentParentId ?? id) as ThreadId,
+        },
+        source: {
+          ...(opts?.providerWait ? { providerWait: { reason: "rate_limit" } } : {}),
+          ...(opts?.launchedBy
+            ? {
+                launchedBy: {
+                  kind: "launch",
+                  threadId: opts.launchedBy.threadId as ThreadId,
+                  environmentId: (opts.launchedBy.environmentId ?? ENV) as EnvironmentId,
+                  via: opts.launchedBy.via ?? "thread_launch",
+                },
+              }
+            : {}),
+        },
+      } as unknown as EnvironmentThreadShell;
+    };
+
+    // 1. 1-child launcher `one-child-root` -> 1 quiet child `mid-1` -> 5 grandchildren needing attention!
+    // Must lift `one-child-root` to Priority ("approval") WITHOUT polluting its badge to "1 thread · 5 need you"!
+    const oneChildRoot = makeShell("one-child-root", { updatedOffsetMs: 9_000_000 });
+    const mid1 = makeShell("mid-1", {
+      updatedOffsetMs: 8_900_000,
+      launchedBy: { threadId: "one-child-root" },
+    });
+    const fiveGrandchildren = Array.from({ length: 5 }, (_, i) =>
+      makeShell(`gc-${i}`, {
+        updatedOffsetMs: 1000 + i,
+        needsYou: true,
+        launchedBy: { threadId: "mid-1" },
+      }),
+    );
+
+    // 2. Diamond / asymmetric-depth urgency merge:
+    // `grand-root` -> `branch-root` -> `shallow-unread-parent` -> `unread-leaf` (depth 1 -> visits `branch-root` with UNSEEN first!)
+    // `grand-root` -> `branch-root` -> `deep-parent` -> `deep-mid` -> `needs-leaf` (depth 2 -> arrives at ALREADY-VISITED `branch-root` with ATTENTION!)
+    const grandRoot = makeShell("grand-root", { updatedOffsetMs: 9_100_000 });
+    const branchRoot = makeShell("branch-root", {
+      updatedOffsetMs: 9_050_000,
+      launchedBy: { threadId: "grand-root" },
+    });
+    const shallowParent = makeShell("shallow-unread-parent", {
+      updatedOffsetMs: 9_040_000,
+      launchedBy: { threadId: "branch-root" },
+    });
+    const unreadLeaf = makeShell("unread-leaf", {
+      updatedOffsetMs: 5_000,
+      unread: true,
+      launchedBy: { threadId: "shallow-unread-parent" },
+    });
+    const deepParent = makeShell("deep-parent", {
+      updatedOffsetMs: 9_030_000,
+      launchedBy: { threadId: "branch-root" },
+    });
+    const deepMid = makeShell("deep-mid", {
+      updatedOffsetMs: 9_020_000,
+      launchedBy: { threadId: "deep-parent" },
+    });
+    const needsLeaf = makeShell("needs-leaf", {
+      updatedOffsetMs: 4_000,
+      needsYou: true,
+      launchedBy: { threadId: "deep-mid" },
+    });
+
+    // 3. Hidden subagent owner: `subagent-owner-root` -> hidden subagent `hidden-sub` -> launched thread `sub-launched-needs`
+    const subagentOwnerRoot = makeShell("subagent-owner-root", { updatedOffsetMs: 9_200_000 });
+    const hiddenSub = makeShell("hidden-sub", {
+      updatedOffsetMs: 9_190_000,
+      subagentParentId: "subagent-owner-root",
+    });
+    const subLaunchedNeeds = makeShell("sub-launched-needs", {
+      updatedOffsetMs: 3_000,
+      needsYou: true,
+      launchedBy: { threadId: "hidden-sub" },
+    });
+
+    // 4. Snoozed launcher with children having `settledOverride: "active"` and `providerWait` (P2-5)
+    const snoozedRoot = makeShell("snoozed-root", { updatedOffsetMs: 2_000, snoozed: true });
+    const childActiveOverride = makeShell("child-active-override", {
+      updatedOffsetMs: 1_500,
+      settledOverride: "active",
+      launchedBy: { threadId: "snoozed-root" },
+    });
+    const childProviderWait = makeShell("child-provider-wait", {
+      updatedOffsetMs: 1_400,
+      providerWait: true,
+      launchedBy: { threadId: "snoozed-root" },
+    });
+
+    // 60 newer ordinary filler roots so the quiet rescued roots fall well outside Page 1's top-20 window
+    const fillers = Array.from({ length: 60 }, (_, i) =>
+      makeShell(`filler-${String(i).padStart(2, "0")}`, { updatedOffsetMs: 10_000 + i * 1_000 }),
+    );
+
+    const allShells = [
+      oneChildRoot,
+      mid1,
+      ...fiveGrandchildren,
+      grandRoot,
+      branchRoot,
+      shallowParent,
+      unreadLeaf,
+      deepParent,
+      deepMid,
+      needsLeaf,
+      subagentOwnerRoot,
+      hiddenSub,
+      subLaunchedNeeds,
+      snoozedRoot,
+      childActiveOverride,
+      childProviderWait,
+      ...fillers,
+    ];
+    const threadByKey = buildThreadByKeyMap(allShells);
+    const { store } = createFakeQueryStore([]);
+    await syncLiveShellThreadsToRustIndex(store, allShells, { nowMs: NOW_MS });
+
+    const page = await queryRustShellThreadPage(store, {
+      environmentId: null,
+      searchQuery: "",
+      limit: 20,
+      threadByKey,
+    });
+
+    // All three quiet ancestor roots (1-child, diamond grand-root, hidden subagent owner) are rescued onto Page 1!
+    const pageIds = new Set(page.pageThreads.map((t) => String(t.id)));
+    expect(pageIds.has("one-child-root")).toBe(true);
+    expect(pageIds.has("grand-root")).toBe(true);
+    expect(pageIds.has("subagent-owner-root")).toBe(true);
+    // P2-5: snoozed launcher unfolds both ACTIVE_OVERRIDE and PROVIDER_WAIT children onto Page 1!
+    expect(pageIds.has("child-active-override")).toBe(true);
+    expect(pageIds.has("child-provider-wait")).toBe(true);
+
+    // P1-4: Direct-child counts are NEVER polluted by grandchildren counts; subtree lift flags are separate!
+    const oneChildRollup = page.launcherRollup?.get(`${ENV}:one-child-root`);
+    expect(oneChildRollup).toMatchObject({
+      totalCards: 1,
+      needsYouCards: 0,
+      runningCards: 0,
+      liftedAttention: true,
+    });
+    // Diamond merge: both `branch-root` and `grand-root` receive `liftedAttention: true` despite `branch-root` being visited first with UNSEEN!
+    expect(page.launcherRollup?.get(`${ENV}:branch-root`)?.liftedAttention).toBe(true);
+    expect(page.launcherRollup?.get(`${ENV}:grand-root`)?.liftedAttention).toBe(true);
+    // Hidden subagent owner receives `liftedAttention: true`!
+    expect(page.launcherRollup?.get(`${ENV}:subagent-owner-root`)?.liftedAttention).toBe(true);
+
+    const layout = buildThreadListV2Items({
+      threads: page.pageThreads,
+      rustCardQuery: page,
+      threadByKey,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      settlementEnvironmentIds: new Set([ENV]),
+      snoozeEnvironmentIds: new Set([ENV]),
+      launcherRollup: page.launcherRollup,
+      expandedLauncherChildren: [],
+    });
+    // `one-child-root` lifts to Priority with "approval", while its launch badge says "1 thread" (NOT "1 thread · 5 need you")!
+    expect(layout.items.find((item) => String(item.thread.id) === "one-child-root")?.lift).toBe("approval");
+    const oneChildMarker = layout.launchMarkers?.find(
+      (m) => m.entry.kind === "launch-group" && m.entry.parentKey === `${ENV}:one-child-root`,
+    );
+    expect(oneChildMarker?.entry).toMatchObject({
+      kind: "launch-group",
+      label: "1 thread",
+    });
+    // `grand-root` and `subagent-owner-root` both lift to Priority with "approval"!
+    expect(layout.items.find((item) => String(item.thread.id) === "grand-root")?.lift).toBe("approval");
+    expect(layout.items.find((item) => String(item.thread.id) === "subagent-owner-root")?.lift).toBe("approval");
+
+    // P1-3: queryRustLauncherChildrenPage defensively filters out mismatched launcherKey rows (e.g. buggy/legacy native query)
+    const m = rustShellScopedMachineId(ENV, ENV);
+    const leakyStore = {
+      query: {
+        queryCards: async () => ({
+          cards: [
+            {
+              machineId: m,
+              threadId: "mid-1",
+              projectId: PROJ,
+              parentThreadId: null,
+              launcherKey: `${ENV}:one-child-root`,
+              isRoot: false,
+              priorityFlags: 0,
+              title: "Matched Child",
+              status: "idle",
+              running: false,
+              needsYou: false,
+              archived: false,
+              updatedAtMs: NOW_MS,
+              cardSeq: 1,
+            },
+            {
+              machineId: m,
+              threadId: "filler-00",
+              projectId: PROJ,
+              parentThreadId: null,
+              launcherKey: null,
+              isRoot: true,
+              priorityFlags: 0,
+              title: "Leaked Root",
+              status: "idle",
+              running: false,
+              needsYou: false,
+              archived: false,
+              updatedAtMs: NOW_MS,
+              cardSeq: 2,
+            },
+            {
+              machineId: m,
+              threadId: "gc-0",
+              projectId: PROJ,
+              parentThreadId: null,
+              launcherKey: `${ENV}:mid-1`,
+              isRoot: false,
+              priorityFlags: 0,
+              title: "Leaked Other Launcher Child",
+              status: "idle",
+              running: false,
+              needsYou: false,
+              archived: false,
+              updatedAtMs: NOW_MS,
+              cardSeq: 3,
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+        }),
+      },
+    } as unknown as Parameters<typeof queryRustLauncherChildrenPage>[0];
+
+    const filteredPage = await queryRustLauncherChildrenPage(leakyStore, {
+      launcherKey: `${ENV}:one-child-root`,
+      limit: 25,
+      threadByKey,
+    });
+    expect(filteredPage.cards.map((c) => c.threadId)).toEqual(["mid-1"]);
+    expect(filteredPage.threads.map((t) => String(t.id))).toEqual(["mid-1"]);
   });
 });

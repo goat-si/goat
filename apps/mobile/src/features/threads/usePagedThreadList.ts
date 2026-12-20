@@ -113,6 +113,7 @@ export function usePagedThreadList(input: Input) {
     settledLimit: limit,
     launchUnsent: launchPages.unsent,
     launchHostTotal: launchPages.totals,
+    launchHostCrossMachine: launchPages.crossMachine,
   });
   const { layout, olderSettledShelf: legacy } = list;
   const rustPaging = list.rustCardQuery;
@@ -130,9 +131,16 @@ export function usePagedThreadList(input: Input) {
             layout.launchMarkers,
             launchPages.targets,
             rustLauncherRollup,
+            layout.unfoldedCountByLauncher,
           )
         : [],
-    [input.visible, layout.launchMarkers, launchPages.targets, rustLauncherRollup],
+    [
+      input.visible,
+      layout.launchMarkers,
+      launchPages.targets,
+      rustLauncherRollup,
+      layout.unfoldedCountByLauncher,
+    ],
   );
   // oxlint-disable-next-line goat/react-effect-budget -- fills the initial 25-row page window once per expansion and pager lifecycle for launch groups already expanded via saved preferences or deep-linked route
   useEffect(() => {
@@ -166,7 +174,11 @@ export function usePagedThreadList(input: Input) {
     list.launchGroups.showAll(parentKey);
     const target = launchPages.targets.get(parentKey);
     if (target === undefined) return;
-    const sqliteTotal = rustLauncherRollup?.get(parentKey)?.totalCards ?? 0;
+    const unfoldedCount = layout.unfoldedCountByLauncher?.get(parentKey) ?? 0;
+    const sqliteTotal = Math.max(
+      0,
+      (rustLauncherRollup?.get(parentKey)?.totalCards ?? 0) - unfoldedCount,
+    );
     const groupMarker = layout.launchMarkers?.find(
       ({ entry }) => entry.kind === "launch-group" && entry.parentKey === parentKey,
     );
@@ -186,6 +198,8 @@ export function usePagedThreadList(input: Input) {
       sqliteTotal: 0,
       unsent,
       hostTotal,
+      hostCrossMachine: launchPages.crossMachine.get(parentKey),
+      unfoldedCount,
     });
     const marker = layout.launchMarkers?.find(({ entry }) => entry.kind === "launch-more" && entry.parentKey === parentKey);
     const loadedHidden = marker?.entry.kind === "launch-more" ? marker.entry.hidden - hostUnsent : 0;
@@ -203,7 +217,10 @@ export function usePagedThreadList(input: Input) {
       autoReadStateByGroup.current.set(parentKey, { pager: target.pager, failed: target.failed });
     }
     const group = layout.launchMarkers?.find(({ entry }) => entry.kind === "launch-group" && entry.parentKey === parentKey)?.entry;
-    const sqliteTotal = rustLauncherRollup?.get(parentKey)?.totalCards;
+    const rawSqliteTotal = rustLauncherRollup?.get(parentKey)?.totalCards;
+    const unfoldedCount = layout.unfoldedCountByLauncher?.get(parentKey) ?? 0;
+    const sqliteTotal =
+      rawSqliteTotal !== undefined ? Math.max(0, rawSqliteTotal - unfoldedCount) : undefined;
     if (
       target !== undefined &&
       group?.kind === "launch-group" &&
@@ -316,7 +333,15 @@ export function usePagedThreadList(input: Input) {
     ? 0
     : sources.reduce((sum, { list: listWindow }) => {
         if (listWindow === null) return sum;
-        if (transport !== null && listWindow.request.nodeId !== node) return sum;
+        if (transport !== null) {
+          if (node === undefined) {
+            if (listWindow.request.nodeId !== undefined || listWindow.request.localOnly !== true) {
+              return sum;
+            }
+          } else if (listWindow.request.nodeId !== node) {
+            return sum;
+          }
+        }
         return sum + Math.max(0, listWindow.omittedCount ?? 0);
       }, 0);
   const omittedCount = memberOmitted + listOmitted;

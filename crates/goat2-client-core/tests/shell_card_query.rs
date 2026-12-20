@@ -194,7 +194,8 @@ fn card_indexes_roots_priority_launcher_paging_and_batched_pk_lookup() {
     for i in 0..100usize {
         let is_remote = i % 2 == 1;
         let base_flags = match i % 5 {
-            0 => PRIORITY_FLAG_NEEDS_YOU,
+            // Dual-state (needs_you && running) counts in needs_you ONLY (exclusive of running/lift_running).
+            0 => PRIORITY_FLAG_NEEDS_YOU | PRIORITY_FLAG_RUNNING,
             1 => PRIORITY_FLAG_RUNNING,
             2 => PRIORITY_FLAG_PROVIDER_WAIT,
             3 => PRIORITY_FLAG_UNREAD,

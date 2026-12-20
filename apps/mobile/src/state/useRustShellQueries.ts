@@ -28,6 +28,7 @@ import {
   EMPTY_RUST_THREAD_LIST_PAGE,
   queryRustLauncherChildrenPage,
   queryRustShellThreadPage,
+  resolveRustCardShellKey,
   summarizeRustShellMachines,
   syncLiveShellThreadsToRustIndex,
   type RustShellMachineCountsSummary,
@@ -336,11 +337,14 @@ export interface RustExpandedLauncherRequest {
 }
 
 const EMPTY_EXPANDED_LAUNCHER_CHILDREN: ReadonlyArray<EnvironmentThreadShell> = Object.freeze([]);
+const EMPTY_EXPANDED_LAUNCHER_CARDS: ReadonlyArray<RustShellCardRecord> = Object.freeze([]);
 const EMPTY_EXPANDED_HAS_MORE: ReadonlyMap<string, boolean> = new Map();
+const EMPTY_THREAD_BY_KEY: ReadonlyMap<string, EnvironmentThreadShell> = new Map();
 
 /**
  * Lazily queries children ONLY for currently-expanded launcher groups via SQLite's active-first
- * `launcher_key` index (25 rows per page). Collapsed launchers load ZERO children into JS memory.
+ * `launcher_key` index (25 rows per page). Collapsed launchers load ZERO children into JS memory,
+ * and streaming `threadByKey` updates resolve synchronously in O(expanded_rows) without re-querying SQLite.
  */
 export function useRustShellExpandedLauncherChildren(input: {
   readonly expandedRequests: ReadonlyArray<RustExpandedLauncherRequest>;
@@ -377,12 +381,12 @@ export function useRustShellExpandedLauncherChildren(input: {
   const [state, setState] = useState<{
     readonly key: string | null;
     readonly store: typeof store;
-    readonly children: ReadonlyArray<EnvironmentThreadShell>;
+    readonly cards: ReadonlyArray<RustShellCardRecord>;
     readonly hasMoreByLauncherKey: ReadonlyMap<string, boolean>;
   }>({
     key: null,
     store: null,
-    children: EMPTY_EXPANDED_LAUNCHER_CHILDREN,
+    cards: EMPTY_EXPANDED_LAUNCHER_CARDS,
     hasMoreByLauncherKey: EMPTY_EXPANDED_HAS_MORE,
   });
 
@@ -396,33 +400,33 @@ export function useRustShellExpandedLauncherChildren(input: {
           launcherKey: req.launcherKey,
           cursor: null,
           limit: req.limit,
-          threadByKey: input.threadByKey,
+          threadByKey: EMPTY_THREAD_BY_KEY,
         }),
       })),
     )
       .then((results) => {
         if (cancelled) return;
-        const merged: Array<EnvironmentThreadShell> = [];
+        const mergedCards: Array<RustShellCardRecord> = [];
         const seen = new Set<string>();
         const hasMoreByLauncherKey = new Map<string, boolean>();
         for (const { launcherKey, page } of results) {
           hasMoreByLauncherKey.set(launcherKey, page.hasMore);
-          for (const thread of page.threads) {
-            const tk = `${thread.environmentId}:${thread.id}`;
-            if (!seen.has(tk)) {
-              seen.add(tk);
-              merged.push(thread);
+          for (const card of page.cards) {
+            const pk = `${card.machineId}\0${card.threadId}`;
+            if (!seen.has(pk)) {
+              seen.add(pk);
+              mergedCards.push(card);
             }
           }
         }
-        setState({ key: fullKey, store, children: merged, hasMoreByLauncherKey });
+        setState({ key: fullKey, store, cards: mergedCards, hasMoreByLauncherKey });
       })
       .catch(() => {
         if (!cancelled) {
           setState({
             key: fullKey,
             store,
-            children: EMPTY_EXPANDED_LAUNCHER_CHILDREN,
+            cards: EMPTY_EXPANDED_LAUNCHER_CARDS,
             hasMoreByLauncherKey: EMPTY_EXPANDED_HAS_MORE,
           });
         }
@@ -430,7 +434,30 @@ export function useRustShellExpandedLauncherChildren(input: {
     return () => {
       cancelled = true;
     };
-  }, [store, fullKey, normalizedRequests, input.threadByKey]);
+  }, [store, fullKey, normalizedRequests]);
+
+  const resolvedChildren = useMemo<ReadonlyArray<EnvironmentThreadShell>>(() => {
+    if (
+      store === null ||
+      normalizedRequests.length === 0 ||
+      state.store !== store ||
+      state.cards.length === 0
+    ) {
+      return EMPTY_EXPANDED_LAUNCHER_CHILDREN;
+    }
+    const merged: Array<EnvironmentThreadShell> = [];
+    const seen = new Set<string>();
+    for (const card of state.cards) {
+      const key = resolveRustCardShellKey(card);
+      if (seen.has(key)) continue;
+      const shell = input.threadByKey.get(key);
+      if (shell !== undefined) {
+        seen.add(key);
+        merged.push(shell);
+      }
+    }
+    return merged;
+  }, [store, normalizedRequests.length, state.store, state.cards, input.threadByKey]);
 
   if (store === null || normalizedRequests.length === 0) {
     return {
@@ -442,7 +469,7 @@ export function useRustShellExpandedLauncherChildren(input: {
   const sameStore = state.store === store;
   const settled = sameStore && state.key === fullKey;
   return {
-    children: sameStore ? state.children : EMPTY_EXPANDED_LAUNCHER_CHILDREN,
+    children: resolvedChildren,
     hasMoreByLauncherKey: sameStore ? state.hasMoreByLauncherKey : EMPTY_EXPANDED_HAS_MORE,
     isPending: !settled,
   };

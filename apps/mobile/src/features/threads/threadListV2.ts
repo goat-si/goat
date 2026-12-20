@@ -58,6 +58,7 @@ import {
 import {
   appendWithLaunchChildren,
   foldThreadListV2,
+  resolveLauncherRollupLift,
   resolveThreadListV2WokeAt,
   threadHasUnseenCompletion,
   threadListV2PriorityRank,
@@ -335,6 +336,8 @@ export interface ThreadListV2Layout {
   readonly priorityFoldedUnseen: ReadonlyArray<ThreadListV2FoldedUnseen>;
   /** Launch group lines and "+N more", each after the row it follows, in order. */
   readonly launchMarkers?: readonly ThreadListV2LaunchMarker[];
+  /** Count of children per launcher row key that unfolded into top-level roots (e.g. snoozed/settled launcher). */
+  readonly unfoldedCountByLauncher?: ReadonlyMap<string, number>;
   readonly projectWindow?: Pick<ReturnType<typeof projectThreadWindow>, "hiddenIdle" | "loaded" | "idleCount">;
   readonly hiddenSettledCount: number;
   /** The settled rows the shelf may list, before its visible limit. */
@@ -431,6 +434,8 @@ export function buildThreadListV2Items(input: {
   readonly launchUnsent?: ReadonlyMap<string, number>;
   /** Per launcher row key, total launched count reported by host launch_pages (prevents double-counting with SQLite). */
   readonly launchHostTotal?: ReadonlyMap<string, number>;
+  /** Per launcher row key, whether the host pager supports cross-machine launch rollups (`launch_pages/2`). */
+  readonly launchHostCrossMachine?: ReadonlyMap<string, boolean>;
   /** Per launcher row key, O(launchers) SQLite child counts and lift summary. */
   readonly launcherRollup?: ReadonlyMap<string, RustLauncherCardSummary> | null;
   /** Lazily-loaded children for currently-expanded launcher groups (25-row SQLite paging). */
@@ -727,7 +732,7 @@ export function buildThreadListV2Items(input: {
     string,
     { readonly total: number; readonly running: number; readonly attention: number }
   >();
-  if (fold !== null && effectiveLauncherRollup !== null) {
+  if (fold !== null) {
     for (const root of fold.roots) {
       const lk = launcherKeyOf(root);
       if (lk === null) continue;
@@ -745,21 +750,12 @@ export function buildThreadListV2Items(input: {
     const key = `${thread.environmentId}:${thread.id}`;
     const foldLift = fold?.liftByKey.get(key) ?? null;
     if (fold === null || effectiveLauncherRollup === null) return foldLift;
-    if (threadListV2Snoozed(thread, lifecycle)) return foldLift;
-    const rollup = effectiveLauncherRollup.get(key);
-    if (rollup === undefined) return foldLift;
-    const unfolded = unfoldedByLauncher.get(key);
-    let rollupLift: LaunchLift | null = null;
-    if (rollup.needsYouCards - (unfolded?.attention ?? 0) > 0) {
-      rollupLift = "approval";
-    } else if (rollup.liftRunningCards - (unfolded?.running ?? 0) > 0) {
-      rollupLift = "working";
-    } else if (
-      rollup.unreadCards > 0 &&
-      !threadListV2Settled(thread, lifecycle)
-    ) {
-      rollupLift = "unseen";
-    }
+    const rollupLift = resolveLauncherRollupLift({
+      thread,
+      rollup: effectiveLauncherRollup.get(key),
+      unfolded: unfoldedByLauncher.get(key),
+      lifecycle,
+    });
     return moreUrgentLaunchLift(foldLift, rollupLift);
   };
 
@@ -959,6 +955,7 @@ export function buildThreadListV2Items(input: {
         limit: (parentKey) => groups?.limits?.get(parentKey) ?? THREAD_LIST_V2_LAUNCH_PAGE,
         unsent: (parentKey) => input.launchUnsent?.get(parentKey) ?? 0,
         hostTotal: (parentKey) => input.launchHostTotal?.get(parentKey),
+        hostCrossMachine: (parentKey) => input.launchHostCrossMachine?.get(parentKey),
         rollup: (parentKey) => effectiveLauncherRollup?.get(parentKey),
         unfoldedSummary: (parentKey) => unfoldedByLauncher.get(parentKey),
         routeKeys: new Set(
@@ -1005,9 +1002,14 @@ export function buildThreadListV2Items(input: {
   if (last) {
     items[items.length - 1] = { ...last, isLast: true };
   }
+  const unfoldedCountByLauncher =
+    unfoldedByLauncher.size === 0
+      ? undefined
+      : new Map([...unfoldedByLauncher.entries()].map(([k, v]) => [k, v.total]));
   return {
     items,
     launchMarkers,
+    ...(unfoldedCountByLauncher !== undefined ? { unfoldedCountByLauncher } : {}),
     priorityCount,
     priorityThreads: orderedPriority,
     priorityFoldedUnseen:

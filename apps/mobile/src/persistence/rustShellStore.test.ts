@@ -1310,4 +1310,174 @@ describe("rustShellStore", () => {
     const rawSideRec = [...fake.cards.values()].find((c) => c.threadId === "raw-side");
     expect(rawSideRec?.isRoot).toBe(false);
   });
+
+  it("P1-2 & P2-1: aligns relayed remote launcherKey with mapRemoteLaunchedBy, preserves fenced sticky flags, handles retrying/openResends, and matches Rust isRunning in fallback summary", async () => {
+    const fake = createFakeNativeRustShellStore();
+    const activeStore = createActiveRustShellStore(fake.native);
+    const kvStore = new Map<string, string>();
+    const kv: ShellColdIndexKv = {
+      getStringSync: (k) => kvStore.get(k) ?? null,
+      setStringSync: (k, v) => { kvStore.set(k, v); },
+      deleteKeySync: (k) => { kvStore.delete(k); },
+    };
+
+    await writeShellColdIndexOrRustDelta(
+      kv,
+      "env-relay",
+      {
+        cursor: null,
+        cards: [
+          // Local launcher thread held on the relay host
+          {
+            id: "local-parent",
+            cardSeq: 1,
+            projectId: "p1",
+            title: "Local Parent",
+            status: "idle",
+            engine: { providerInstanceId: "p" },
+          },
+          // Relayed remote card on peer-b launched by local-parent under an unknown Pen 2 host nodeId
+          {
+            id: "remote-from-local",
+            cardSeq: 2,
+            projectId: "p1",
+            title: "Remote From Local",
+            status: "retrying",
+            openResends: 2,
+            machine: { nodeId: "peer-b", name: "Peer B" },
+            launchedBy: {
+              kind: "launch",
+              threadId: "local-parent",
+              environmentId: "pen2-host-alias",
+              via: "thread_launch",
+            },
+            engine: { providerInstanceId: "p" },
+          },
+          // Relayed remote card on peer-b launched by a thread on peer-c
+          {
+            id: "remote-from-peer-c",
+            cardSeq: 3,
+            projectId: "p1",
+            title: "Remote From Peer C",
+            status: "idle",
+            machine: { nodeId: "peer-b", name: "Peer B" },
+            launchedBy: {
+              kind: "launch",
+              threadId: "peer-c-launcher",
+              environmentId: "peer-c",
+              via: "delegate_task",
+            },
+            engine: { providerInstanceId: "p" },
+          },
+          // Fenced card with sticky flags (PINNED, UNREAD, ACTIVE_OVERRIDE, REMOTE_DELEGATED)
+          {
+            id: "fenced-sticky",
+            cardSeq: 4,
+            projectId: "p1",
+            title: "Fenced Sticky",
+            status: "running",
+            fenced: { at: "2026-12-18T12:00:00.000Z", reason: "disconnect" },
+            pinnedAt: "2026-12-18T10:00:00.000Z",
+            unread: true,
+            settledOverride: "active",
+            openAsks: 1,
+            launchedBy: {
+              kind: "launch",
+              threadId: "some-launcher",
+              environmentId: "peer-x",
+              via: "delegate_task",
+            },
+            engine: { providerInstanceId: "p" },
+          },
+        ],
+      },
+      createShellColdIndexMemo(),
+      activeStore,
+    );
+
+    const fromLocal = [...fake.cards.values()].find((c) => c.threadId === "remote-from-local");
+    // Pen 2 alias resolved via makeLauncherOwnerIndex to local host (owner === null) -> "env-relay:local-parent"
+    expect(fromLocal?.launcherKey).toBe("env-relay:local-parent");
+    // status === "retrying" -> running; openResends > 0 -> needsYou
+    expect(fromLocal?.running).toBe(true);
+    expect(fromLocal?.needsYou).toBe(true);
+    expect((fromLocal?.priorityFlags ?? 0) & (RUST_PRIORITY_FLAG_RUNNING | RUST_PRIORITY_FLAG_NEEDS_YOU)).toBe(
+      RUST_PRIORITY_FLAG_RUNNING | RUST_PRIORITY_FLAG_NEEDS_YOU,
+    );
+
+    const fromPeerC = [...fake.cards.values()].find((c) => c.threadId === "remote-from-peer-c");
+    // Relayed remote card launched by peer-c -> always keyed under relay envId with encoded remote threadId!
+    expect(fromPeerC?.launcherKey).toBe("env-relay:goat2-remote:peer-c:peer-c-launcher");
+    expect((fromPeerC?.priorityFlags ?? 0) & RUST_PRIORITY_FLAG_REMOTE_DELEGATED).toBe(
+      RUST_PRIORITY_FLAG_REMOTE_DELEGATED,
+    );
+
+    const fencedSticky = [...fake.cards.values()].find((c) => c.threadId === "fenced-sticky");
+    expect(fencedSticky?.running).toBe(false);
+    expect(fencedSticky?.needsYou).toBe(false);
+    expect(
+      (fencedSticky?.priorityFlags ?? 0) &
+        (RUST_PRIORITY_FLAG_PINNED |
+          RUST_PRIORITY_FLAG_UNREAD |
+          RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE |
+          RUST_PRIORITY_FLAG_REMOTE_DELEGATED),
+    ).toBe(
+      RUST_PRIORITY_FLAG_PINNED |
+        RUST_PRIORITY_FLAG_UNREAD |
+        RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE |
+        RUST_PRIORITY_FLAG_REMOTE_DELEGATED,
+    );
+    expect(
+      (fencedSticky?.priorityFlags ?? 0) &
+        (RUST_PRIORITY_FLAG_RUNNING | RUST_PRIORITY_FLAG_NEEDS_YOU | RUST_PRIORITY_FLAG_PROVIDER_WAIT | RUST_PRIORITY_FLAG_WOKE),
+    ).toBe(0);
+
+    // P2-1: summarizeCardsInMemoryFallback makes isRunning mutually exclusive with isNeedsYou and includes PROVIDER_WAIT
+    const m = rustShellScopedMachineId("env-1", "env-1");
+    const fallbackSummary = summarizeCardsInMemoryFallback([
+      {
+        machineId: m,
+        threadId: "both-needs-and-running",
+        projectId: "p1",
+        parentThreadId: null,
+        launcherKey: "env-1:root",
+        isRoot: false,
+        priorityFlags: RUST_PRIORITY_FLAG_NEEDS_YOU | RUST_PRIORITY_FLAG_RUNNING,
+        title: "Needs + Running",
+        status: "waiting",
+        running: true,
+        needsYou: true,
+        archived: false,
+        updatedAtMs: 1_000,
+        cardSeq: 1,
+      },
+      {
+        machineId: m,
+        threadId: "provider-wait-only",
+        projectId: "p1",
+        parentThreadId: null,
+        launcherKey: "env-1:root",
+        isRoot: false,
+        priorityFlags: RUST_PRIORITY_FLAG_PROVIDER_WAIT,
+        title: "Provider Wait",
+        status: "idle",
+        running: false,
+        needsYou: false,
+        archived: false,
+        updatedAtMs: 2_000,
+        cardSeq: 2,
+      },
+    ]);
+    expect(fallbackSummary.launchers).toEqual([
+      {
+        launcherKey: "env-1:root",
+        totalCards: 2,
+        runningCards: 1,
+        needsYouCards: 1,
+        unreadCards: 0,
+        liftRunningCards: 1,
+        latestUpdatedAtMs: 2_000,
+      },
+    ]);
+  });
 });

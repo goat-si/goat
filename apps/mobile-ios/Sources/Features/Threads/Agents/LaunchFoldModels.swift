@@ -22,11 +22,33 @@ public func summarizeLaunchGroup(
 ) -> LaunchGroupSummary {
     let loadedRunning = states.filter { $0 == .working }.count
     let loadedAttention = states.filter { $0 == .attention }.count
-    let running = max(loadedRunning, runningCount ?? 0)
-    let attention = max(loadedAttention, attentionCount ?? 0)
     let inferredCount = states.count + max(max(unsent, 0), max(unloadedCount, 0))
-    let count = max(totalCount ?? 0, inferredCount, running + attention)
-    return buildLaunchGroupSummary(count: count, running: running, attention: attention, states: states)
+    let count = max(max(totalCount ?? 0, 0), inferredCount)
+    let attention = min(max(loadedAttention, max(attentionCount ?? 0, 0)), count)
+    let running = min(max(loadedRunning, max(runningCount ?? 0, 0)), max(0, count - attention))
+    var parts = ["\(count) \(count == 1 ? "thread" : "threads")"]
+    if running > 0 { parts.append("\(running) running") }
+    if attention > 0 { parts.append("\(attention) \(attention == 1 ? "needs" : "need") you") }
+    let dots: [LaunchChildState]
+    if !states.isEmpty {
+        dots = Array(states.prefix(LaunchFoldConstants.maxDots))
+    } else {
+        let dotCount = min(LaunchFoldConstants.maxDots, count)
+        let attentionDots = min(attention, dotCount)
+        let workingDots = min(running, max(0, dotCount - attentionDots))
+        let finishedDots = max(0, dotCount - attentionDots - workingDots)
+        dots = Array(repeating: .attention, count: attentionDots)
+            + Array(repeating: .working, count: workingDots)
+            + Array(repeating: .finished, count: finishedDots)
+    }
+    return LaunchGroupSummary(
+        count: count,
+        running: running,
+        attention: attention,
+        states: states,
+        text: parts.joined(separator: " · "),
+        dots: dots
+    )
 }
 
 /// Summarizes loaded child states while rolling up host-authoritative `ThreadChildCounts` when larger

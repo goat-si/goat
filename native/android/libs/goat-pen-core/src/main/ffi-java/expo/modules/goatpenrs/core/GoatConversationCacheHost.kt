@@ -223,10 +223,10 @@ class GoatConversationCacheHost(
 
   fun getShellCards(keys: List<FfiCacheShellCardKey>): List<Map<String, Any>> {
     if (keys.isEmpty()) return emptyList()
-    val seen = HashSet<String>(keys.size)
+    val seen = HashSet<FfiCacheShellCardKey>(keys.size)
     val unique = ArrayList<FfiCacheShellCardKey>(keys.size)
     for (key in keys) {
-      if (seen.add("${key.machineId}\u0000${key.threadId}")) {
+      if (seen.add(key)) {
         unique.add(key)
       }
     }

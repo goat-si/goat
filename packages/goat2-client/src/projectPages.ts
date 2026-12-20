@@ -76,6 +76,7 @@ export class ProjectCardPager {
   private readonly flights = new Map<string, Flight>();
   private ready = false;
   private fleetListReady = false;
+  private crossMachineLaunchReady = false;
   private searchKey = "";
   private searchWindow: SearchWindow | null = null;
   private listGeneration = 0;
@@ -126,6 +127,16 @@ export class ProjectCardPager {
     }
   }
 
+  get crossMachineLaunchSupported() { return this.ready && this.crossMachineLaunchReady; }
+
+  setCrossMachineLaunchSupport(supported: boolean) {
+    const prev = this.crossMachineLaunchSupported;
+    this.crossMachineLaunchReady = supported;
+    if (this.crossMachineLaunchSupported !== prev) {
+      for (const listener of this.listeners) listener();
+    }
+  }
+
   get partial() { return this.all.some(page => page.remaining > 0); }
 
   private publish(pages: readonly ProjectPageState[]) {
@@ -152,6 +163,7 @@ export class ProjectCardPager {
   disconnect() {
     this.ready = false;
     this.fleetListReady = false;
+    this.crossMachineLaunchReady = false;
     this.publish(this.idle());
   }
 
@@ -159,6 +171,7 @@ export class ProjectCardPager {
     if (nodeId === undefined) {
       this.ready = false;
       this.fleetListReady = false;
+      this.crossMachineLaunchReady = false;
     }
     this.publish(this.idle().filter(page => nodeId !== undefined && page.nodeId !== nodeId));
   }

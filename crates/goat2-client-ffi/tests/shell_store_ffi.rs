@@ -331,7 +331,7 @@ fn ffi_cache_and_indexes_agree_on_roots_priority_launchers_and_get_shell_cards()
     for i in 0..120usize {
         let is_remote = i % 3 != 0;
         let base_flags = match i % 6 {
-            0 => PRIORITY_FLAG_NEEDS_YOU,
+            0 => PRIORITY_FLAG_NEEDS_YOU | PRIORITY_FLAG_RUNNING,
             1 => PRIORITY_FLAG_RUNNING,
             2 => PRIORITY_FLAG_PROVIDER_WAIT,
             3 => PRIORITY_FLAG_UNREAD,
@@ -381,6 +381,10 @@ fn ffi_cache_and_indexes_agree_on_roots_priority_launchers_and_get_shell_cards()
     assert_eq!(cache_summary.total_roots, 81);
     assert_eq!(cache_summary.launchers.len(), 1);
     assert_eq!(cache_summary.launchers[0].total_cards, 120);
+    assert_eq!(cache_summary.launchers[0].needs_you_cards, 20);
+    assert_eq!(cache_summary.launchers[0].running_cards, 40);
+    assert_eq!(cache_summary.launchers[0].lift_running_cards, 0);
+    assert_eq!(cache_summary.launchers[0].unread_cards, 20);
 
     // 2. Paged parity across root_only, root_only + priority_only, and launcher_key (active-first).
     let filters = [

@@ -411,6 +411,73 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
 
     public var runState: ThreadRunState { status.runState }
 
+    /// True when the lineage fields represent a hidden subagent or side chat
+    /// (always excluded from top-level browse roots even if orphaned).
+    public static func isHiddenLineageChild(
+        sideChatOfThreadID: String?,
+        lineageRelationship: String?,
+        botWorkKind: String?
+    ) -> Bool {
+        if let sideChat = sideChatOfThreadID, !sideChat.isEmpty {
+            return true
+        }
+        if lineageRelationship?.lowercased() == "subagent" {
+            return botWorkKind?.lowercased() != "coding"
+        }
+        return false
+    }
+
+    /// True when the lineage fields represent an unpinned folded launched child
+    /// (folds under its launcher when that launcher is in scope).
+    public static func isFoldedLaunchedChild(
+        isPinned: Bool,
+        launchedBy: String?,
+        launchedByVia: String?,
+        launchedByEnvironmentID: String?,
+        sideChatOfThreadID: String?,
+        lineageRelationship: String?,
+        botWorkKind: String?
+    ) -> Bool {
+        if let sideChat = sideChatOfThreadID, !sideChat.isEmpty {
+            return false
+        }
+        if lineageRelationship?.lowercased() == "subagent" {
+            return false
+        }
+        guard !isPinned, let launchedBy, !launchedBy.isEmpty else {
+            return false
+        }
+        if launchedBy.lowercased() == "promotion" {
+            return false
+        }
+        if launchedByVia != "delegate_task" {
+            return true
+        }
+        return launchedByEnvironmentID.map { !$0.isEmpty } ?? false
+    }
+
+    /// True when this thread is a hidden subagent or side chat (always excluded from top-level browse roots).
+    public var isHiddenLineageChild: Bool {
+        Self.isHiddenLineageChild(
+            sideChatOfThreadID: sideChatOfThreadID,
+            lineageRelationship: lineageRelationship,
+            botWorkKind: botWorkKind
+        )
+    }
+
+    /// True when this thread is an unpinned folded launched child (folds under its launcher when in scope).
+    public var isFoldedLaunchedChild: Bool {
+        Self.isFoldedLaunchedChild(
+            isPinned: isPinned,
+            launchedBy: launchedBy,
+            launchedByVia: launchedByVia,
+            launchedByEnvironmentID: launchedByEnvironmentID,
+            sideChatOfThreadID: sideChatOfThreadID,
+            lineageRelationship: lineageRelationship,
+            botWorkKind: botWorkKind
+        )
+    }
+
     /// True when this thread is a hidden subagent, side chat, or unpinned folded launched child
     /// (not a top-level browse root).
     public var isFoldedChild: Bool {
@@ -418,8 +485,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             return true
         }
         let isSubagent = lineageRelationship?.lowercased() == "subagent"
-        if isSubagent && botWorkKind?.lowercased() != "coding" {
-            return true
+        if isSubagent {
+            return botWorkKind?.lowercased() != "coding"
         }
         guard !isPinned, let launchedBy, !launchedBy.isEmpty else {
             return false
@@ -439,8 +506,25 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         !isFoldedChild
     }
 
+    /// True when this thread should appear as a top-level browse row when viewing `machineID` (`nil` = all machines).
+    /// Keeps cross-machine folded launched children visible in their host machine's single-machine view when their
+    /// launcher lives on another machine.
+    public func isVisibleBrowseRoot(inMachineID machineID: String?) -> Bool {
+        if isTopLevelRoot {
+            return true
+        }
+        guard let machineID, !machineID.isEmpty,
+              isFoldedLaunchedChild,
+              let launcherEnv = launchedByEnvironmentID, !launcherEnv.isEmpty else {
+            return false
+        }
+        return launcherEnv != machineID
+    }
+
     /// Walks `sideChatOfThreadID` / `lineageParentThreadID` from a folded child to find its top-level root launcher
     /// in `byID` / `byScopedKey`, with cycle protection.
+    /// Only uses `launchedByEnvironmentID` when traversing a `launchedBy` edge — never on `sideChatOfThreadID`
+    /// or local subagent `lineageParentThreadID`.
     public static func rootLauncher(
         for child: ThreadSummary,
         byID: [String: ThreadSummary],
@@ -451,16 +535,22 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         var current = child
         while true {
             let parentRef: String?
+            let isTraversingLaunchedByEdge: Bool
             if let sideChat = current.sideChatOfThreadID, !sideChat.isEmpty {
                 parentRef = sideChat
+                isTraversingLaunchedByEdge = false
             } else if let lineageParent = current.lineageParentThreadID, !lineageParent.isEmpty {
                 parentRef = lineageParent
+                let isLocalSubagent = current.lineageRelationship?.lowercased() == "subagent"
+                isTraversingLaunchedByEdge = !isLocalSubagent && (current.launchedBy.map { !$0.isEmpty } ?? false)
             } else {
                 parentRef = nil
+                isTraversingLaunchedByEdge = false
             }
             guard let parentRef else { return nil }
             let parentEnv: String
-            if let env = current.launchedByEnvironmentID, !env.isEmpty {
+            if isTraversingLaunchedByEdge,
+               let env = current.launchedByEnvironmentID, !env.isEmpty {
                 parentEnv = env
             } else {
                 parentEnv = current.machineID
@@ -469,7 +559,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
                 environmentID: parentEnv,
                 threadID: HostScopedThreadID.rawThreadID(from: parentRef)
             )
-            guard let parent = byID[parentRef] ?? byScopedKey[scopedKey] else {
+            let directMatch = byID[parentRef].flatMap { candidate in
+                (candidate.machineID == parentEnv || HostScopedThreadID.parse(parentRef) != nil) ? candidate : nil
+            }
+            guard let parent = byScopedKey[scopedKey] ?? directMatch else {
                 return nil
             }
             guard visited.insert(parent.id).inserted else {

@@ -388,11 +388,12 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
 
   public func getShellCards(_ keys: [FfiCacheShellCardKey]) throws -> [[String: Any]] {
     if keys.isEmpty { return [] }
-    var seen = Set<String>()
+    var seen = Set<FfiCacheShellCardKey>()
+    seen.reserveCapacity(keys.count)
     var unique: [FfiCacheShellCardKey] = []
     unique.reserveCapacity(keys.count)
     for key in keys {
-      if seen.insert("\(key.machineId)\0\(key.threadId)").inserted {
+      if seen.insert(key).inserted {
         unique.append(key)
       }
     }

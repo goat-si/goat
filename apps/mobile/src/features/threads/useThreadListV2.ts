@@ -153,6 +153,8 @@ export function useThreadListV2(input: {
   readonly launchUnsent?: ReadonlyMap<string, number>;
   /** Per launcher row key, total launched count reported by host launch_pages (prevents double-counting with SQLite). */
   readonly launchHostTotal?: ReadonlyMap<string, number>;
+  /** Per launcher row key, whether the host pager supports cross-machine launch rollups (`launch_pages/2`). */
+  readonly launchHostCrossMachine?: ReadonlyMap<string, boolean>;
 }) {
   const { threads, workingShelfEnabled } = input;
   const hiddenBotThreadKeys = useAtomValue(hiddenGoatBotThreadKeysAtom);
@@ -176,9 +178,14 @@ export function useThreadListV2(input: {
     threadByKey,
   });
   const rustPage = rustCardQuery.page;
-  // Lazily query 25 active-first children from SQLite ONLY for expanded launch groups (0 for collapsed!).
+  const hasV3LauncherSupport =
+    rustPage?.summary?.totalRoots !== undefined || rustPage?.launcherRollup != null;
+  // Lazily query 25 active-first children from SQLite ONLY for expanded launch groups (0 for collapsed!),
+  // gated on v3 native schema support so older v2 binaries never run unscoped `launcherKey` queries.
   const expandedLauncherRequests = useMemo<ReadonlyArray<RustExpandedLauncherRequest>>(() => {
-    if (!rustCardQuery.usedRust || input.searchQuery.trim().length > 0) return [];
+    if (!rustCardQuery.usedRust || !hasV3LauncherSupport || input.searchQuery.trim().length > 0) {
+      return [];
+    }
     const keys = new Set<string>();
     for (const [parentKey, isOpen] of Object.entries(launchGroups.state.expanded)) {
       if (isOpen === true && !launchGroups.state.routeCollapsed.has(parentKey)) {
@@ -214,6 +221,7 @@ export function useThreadListV2(input: {
     return result;
   }, [
     rustCardQuery.usedRust,
+    hasV3LauncherSupport,
     input.searchQuery,
     launchGroups.state.expanded,
     launchGroups.state.limits,
@@ -230,6 +238,7 @@ export function useThreadListV2(input: {
   const workingThreads = rustCardQuery.usedRust
     ? (rustPage?.pageThreads ?? EMPTY_THREADS)
     : threads;
+  const activeLauncherRollup = rustCardQuery.usedRust ? (rustPage?.launcherRollup ?? null) : null;
   // Folded and lifted rows sit outside the ordered sections on every reorder path.
   const reorderExcludedKeys = useMemo(() => threadListV2ReorderExcludedKeys({
     threads: workingThreads,
@@ -240,8 +249,9 @@ export function useThreadListV2(input: {
     snoozeEnvironmentIds: input.snoozeEnvironmentIds,
     queuedThreadKeys: input.queuedThreadKeys,
     listId: priority.listId,
+    launcherRollup: activeLauncherRollup,
   }), [workingThreads, launchOwners, hiddenBotThreadKeys, input.now, input.settlementEnvironmentIds,
-    input.snoozeEnvironmentIds, input.queuedThreadKeys, priority.listId]);
+    input.snoozeEnvironmentIds, input.queuedThreadKeys, priority.listId, activeLauncherRollup]);
   // A thread can stop working when the threads change, or when its exit grace expires.
   const inboxVersion = useSyncExternalStore(
     threadListInboxReturns.subscribe,
@@ -299,7 +309,8 @@ export function useThreadListV2(input: {
         launchGroups: launchGroups.state,
         launchUnsent: input.launchUnsent,
         launchHostTotal: input.launchHostTotal,
-        launcherRollup: rustCardQuery.usedRust ? (rustPage?.launcherRollup ?? null) : null,
+        launchHostCrossMachine: input.launchHostCrossMachine,
+        launcherRollup: activeLauncherRollup,
         expandedLauncherChildren: rustCardQuery.usedRust ? expandedLauncherQuery.children : undefined,
         reorderExcludedKeys,
         priorityHolds: priority.holds,
@@ -344,6 +355,8 @@ export function useThreadListV2(input: {
       launchGroups.state,
       input.launchUnsent,
       input.launchHostTotal,
+      input.launchHostCrossMachine,
+      activeLauncherRollup,
       expandedLauncherQuery.children,
       reorderExcludedKeys,
       priority.holds,

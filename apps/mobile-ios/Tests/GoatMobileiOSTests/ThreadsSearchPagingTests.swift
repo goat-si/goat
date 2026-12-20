@@ -111,4 +111,29 @@ final class ThreadsSearchPagingTests: XCTestCase {
         XCTAssertEqual(paging?.hasUnknownMore, true)
         XCTAssertEqual(paging?.hidden, 0)
     }
+
+    func testPreviewClientCursorPageTwoSlicesPageTwoMatchesDirectly() async throws {
+        let page1 = (0..<10).map { titled("p1-\($0)", "fix alpha \($0)") }
+        let page2 = (0..<4).map { titled("p2-\($0)", "fix alpha page2 \($0)") }
+        let client = PreviewGoatCoreClient(
+            snapshot: WorkspaceSnapshot(
+                accountInitials: "J", activeMachine: nil, machines: [], bots: [],
+                threads: page1, inboxItems: [], librarySections: []
+            ),
+            page2Threads: page2,
+            messagesByThreadID: [:]
+        )
+        let first = try await client.searchThreads(query: ThreadSearchQuery(query: "fix", limit: 10, rootOnly: false))
+        XCTAssertEqual(first.items.map(\.id), page1.map(\.id))
+        XCTAssertEqual(first.nextCursor, "cursor-page-2")
+        XCTAssertTrue(first.hasMore)
+        XCTAssertEqual(first.totalCount, 14)
+
+        let second = try await client.searchThreads(
+            query: ThreadSearchQuery(query: "fix", cursor: "cursor-page-2", limit: 2, rootOnly: false)
+        )
+        XCTAssertEqual(second.items.map(\.id), ["p2-0", "p2-1"])
+        XCTAssertTrue(second.hasMore)
+        XCTAssertEqual(second.totalCount, 14)
+    }
 }

@@ -917,7 +917,9 @@ impl ProjectFeed {
     }
 
     /// Reprojects a single remote peer `node` in cross-machine launch mode (cold-peer late sync,
-    /// rejoin, or machine-scoped reset) and updates fleet-wide launch pages.
+    /// rejoin, or machine-scoped reset), updates fleet-wide launch pages, and returns any
+    /// previously-hidden cards on local or other remote machines that must now be sent (released
+    /// children, top-10 promoted children, or previously-hidden local roots that became launchers).
     pub(super) fn remote_cross_machine(
         &mut self,
         node: &str,
@@ -925,7 +927,7 @@ impl ProjectFeed {
         node_omitted: u64,
         host: &dyn WsHost,
         hub: &RemoteCards,
-    ) {
+    ) -> Vec<ChildKey> {
         let local_cards: Vec<ThreadCard> = host
             .store()
             .cards()
@@ -969,15 +971,68 @@ impl ProjectFeed {
             project_root_pages(&node_refs, self.order, Some(node), &family);
 
         let mut launch_groups: BTreeMap<LauncherKey, Vec<CrossLaunchKey>> = BTreeMap::new();
+        let mut folded_children: HashSet<ChildKey> = HashSet::new();
         for (child_node, card) in &all_cards {
             if let Some(target) =
                 folded_launcher_cross_machine(*child_node, card, &launchers, &family, local_node)
             {
+                folded_children.insert((child_node.map(str::to_owned), card.id.clone()));
                 launch_groups
                     .entry(target)
                     .or_default()
                     .push(cross_launch_key(self.order, *child_node, card));
             }
+        }
+
+        let mut revealed: Vec<ChildKey> = Vec::new();
+
+        // 1. Before overwriting `cross_launched`, release any previously-tracked child on local
+        //    or another remote that is no longer folded under a live launcher.
+        let prev_cross_launched: Vec<ChildKey> = self
+            .hidden
+            .cross_launched_map()
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        for child in prev_cross_launched {
+            if child.0.as_deref() != Some(node)
+                && !folded_children.contains(&child)
+                && self.hidden.take_hidden(child.0.as_deref(), &child.1)
+            {
+                revealed.push(child);
+            }
+        }
+
+        // 3. If any previously-hidden local card entered `family` / `launch_groups` (for example,
+        //    an ordinary local root hidden on bootstrap before a cold peer synced its children),
+        //    reveal it and recompute `local_project_pages` excluding the updated `family` while
+        //    preserving already-sent cards.
+        let mut local_family_revealed = false;
+        for card in &local_cards {
+            let key = (None, card.id.0.clone());
+            if (family.contains(&key) || launch_groups.contains_key(&key))
+                && self.hidden.take_hidden(None, &card.id)
+            {
+                revealed.push((None, card.id.clone()));
+                local_family_revealed = true;
+            }
+        }
+        if local_family_revealed {
+            let local_refs: Vec<&ThreadCard> = local_cards.iter().collect();
+            let (new_local_root_hidden, new_local_project_pages) =
+                project_root_pages(&local_refs, self.order, None, &family);
+            for card in &local_refs {
+                if ordinary(card)
+                    && card.project_id.is_some()
+                    && !family.contains(&(None, card.id.0.clone()))
+                    && !new_local_root_hidden.contains(&card.id)
+                    && self.hidden.take_hidden(None, &card.id)
+                {
+                    revealed.push((None, card.id.clone()));
+                }
+            }
+            self.local_project_pages = new_local_project_pages;
         }
 
         let mut node_launch_hidden = HashSet::new();
@@ -1001,6 +1056,15 @@ impl ProjectFeed {
                 .into_iter()
                 .map(|(_, _, child_node, child_id)| (child_node, child_id))
                 .collect();
+            // 2. Promote any previously-hidden child on local or another remote that entered the
+            //    top-10 initial launch window.
+            for child in &shown_set {
+                if child.0.as_deref() != Some(node)
+                    && self.hidden.take_hidden(child.0.as_deref(), &child.1)
+                {
+                    revealed.push(child.clone());
+                }
+            }
             let mut hidden_children = Vec::new();
             for child in all_keys {
                 if child.0.as_deref() == Some(node) {
@@ -1008,7 +1072,9 @@ impl ProjectFeed {
                         node_launch_hidden.insert(child.1.clone());
                         hidden_children.push(child);
                     }
-                } else if self.hidden.is_hidden(child.0.as_deref(), &child.1) {
+                } else if !shown_set.contains(&child)
+                    && self.hidden.is_hidden(child.0.as_deref(), &child.1)
+                {
                     hidden_children.push(child);
                 }
             }
@@ -1048,7 +1114,7 @@ impl ProjectFeed {
             .insert(node.to_owned(), node_project_pages.clone());
         self.launch_pages = new_launch_pages;
 
-        if self.full_flush || other_changed {
+        if self.full_flush || other_changed || local_family_revealed {
             self.full_flush = true;
         } else {
             let mut node_pages = node_project_pages;
@@ -1060,6 +1126,7 @@ impl ProjectFeed {
             );
             self.scoped.insert(node.to_owned(), node_pages);
         }
+        revealed
     }
 
     pub(super) fn forget(&mut self, node: &str) {
@@ -1531,7 +1598,8 @@ pub(super) fn terminal(
             let hub = include_remote.then(|| host.remote_cards()).flatten();
             let machines = if let Some(node) = node {
                 vec![
-                    hub.and_then(|h| h.answer_one(node))
+                    hub.as_ref()
+                        .and_then(|h| h.answer_one(node))
                         .ok_or("unknown project machine")?,
                 ]
             } else {
@@ -1558,12 +1626,63 @@ pub(super) fn terminal(
                         .as_deref()
                         .map(|token| Anchor::decode(token, order, &node_id, &project_id))
                         .transpose()?;
-                    let keys = roots(&cards)
-                        .filter(|c| {
-                            c.project_id.as_ref().map(|id| id.as_str()) == project_id.as_deref()
-                        })
-                        .map(|card| order.key(card))
-                        .collect();
+                    let cross_machine = include_remote
+                        && subs
+                            .values()
+                            .filter_map(|s| s.hidden.as_ref())
+                            .any(Hidden::cross_machine_launch);
+                    let keys = if cross_machine {
+                        let extra_local: Vec<ThreadCard> = if node_id.is_some() {
+                            host.store().cards()
+                        } else {
+                            Vec::new()
+                        };
+                        let all_remotes = hub
+                            .as_ref()
+                            .map(|h| h.answer(None).machines)
+                            .unwrap_or_default();
+                        let mut fleet_cards: Vec<(Option<&str>, &ThreadCard)> = if node_id.is_none()
+                        {
+                            local.iter().map(|c| (None, c)).collect()
+                        } else {
+                            extra_local.iter().map(|c| (None, c)).collect()
+                        };
+                        for m in &machines {
+                            let m_node = m.cursor.node_id.as_str();
+                            for c in m.changes.iter().filter_map(changed) {
+                                fleet_cards.push((Some(m_node), c));
+                            }
+                        }
+                        for m in &all_remotes {
+                            if node_id.as_deref() == Some(m.cursor.node_id.as_str()) {
+                                continue;
+                            }
+                            let m_node = m.cursor.node_id.as_str();
+                            for c in m.changes.iter().filter_map(changed) {
+                                fleet_cards.push((Some(m_node), c));
+                            }
+                        }
+                        let local_node = host.this_machine().map(|m| m.node_id);
+                        let family = fleet_family_ids(&fleet_cards, local_node.as_deref());
+                        cards
+                            .iter()
+                            .copied()
+                            .filter(|c| {
+                                ordinary(c)
+                                    && !family.contains(&(node_id.clone(), c.id.0.clone()))
+                                    && c.project_id.as_ref().map(|id| id.as_str())
+                                        == project_id.as_deref()
+                            })
+                            .map(|card| order.key(card))
+                            .collect()
+                    } else {
+                        roots(&cards)
+                            .filter(|c| {
+                                c.project_id.as_ref().map(|id| id.as_str()) == project_id.as_deref()
+                            })
+                            .map(|card| order.key(card))
+                            .collect()
+                    };
                     let (shown, page) =
                         window(keys, order, node_id, project_id, key.as_ref(), STEP, None);
                     pages.push(page);
