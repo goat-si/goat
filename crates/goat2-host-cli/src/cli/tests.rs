@@ -1371,20 +1371,45 @@ fn formats_connect_human_and_json_outputs_cleanly() {
             .stdout
             .contains("Request AbCdEfGhIjKlMnOp [account_admit]: Jun's iPhone (ios)")
     );
-    assert!(pending_human.stdout.contains("Verification code: 482 913"));
+    assert!(!pending_human.stdout.contains("482 913"));
+    assert!(!pending_human.stdout.contains("482913"));
+    assert!(
+        pending_human
+            .stdout
+            .contains("<shown only on an interactive terminal>")
+    );
     assert!(
         pending_human
             .stdout
             .contains("goat2 connect phone approve AbCdEfGhIjKlMnOp --verify-code <6-digit>")
+    );
+    let pending_shown = format_outcome(
+        &CliOutcome::Applied(json!({
+            "requests": [{
+                "id": "AbCdEfGhIjKlMnOp",
+                "kind": "account_admit",
+                "deviceName": "Jun's iPhone",
+                "platform": "ios"
+            }],
+            "shownOnTerminal": true
+        })),
+        Some(&pending_cmd),
+        false,
+    );
+    assert!(
+        pending_shown
+            .stdout
+            .contains("Shown 1 pending phone request on your terminal.")
     );
     let pending_json = format_outcome(
         &CliOutcome::Applied(pending_payload),
         Some(&pending_cmd),
         true,
     );
+    assert!(!pending_json.stdout.contains("482913"));
     let pending_decoded: Value = serde_json::from_str(&pending_json.stdout).unwrap();
     assert_eq!(pending_decoded["status"], "ok");
-    assert_eq!(pending_decoded["requests"][0]["code"], "482913");
+    assert!(pending_decoded["requests"][0].get("code").is_none());
 
     let approve_cmd = CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Approve {
         request_id: "AbCdEfGhIjKlMnOp".into(),

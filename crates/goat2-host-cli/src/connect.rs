@@ -229,7 +229,7 @@ pub async fn execute_with_transport(
             if *phone && *wait {
                 CliOutcome::error(
                     "interactive_terminal_required",
-                    "goat2 connect invite --phone --wait requires an interactive terminal (run without --json in your own terminal, or use `goat2 connect invite --phone` + `goat2 connect phone pending`)",
+                    "goat2 connect invite --phone --wait requires an interactive terminal (run without --json in your own terminal, never in a pipe or a GOAT agent's shell)",
                 )
             } else if *phone {
                 execute_phone_invite(data_dir, *ttl_secs).await

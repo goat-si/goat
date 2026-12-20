@@ -33,8 +33,8 @@ On a headless Linux server without a Desktop GUI, link your phone directly from 
   2. Scan the printed QR code or URI in the GOAT mobile app.
   3. Confirm that the 6-digit verification code printed in your terminal matches the mobile app, then type the 6-digit code (or `y`) to approve.
 - **Two-step QR pairing or "Connect with Google" phone admission:**
-  1. After scanning a QR from `goat2 connect invite --phone` or signing in with Google on mobile against this server, run `goat2 connect phone pending` to inspect pending requests and their 6-digit verification codes.
-  2. Approve only after verifying the 6-digit code on both screens: `goat2 connect phone approve <request_id> --verify-code <6-digit>` (or omit `--verify-code` in an interactive terminal to be prompted).
+  1. After scanning a QR from `goat2 connect invite --phone` or signing in with Google on mobile against this server, run `goat2 connect phone pending` in your own interactive terminal (never with `--json`, in a pipe, or inside an agent shell) to inspect pending requests and their 6-digit verification codes.
+  2. Approve from your interactive terminal only after verifying the 6-digit code on both screens: `goat2 connect phone approve <request_id> --verify-code <6-digit>` (or omit `--verify-code` to be prompted).
   3. To reject an unrecognized request, run `goat2 connect phone deny <request_id>`.
   4. List paired devices anytime with `goat2 connect phone list`.
 

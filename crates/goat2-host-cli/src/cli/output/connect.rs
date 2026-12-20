@@ -270,6 +270,13 @@ fn render_phone_human(value: &Value, cmd: &crate::connect::ConnectPhoneCommand) 
             if requests.is_empty() {
                 return Some("No pending phone pairing or admission requests.".to_owned());
             }
+            if value.get("shownOnTerminal").and_then(Value::as_bool) == Some(true) {
+                let count = requests.len();
+                let noun = if count == 1 { "request" } else { "requests" };
+                return Some(format!(
+                    "Shown {count} pending phone {noun} on your terminal. Verify the 6-digit code on your phone before approving."
+                ));
+            }
             let mut lines = Vec::new();
             for req in requests {
                 let id = req.get("id").and_then(Value::as_str).unwrap_or("-");
@@ -285,11 +292,9 @@ fn render_phone_human(value: &Value, cmd: &crate::connect::ConnectPhoneCommand) 
                     .get("platform")
                     .and_then(Value::as_str)
                     .unwrap_or("mobile");
-                let code = req.get("code").and_then(Value::as_str).unwrap_or("-");
-                let formatted_code = crate::connect::phone::format_sas_code(code);
                 let expires_at = req.get("expiresAt").and_then(Value::as_str).unwrap_or("-");
                 let mut detail = format!(
-                    "Request {id} [{kind}]: {device} ({platform})\n  Verification code: {formatted_code}"
+                    "Request {id} [{kind}]: {device} ({platform})\n  Verification code: <shown only on an interactive terminal>"
                 );
                 if let Some(email) = req.get("email").and_then(Value::as_str) {
                     detail.push_str(&format!("\n  Account: {email}"));

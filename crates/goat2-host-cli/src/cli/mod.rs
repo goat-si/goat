@@ -222,7 +222,7 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
             if !interactive {
                 CliOutcome::error(
                     "interactive_terminal_required",
-                    "goat2 connect invite --phone --wait requires an interactive terminal (run without --json in your own terminal, or use `goat2 connect invite --phone` + `goat2 connect phone pending`)",
+                    "goat2 connect invite --phone --wait requires an interactive terminal (run without --json in your own terminal, never in a pipe or a GOAT agent's shell)",
                 )
             } else {
                 crate::connect::execute_phone_invite_wait(&data_dir, *ttl_secs).await

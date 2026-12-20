@@ -313,11 +313,12 @@ async fn start_mock_host(
                                                 req_id,
                                                 ok: true,
                                                 value: Some(CommandValue {
-                                                    phone_invite: Some(PhoneInvite {
+                                                    phone_invite: Some(Box::new(PhoneInvite {
                                                         invite_id: INVITE_ID.into(),
-                                                        qr: "goat://pair?p=v1_headless_test_qr".into(),
+                                                        qr: "goat://pair?p=v1_headless_test_qr"
+                                                            .into(),
                                                         expires_at: "2030-01-01T00:02:00Z".into(),
-                                                    }),
+                                                    })),
                                                     ..Default::default()
                                                 }),
                                                 error: None,
@@ -544,7 +545,17 @@ async fn execute_phone_invite_wait_and_approve_discover_verified_host_and_enforc
     state.admits.lock().unwrap().push(sample_admit());
     let (_port, _base, handle) = start_mock_host(Some(dir.path()), state.clone()).await;
 
-    // Non-interactive `execute_phone_command` approve without `--verify-code` must fail closed.
+    // Non-interactive `execute_phone_command` pending and approve (even WITH `--verify-code`)
+    // must fail closed with `interactive_terminal_required`.
+    let pending_non_tty =
+        execute_phone_command(dir.path(), &ConnectPhoneCommand::Pending, false).await;
+    assert!(
+        matches!(
+            pending_non_tty,
+            CliOutcome::Error { ref code, .. } if code == "interactive_terminal_required"
+        ),
+        "expected interactive_terminal_required, got {pending_non_tty:?}"
+    );
     let missing_code = execute_phone_command(
         dir.path(),
         &ConnectPhoneCommand::Approve {
@@ -555,18 +566,39 @@ async fn execute_phone_invite_wait_and_approve_discover_verified_host_and_enforc
     )
     .await;
     assert!(
-        matches!(missing_code, CliOutcome::Error { ref code, .. } if code == "verification_code_required")
+        matches!(
+            missing_code,
+            CliOutcome::Error { ref code, .. } if code == "interactive_terminal_required"
+        ),
+        "expected interactive_terminal_required, got {missing_code:?}"
     );
-    assert!(state.approve_http_calls.lock().unwrap().is_empty());
-
-    // Non-interactive `execute_phone_command` approve WITH matching `--verify-code` succeeds end-to-end.
-    let ok = execute_phone_command(
+    let with_code_non_tty = execute_phone_command(
         dir.path(),
         &ConnectPhoneCommand::Approve {
             request_id: ADMIT_ID.into(),
             verify_code: Some("482913".into()),
         },
         false,
+    )
+    .await;
+    assert!(
+        matches!(
+            with_code_non_tty,
+            CliOutcome::Error { ref code, .. } if code == "interactive_terminal_required"
+        ),
+        "expected interactive_terminal_required, got {with_code_non_tty:?}"
+    );
+    assert!(state.approve_http_calls.lock().unwrap().is_empty());
+
+    // Interactive (`person_at_terminal == true`) `execute_phone_command` approve WITH matching
+    // `--verify-code` succeeds end-to-end.
+    let ok = execute_phone_command(
+        dir.path(),
+        &ConnectPhoneCommand::Approve {
+            request_id: ADMIT_ID.into(),
+            verify_code: Some("482913".into()),
+        },
+        true,
     )
     .await;
     handle.abort();
@@ -614,24 +646,36 @@ async fn phone_list_and_pending_combine_account_admits_and_qr_pairings() {
     assert_eq!(list_val["phones"][0]["id"], DEVICE_ID);
     assert_eq!(list_val["phones"][0]["connected"], true);
 
-    let pending_out = run_phone_pending(&http, &mut ws).await;
+    let mut term = MockTerminal::with_answers([]);
+    let pending_out = run_phone_pending(&http, &mut ws, Some(&mut term)).await;
     ws.close().await;
     handle.abort();
 
     let CliOutcome::Applied(pending_val) = pending_out else {
         panic!("expected Applied, got {pending_out:?}");
     };
+    assert_eq!(pending_val["shownOnTerminal"], true);
     let reqs = pending_val["requests"].as_array().unwrap();
     assert_eq!(reqs.len(), 2);
     let admit = reqs.iter().find(|r| r["id"] == ADMIT_ID).unwrap();
     assert_eq!(admit["kind"], "account_admit");
-    assert_eq!(admit["code"], "482913");
+    assert!(admit.get("code").is_none());
     assert_eq!(admit["email"], "owner@trygoat.ai");
     assert_eq!(admit["fingerprint"], "8D65 E213 AAAA BBBB");
     let qr = reqs.iter().find(|r| r["id"] == PAIRING_ID).unwrap();
     assert_eq!(qr["kind"], "qr_pairing");
-    assert_eq!(qr["code"], "918273");
+    assert!(qr.get("code").is_none());
     assert_eq!(qr["platform"], "android");
+
+    // SAS codes must NEVER appear in structured JSON, and MUST appear cleanly on interactive stderr.
+    let serialized = pending_val.to_string();
+    assert!(!serialized.contains("482913"));
+    assert!(!serialized.contains("918273"));
+    let stderr = term.combined_stderr();
+    assert!(stderr.contains("Verification code: 482 913"));
+    assert!(stderr.contains("Verification code: 918 273"));
+    assert!(stderr.contains(ADMIT_ID));
+    assert!(stderr.contains(PAIRING_ID));
 }
 
 #[tokio::test]
@@ -642,8 +686,17 @@ async fn account_admit_approve_and_deny_verify_sas_code_and_reject_mismatch() {
     let http = PhoneAdmitHttpClient::new(base_url, TEST_TOKEN.into()).unwrap();
     let mut ws = connect_ws(port).await;
 
+    // 0. Without a terminal (`None`), even a matching --verify-code is refused.
+    let non_tty = run_phone_approve(&http, &mut ws, ADMIT_ID, Some("482913"), None).await;
+    assert!(
+        matches!(non_tty, CliOutcome::Error { ref code, .. } if code == "interactive_terminal_required")
+    );
+    assert!(state.approve_http_calls.lock().unwrap().is_empty());
+
     // 1. Mismatch with --verify-code refuses BEFORE calling POST /approve.
-    let mismatch = run_phone_approve(&http, &mut ws, ADMIT_ID, Some("000000"), None).await;
+    let mut tty = MockTerminal::with_answers([]);
+    let mismatch =
+        run_phone_approve(&http, &mut ws, ADMIT_ID, Some("000000"), Some(&mut tty)).await;
     assert!(
         matches!(mismatch, CliOutcome::Error { ref code, .. } if code == "verification_code_mismatch")
     );
@@ -685,7 +738,14 @@ async fn account_admit_approve_and_deny_verify_sas_code_and_reject_mismatch() {
     assert_eq!(state.deny_http_calls.lock().unwrap()[0]["id"], ADMIT_ID);
 
     // 5. Missing ID returns request_not_found; absent state from server returns request_not_found.
-    let missing = run_phone_approve(&http, &mut ws, "MissingReq123456", Some("482913"), None).await;
+    let missing = run_phone_approve(
+        &http,
+        &mut ws,
+        "MissingReq123456",
+        Some("482913"),
+        Some(&mut tty),
+    )
+    .await;
     assert!(matches!(missing, CliOutcome::Error { ref code, .. } if code == "request_not_found"));
 
     ws.close().await;
@@ -706,16 +766,18 @@ async fn qr_pairing_pending_approve_mismatch_and_deny_over_ws() {
     let (port, base_url, handle) = start_mock_host(None, state.clone()).await;
     let http = PhoneAdmitHttpClient::new(base_url, TEST_TOKEN.into()).unwrap();
     let mut ws = connect_ws(port).await;
+    let mut tty = MockTerminal::with_answers([]);
 
     // Mismatch refuses without sending AnswerPhonePairing.
-    let mismatch = run_phone_approve(&http, &mut ws, PAIRING_ID, Some("000000"), None).await;
+    let mismatch =
+        run_phone_approve(&http, &mut ws, PAIRING_ID, Some("000000"), Some(&mut tty)).await;
     assert!(
         matches!(mismatch, CliOutcome::Error { ref code, .. } if code == "verification_code_mismatch")
     );
     assert!(state.ws_answers.lock().unwrap().is_empty());
 
     // Exact code approves via AnswerPhonePairing { accept: true }.
-    let ok = run_phone_approve(&http, &mut ws, PAIRING_ID, Some("654 321"), None).await;
+    let ok = run_phone_approve(&http, &mut ws, PAIRING_ID, Some("654 321"), Some(&mut tty)).await;
     let CliOutcome::Applied(ok_val) = ok else {
         panic!("expected Applied, got {ok:?}");
     };
@@ -763,8 +825,9 @@ async fn http_error_messages_scrub_host_bearer_token() {
     let (port, base_url, handle) = start_mock_host(None, state).await;
     let http = PhoneAdmitHttpClient::new(base_url, TEST_TOKEN.into()).unwrap();
     let mut ws = connect_ws(port).await;
+    let mut tty = MockTerminal::with_answers([]);
 
-    let err = run_phone_approve(&http, &mut ws, ADMIT_ID, Some("482913"), None).await;
+    let err = run_phone_approve(&http, &mut ws, ADMIT_ID, Some("482913"), Some(&mut tty)).await;
     ws.close().await;
     handle.abort();
 
@@ -774,4 +837,212 @@ async fn http_error_messages_scrub_host_bearer_token() {
     assert_eq!(code, "internal_error");
     assert!(!message.contains(TEST_TOKEN));
     assert!(message.contains("[REDACTED]"));
+}
+
+#[tokio::test]
+async fn p0_non_interactive_pending_and_approve_refused_and_json_omits_sas_code() {
+    use crate::cli::args::CliCommand;
+    use crate::cli::output::format_outcome;
+    use crate::cli::{EXIT_ERROR, run_args};
+    use crate::connect::{ConnectCommand, person_at_terminal};
+
+    // Agent thread env markers, --json, and non-TTY stdin/stderr MUST all fail person_at_terminal.
+    for marker in ["GOAT_THREAD_ID", "GOAT_MCP_URL", "T3CODE_THREAD_ID"] {
+        let env = move |name: &str| (name == marker).then(|| std::ffi::OsString::from("t-1"));
+        assert!(!person_at_terminal(false, true, true, env), "{marker}");
+    }
+    assert!(!person_at_terminal(true, true, true, |_| None));
+    assert!(!person_at_terminal(false, false, true, |_| None));
+    assert!(!person_at_terminal(false, true, false, |_| None));
+    assert!(person_at_terminal(false, true, true, |_| None));
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = MockHostState::default();
+    state.admits.lock().unwrap().push(sample_admit());
+    let (port, base_url, handle) = start_mock_host(Some(dir.path()), state.clone()).await;
+
+    // Full CLI dispatch (`run_args`) with `--json` MUST refuse both `phone pending` and `phone approve`.
+    let dir_str = dir.path().display().to_string();
+    let cli_pending = run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        dir_str.clone(),
+        "connect".into(),
+        "phone".into(),
+        "pending".into(),
+    ])
+    .await;
+    assert_eq!(cli_pending.exit_code, EXIT_ERROR);
+    let cli_pending_json: Value = serde_json::from_str(&cli_pending.stdout).unwrap();
+    assert_eq!(cli_pending_json["code"], "interactive_terminal_required");
+    assert!(!cli_pending.stdout.contains("482913"));
+
+    let cli_approve = run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        dir_str,
+        "connect".into(),
+        "phone".into(),
+        "approve".into(),
+        ADMIT_ID.into(),
+        "--verify-code".into(),
+        "482913".into(),
+    ])
+    .await;
+    assert_eq!(cli_approve.exit_code, EXIT_ERROR);
+    let cli_approve_json: Value = serde_json::from_str(&cli_approve.stdout).unwrap();
+    assert_eq!(cli_approve_json["code"], "interactive_terminal_required");
+
+    // Non-interactive (agent / pipe / --json) `connect phone pending` MUST be refused.
+    let pending_refused =
+        execute_phone_command(dir.path(), &ConnectPhoneCommand::Pending, false).await;
+    assert!(
+        matches!(
+            pending_refused,
+            CliOutcome::Error { ref code, .. } if code == "interactive_terminal_required"
+        ),
+        "expected interactive_terminal_required for non-interactive pending, got {pending_refused:?}"
+    );
+
+    // Direct `run_phone_pending` with `terminal: None` MUST also refuse before querying host.
+    let http = PhoneAdmitHttpClient::new(base_url, TEST_TOKEN.into()).unwrap();
+    let mut ws = connect_ws(port).await;
+    let direct_pending_refused = run_phone_pending(&http, &mut ws, None).await;
+    assert!(
+        matches!(
+            direct_pending_refused,
+            CliOutcome::Error { ref code, .. } if code == "interactive_terminal_required"
+        ),
+        "expected interactive_terminal_required, got {direct_pending_refused:?}"
+    );
+    ws.close().await;
+
+    // Non-interactive `connect phone approve --verify-code` MUST ALSO be refused.
+    let approve_refused = execute_phone_command(
+        dir.path(),
+        &ConnectPhoneCommand::Approve {
+            request_id: ADMIT_ID.into(),
+            verify_code: Some("482913".into()),
+        },
+        false,
+    )
+    .await;
+    handle.abort();
+    assert!(
+        matches!(
+            approve_refused,
+            CliOutcome::Error { ref code, .. } if code == "interactive_terminal_required"
+        ),
+        "expected interactive_terminal_required for non-interactive approve, got {approve_refused:?}"
+    );
+    assert!(
+        state.approve_http_calls.lock().unwrap().is_empty(),
+        "non-interactive approve must never contact /approve"
+    );
+
+    // Belt-and-suspenders: JSON output formatter must NEVER emit the 6-digit SAS code.
+    let pending_cmd = CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Pending));
+    let rendered = format_outcome(
+        &CliOutcome::Applied(json!({ "requests": [sample_admit()] })),
+        Some(&pending_cmd),
+        true,
+    );
+    assert!(
+        !rendered.stdout.contains("482913"),
+        "JSON stdout leaked SAS code: {}",
+        rendered.stdout
+    );
+    let parsed: Value = serde_json::from_str(&rendered.stdout).unwrap();
+    assert!(parsed["requests"][0].get("code").is_none());
+}
+
+#[tokio::test]
+async fn p1_pending_handles_pen_unavailable_and_sign_in_required_vs_real_auth_rejection() {
+    let state = MockHostState::default();
+    let (port, base_url, handle) = start_mock_host(None, state.clone()).await;
+    let http = PhoneAdmitHttpClient::new(base_url, TEST_TOKEN.into()).unwrap();
+    let mut ws = connect_ws(port).await;
+    let mut term = MockTerminal::with_answers([]);
+
+    // 1. HTTP 503 pen_unavailable with empty qr_pairings returns empty pending list.
+    *state.http_pending_override.lock().unwrap() = Some((
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({ "error": "pen_unavailable", "message": "pen daemon offline" }),
+    ));
+    let out_503 = run_phone_pending(&http, &mut ws, Some(&mut term)).await;
+    let CliOutcome::Applied(val_503) = out_503 else {
+        panic!("expected empty Applied for 503 pen_unavailable, got {out_503:?}");
+    };
+    assert_eq!(val_503["requests"], json!([]));
+    assert_eq!(val_503["shownOnTerminal"], false);
+
+    // 2. HTTP 401 sign_in_required preserves sign_in_required in map_http_failure AND returns empty pending list.
+    *state.http_pending_override.lock().unwrap() = Some((
+        StatusCode::UNAUTHORIZED,
+        json!({ "error": "sign_in_required", "message": "sign in to view phone admits" }),
+    ));
+    let direct_401 = http.list_pending().await.unwrap_err();
+    assert!(
+        matches!(
+            direct_401,
+            CliOutcome::Error { ref code, ref message }
+                if code == "sign_in_required" && message.contains("sign in to view phone admits")
+        ),
+        "expected sign_in_required from map_http_failure, got {direct_401:?}"
+    );
+    let out_401_signed_out = run_phone_pending(&http, &mut ws, Some(&mut term)).await;
+    let CliOutcome::Applied(val_401) = out_401_signed_out else {
+        panic!("expected empty Applied for 401 sign_in_required, got {out_401_signed_out:?}");
+    };
+    assert_eq!(val_401["requests"], json!([]));
+
+    // 3. HTTP 401 sign_in_required on approve also preserves sign_in_required (not local UI auth failure).
+    *state.http_pending_override.lock().unwrap() = None;
+    state.admits.lock().unwrap().push(sample_admit());
+    *state.http_approve_override.lock().unwrap() = Some((
+        StatusCode::UNAUTHORIZED,
+        json!({ "error": "sign_in_required", "message": "sign in required to approve" }),
+    ));
+    let approve_signed_out =
+        run_phone_approve(&http, &mut ws, ADMIT_ID, Some("482913"), Some(&mut term)).await;
+    assert!(
+        matches!(
+            approve_signed_out,
+            CliOutcome::Error { ref code, .. } if code == "sign_in_required"
+        ),
+        "expected sign_in_required on approve, got {approve_signed_out:?}"
+    );
+    *state.http_approve_override.lock().unwrap() = None;
+
+    // 4. Real local UI auth rejection (401 unauthorized and 403 forbidden) MUST still fail with unauthorized.
+    *state.http_pending_override.lock().unwrap() = Some((
+        StatusCode::UNAUTHORIZED,
+        json!({ "error": "unauthorized", "message": "missing or invalid bearer token" }),
+    ));
+    let out_401_real = run_phone_pending(&http, &mut ws, Some(&mut term)).await;
+    assert!(
+        matches!(
+            out_401_real,
+            CliOutcome::Error { ref code, ref message }
+                if code == "unauthorized" && message.contains("local UI authentication")
+        ),
+        "expected real unauthorized error, got {out_401_real:?}"
+    );
+
+    *state.http_pending_override.lock().unwrap() = Some((
+        StatusCode::FORBIDDEN,
+        json!({ "error": "forbidden", "message": "origin rejected" }),
+    ));
+    let out_403_real = run_phone_pending(&http, &mut ws, Some(&mut term)).await;
+    assert!(
+        matches!(
+            out_403_real,
+            CliOutcome::Error { ref code, ref message }
+                if code == "unauthorized" && message.contains("local UI authentication")
+        ),
+        "expected real forbidden->unauthorized error, got {out_403_real:?}"
+    );
+
+    ws.close().await;
+    handle.abort();
 }

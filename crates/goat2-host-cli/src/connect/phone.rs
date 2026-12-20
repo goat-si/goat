@@ -4,6 +4,11 @@
 //! Security invariants:
 //! - Never auto-accepts a phone without human 6-digit SAS verification (`--verify-code` or
 //!   interactive terminal prompt confirming the exact 6-digit SAS code).
+//! - Gates `connect phone pending` and `connect phone approve` on `person_at_terminal(...)` so
+//!   coding agents inside a GOAT thread (`GOAT_THREAD_ID`/`GOAT_MCP_URL`), pipes, or `--json`
+//!   invocations cannot read SAS codes or self-approve a phone.
+//! - Writes 6-digit SAS verification codes only to the verified interactive terminal's stderr,
+//!   never to JSON payloads or stdout.
 //! - Connects exclusively to the verified local `goat2-host` (`discover_verified_host`) with
 //!   `Authorization: Bearer <token>` and `no_proxy()`.
 //! - Never echoes Bearer tokens, QR secrets, or raw verify code inputs in errors or `Debug`.
@@ -113,7 +118,8 @@ impl PendingPhoneRequest {
                 if let Some(ref email) = a.email {
                     obj.insert("email".to_owned(), Value::String(email.clone()));
                 }
-                obj.insert("code".to_owned(), Value::String(a.code.clone()));
+                // Intentionally omit `code`: 6-digit SAS codes are shown only on an interactive
+                // human terminal's stderr and must never appear in structured JSON or stdout.
                 obj.insert(
                     "fingerprint".to_owned(),
                     Value::String(a.fingerprint.clone()),
@@ -131,11 +137,45 @@ impl PendingPhoneRequest {
                 "inviteId": q.invite_id,
                 "deviceName": q.name,
                 "platform": q.platform,
-                "code": q.code,
                 "expiresAt": q.expires_at,
             }),
         }
     }
+}
+
+fn format_pending_for_terminal(requests: &[PendingPhoneRequest]) -> String {
+    let mut blocks = Vec::with_capacity(requests.len());
+    for req in requests {
+        let formatted_code = format_sas_code(req.code());
+        let mut detail = format!(
+            "Request {} [{}]: {} ({})\n  Verification code: {}",
+            req.id(),
+            req.kind(),
+            req.device_name(),
+            req.platform(),
+            formatted_code
+        );
+        let expires_at = match req {
+            PendingPhoneRequest::AccountAdmit(admit) => {
+                if let Some(ref email) = admit.email {
+                    detail.push_str(&format!("\n  Account: {email}"));
+                }
+                detail.push_str(&format!("\n  Fingerprint: {}", admit.fingerprint));
+                i64::try_from(admit.expires_at)
+                    .ok()
+                    .and_then(millis_to_rfc3339)
+                    .unwrap_or_else(|| "-".to_owned())
+            }
+            PendingPhoneRequest::QrPairing(pairing) => pairing.expires_at.clone(),
+        };
+        detail.push_str(&format!(
+            "\n  Expires: {expires_at}\n  Approve: goat2 connect phone approve {} --verify-code <6-digit>\n  Deny:    goat2 connect phone deny {}",
+            req.id(),
+            req.id()
+        ));
+        blocks.push(detail);
+    }
+    format!("{}\n", blocks.join("\n\n"))
 }
 
 /// Validates a pending phone request ID (16-char base64url account admit ID or 26-char base32 pairing ID).
@@ -266,37 +306,48 @@ impl PhoneAdmitHttpClient {
 
     fn map_http_failure(&self, status: reqwest::StatusCode, body: &str) -> CliOutcome {
         let secrets = std::slice::from_ref(&self.token);
+        let parsed = serde_json::from_str::<Value>(body).ok();
+        let json_code = parsed
+            .as_ref()
+            .and_then(|val| val.get("error"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let json_message = parsed
+            .as_ref()
+            .and_then(|val| val.get("message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|m| scrub_text(m, secrets));
+
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            // Inspect JSON error codes first so account-level errors (e.g. `sign_in_required`)
+            // are preserved rather than misclassified as local UI bearer-token rejection.
+            if let Some(code) = json_code
+                && !code.eq_ignore_ascii_case("unauthorized")
+                && !code.eq_ignore_ascii_case("forbidden")
+            {
+                let message = json_message
+                    .unwrap_or_else(|| format!("host returned HTTP {}", status.as_u16()));
+                return CliOutcome::error(scrub_text(code, secrets), message);
+            }
             return CliOutcome::error("unauthorized", "host rejected local UI authentication");
         }
-        if let Ok(val) = serde_json::from_str::<Value>(body) {
-            let code = val
-                .get("error")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(if status == reqwest::StatusCode::NOT_FOUND {
-                    "request_not_found"
+
+        let code = json_code.map_or_else(
+            || {
+                if status == reqwest::StatusCode::NOT_FOUND {
+                    "request_not_found".to_owned()
                 } else {
-                    "host_http_error"
-                });
-            let message = val
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|m| scrub_text(m, secrets))
-                .unwrap_or_else(|| format!("host returned HTTP {}", status.as_u16()));
-            return CliOutcome::error(code, message);
-        }
-        CliOutcome::error(
-            if status == reqwest::StatusCode::NOT_FOUND {
-                "request_not_found"
-            } else {
-                "host_http_error"
+                    "host_http_error".to_owned()
+                }
             },
-            format!("host returned HTTP {}", status.as_u16()),
-        )
+            |c| scrub_text(c, secrets),
+        );
+        let message =
+            json_message.unwrap_or_else(|| format!("host returned HTTP {}", status.as_u16()));
+        CliOutcome::error(code, message)
     }
 
     /// Lists pending account phone admission requests.
@@ -462,22 +513,12 @@ pub async fn execute_phone_command(
             outcome
         }
         ConnectPhoneCommand::Pending => {
-            let http = match PhoneAdmitHttpClient::from_data_dir(data_dir).await {
-                Ok(h) => h,
-                Err(err) => return err,
-            };
-            let mut client = match HostClient::connect(data_dir).await {
-                Ok(c) => c,
-                Err(err) => return err,
-            };
-            let outcome = run_phone_pending(&http, &mut client).await;
-            client.close().await;
-            outcome
-        }
-        ConnectPhoneCommand::Approve {
-            request_id,
-            verify_code,
-        } => {
+            if !interactive {
+                return CliOutcome::error(
+                    "interactive_terminal_required",
+                    "goat2 connect phone pending requires an interactive terminal (run without --json in your own terminal, never in a pipe or a GOAT agent's shell)",
+                );
+            }
             let http = match PhoneAdmitHttpClient::from_data_dir(data_dir).await {
                 Ok(h) => h,
                 Err(err) => return err,
@@ -487,14 +528,35 @@ pub async fn execute_phone_command(
                 Err(err) => return err,
             };
             let mut stdio = StdioPhoneTerminal;
-            let terminal: Option<&mut dyn PhoneTerminal> =
-                interactive.then_some(&mut stdio as &mut dyn PhoneTerminal);
+            let outcome = run_phone_pending(&http, &mut client, Some(&mut stdio)).await;
+            client.close().await;
+            outcome
+        }
+        ConnectPhoneCommand::Approve {
+            request_id,
+            verify_code,
+        } => {
+            if !interactive {
+                return CliOutcome::error(
+                    "interactive_terminal_required",
+                    "goat2 connect phone approve requires an interactive terminal (run without --json in your own terminal, never in a pipe or a GOAT agent's shell)",
+                );
+            }
+            let http = match PhoneAdmitHttpClient::from_data_dir(data_dir).await {
+                Ok(h) => h,
+                Err(err) => return err,
+            };
+            let mut client = match HostClient::connect(data_dir).await {
+                Ok(c) => c,
+                Err(err) => return err,
+            };
+            let mut stdio = StdioPhoneTerminal;
             let outcome = run_phone_approve(
                 &http,
                 &mut client,
                 request_id,
                 verify_code.as_deref(),
-                terminal,
+                Some(&mut stdio),
             )
             .await;
             client.close().await;
@@ -538,8 +600,12 @@ async fn collect_pending(
             }
         }
         Ok(None) => {}
+        Err(CliOutcome::Error { ref code, .. })
+            if matches!(code.as_str(), "pen_unavailable" | "sign_in_required") => {}
         Err(err) => {
-            if qr_pairings.is_empty() {
+            if matches!(&err, CliOutcome::Error { code, .. } if code == "unauthorized")
+                || qr_pairings.is_empty()
+            {
                 return Err(err);
             }
         }
@@ -555,13 +621,27 @@ async fn collect_pending(
 pub(crate) async fn run_phone_pending(
     http: &PhoneAdmitHttpClient,
     client: &mut HostClient,
+    terminal: Option<&mut dyn PhoneTerminal>,
 ) -> CliOutcome {
+    let Some(term) = terminal else {
+        return CliOutcome::error(
+            "interactive_terminal_required",
+            "goat2 connect phone pending requires an interactive terminal (run without --json in your own terminal, never in a pipe or a GOAT agent's shell)",
+        );
+    };
     let requests = match collect_pending(http, client).await {
         Ok(r) => r,
         Err(err) => return err,
     };
+    let shown_on_terminal = !requests.is_empty();
+    if shown_on_terminal {
+        term.write_stderr(&format_pending_for_terminal(&requests));
+    }
     let payload: Vec<Value> = requests.iter().map(PendingPhoneRequest::to_json).collect();
-    CliOutcome::Applied(json!({ "requests": payload }))
+    CliOutcome::Applied(json!({
+        "requests": payload,
+        "shownOnTerminal": shown_on_terminal,
+    }))
 }
 
 pub(crate) async fn run_phone_approve(
@@ -571,6 +651,12 @@ pub(crate) async fn run_phone_approve(
     verify_code: Option<&str>,
     terminal: Option<&mut dyn PhoneTerminal>,
 ) -> CliOutcome {
+    let Some(term) = terminal else {
+        return CliOutcome::error(
+            "interactive_terminal_required",
+            "goat2 connect phone approve requires an interactive terminal (run without --json in your own terminal, never in a pipe or a GOAT agent's shell)",
+        );
+    };
     let requests = match collect_pending(http, client).await {
         Ok(r) => r,
         Err(err) => return err,
@@ -593,12 +679,6 @@ pub(crate) async fn run_phone_approve(
             normalize_verify_code(given).unwrap_or_else(|| target.code().to_owned())
         }
         None => {
-            let Some(term) = terminal else {
-                return CliOutcome::error(
-                    "verification_code_required",
-                    "--verify-code <6-digit> is required to approve a phone request non-interactively",
-                );
-            };
             let mut summary = format!(
                 "Pending phone request ({}):\n  ID: {}\n  Device: {} ({})\n",
                 target.kind(),
