@@ -378,6 +378,8 @@ pub fn byok_provider_catalog() -> Vec<ByokProviderMetadata> {
 /// Validates a model identifier matching host `byok_http.rs` / `modular_tts.rs` constraints.
 pub fn is_safe_model_id(model: &str) -> bool {
     !model.is_empty()
+        && model != "."
+        && model != ".."
         && model.len() <= 128
         && model
             .bytes()

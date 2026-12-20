@@ -412,4 +412,255 @@ fn transcript_accumulation_utf8_interrupt_gap_resync_and_reconnect_work_determin
     )
     .expect("ctrl");
     assert!(ctrl.contains("\"playback\"") && ctrl.contains("\"heardMs\":350"));
+    assert!(
+        build_live_v2_control_frame(
+            &binding,
+            "evt-2",
+            &LiveV2ControlKind::Resync { after_seq: -1 },
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn p1_snapshot_recovery_replaces_active_segments_and_rejects_stale_rewind() {
+    let mut session = connect_live_session();
+
+    // Seq 1: initial assistant append ("Hello ")
+    let seq1 = json!({
+        "v": 2, "sessionId": "sess-1", "epoch": "ep-1", "seq": 1, "scopeRevision": 1,
+        "payload": {
+            "kind": "caption", "turnId": "t-1", "outputGeneration": "gen-1",
+            "role": "assistant", "segmentId": "seg-1", "utteranceId": "utt-1",
+            "rev": 1, "op": "append", "text": "Hello "
+        }
+    })
+    .to_string();
+    session
+        .apply(LiveVoiceEvent::IngestServerFrame {
+            raw_json: seq1,
+            now_ms: 100,
+        })
+        .expect("seq1");
+
+    // Seq 2: same rev (1) re-delivery must NOT double text
+    let dup_rev = json!({
+        "v": 2, "sessionId": "sess-1", "epoch": "ep-1", "seq": 2, "scopeRevision": 1,
+        "payload": {
+            "kind": "caption", "turnId": "t-1", "outputGeneration": "gen-1",
+            "role": "assistant", "segmentId": "seg-1", "utteranceId": "utt-1",
+            "rev": 1, "op": "append", "text": "Hello "
+        }
+    })
+    .to_string();
+    session
+        .apply(LiveVoiceEvent::IngestServerFrame {
+            raw_json: dup_rev,
+            now_ms: 110,
+        })
+        .expect("dup rev");
+    assert_eq!(session.snapshot().transcript_turns[0].text, "Hello ");
+
+    // Seq 5 with higher scopeRevision 4 triggers gap resync without bumping binding.scope_revision
+    let gap = json!({
+        "v": 2, "sessionId": "sess-1", "epoch": "ep-1", "seq": 5, "scopeRevision": 4,
+        "payload": {
+            "kind": "phase", "turnId": "t-1", "input": "listening", "output": "thinking"
+        }
+    })
+    .to_string();
+    let gap_res = session
+        .apply(LiveVoiceEvent::IngestServerFrame {
+            raw_json: gap,
+            now_ms: 120,
+        })
+        .expect("gap");
+    assert!(!gap_res.accepted);
+    assert!(session.snapshot().needs_resync);
+    assert_eq!(
+        session.snapshot().binding.expect("binding").scope_revision,
+        1
+    );
+
+    // Stale snapshot (throughSeq 1 < last_seq 2) must be rejected without rewinding last_seq
+    let stale_snap = json!({
+        "v": 2, "sessionId": "sess-1", "epoch": "ep-1", "seq": 1, "scopeRevision": 1,
+        "payload": {
+            "kind": "snapshot", "throughSeq": 1,
+            "activeSegments": [], "recentFinals": [], "generations": [], "jobs": [], "notices": []
+        }
+    })
+    .to_string();
+    let stale_res = session
+        .apply(LiveVoiceEvent::IngestServerFrame {
+            raw_json: stale_snap,
+            now_ms: 125,
+        })
+        .expect("stale snap");
+    assert!(!stale_res.accepted);
+    assert_eq!(session.snapshot().last_seq, 2);
+    assert!(session.snapshot().needs_resync);
+
+    // Valid recovery snapshot at scopeRevision 1 carries full text with op: append -> must NOT duplicate
+    let recovery_snap = json!({
+        "v": 2, "sessionId": "sess-1", "epoch": "ep-1", "seq": 6, "scopeRevision": 1,
+        "payload": {
+            "kind": "snapshot", "throughSeq": 6,
+            "recentFinals": [{
+                "firstSeq": 1,
+                "caption": {
+                    "turnId": "t-0", "role": "user", "segmentId": "seg-0",
+                    "utteranceId": "utt-0", "rev": 1, "op": "final", "text": "Hi"
+                }
+            }],
+            "activeSegments": [{
+                "firstSeq": 2,
+                "caption": {
+                    "turnId": "t-1", "outputGeneration": "gen-1", "role": "assistant",
+                    "segmentId": "seg-1", "utteranceId": "utt-1", "rev": 3,
+                    "op": "append", "text": "Hello world"
+                }
+            }],
+            "generations": [{ "turnId": "t-1", "outputGeneration": "gen-1", "cut": false }],
+            "jobs": [],
+            "notices": []
+        }
+    })
+    .to_string();
+    let snap_res = session
+        .apply(LiveVoiceEvent::IngestServerFrame {
+            raw_json: recovery_snap,
+            now_ms: 130,
+        })
+        .expect("recovery snap");
+    assert!(snap_res.accepted);
+    let snap = session.snapshot();
+    assert!(!snap.needs_resync);
+    assert_eq!(snap.last_seq, 6);
+    assert_eq!(snap.transcript_turns.len(), 2);
+    assert_eq!(snap.transcript_turns[0].text, "Hi");
+    assert_eq!(snap.transcript_turns[1].text, "Hello world");
+}
+
+#[test]
+fn p1_cut_generation_isolation_initial_gap_and_epoch_reconnect_reset() {
+    let mut session = connect_live_session();
+
+    // P1-3: Initial gap at last_seq == 0 (first frame seq == 3) requests Resync { afterSeq: 0 }
+    let initial_gap = json!({
+        "v": 2, "sessionId": "sess-1", "epoch": "ep-1", "seq": 3, "scopeRevision": 2,
+        "payload": { "kind": "phase", "turnId": "t-1", "input": "listening", "output": "thinking" }
+    })
+    .to_string();
+    let res = session
+        .apply(LiveVoiceEvent::IngestServerFrame {
+            raw_json: initial_gap,
+            now_ms: 10,
+        })
+        .expect("initial gap");
+    assert!(!res.accepted);
+    assert!(res.actions.iter().any(
+        |a| matches!(a, LiveVoiceAction::SendControlFrame { raw_json } if raw_json.contains("\"afterSeq\":0"))
+    ));
+    assert_eq!(
+        session.snapshot().binding.expect("binding").scope_revision,
+        1
+    );
+
+    // Fresh session for P1-2 checks
+    let mut s = connect_live_session();
+    let play1 = json!({
+        "v": 2, "sessionId": "sess-1", "epoch": "ep-1", "seq": 1, "scopeRevision": 1,
+        "payload": { "kind": "phase", "turnId": "t-1", "outputGeneration": "g-1", "input": "listening", "output": "playing" }
+    })
+    .to_string();
+    s.apply(LiveVoiceEvent::IngestServerFrame {
+        raw_json: play1,
+        now_ms: 100,
+    })
+    .expect("play1");
+    let cap1 = json!({
+        "v": 2, "sessionId": "sess-1", "epoch": "ep-1", "seq": 2, "scopeRevision": 1,
+        "payload": { "kind": "caption", "turnId": "t-1", "outputGeneration": "g-1", "role": "assistant", "segmentId": "s-1", "utteranceId": "u-1", "rev": 1, "op": "append", "text": "Part 1" }
+    })
+    .to_string();
+    s.apply(LiveVoiceEvent::IngestServerFrame {
+        raw_json: cap1,
+        now_ms: 110,
+    })
+    .expect("cap1");
+
+    // Barge-in cuts g-1 and clears active_output_generation
+    let cut = s
+        .apply(LiveVoiceEvent::TriggerBargeIn {
+            reason: Some("user_spoke".to_owned()),
+            expected_output_generation: Some("g-1".to_owned()),
+            expected_turn_id: None,
+        })
+        .expect("cut");
+    assert!(cut.accepted);
+    assert_eq!(s.snapshot().active_output_generation, None);
+
+    // Delayed Append for cut g-1 must NOT mutate transcript
+    let late_append = json!({
+        "v": 2, "sessionId": "sess-1", "epoch": "ep-1", "seq": 3, "scopeRevision": 1,
+        "payload": { "kind": "caption", "turnId": "t-1", "outputGeneration": "g-1", "role": "assistant", "segmentId": "s-1", "utteranceId": "u-1", "rev": 2, "op": "append", "text": " SHOULD_NOT_APPEND" }
+    })
+    .to_string();
+    s.apply(LiveVoiceEvent::IngestServerFrame {
+        raw_json: late_append,
+        now_ms: 120,
+    })
+    .expect("late");
+    assert_eq!(s.snapshot().transcript_turns[0].text, "Part 1");
+
+    // Playing phase with outputGeneration: None while cut_active must NOT resume Speaking
+    let play_none = json!({
+        "v": 2, "sessionId": "sess-1", "epoch": "ep-1", "seq": 4, "scopeRevision": 1,
+        "payload": { "kind": "phase", "turnId": "t-1", "input": "listening", "output": "playing" }
+    })
+    .to_string();
+    s.apply(LiveVoiceEvent::IngestServerFrame {
+        raw_json: play_none,
+        now_ms: 130,
+    })
+    .expect("play_none");
+    assert_eq!(s.state(), LiveVoiceState::Interrupted);
+    assert!(!s.snapshot().audio_playback_active);
+
+    // After settling back to Listening, stale barge-in on g-1 or None must be rejected
+    s.apply(LiveVoiceEvent::SettleInterrupted).expect("settle");
+    let stale_barge = s
+        .apply(LiveVoiceEvent::TriggerBargeIn {
+            reason: None,
+            expected_output_generation: Some("g-1".to_owned()),
+            expected_turn_id: None,
+        })
+        .expect("stale barge");
+    assert!(!stale_barge.accepted);
+
+    // Reconnect clears per-epoch cut_generations so epoch-2 "g-1" plays normally
+    s.apply(LiveVoiceEvent::TransportDropped {
+        recoverable: true,
+        retry_after_ms: Some(1000),
+        reason: None,
+    })
+    .expect("drop");
+    s.apply(LiveVoiceEvent::ReconnectSucceeded {
+        started: sample_started("sess-2", "ep-2"),
+    })
+    .expect("reconnect");
+    let ep2_play = json!({
+        "v": 2, "sessionId": "sess-2", "epoch": "ep-2", "seq": 1, "scopeRevision": 1,
+        "payload": { "kind": "phase", "turnId": "t-1", "outputGeneration": "g-1", "input": "listening", "output": "playing" }
+    })
+    .to_string();
+    let ep2_res = s
+        .apply(LiveVoiceEvent::IngestServerFrame {
+            raw_json: ep2_play,
+            now_ms: 200,
+        })
+        .expect("ep2");
+    assert_eq!(ep2_res.state, LiveVoiceState::Speaking);
+    assert!(ep2_res.audio_playback_active);
 }

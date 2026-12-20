@@ -339,8 +339,9 @@ impl LiveVoiceSessionHandle {
                 "request": build_byok_settings_put_request(&settings)?,
             }),
             ByokRequestCommand::KeyPut { provider, api_key } => {
+                let api_key = zeroize::Zeroizing::new(api_key);
                 let p = parse_provider(&provider)?;
-                let req = build_byok_key_put_request(p, &api_key)?;
+                let req = build_byok_key_put_request(p, api_key.as_str())?;
                 json!({
                     "schemaVersion": LIVE_VOICE_SCHEMA_VERSION,
                     "containsSecret": req.contains_secret,

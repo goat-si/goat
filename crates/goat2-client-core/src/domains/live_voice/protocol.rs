@@ -352,6 +352,71 @@ pub fn parse_live_v2_start_refusal(status_code: i32, body: &str) -> &'static str
     }
 }
 
+fn validate_control_kind(control: &LiveV2ControlKind) -> Result<(), LiveVoiceDomainError> {
+    let bad = |field: &str, reason: &str| Err(LiveVoiceDomainError::invalid_input(field, reason));
+    match control {
+        LiveV2ControlKind::TypedInput { text } => {
+            if text.trim().is_empty() || !is_valid_text(text, MAX_LIVE_V2_TEXT_CHARS) {
+                return bad("text", "typed_input text must be 1..=8192 chars");
+            }
+        }
+        LiveV2ControlKind::SaveSummary {
+            target_ref,
+            summary,
+        } => {
+            if !is_valid_id(target_ref)
+                || summary.trim().is_empty()
+                || !is_valid_text(summary, MAX_LIVE_V2_TEXT_CHARS)
+            {
+                return bad("save_summary", "invalid targetRef or summary");
+            }
+        }
+        LiveV2ControlKind::Interrupt { output_generation } => {
+            if !is_valid_id(output_generation) {
+                return bad("output_generation", "invalid outputGeneration");
+            }
+        }
+        LiveV2ControlKind::SelectScope { target_ref } => {
+            if !is_valid_id(target_ref) {
+                return bad("target_ref", "invalid targetRef");
+            }
+        }
+        LiveV2ControlKind::Propose { target_ref, goal } => {
+            if !is_valid_id(target_ref)
+                || goal.trim().is_empty()
+                || !is_valid_text(goal, MAX_LIVE_V2_TEXT_CHARS)
+            {
+                return bad("propose", "invalid targetRef or goal");
+            }
+        }
+        LiveV2ControlKind::Decide { request_id, .. } => {
+            if !is_valid_id(request_id) {
+                return bad("request_id", "invalid requestId");
+            }
+        }
+        LiveV2ControlKind::CancelJob { job_id } => {
+            if !is_valid_id(job_id) {
+                return bad("job_id", "invalid jobId");
+            }
+        }
+        LiveV2ControlKind::Playback {
+            output_generation,
+            heard_ms,
+        } => {
+            if !is_valid_id(output_generation) || !is_valid_u32_range(*heard_ms) {
+                return bad("playback", "invalid outputGeneration or heardMs");
+            }
+        }
+        LiveV2ControlKind::Resync { after_seq } => {
+            if !is_valid_u32_range(*after_seq) {
+                return bad("after_seq", "afterSeq out of u32 range");
+            }
+        }
+        LiveV2ControlKind::Stop {} => {}
+    }
+    Ok(())
+}
+
 pub fn build_live_v2_control_frame(
     binding: &LiveV2SessionBinding,
     client_event_id: &str,
@@ -367,6 +432,7 @@ pub fn build_live_v2_control_frame(
             "invalid session binding or clientEventId",
         ));
     }
+    validate_control_kind(control)?;
     let mut obj = match serde_json::to_value(control) {
         Ok(serde_json::Value::Object(map)) => map,
         _ => {

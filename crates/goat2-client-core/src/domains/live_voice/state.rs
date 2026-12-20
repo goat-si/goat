@@ -1,6 +1,6 @@
 //! Deterministic full-duplex Live Voice v2 state machine (`LiveVoiceSession`).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::byok::ByokProvider;
 use super::protocol::{
@@ -14,6 +14,7 @@ pub use super::state_types::*;
 /// Base reconnect backoff delay in milliseconds (doubles per attempt, capped at 10s).
 const BASE_RECONNECT_DELAY_MS: i64 = 1_000;
 const MAX_RECONNECT_DELAY_MS: i64 = 10_000;
+pub(super) const MAX_TRACKED_IDS: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct LiveVoiceSession {
@@ -44,6 +45,7 @@ pub struct LiveVoiceSession {
     pub(super) open_approval_ids: BTreeSet<String>,
     pub(super) decided_approval_ids: HashSet<String>,
     pub(super) running_work_jobs: HashSet<String>,
+    pub(super) work_revisions: HashMap<String, i64>,
     pub(super) transcript_turns: Vec<LiveVoiceTranscriptTurn>,
     end_reason: Option<String>,
     error_code: Option<String>,
@@ -80,6 +82,7 @@ impl LiveVoiceSession {
             open_approval_ids: BTreeSet::new(),
             decided_approval_ids: HashSet::new(),
             running_work_jobs: HashSet::new(),
+            work_revisions: HashMap::new(),
             transcript_turns: Vec::new(),
             end_reason: None,
             error_code: None,
@@ -398,6 +401,11 @@ impl LiveVoiceSession {
                 self.cut_active = false;
                 self.stopped_generation = None;
                 self.active_output_generation = None;
+                self.cut_generations.clear();
+                self.open_approval_ids.clear();
+                self.decided_approval_ids.clear();
+                self.running_work_jobs.clear();
+                self.work_revisions.clear();
                 self.reconnect_attempt = 0;
                 self.state = LiveVoiceState::Listening;
                 let mut actions = vec![LiveVoiceAction::OpenTransport { ws_path }];
@@ -464,6 +472,7 @@ impl LiveVoiceSession {
         self.open_approval_ids.clear();
         self.decided_approval_ids.clear();
         self.running_work_jobs.clear();
+        self.work_revisions.clear();
         self.transcript_turns.clear();
         self.end_reason = None;
         self.error_code = None;
@@ -576,12 +585,19 @@ impl LiveVoiceSession {
         {
             return self.finish_transition(previous, false, Vec::new());
         }
-        let current_gen = self.active_output_generation.clone();
+        let current_gen = self
+            .active_output_generation
+            .clone()
+            .filter(|g| !self.cut_generations.contains(g));
+        if expected_output_generation.is_some() && current_gen.is_none() {
+            return self.finish_transition(previous, false, Vec::new());
+        }
         if self.state == LiveVoiceState::Listening && current_gen.is_none() {
             return self.finish_transition(previous, false, Vec::new());
         }
         self.cut_active = true;
         self.audio_playback_active = false;
+        self.active_output_generation = None;
         self.barge_in_count = self.barge_in_count.saturating_add(1);
         self.active_turn_id = self.active_turn_id.saturating_add(1);
         self.state = LiveVoiceState::Interrupted;
@@ -591,7 +607,7 @@ impl LiveVoiceSession {
         }];
         if let Some(gen_id) = current_gen {
             self.stopped_generation = Some(gen_id.clone());
-            self.cut_generations.insert(gen_id.clone());
+            self.record_cut_generation(gen_id.clone());
             self.push_control(
                 &mut actions,
                 &LiveV2ControlKind::Interrupt {
@@ -600,6 +616,17 @@ impl LiveVoiceSession {
             );
         }
         self.finish_transition(previous, true, actions)
+    }
+
+    pub(super) fn record_cut_generation(&mut self, gen_id: String) {
+        if self.cut_generations.len() >= MAX_TRACKED_IDS && !self.cut_generations.contains(&gen_id)
+        {
+            self.cut_generations.clear();
+            if let Some(stopped) = self.stopped_generation.clone() {
+                self.cut_generations.insert(stopped);
+            }
+        }
+        self.cut_generations.insert(gen_id);
     }
 
     fn handle_transport_dropped(

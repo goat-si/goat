@@ -206,6 +206,8 @@ fn official_provider_url_guard_enforces_exact_hosts_tls_and_no_secret_query() {
         "https://api.openai.com:8443/v1/realtime/calls",
         "https://api.openai.com/v1/../admin",
         "https://api.openai.com/v1/realtime/calls?api_key=sk-12345678901234567890",
+        "https://api.openai.com/v1/realtime/calls?xi-api-key=secret",
+        "https://api.openai.com/v1/realtime/calls#frag",
         "https://127.0.0.1/v1/realtime/calls",
     ] {
         assert!(
@@ -390,7 +392,20 @@ fn route_normalization_target_ref_and_voice_http_parsers_match_host_contracts() 
         .expect("transcribe resp");
     assert_eq!(tr_resp.text, "안녕 GOAT");
 
-    // Reject invalid transcribe mime/sampleRate
+    // Reject invalid transcribe mime/sampleRate/base64 padding
+    assert!(
+        build_voice_transcribe_request(&VoiceTranscribeRequest {
+            audio_base64: "====".to_owned(),
+            mime_type: Some("audio/wav".to_owned()),
+            sample_rate_hz: Some(16_000),
+            duration_ms: Some(500.0),
+            locale: None,
+            provider_instance_id: None,
+            cwd: None,
+            thread_id: None,
+        })
+        .is_err()
+    );
     assert!(
         build_voice_transcribe_request(&VoiceTranscribeRequest {
             audio_base64: "UklGRg==".to_owned(),

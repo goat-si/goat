@@ -6,13 +6,19 @@ use super::protocol::{
     LiveV2OutputPhase, LiveV2Payload, LiveV2Phase, LiveV2Role, LiveV2ServerFrame, LiveV2Snapshot,
     LiveV2Work, LiveV2WorkState, live_v2_error_cause, parse_live_v2_server_frame,
 };
-use super::state::LiveVoiceSession;
+use super::state::{LiveVoiceSession, MAX_TRACKED_IDS};
 use super::state_types::{
     LiveVoiceAction, LiveVoiceState, LiveVoiceTranscriptTurn, LiveVoiceTransitionResult,
     MAX_TRANSCRIPT_TURNS,
 };
 
 impl LiveVoiceSession {
+    fn advance_scope_revision(&mut self, scope_revision: i64) {
+        if let Some(ref mut current_binding) = self.binding {
+            current_binding.scope_revision = current_binding.scope_revision.max(scope_revision);
+        }
+    }
+
     pub(super) fn handle_server_frame(
         &mut self,
         previous: LiveVoiceState,
@@ -30,14 +36,11 @@ impl LiveVoiceSession {
         if frame.scope_revision < binding.scope_revision {
             return Ok(self.finish_transition(previous, false, Vec::new()));
         }
-        if let Some(ref mut current_binding) = self.binding {
-            current_binding.scope_revision =
-                current_binding.scope_revision.max(frame.scope_revision);
-        }
 
         // Host Closed and non-recoverable Error always terminate immediately even across a gap.
         match &frame.payload {
             LiveV2Payload::Closed(status) => {
+                self.advance_scope_revision(frame.scope_revision);
                 if status.code == LiveV2Code::UserEnd {
                     return Ok(self.teardown_to_terminal(
                         previous,
@@ -55,6 +58,7 @@ impl LiveVoiceSession {
                 ));
             }
             LiveV2Payload::Error(status) if !status.recoverable => {
+                self.advance_scope_revision(frame.scope_revision);
                 let cause = live_v2_error_cause(status.code).unwrap_or("start_failed");
                 return Ok(self.teardown_to_terminal(
                     previous,
@@ -69,9 +73,13 @@ impl LiveVoiceSession {
         let mut actions = Vec::new();
         if let LiveV2Payload::Snapshot(snapshot) = frame.payload {
             let recovering = self.needs_resync || self.last_seq == 0;
-            if snapshot.through_seq <= self.last_seq && !recovering {
+            // Never rewind last_seq backwards; equality is accepted only while recovering.
+            if snapshot.through_seq < self.last_seq
+                || (snapshot.through_seq == self.last_seq && !recovering)
+            {
                 return Ok(self.finish_transition(previous, false, Vec::new()));
             }
+            self.advance_scope_revision(frame.scope_revision);
             self.apply_snapshot(snapshot, now_ms, &mut actions);
             return Ok(self.finish_transition(previous, true, actions));
         }
@@ -79,7 +87,8 @@ impl LiveVoiceSession {
         if frame.seq <= self.last_seq {
             return Ok(self.finish_transition(previous, false, Vec::new()));
         }
-        if self.last_seq > 0 && frame.seq > self.last_seq.saturating_add(1) {
+        // Detect any sequence gap, including an initial gap when last_seq == 0 and frame.seq > 1.
+        if frame.seq > self.last_seq.saturating_add(1) {
             self.needs_resync = true;
             if self.resync_requested_from != Some(self.last_seq) {
                 self.resync_requested_from = Some(self.last_seq);
@@ -92,6 +101,7 @@ impl LiveVoiceSession {
             return Ok(self.finish_transition(previous, false, Vec::new()));
         }
         self.last_seq = frame.seq;
+        self.advance_scope_revision(frame.scope_revision);
 
         match frame.payload {
             LiveV2Payload::Caption(caption) => {
@@ -119,28 +129,81 @@ impl LiveVoiceSession {
         self.resync_requested_from = None;
         self.open_approval_ids.clear();
         self.running_work_jobs.clear();
+        self.work_revisions.clear();
         for generation in &snapshot.generations {
             if generation.cut {
-                self.cut_generations
-                    .insert(generation.output_generation.clone());
+                self.record_cut_generation(generation.output_generation.clone());
             }
         }
-        for seg in snapshot
+
+        // Snapshot segments carry complete accumulated text; sort by first_seq and replace
+        // turns cleanly so active segments never duplicate prefixes or retain discarded turns.
+        let mut segments: Vec<_> = snapshot
             .recent_finals
             .into_iter()
             .chain(snapshot.active_segments)
-        {
-            self.apply_caption(seg.caption, now_ms);
+            .collect();
+        segments.sort_by_key(|seg| seg.first_seq);
+        self.transcript_turns.clear();
+        for seg in segments {
+            self.insert_snapshot_caption(seg.caption, now_ms);
         }
+
         for job in snapshot.jobs {
             self.apply_work(job);
         }
-        if let Some(last_gen) = snapshot.generations.last() {
-            if !last_gen.cut {
+        match snapshot.generations.last() {
+            Some(last_gen) if !last_gen.cut => {
                 self.handle_playing_generation(Some(&last_gen.output_generation), actions);
-            } else {
+            }
+            _ => {
+                self.active_output_generation = None;
                 self.audio_playback_active = false;
             }
+        }
+    }
+
+    fn insert_snapshot_caption(&mut self, caption: LiveV2Caption, now_ms: i64) {
+        if caption.op == LiveV2CaptionOp::Discard {
+            return;
+        }
+        let gen_already_cut = caption
+            .output_generation
+            .as_deref()
+            .is_some_and(|g| self.cut_generations.contains(g));
+        let mut text = caption.text.unwrap_or_default();
+        if caption.op == LiveV2CaptionOp::Interrupt
+            && let Some(heard_chars) = caption.heard_chars
+            && heard_chars >= 0
+        {
+            text = text.chars().take(heard_chars as usize).collect();
+        }
+        let interrupted = caption.op == LiveV2CaptionOp::Interrupt || gen_already_cut;
+        let finalized = match caption.op {
+            LiveV2CaptionOp::Final => !gen_already_cut,
+            LiveV2CaptionOp::Interrupt => true,
+            _ => false,
+        };
+        let turn = LiveVoiceTranscriptTurn {
+            turn_id: caption.turn_id,
+            segment_id: caption.segment_id,
+            utterance_id: caption.utterance_id,
+            role: caption.role,
+            text,
+            rev: caption.rev,
+            output_generation: caption.output_generation,
+            finalized,
+            interrupted,
+            updated_at_ms: now_ms,
+        };
+        if let Some(existing) = self
+            .transcript_turns
+            .iter_mut()
+            .find(|t| t.turn_id == turn.turn_id && t.segment_id == turn.segment_id)
+        {
+            *existing = turn;
+        } else {
+            self.push_transcript_turn(turn);
         }
     }
 
@@ -171,30 +234,58 @@ impl LiveVoiceSession {
         }
         match phase.output {
             LiveV2OutputPhase::Playing => {
-                if let Some(gen_id) = phase.output_generation.as_deref() {
-                    if self.cut_generations.contains(gen_id)
-                        || self.stopped_generation.as_deref() == Some(gen_id)
-                    {
+                match phase.output_generation.as_deref() {
+                    Some(gen_id) => {
+                        if self.cut_generations.contains(gen_id)
+                            || self.stopped_generation.as_deref() == Some(gen_id)
+                        {
+                            return;
+                        }
+                        self.handle_playing_generation(Some(gen_id), actions);
+                    }
+                    None if self.cut_active => {
+                        // A user cut stays active until a strictly new outputGeneration plays.
                         return;
                     }
-                    self.handle_playing_generation(Some(gen_id), actions);
+                    None => {}
                 }
                 self.audio_playback_active = true;
                 self.state = LiveVoiceState::Speaking;
             }
             LiveV2OutputPhase::Cut => {
                 self.audio_playback_active = false;
-                if let Some(gen_id) = phase.output_generation {
-                    self.cut_generations.insert(gen_id);
+                let cut_gen = phase
+                    .output_generation
+                    .or_else(|| self.active_output_generation.clone());
+                self.active_output_generation = None;
+                if let Some(ref gen_id) = cut_gen {
+                    self.stopped_generation = Some(gen_id.clone());
+                    self.record_cut_generation(gen_id.clone());
                 }
+                // Mark matching open assistant segments interrupted immediately.
+                for turn in &mut self.transcript_turns {
+                    if turn.role == LiveV2Role::Assistant
+                        && !turn.finalized
+                        && (turn.turn_id == phase.turn_id
+                            || (cut_gen.is_some() && turn.output_generation == cut_gen))
+                    {
+                        turn.interrupted = true;
+                        turn.finalized = true;
+                    }
+                }
+                actions.push(LiveVoiceAction::CutLocalAudio {
+                    output_generation: cut_gen,
+                });
                 self.state = LiveVoiceState::Interrupted;
             }
             LiveV2OutputPhase::Thinking => {
                 self.audio_playback_active = false;
+                self.active_output_generation = None;
                 self.state = LiveVoiceState::Thinking;
             }
             LiveV2OutputPhase::Idle => {
                 self.audio_playback_active = false;
+                self.active_output_generation = None;
                 self.state = match phase.input {
                     LiveV2InputPhase::Speech
                     | LiveV2InputPhase::Listening
@@ -211,8 +302,23 @@ impl LiveVoiceSession {
     }
 
     fn apply_work(&mut self, work: LiveV2Work) {
+        if let Some(&prev_rev) = self.work_revisions.get(&work.job_id)
+            && work.revision < prev_rev
+        {
+            return;
+        }
+        if self.work_revisions.len() >= MAX_TRACKED_IDS
+            && !self.work_revisions.contains_key(&work.job_id)
+        {
+            self.work_revisions.clear();
+        }
+        self.work_revisions
+            .insert(work.job_id.clone(), work.revision);
+
         if work.state == LiveV2WorkState::Running {
-            self.running_work_jobs.insert(work.job_id.clone());
+            if self.running_work_jobs.len() < MAX_TRACKED_IDS {
+                self.running_work_jobs.insert(work.job_id.clone());
+            }
         } else {
             self.running_work_jobs.remove(&work.job_id);
         }
@@ -220,7 +326,9 @@ impl LiveVoiceSession {
             if work.state == LiveV2WorkState::NeedsConfirmation
                 && !self.decided_approval_ids.contains(&req_id)
             {
-                self.open_approval_ids.insert(req_id);
+                if self.open_approval_ids.len() < MAX_TRACKED_IDS {
+                    self.open_approval_ids.insert(req_id);
+                }
             } else {
                 self.open_approval_ids.remove(&req_id);
             }
@@ -243,7 +351,11 @@ impl LiveVoiceSession {
             .iter_mut()
             .find(|t| t.turn_id == caption.turn_id && t.segment_id == caption.segment_id)
         {
-            if caption.rev < existing.rev {
+            if caption.rev <= existing.rev {
+                return;
+            }
+            if (gen_already_cut || existing.interrupted) && caption.op != LiveV2CaptionOp::Interrupt
+            {
                 return;
             }
             existing.rev = caption.rev;
@@ -263,12 +375,10 @@ impl LiveVoiceSession {
                     }
                 }
                 LiveV2CaptionOp::Final => {
-                    if !gen_already_cut && !existing.interrupted {
-                        if let Some(full) = caption.text {
-                            existing.text = full;
-                        }
-                        existing.finalized = true;
+                    if let Some(full) = caption.text {
+                        existing.text = full;
                     }
+                    existing.finalized = true;
                 }
                 LiveV2CaptionOp::Interrupt => {
                     if let Some(full) = caption.text {
@@ -287,6 +397,10 @@ impl LiveVoiceSession {
             return;
         }
 
+        // Delayed non-interrupt captions for an already-cut generation must not resurrect turns.
+        if gen_already_cut && caption.op != LiveV2CaptionOp::Interrupt {
+            return;
+        }
         let mut text = caption.text.unwrap_or_default();
         if caption.op == LiveV2CaptionOp::Interrupt
             && let Some(heard_chars) = caption.heard_chars
@@ -294,12 +408,11 @@ impl LiveVoiceSession {
         {
             text = text.chars().take(heard_chars as usize).collect();
         }
-        let interrupted = caption.op == LiveV2CaptionOp::Interrupt || gen_already_cut;
-        let finalized = match caption.op {
-            LiveV2CaptionOp::Final => !gen_already_cut,
-            LiveV2CaptionOp::Interrupt => true,
-            _ => false,
-        };
+        let interrupted = caption.op == LiveV2CaptionOp::Interrupt;
+        let finalized = matches!(
+            caption.op,
+            LiveV2CaptionOp::Final | LiveV2CaptionOp::Interrupt
+        );
         self.push_transcript_turn(LiveVoiceTranscriptTurn {
             turn_id: caption.turn_id,
             segment_id: caption.segment_id,

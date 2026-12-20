@@ -334,10 +334,26 @@ pub fn validate_official_provider_url(
             "provider URL path must not contain dot traversal segments",
         ));
     }
+    if parsed.fragment().is_some() {
+        return Err(LiveVoiceDomainError::invalid_input(
+            "url",
+            "provider URL must not contain a fragment",
+        ));
+    }
     if parsed.query_pairs().any(|(k, _)| {
         matches!(
             k.to_ascii_lowercase().as_str(),
-            "key" | "api_key" | "apikey" | "token" | "access_token" | "auth" | "authorization"
+            "key"
+                | "api_key"
+                | "api-key"
+                | "apikey"
+                | "xi-api-key"
+                | "x-goog-api-key"
+                | "secret"
+                | "token"
+                | "access_token"
+                | "auth"
+                | "authorization"
         )
     }) {
         return Err(LiveVoiceDomainError::auth_rejected(

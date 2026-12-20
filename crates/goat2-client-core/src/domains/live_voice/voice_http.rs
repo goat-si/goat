@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use super::LiveVoiceDomainError;
 use super::byok::ByokVoiceOption;
 use super::protocol::{
-    MAX_VOICE_SAMPLE_RATE_HZ, MAX_VOICE_TRANSCRIBE_BODY_BYTES, MIN_VOICE_SAMPLE_RATE_HZ,
-    VOICE_PREWARM_PATH, VOICE_TRANSCRIBE_PATH, extract_error_message,
+    MAX_LIVE_V2_SERVER_FRAME_BYTES, MAX_VOICE_SAMPLE_RATE_HZ, MAX_VOICE_TRANSCRIBE_BODY_BYTES,
+    MIN_VOICE_SAMPLE_RATE_HZ, VOICE_PREWARM_PATH, VOICE_TRANSCRIBE_PATH, extract_error_message,
 };
 use super::protocol_types::{
     LiveVoiceByokConfigSnapshot, LiveVoiceHttpMethod, LiveVoiceHttpRequest, VoicePrewarmRequest,
@@ -35,6 +35,12 @@ pub fn parse_voice_prewarm_response(
     status_code: i32,
     body: &str,
 ) -> Result<VoicePrewarmResponse, LiveVoiceDomainError> {
+    if body.len() > MAX_LIVE_V2_SERVER_FRAME_BYTES {
+        return Err(LiveVoiceDomainError::protocol_error(
+            "frame_too_large",
+            "voice prewarm response exceeds 256 KiB bound",
+        ));
+    }
     if !(200..300).contains(&status_code) {
         return Err(LiveVoiceDomainError::protocol_error(
             "prewarm_failed",
@@ -49,17 +55,20 @@ pub fn parse_voice_prewarm_response(
 
 fn is_valid_base64_payload(raw: &str) -> bool {
     let mut non_ws = 0usize;
-    let mut seen_pad = false;
+    let mut pad_count = 0usize;
     for b in raw.bytes() {
         if b.is_ascii_whitespace() {
             continue;
         }
         if b == b'=' {
-            seen_pad = true;
+            pad_count += 1;
+            if pad_count > 2 {
+                return false;
+            }
             non_ws += 1;
             continue;
         }
-        if seen_pad {
+        if pad_count > 0 {
             return false;
         }
         if !(b.is_ascii_alphanumeric() || b == b'+' || b == b'/') {
@@ -67,7 +76,7 @@ fn is_valid_base64_payload(raw: &str) -> bool {
         }
         non_ws += 1;
     }
-    non_ws > 0 && non_ws.is_multiple_of(4)
+    non_ws > pad_count && non_ws.is_multiple_of(4)
 }
 
 pub fn build_voice_transcribe_request(
@@ -144,6 +153,12 @@ pub fn parse_voice_transcribe_response(
     status_code: i32,
     body: &str,
 ) -> Result<VoiceTranscribeResponse, LiveVoiceDomainError> {
+    if body.len() > MAX_LIVE_V2_SERVER_FRAME_BYTES {
+        return Err(LiveVoiceDomainError::protocol_error(
+            "frame_too_large",
+            "voice transcribe response exceeds 256 KiB bound",
+        ));
+    }
     if !(200..300).contains(&status_code) {
         return Err(LiveVoiceDomainError::protocol_error(
             "transcription_failed",
@@ -167,6 +182,12 @@ pub fn parse_byok_config_snapshot(
     status_code: i32,
     body: &str,
 ) -> Result<LiveVoiceByokConfigSnapshot, LiveVoiceDomainError> {
+    if body.len() > MAX_LIVE_V2_SERVER_FRAME_BYTES {
+        return Err(LiveVoiceDomainError::protocol_error(
+            "frame_too_large",
+            "BYOK config snapshot exceeds 256 KiB bound",
+        ));
+    }
     if !(200..300).contains(&status_code) {
         return Err(LiveVoiceDomainError::protocol_error(
             "byok_http_error",
@@ -190,6 +211,12 @@ pub fn parse_byok_provider_voices(
     status_code: i32,
     body: &str,
 ) -> Result<Vec<ByokVoiceOption>, LiveVoiceDomainError> {
+    if body.len() > MAX_LIVE_V2_SERVER_FRAME_BYTES {
+        return Err(LiveVoiceDomainError::protocol_error(
+            "frame_too_large",
+            "provider voices response exceeds 256 KiB bound",
+        ));
+    }
     if !(200..300).contains(&status_code) {
         return Err(LiveVoiceDomainError::protocol_error(
             "byok_http_error",
