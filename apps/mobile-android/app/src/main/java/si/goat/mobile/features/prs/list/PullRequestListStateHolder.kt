@@ -2,13 +2,14 @@ package si.goat.mobile.features.prs.list
 
 import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +18,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.prs.data.ChangeRequestTerminology
@@ -43,6 +50,9 @@ class PullRequestListStateHolder(
     val uiState: StateFlow<PullRequestListUiState> = _uiState.asStateFlow()
     internal val prStore: RustWave2PrStoreAdapter = RustWave2PrStoreAdapter.create()
     private val storeSeq = AtomicLong(1L)
+    private val scopeGeneration = AtomicLong(0L)
+    private val loadMoreGeneration = AtomicLong(0L)
+    private val statsGeneration = AtomicLong(0L)
 
     private var started = false
     private var environmentsLoaded = false
@@ -66,6 +76,7 @@ class PullRequestListStateHolder(
     private val errorsByEnv = LinkedHashMap<String, EnvironmentPullRequestListError>()
     private val statsCacheByEnv = LinkedHashMap<String, PullRequestStatsCache>()
     private val knownProjects = LinkedHashMap<String, PullRequestProjectOption>()
+    private val stateMutex = Mutex()
     private var facetMemory = FacetMemory()
     private var selectedSavedViewId: String? = null
     private var savedViewsBusy = false
@@ -201,31 +212,75 @@ class PullRequestListStateHolder(
         if (refreshing || !environmentsLoaded) return
         val targets = currentTargets()
         if (targets.isEmpty()) return
+        loadJob?.cancel()
         loadMoreJob?.cancel()
+        statsJob?.cancel()
+        refreshJob?.cancel()
+        val gen = scopeGeneration.incrementAndGet()
+        loadMoreGeneration.incrementAndGet()
+        statsGeneration.incrementAndGet()
         loadMoreError = null
         loadingMore = false
         refreshing = true
         val scopeKey = activeScopeKey
         publish()
-        refreshJob?.cancel()
         refreshJob = scope.launch(dispatcher) {
-            val connected = targets.filter { it.environment.connected }
-            coroutineScope {
-                connected.map { target ->
-                    async {
-                        coreClient.invalidatePullRequests(target.environment.id, ref = null)
-                        target to coreClient.listPullRequests(target.environment.id, target.input)
+            try {
+                val connected = targets.filter { it.environment.connected }
+                val semaphore = Semaphore(MAX_CONCURRENT_HOST_RPCS)
+                supervisorScope {
+                    connected.map { target ->
+                        async {
+                            semaphore.withPermit {
+                                val response = try {
+                                    try {
+                                        coreClient.invalidatePullRequests(target.environment.id, ref = null)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Throwable) {
+                                        // Still attempt listPullRequests / isolate invalidate failure to this host.
+                                    }
+                                    coreClient.listPullRequests(target.environment.id, target.input)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Throwable) {
+                                    CoreValueResult.Failure(
+                                        error.message?.takeIf { it.isNotBlank() } ?: "Couldn't load pull requests.",
+                                    )
+                                }
+                                stateMutex.withLock {
+                                    if (gen == scopeGeneration.get() && activeScopeKey == scopeKey) {
+                                        applyTargetResponse(target.environment.id, response, resetExisting = true)
+                                        if (response is CoreValueResult.Success && response.value.entries.isNotEmpty()) {
+                                            isPending = false
+                                        }
+                                        publish()
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                if (gen == scopeGeneration.get() && activeScopeKey == scopeKey) {
+                    stateMutex.withLock {
+                        if (gen == scopeGeneration.get() && activeScopeKey == scopeKey) {
+                            refreshing = false
+                            isPending = false
+                            publish()
+                        }
                     }
-                }.awaitAll()
-            }.forEach { (target, response) ->
-                if (activeScopeKey != scopeKey) return@forEach
-                applyTargetResponse(target.environment.id, response, resetExisting = true)
-            }
-            if (activeScopeKey == scopeKey) {
-                refreshing = false
-                isPending = false
-                publish()
-                hydrateVisibleStats(_uiState.value.entries.take(INITIAL_STATS_WINDOW))
+                    hydrateVisibleStats(_uiState.value.entries.take(INITIAL_STATS_WINDOW))
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    stateMutex.withLock {
+                        if (gen == scopeGeneration.get() && activeScopeKey == scopeKey && (refreshing || isPending)) {
+                            refreshing = false
+                            isPending = false
+                            publish()
+                        }
+                    }
+                }
             }
         }
     }
@@ -239,45 +294,79 @@ class PullRequestListStateHolder(
         }
         if (continuations.isEmpty()) return
         val scopeKey = activeScopeKey
+        val scopeGen = scopeGeneration.get()
+        val gen = loadMoreGeneration.incrementAndGet()
         loadingMore = true
         loadMoreError = null
         publish()
         loadMoreJob?.cancel()
         loadMoreJob = scope.launch(dispatcher) {
-            val errors = mutableListOf<String>()
-            coroutineScope {
-                continuations.map { ctx ->
-                    async { ctx to coreClient.listPullRequests(ctx.first.environment.id, ctx.third) }
-                }.awaitAll()
-            }.forEach { (ctx, response) ->
-                if (activeScopeKey != scopeKey) return@forEach
-                val (target, pages, nextInput) = ctx
-                when (response) {
-                    is CoreValueResult.Failure -> errors.add(response.message)
-                    is CoreValueResult.Success -> {
-                        if (response.value.errors.isNotEmpty()) {
-                            errors.add(response.value.errors.joinToString("\n") { it.message })
-                        } else {
-                            val currentPages = pagesByEnv[target.environment.id] ?: pages
-                            val nextPages = PullRequestListLogic.appendPullRequestListPage(currentPages, response.value, nextInput)
-                            pagesByEnv[target.environment.id] = nextPages
-                            recordStatsTimestamps(target.environment.id, nextPages.entries)
-                            recordKnownProjects(target.environment.id, nextPages.entries)
-                            if (
-                                !nextInput.cursors.isNullOrEmpty() &&
-                                nextPages.nextCursors.isNotEmpty() &&
-                                nextInput.cursors == nextPages.nextCursors
-                            ) {
-                                errors.add("Couldn't advance the list. Try again.")
+            try {
+                val errors = mutableListOf<String>()
+                val semaphore = Semaphore(MAX_CONCURRENT_HOST_RPCS)
+                supervisorScope {
+                    continuations.map { ctx ->
+                        async {
+                            semaphore.withPermit {
+                                val response = try {
+                                    coreClient.listPullRequests(ctx.first.environment.id, ctx.third)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Throwable) {
+                                    CoreValueResult.Failure(
+                                        error.message?.takeIf { it.isNotBlank() } ?: "Couldn't load more pull requests.",
+                                    )
+                                }
+                                stateMutex.withLock {
+                                    if (scopeGen != scopeGeneration.get() || gen != loadMoreGeneration.get() || activeScopeKey != scopeKey) {
+                                        return@withLock
+                                    }
+                                    val (target, pages, nextInput) = ctx
+                                    when (response) {
+                                        is CoreValueResult.Failure -> errors.add(response.message)
+                                        is CoreValueResult.Success -> {
+                                            if (response.value.errors.isNotEmpty()) {
+                                                errors.add(response.value.errors.joinToString("\n") { it.message })
+                                            } else {
+                                                val currentPages = pagesByEnv[target.environment.id] ?: pages
+                                                val nextPages = PullRequestListLogic.appendPullRequestListPage(currentPages, response.value, nextInput)
+                                                pagesByEnv[target.environment.id] = nextPages
+                                                recordStatsTimestamps(target.environment.id, nextPages.entries)
+                                                recordKnownProjects(target.environment.id, nextPages.entries)
+                                                if (
+                                                    !nextInput.cursors.isNullOrEmpty() &&
+                                                    nextPages.nextCursors.isNotEmpty() &&
+                                                    nextInput.cursors == nextPages.nextCursors
+                                                ) {
+                                                    errors.add("Couldn't advance the list. Try again.")
+                                                }
+                                            }
+                                        }
+                                    }
+                                    publish()
+                                }
                             }
+                        }
+                    }.awaitAll()
+                }
+                if (scopeGen == scopeGeneration.get() && gen == loadMoreGeneration.get() && activeScopeKey == scopeKey) {
+                    stateMutex.withLock {
+                        if (scopeGen == scopeGeneration.get() && gen == loadMoreGeneration.get() && activeScopeKey == scopeKey) {
+                            loadingMore = false
+                            loadMoreError = errors.joinToString("\n").ifEmpty { null }
+                            publish()
                         }
                     }
                 }
-            }
-            if (activeScopeKey == scopeKey) {
-                loadingMore = false
-                loadMoreError = errors.joinToString("\n").ifEmpty { null }
-                publish()
+            } finally {
+                withContext(NonCancellable) {
+                    stateMutex.withLock {
+                        if (scopeGen == scopeGeneration.get() && gen == loadMoreGeneration.get() && activeScopeKey == scopeKey && loadingMore) {
+                            loadingMore = false
+                            publish()
+                        }
+                    }
+                }
             }
         }
     }
@@ -455,15 +544,19 @@ class PullRequestListStateHolder(
         val newScopeKey = targets.joinToString("|") { "${it.environment.id}:${it.input}" }
         val scopeChanged = newScopeKey != activeScopeKey
         activeScopeKey = newScopeKey
+        loadJob?.cancel()
+        loadMoreJob?.cancel()
+        refreshJob?.cancel()
+        statsJob?.cancel()
+        val gen = scopeGeneration.incrementAndGet()
+        loadMoreGeneration.incrementAndGet()
+        statsGeneration.incrementAndGet()
+        loadingMore = false
+        loadMoreError = null
+        refreshing = false
         if (resetPages || scopeChanged) {
-            loadJob?.cancel()
-            loadMoreJob?.cancel()
-            refreshJob?.cancel()
             pagesByEnv.clear()
             errorsByEnv.clear()
-            loadingMore = false
-            loadMoreError = null
-            refreshing = false
         }
         val connectedTargets = targets.filter { it.environment.connected }
         if (connectedTargets.isEmpty()) {
@@ -473,20 +566,54 @@ class PullRequestListStateHolder(
         }
         isPending = pagesByEnv.isEmpty()
         publish()
-        loadJob?.cancel()
         loadJob = scope.launch(dispatcher) {
-            val responses = coroutineScope {
-                connectedTargets.map { target ->
-                    async { target to coreClient.listPullRequests(target.environment.id, target.input) }
-                }.awaitAll()
+            try {
+                val semaphore = Semaphore(MAX_CONCURRENT_HOST_RPCS)
+                supervisorScope {
+                    connectedTargets.map { target ->
+                        async {
+                            semaphore.withPermit {
+                                val response = try {
+                                    coreClient.listPullRequests(target.environment.id, target.input)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Throwable) {
+                                    CoreValueResult.Failure(
+                                        error.message?.takeIf { it.isNotBlank() } ?: "Couldn't load pull requests.",
+                                    )
+                                }
+                                stateMutex.withLock {
+                                    if (gen == scopeGeneration.get() && activeScopeKey == newScopeKey) {
+                                        applyTargetResponse(target.environment.id, response, resetExisting = resetPages)
+                                        if (response is CoreValueResult.Success && response.value.entries.isNotEmpty()) {
+                                            isPending = false
+                                        }
+                                        publish()
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                if (gen == scopeGeneration.get() && activeScopeKey == newScopeKey) {
+                    stateMutex.withLock {
+                        if (gen == scopeGeneration.get() && activeScopeKey == newScopeKey) {
+                            isPending = false
+                            publish()
+                        }
+                    }
+                    hydrateVisibleStats(_uiState.value.entries.take(INITIAL_STATS_WINDOW))
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    stateMutex.withLock {
+                        if (gen == scopeGeneration.get() && activeScopeKey == newScopeKey && isPending) {
+                            isPending = false
+                            publish()
+                        }
+                    }
+                }
             }
-            if (activeScopeKey != newScopeKey) return@launch
-            for ((target, response) in responses) {
-                applyTargetResponse(target.environment.id, response, resetExisting = resetPages)
-            }
-            isPending = false
-            publish()
-            hydrateVisibleStats(_uiState.value.entries.take(INITIAL_STATS_WINDOW))
         }
     }
 
@@ -543,22 +670,38 @@ class PullRequestListStateHolder(
             .filterKeys { envId -> environments.any { it.id == envId && it.connected } }
         if (byEnv.isEmpty()) return
         val scopeKey = activeScopeKey
+        val scopeGen = scopeGeneration.get()
+        val gen = statsGeneration.incrementAndGet()
         statsJob?.cancel()
         statsJob = scope.launch(dispatcher) {
-            var updatedAny = false
-            for ((envId, rows) in byEnv) {
-                val refs = rows.map {
-                    PullRequestRef(envId, it.entry.projectId, it.entry.repository, it.entry.number, it.entry.host)
-                }
-                val res = coreClient.loadPullRequestListStats(envId, refs)
-                if (activeScopeKey != scopeKey) return@launch
-                if (res is CoreValueResult.Success && res.value.isNotEmpty()) {
-                    val current = statsCacheByEnv[envId] ?: PullRequestStatsCache()
-                    statsCacheByEnv[envId] = PullRequestListLogic.withAnsweredPullRequestStats(current, res.value)
-                    updatedAny = true
-                }
+            val semaphore = Semaphore(MAX_CONCURRENT_HOST_RPCS)
+            supervisorScope {
+                byEnv.entries.map { (envId, rows) ->
+                    async {
+                        semaphore.withPermit {
+                            val refs = rows.map {
+                                PullRequestRef(envId, it.entry.projectId, it.entry.repository, it.entry.number, it.entry.host)
+                            }
+                            val res = try {
+                                coreClient.loadPullRequestListStats(envId, refs)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Throwable) {
+                                return@withPermit
+                            }
+                            if (res is CoreValueResult.Success && res.value.isNotEmpty()) {
+                                stateMutex.withLock {
+                                    if (scopeGen == scopeGeneration.get() && gen == statsGeneration.get() && activeScopeKey == scopeKey) {
+                                        val current = statsCacheByEnv[envId] ?: PullRequestStatsCache()
+                                        statsCacheByEnv[envId] = PullRequestListLogic.withAnsweredPullRequestStats(current, res.value)
+                                        publish()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
             }
-            if (updatedAny && activeScopeKey == scopeKey) publish()
         }
     }
 
@@ -620,5 +763,6 @@ class PullRequestListStateHolder(
     companion object {
         private const val SEARCH_DEBOUNCE_MS = 180L
         private const val INITIAL_STATS_WINDOW = 8
+        private const val MAX_CONCURRENT_HOST_RPCS = 4
     }
 }

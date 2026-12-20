@@ -1,5 +1,8 @@
 package si.goat.mobile.features.prs.list
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -150,12 +153,12 @@ fun PullRequestSavedViewNameDialog(
         },
         confirmButton = {
             TextButton(onClick = { onConfirm(text) }) {
-                Text("Save", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                Text(stringResource(R.string.action_save), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+                Text(stringResource(R.string.action_cancel), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
             }
         },
     )
@@ -188,7 +191,7 @@ fun PullRequestConfirmDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+                Text(stringResource(R.string.action_cancel), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
             }
         },
     )
@@ -209,7 +212,7 @@ fun PullRequestAlertDialog(
         text = { Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("OK", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                Text(stringResource(R.string.action_ok), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
             }
         },
     )

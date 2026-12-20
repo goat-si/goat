@@ -1,5 +1,8 @@
 package si.goat.mobile.features.prs.list
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.activity.compose.BackHandler
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
@@ -224,7 +227,7 @@ fun PullRequestsScreen(
 
         Column(modifier = Modifier.fillMaxSize().imePadding()) {
             PullRequestCardHeader(
-                title = "Pull requests",
+                title = stringResource(R.string.pr_title),
                 titleAlignedStart = true,
                 onBack = if (pushed) {
                     {
@@ -247,7 +250,7 @@ fun PullRequestsScreen(
                     if (uiState.searchOpen || uiState.entries.isNotEmpty() || !emptyNoRepoOrOffline) {
                         PullRequestCircleButton(
                             icon = if (uiState.searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                            contentDescription = if (uiState.searchOpen) "Cancel search" else "Search pull requests",
+                            contentDescription = if (uiState.searchOpen) stringResource(R.string.threads_cancel_search) else "Search pull requests",
                             onClick = {
                                 if (uiState.searchOpen) {
                                     keyboard?.hide()
