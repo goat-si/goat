@@ -134,6 +134,32 @@ NodeTest.test("release-manifest-preflight validates complete stable and nightly 
   const cliRun = NodeChildProcess.spawnSync(process.execPath, cliArgs, { encoding: "utf8" });
   NodeAssert.equal(cliRun.status, 0, cliRun.stderr);
   NodeAssert.match(cliRun.stdout, /release-manifest-preflight: OK/u);
+
+  // Stable RC builds assemble latest.json with channel="rc" and must pass preflight with --stage rc.
+  const rcDir = buildValidReleaseDir(t, "stable", STABLE_VERSION, { desktopFeedChannel: "rc" });
+  const rcReport = preflightReleaseManifest({
+    dir: rcDir,
+    version: STABLE_VERSION,
+    channel: "stable",
+    stage: "rc",
+    tag: `goat2-v${STABLE_VERSION}`,
+    sha: TEST_SHA,
+  });
+  NodeAssert.equal(rcReport.desktopFeedFile, "latest.json");
+
+  // Stable RC preflight must fail closed if latest.json carries channel="latest" instead of "rc".
+  NodeAssert.throws(
+    () =>
+      preflightReleaseManifest({
+        dir: stableDir,
+        version: STABLE_VERSION,
+        channel: "stable",
+        stage: "rc",
+        tag: `goat2-v${STABLE_VERSION}`,
+        sha: TEST_SHA,
+      }),
+    /channel "latest" !== "rc"/u,
+  );
 });
 
 NodeTest.test("release-manifest-preflight fails closed on manifest/feed/latest/hash mismatches", (t) => {

@@ -100,8 +100,10 @@ export function preflightReleaseManifest(options: PreflightOptions): PreflightRe
   if (desktopFeed.version !== options.version) {
     throw new PublishReleaseError(`Preflight: ${desktopFeedFile} version "${String(desktopFeed.version)}" !== "${options.version}".`);
   }
-  if (desktopFeed.channel !== feedChannel) {
-    throw new PublishReleaseError(`Preflight: ${desktopFeedFile} channel "${String(desktopFeed.channel)}" !== "${feedChannel}".`);
+  const expectedDesktopFeedChannel =
+    options.channel === "stable" && options.stage === "rc" ? "rc" : feedChannel;
+  if (desktopFeed.channel !== expectedDesktopFeedChannel) {
+    throw new PublishReleaseError(`Preflight: ${desktopFeedFile} channel "${String(desktopFeed.channel)}" !== "${expectedDesktopFeedChannel}".`);
   }
 
   const hostFeed = readJsonObject(NodePath.join(options.dir, hostFeedFile), hostFeedFile);

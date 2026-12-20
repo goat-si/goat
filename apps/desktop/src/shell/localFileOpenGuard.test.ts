@@ -65,6 +65,10 @@ describe("localFileOpenGuard (Workstream 1d)", () => {
       }
     }
 
+    // Windows Alternate Data Stream on an otherwise benign filename must also be blocked
+    const adsSmuggle = classifyLocalFileOpen("C:\\tmp\\notes.txt:evil.exe", { isFile: true, isDirectory: false }, "win32");
+    assert.equal(adsSmuggle.action, "reveal");
+
     // Safe document with dots/spaces in parent directory name remains safe to open
     const safeWin = classifyLocalFileOpen("C:\\dir.exe\\readme.pdf", { isFile: true, isDirectory: false }, "win32");
     assert.equal(safeWin.action, "open");

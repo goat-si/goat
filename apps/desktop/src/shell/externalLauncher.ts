@@ -904,7 +904,7 @@ export function createExternalLauncher(deps: ExternalLauncherDeps = {}): Desktop
       if (decision.action !== "open") {
         throw new Error(`Refusing to open executable or unsafe path (${decision.reason}): ${decision.resolvedPath}`);
       }
-      const target = decision.resolvedPath;
+      const target = validateAbsoluteLocalPath(decision.resolvedPath, platform);
       const openTarget = platform === "win32" ? target.replaceAll("/", "\\") : target;
       if (deps.openPath !== undefined) {
         const failure = await deps.openPath(openTarget);

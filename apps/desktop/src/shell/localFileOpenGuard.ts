@@ -41,12 +41,17 @@ export interface LocalFileOpenDecision {
   readonly reason: LocalFileOpenReason;
 }
 
+function hasWindowsAlternateDataStream(filePath: string, platform: NodeJS.Platform): boolean {
+  if (platform !== "win32") return false;
+  const cleaned = filePath.replace(/[\\/]+$/, "");
+  return path.win32.basename(cleaned).includes(":");
+}
+
 function extensionOf(filePath: string, platform: NodeJS.Platform): string {
   const pathApi = platform === "win32" ? path.win32 : path.posix;
   const cleaned = filePath.replace(/[\\/]+$/, "");
   let base = pathApi.basename(cleaned);
   if (platform === "win32") {
-    // Strip Windows Alternate Data Stream suffixes (e.g. payload.exe::$DATA) before extension checks.
     const colonIdx = base.indexOf(":");
     if (colonIdx > 0) base = base.slice(0, colonIdx);
   }
@@ -60,6 +65,9 @@ export function classifyLocalFileOpen(
   stat: LocalFileOpenStat,
   platform: NodeJS.Platform,
 ): LocalFileOpenDecision {
+  if (hasWindowsAlternateDataStream(resolvedPath, platform)) {
+    return { action: "reveal", resolvedPath, reason: "executable_extension" };
+  }
   const ext = extensionOf(resolvedPath, platform);
   if (REVEAL_ONLY_SHORTCUT_EXTENSIONS.has(ext)) {
     return { action: "reveal", resolvedPath, reason: "shortcut_extension" };

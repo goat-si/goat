@@ -35,16 +35,39 @@ port="$(freeport)"
 relay="http://127.0.0.1:$port"
 port2="$(freeport)"
 relay2="http://127.0.0.1:$port2"
-# Generate an ephemeral Ed25519 keypair for scratch builds and patch only scratch install.sh copies.
-openssl genpkey -algorithm Ed25519 -out "$work/sign-key.pem" 2>/dev/null
+# Generate an ephemeral Ed25519 keypair for scratch builds (OpenSSL 3+ or Python cryptography) and patch only scratch install.sh copies.
 prod_pin="$(sed -n '2p' "$here/../apps/desktop/resources/release-public-key.pem")"
-test_pin="$(openssl pkey -in "$work/sign-key.pem" -pubout 2>/dev/null | sed -n '2p')"
+if command -v openssl >/dev/null 2>&1 && openssl version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9])\.'; then
+	openssl genpkey -algorithm Ed25519 -out "$work/sign-key.pem" 2>/dev/null
+	test_pin="$(openssl pkey -in "$work/sign-key.pem" -pubout 2>/dev/null | sed -n '2p')"
+else
+	test_pin="$(python3 -I - "$work/sign-key.pem" <<'PYTHON'
+import pathlib, sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
+key = Ed25519PrivateKey.generate()
+pathlib.Path(sys.argv[1]).write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+pub_lines = key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode("ascii").strip().splitlines()
+print(pub_lines[1])
+PYTHON
+)"
+fi
 export GOAT2_PEN_SIGNING_KEY_FILE="$work/sign-key.pem"
 sign_sums() {
-	openssl pkeyutl -sign -rawin -inkey "$work/sign-key.pem" -in "$1" -out "$work/tmp.sig"
-	openssl base64 -A -in "$work/tmp.sig" >"$1.sig"
-	printf '\n' >>"$1.sig"
-	rm -f "$work/tmp.sig"
+	if command -v openssl >/dev/null 2>&1 && openssl version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9])\.'; then
+		openssl pkeyutl -sign -rawin -inkey "$work/sign-key.pem" -in "$1" -out "$work/tmp.sig"
+		openssl base64 -A -in "$work/tmp.sig" >"$1.sig"
+		printf '\n' >>"$1.sig"
+		rm -f "$work/tmp.sig"
+	else
+		python3 -I - "$work/sign-key.pem" "$1" "$1.sig" <<'PYTHON'
+import base64, pathlib, sys
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
+key = load_pem_private_key(pathlib.Path(sys.argv[1]).read_bytes(), password=None)
+sig = key.sign(pathlib.Path(sys.argv[2]).read_bytes())
+pathlib.Path(sys.argv[3]).write_text(base64.b64encode(sig).decode("ascii") + "\n", encoding="ascii")
+PYTHON
+	fi
 }
 patch_scratch_installer() {
 	sed "s|$prod_pin|$test_pin|g" "$1" >"$1.patched"

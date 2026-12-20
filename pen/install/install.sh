@@ -127,11 +127,11 @@ curl -fsSL "$GOAT2_PEN_RELAY/dl/$VERSION/SHA256SUMS.sig" -o "$tmp/SHA256SUMS.sig
 verify_sums "$tmp/SHA256SUMS"
 # The one line ending in " <archive>", compared as text (check-public.ts reads it the same way).
 want="$(awk -v s=" $file" 'length($0) > length(s) && substr($0, length($0) - length(s) + 1) == s { n++; w = $0; sub(/ .*/, "", w) } END { if (n == 1) print w }' "$tmp/manifest")"
-want="$(printf '%s' "$want" | tr 'A-F' 'a-f')"
+want="$(printf '%s' "$want" | LC_ALL=C tr 'A-F' 'a-f')"
 [ "$(printf '%s' "$want" | wc -c | tr -d ' ')" -eq 64 ] || fail "missing or invalid checksum for $file"
 case "$want" in *[!0-9a-f]*) fail "missing or invalid checksum for $file" ;; esac
 curl -fsSL "$GOAT2_PEN_RELAY/dl/$VERSION/$file" -o "$tmp/$file" || fail "archive download failed for $file"
-got="$(sha "$tmp/$file" | tr 'A-F' 'a-f')"
+got="$(sha "$tmp/$file" | LC_ALL=C tr 'A-F' 'a-f')"
 if [ "$want" != "$got" ]; then
 	fail "checksum mismatch for $file"
 fi

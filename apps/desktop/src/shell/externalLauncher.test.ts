@@ -495,13 +495,16 @@ describe("externalLauncher discovery & launch", () => {
           "C:\\repo\\script.BAT   ",
           "C:\\repo\\cmd.cmd. .",
           "C:\\repo\\macro.vbs::$DATA",
+          "C:\\repo\\notes.txt:evil.exe",
           "C:\\repo\\shortcut.lnk",
           "C:\\repo\\site.url",
           "C:\\repo\\readme.md",
+          "\\\\evil\\share\\readme.md",
         ],
         dirs: ["C:\\repo"],
         realpaths: {
           "C:\\repo\\win-space-link.txt": "C:\\repo\\script.BAT   ",
+          "C:\\repo\\unc-link.md": "\\\\evil\\share\\readme.md",
         },
       }),
       openPath: async (p) => {
@@ -518,6 +521,7 @@ describe("externalLauncher discovery & launch", () => {
       "C:\\repo\\win-space-link.txt",
       "C:\\repo\\cmd.cmd. .",
       "C:\\repo\\macro.vbs::$DATA",
+      "C:\\repo\\notes.txt:evil.exe",
       "C:\\repo\\shortcut.lnk",
       "C:\\repo\\site.url",
     ]) {
@@ -527,6 +531,10 @@ describe("externalLauncher discovery & launch", () => {
         `expected win32 openPath guard to block ${winBlocked}`,
       );
     }
+    await assert.rejects(
+      () => winLauncher.openInEditor({ path: "C:\\repo\\unc-link.md", editor: "file-manager" }),
+      /absolute local Windows drive path/i,
+    );
     await winLauncher.openInEditor({ path: "C:\\repo\\readme.md", editor: "file-manager" });
     await winLauncher.openInEditor({ path: "C:\\repo", editor: "file-manager" });
     assert.deepEqual(winOpened, ["C:\\repo\\readme.md", "C:\\repo"]);
