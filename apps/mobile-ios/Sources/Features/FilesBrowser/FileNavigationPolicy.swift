@@ -89,6 +89,10 @@ enum FileNavigationPolicy {
               components.query == nil else {
             return nil
         }
+        let encodedPathLower = components.percentEncodedPath.lowercased()
+        if encodedPathLower.contains("%00") || encodedPathLower.contains("%2f") || encodedPathLower.contains("%5c") {
+            return nil
+        }
         let rawSegments = components.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
         for segment in rawSegments {
             let decoded = String(segment).replacingOccurrences(of: "%2e", with: ".", options: .caseInsensitive)

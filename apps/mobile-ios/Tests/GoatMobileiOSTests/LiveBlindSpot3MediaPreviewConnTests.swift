@@ -308,6 +308,30 @@ final class LiveBlindSpot3MediaPreviewConnTests: XCTestCase {
             .block
         )
         XCTAssertEqual(
+            FileNavigationPolicy.evaluate(
+                dir.absoluteString + "doc%00.html",
+                initial: dir.absoluteString + "doc%00.html",
+                isTopFrame: true
+            ),
+            .block
+        )
+        XCTAssertEqual(
+            FileNavigationPolicy.evaluate(
+                dir.absoluteString + "sub%2fdoc.html",
+                initial: dir.absoluteString + "sub%2fdoc.html",
+                isTopFrame: true
+            ),
+            .block
+        )
+        XCTAssertEqual(
+            FileNavigationPolicy.evaluate(
+                dir.absoluteString + "sub%5cdoc.html",
+                initial: dir.absoluteString + "sub%5cdoc.html",
+                isTopFrame: true
+            ),
+            .block
+        )
+        XCTAssertEqual(
             FileNavigationPolicy.evaluate("https://evil.example/leak", initial: docURL.absoluteString, isTopFrame: true),
             .block
         )
