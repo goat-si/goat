@@ -11,7 +11,7 @@ public enum ReviewDiffSide: String, Sendable, Equatable, Hashable, Codable {
 }
 
 /// RN 'PullRequestReviewPosition' (packages/contracts/src/pullRequest.ts:881-896).
-public enum ReviewPosition: Sendable, Equatable, Hashable {
+public enum ReviewPosition: Sendable, Equatable, Hashable, Codable {
     case added(newLine: Int)
     case deleted(oldLine: Int)
     case context(oldLine: Int, newLine: Int, side: ReviewDiffSide)
@@ -53,7 +53,7 @@ public enum ReviewPosition: Sendable, Equatable, Hashable {
 // MARK: - PR pending review (pullRequestReviewDrafts.ts, PullRequestReviewSheet.tsx, PullRequestInlineCommentScreen.tsx)
 
 /// RN 'PendingReviewComment' (pullRequestReviewDrafts.ts:6-10).
-public struct PendingReviewComment: Identifiable, Sendable, Equatable, Hashable {
+public struct PendingReviewComment: Identifiable, Sendable, Equatable, Hashable, Codable {
     public let id: String
     public var path: String
     public var oldPath: String?

@@ -222,7 +222,10 @@ public enum ReviewDiffParser {
             : nil
 
         let scopePrefix = section?.id ?? "diff"
-        let parsedFiles = parseGitDiffBlocks(from: text, scopePrefix: scopePrefix)
+        let parsedDetails = RustDiffReadStoreBridge.parseUnifiedDiff(text, scope: .workingTree)
+        let parsedFiles = parsedDetails.enumerated().map { index, detail in
+            renderableFile(from: detail, fileIndex: index, scopePrefix: scopePrefix)
+        }
 
         let baseParsed: ReviewParsedDiff
         if parsedFiles.isEmpty {
@@ -288,268 +291,45 @@ public enum ReviewDiffParser {
         return (String(diff[..<range.lowerBound]), true)
     }
 
-    private static func parseGitDiffBlocks(
-        from text: String,
-        scopePrefix: String
-    ) -> [ReviewRenderableFile] {
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-        let rawLines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var blocks: [[String]] = []
-        var current: [String] = []
-
-        for line in rawLines {
-            if line.hasPrefix("diff --git ") {
-                if !current.isEmpty { blocks.append(current) }
-                current = [line]
-            } else if !current.isEmpty {
-                current.append(line)
-            }
-        }
-        if !current.isEmpty { blocks.append(current) }
-
-        return blocks.enumerated().compactMap { index, block in
-            parseFileBlock(block, fileIndex: index, scopePrefix: scopePrefix)
-        }
-    }
-
-    private static func parseFileBlock(
-        _ lines: [String],
+    private static func renderableFile(
+        from detail: DiffFileDetail,
         fileIndex: Int,
         scopePrefix: String
-    ) -> ReviewRenderableFile? {
-        guard let headerLine = lines.first else { return nil }
-        let (headerOld, headerNew) = parseDiffGitHeader(headerLine)
-        var oldPath: String? = headerOld
-        var newPath: String? = headerNew
-        var renameFrom: String?
-        var renameTo: String?
-
-        var rows: [ReviewRenderableRow] = []
-        var hunkIndex = 0
-        var rowIndex = 0
-        var additions = 0
-        var deletions = 0
-        var inHunk = false
-        var oldLine = 0
-        var newLine = 0
-        var remainingOld = 0
-        var remainingNew = 0
-
+    ) -> ReviewRenderableFile {
         let fileID = "\(scopePrefix):f\(fileIndex)"
-
-        for line in lines.dropFirst() {
-            if let hunk = parseHunkHeader(line) {
-                inHunk = true
-                oldLine = hunk.oldStart
-                newLine = hunk.newStart
-                remainingOld = hunk.oldCount
-                remainingNew = hunk.newCount
-                rows.append(.hunk(ReviewRenderableHunkRow(
-                    id: "\(fileID):hunk:\(hunkIndex)",
-                    header: hunk.header,
-                    context: hunk.context
-                )))
-                hunkIndex += 1
-                continue
-            }
-
-            if !inHunk {
-                if line.hasPrefix("rename from ") {
-                    renameFrom = stripGitPathPrefix(String(line.dropFirst("rename from ".count)))
-                } else if line.hasPrefix("rename to ") {
-                    renameTo = stripGitPathPrefix(String(line.dropFirst("rename to ".count)))
-                } else if line.hasPrefix("--- ") {
-                    let raw = stripPatchTimestamp(String(line.dropFirst(4)))
-                    oldPath = raw == "/dev/null" ? nil : stripGitPathPrefix(raw)
-                } else if line.hasPrefix("+++ ") {
-                    let raw = stripPatchTimestamp(String(line.dropFirst(4)))
-                    newPath = raw == "/dev/null" ? nil : stripGitPathPrefix(raw)
+        var rows: [ReviewRenderableRow] = []
+        var rowIndex = 0
+        for (hunkIndex, hunk) in detail.hunks.enumerated() {
+            rows.append(.hunk(ReviewRenderableHunkRow(
+                id: "\(fileID):hunk:\(hunkIndex)",
+                header: "@@ -\(hunk.oldStart),\(hunk.oldCount) +\(hunk.newStart),\(hunk.newCount) @@",
+                context: hunk.heading
+            )))
+            for line in hunk.lines {
+                let change: ReviewChangeKind
+                switch line.kind {
+                case .addition: change = .add
+                case .deletion: change = .delete
+                case .context: change = .context
+                case .noNewline: continue
                 }
-                continue
-            }
-
-            if line == #"\ No newline at end of file"# { continue }
-
-            if line.hasPrefix("+") {
-                rows.append(.line(ReviewRenderableLineRow(id: "\(fileID):row:\(rowIndex)", change: .add, oldLineNumber: nil, newLineNumber: newLine, content: String(line.dropFirst()))))
+                rows.append(.line(ReviewRenderableLineRow(
+                    id: "\(fileID):row:\(rowIndex)",
+                    change: change,
+                    oldLineNumber: line.oldLine,
+                    newLineNumber: line.newLine,
+                    content: line.content
+                )))
                 rowIndex += 1
-                newLine += 1
-                remainingNew = max(0, remainingNew - 1)
-                additions += 1
-            } else if line.hasPrefix("-") {
-                rows.append(.line(ReviewRenderableLineRow(id: "\(fileID):row:\(rowIndex)", change: .delete, oldLineNumber: oldLine, newLineNumber: nil, content: String(line.dropFirst()))))
-                rowIndex += 1
-                oldLine += 1
-                remainingOld = max(0, remainingOld - 1)
-                deletions += 1
-            } else if line.hasPrefix(" ") || (line.isEmpty && (remainingOld > 0 || remainingNew > 0)) {
-                let content = line.isEmpty ? "" : String(line.dropFirst())
-                rows.append(.line(ReviewRenderableLineRow(id: "\(fileID):row:\(rowIndex)", change: .context, oldLineNumber: oldLine, newLineNumber: newLine, content: content)))
-                rowIndex += 1
-                oldLine += 1
-                newLine += 1
-                remainingOld = max(0, remainingOld - 1)
-                remainingNew = max(0, remainingNew - 1)
             }
         }
-
-        let resolvedPath = renameTo ?? newPath ?? oldPath ?? headerNew ?? headerOld ?? ""
-        guard !resolvedPath.isEmpty else { return nil }
-        let candidatePrev = renameFrom ?? oldPath
-        let previousPath = (candidatePrev != nil && candidatePrev != resolvedPath) ? candidatePrev : nil
-
         return ReviewRenderableFile(
-            id: "\(fileID):\(resolvedPath)",
-            path: resolvedPath,
-            previousPath: previousPath,
-            additions: additions,
-            deletions: deletions,
+            id: "\(fileID):\(detail.summary.path)",
+            path: detail.summary.path,
+            previousPath: detail.summary.oldPath,
+            additions: detail.summary.additions,
+            deletions: detail.summary.deletions,
             rows: rows
         )
-    }
-
-    private struct ParsedHunk {
-        let oldStart: Int
-        let oldCount: Int
-        let newStart: Int
-        let newCount: Int
-        let header: String
-        let context: String?
-    }
-
-    private static func parseHunkHeader(_ line: String) -> ParsedHunk? {
-        guard line.hasPrefix("@@ -") else { return nil }
-        let pattern = #"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: (.*))?$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let nsRange = NSRange(line.startIndex..., in: line)
-        guard let match = regex.firstMatch(in: line, range: nsRange) else { return nil }
-
-        func capture(_ idx: Int) -> String? {
-            guard let range = Range(match.range(at: idx), in: line) else { return nil }
-            return String(line[range])
-        }
-
-        guard let oldStart = capture(1).flatMap(Int.init),
-              let newStart = capture(3).flatMap(Int.init)
-        else { return nil }
-        let oldCount = capture(2).flatMap(Int.init) ?? 1
-        let newCount = capture(4).flatMap(Int.init) ?? 1
-        let rawContext = capture(5)
-        let context = (rawContext?.isEmpty == false) ? rawContext : nil
-        return ParsedHunk(
-            oldStart: oldStart,
-            oldCount: oldCount,
-            newStart: newStart,
-            newCount: newCount,
-            header: "@@ -\(oldStart),\(oldCount) +\(newStart),\(newCount) @@",
-            context: context
-        )
-    }
-
-    private static func parseDiffGitHeader(_ line: String) -> (String?, String?) {
-        let rest = String(line.dropFirst("diff --git ".count))
-        if rest.contains("\"") {
-            let tokens = tokenizeQuotedHeader(rest)
-            if tokens.count >= 2 {
-                return (stripGitPathPrefix(tokens[0]), stripGitPathPrefix(tokens[1]))
-            }
-        }
-        if let separatorRange = rest.range(of: " b/") {
-            let aPart = String(rest[..<separatorRange.lowerBound])
-            let bPart = String(rest[rest.index(after: separatorRange.lowerBound)...])
-            return (stripGitPathPrefix(aPart), stripGitPathPrefix(bPart))
-        }
-        let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
-        if parts.count == 2 {
-            return (stripGitPathPrefix(parts[0]), stripGitPathPrefix(parts[1]))
-        }
-        return (nil, nil)
-    }
-
-    private static func tokenizeQuotedHeader(_ text: String) -> [String] {
-        var result: [String] = []
-        var current = ""
-        var inQuotes = false
-        var escaped = false
-        for ch in text {
-            if escaped {
-                current.append(ch)
-                escaped = false
-            } else if ch == "\\" && inQuotes {
-                current.append(ch)
-                escaped = true
-            } else if ch == "\"" {
-                current.append(ch)
-                inQuotes.toggle()
-            } else if ch == " " && !inQuotes {
-                if !current.isEmpty {
-                    result.append(current)
-                    current = ""
-                }
-            } else {
-                current.append(ch)
-            }
-        }
-        if !current.isEmpty { result.append(current) }
-        return result
-    }
-
-    private static func stripPatchTimestamp(_ raw: String) -> String {
-        if let tab = raw.firstIndex(of: "\t") { return String(raw[..<tab]) }
-        return raw
-    }
-
-    private static func stripGitPathPrefix(_ raw: String) -> String {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.hasPrefix("\""), cleaned.hasSuffix("\""), cleaned.count >= 2 {
-            cleaned = decodeGitQuotedPath(String(cleaned.dropFirst().dropLast()))
-        }
-        if cleaned.hasPrefix("a/") || cleaned.hasPrefix("b/") {
-            return String(cleaned.dropFirst(2))
-        }
-        return cleaned
-    }
-
-    private static func decodeGitQuotedPath(_ inner: String) -> String {
-        let utf8 = Array(inner.utf8)
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(utf8.count)
-        var index = 0
-        while index < utf8.count {
-            let byte = utf8[index]
-            if byte == 0x5C, index + 1 < utf8.count { // '\\'
-                let next = utf8[index + 1]
-                if index + 3 < utf8.count,
-                   let d0 = octalDigit(next), d0 <= 3,
-                   let d1 = octalDigit(utf8[index + 2]),
-                   let d2 = octalDigit(utf8[index + 3]) {
-                    bytes.append((d0 << 6) | (d1 << 3) | d2)
-                    index += 4
-                    continue
-                }
-                switch next {
-                case 0x61: bytes.append(0x07) // \a
-                case 0x62: bytes.append(0x08) // \b
-                case 0x66: bytes.append(0x0C) // \f
-                case 0x6E: bytes.append(0x0A) // \n
-                case 0x72: bytes.append(0x0D) // \r
-                case 0x74: bytes.append(0x09) // \t
-                case 0x76: bytes.append(0x0B) // \v
-                case 0x5C: bytes.append(0x5C) // \\
-                case 0x22: bytes.append(0x22) // \"
-                default: bytes.append(next)
-                }
-                index += 2
-                continue
-            }
-            bytes.append(byte)
-            index += 1
-        }
-        return String(decoding: bytes, as: UTF8.self)
-    }
-
-    private static func octalDigit(_ byte: UInt8) -> UInt8? {
-        guard byte >= 0x30 && byte <= 0x37 else { return nil } // '0'...'7'
-        return byte - 0x30
     }
 }

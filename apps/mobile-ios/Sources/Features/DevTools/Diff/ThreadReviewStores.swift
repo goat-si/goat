@@ -23,8 +23,33 @@ public final class ThreadReviewSelectionStore {
     public private(set) var collapsedFileIDsBySection: [ThreadReviewSectionKey: Set<String>] = [:]
     public private(set) var viewedFileIDsBySection: [ThreadReviewSectionKey: Set<String>] = [:]
     public private(set) var revealedLargeFileIDs: Set<String> = []
+    @ObservationIgnored private var diffStoresBySection: [ThreadReviewSectionKey: RustDiffReadStoreBridge] = [:]
 
     public init() {}
+
+    /// Hydrates the Rust `DiffReadStoreHandle` for `(thread, sectionID)` so reviewed-file toggles
+    /// and diff reads stay backed by Rust while preserving previously reviewed paths.
+    public func syncDiff(_ rawDiff: String?, thread: GoatThreadRef, sectionID: String) {
+        let key = ThreadReviewSectionKey(thread: thread, sectionID: sectionID)
+        guard let rawDiff, !rawDiff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            diffStoresBySection[key]?.clearScope(.workingTree)
+            return
+        }
+        let store = diffStoresBySection[key] ?? {
+            let created = RustDiffReadStoreBridge()
+            diffStoresBySection[key] = created
+            return created
+        }()
+        _ = store.loadUnifiedDiff(scope: .workingTree, rawDiff: rawDiff)
+    }
+
+    private static func diffPath(from fileID: String, sectionID: String) -> String {
+        let prefix = "\(sectionID):f"
+        guard fileID.hasPrefix(prefix) else { return fileID }
+        let afterPrefix = fileID.dropFirst(prefix.count)
+        guard let colon = afterPrefix.firstIndex(of: ":") else { return fileID }
+        return String(afterPrefix[afterPrefix.index(after: colon)...])
+    }
 
     public func selectSection(thread: GoatThreadRef, sectionId: String?) {
         if let sectionId {
@@ -81,15 +106,31 @@ public final class ThreadReviewSelectionStore {
     }
 
     public func isFileViewed(_ fileID: String, thread: GoatThreadRef, sectionID: String) -> Bool {
-        viewedFileIDsBySection[ThreadReviewSectionKey(thread: thread, sectionID: sectionID)]?.contains(fileID) == true
+        let key = ThreadReviewSectionKey(thread: thread, sectionID: sectionID)
+        if let store = diffStoresBySection[key] {
+            let path = Self.diffPath(from: fileID, sectionID: sectionID)
+            if store.isReviewed(scope: .workingTree, path: path) {
+                return true
+            }
+        }
+        return viewedFileIDsBySection[key]?.contains(fileID) == true
     }
 
-    /// Toggles viewed state for `fileID` scoped to `(thread, sectionID)`, auto-collapsing when marked viewed
-    /// (RN `reviewFileVisibility.ts:112-131`).
+    /// Toggles viewed state for `fileID` scoped to `(thread, sectionID)`, syncing through Rust
+    /// `DiffReadStoreHandle` when loaded and auto-collapsing when marked viewed.
     public func toggleFileViewed(_ fileID: String, thread: GoatThreadRef, sectionID: String) {
         let key = ThreadReviewSectionKey(thread: thread, sectionID: sectionID)
         var set = viewedFileIDsBySection[key] ?? []
-        let willBeViewed = !set.contains(fileID)
+        let willBeViewed: Bool
+        if let store = diffStoresBySection[key],
+           let rustNext = store.toggleReviewedIfLoaded(
+               scope: .workingTree,
+               path: Self.diffPath(from: fileID, sectionID: sectionID)
+           ) {
+            willBeViewed = rustNext
+        } else {
+            willBeViewed = !set.contains(fileID)
+        }
         if willBeViewed {
             set.insert(fileID)
             setFileCollapsed(fileID, collapsed: true, thread: thread, sectionID: sectionID)
@@ -112,6 +153,7 @@ public final class ThreadReviewSelectionStore {
         collapsedFileIDsBySection.removeAll()
         viewedFileIDsBySection.removeAll()
         revealedLargeFileIDs.removeAll()
+        diffStoresBySection.removeAll()
     }
 }
 
