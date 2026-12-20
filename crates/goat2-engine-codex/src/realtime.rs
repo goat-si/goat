@@ -1,7 +1,7 @@
 //! Official `codex app-server` WebRTC V3 realtime bridge (BYOS).
 //!
 //! Communicates exclusively over the official `codex app-server` JSON-RPC 2.0
-//! stdio protocol (`schema/codex-0.167.0/v2/ThreadRealtime*.json`). GOAT never
+//! stdio protocol (`schema/codex-0.179.0/v2/ThreadRealtime*.json`). GOAT never
 //! reads, forwards, or proxies consumer OAuth tokens; `codex app-server` owns
 //! its own official session authentication and returns only the WebRTC SDP
 //! answer and realtime notifications.
@@ -97,6 +97,9 @@ pub struct ThreadRealtimeStartParams {
     pub version: Option<RealtimeConversationVersion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transport: Option<ThreadRealtimeStartTransport>,
+    /// Retained for Codex 0.167.0 compatibility; Codex 0.179.0 removed `voice` from
+    /// `ThreadRealtimeStartParams` in favor of account-level `account/voiceSettings/write` and
+    /// ignores unknown fields on `thread/realtime/start`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -109,7 +112,7 @@ pub struct ThreadRealtimeStartParams {
     pub voice_session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initial_items: Option<Vec<ThreadRealtimeInitialItem>>,
-    /// Non-nullable boolean in the Codex 0.167.0 schema: omit when unset.
+    /// Non-nullable boolean in the pinned Codex schema: omit when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backend_reasoning_status: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -792,7 +795,7 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     #[test]
-    fn wire_params_match_codex_0_167_schema() {
+    fn wire_params_match_pinned_codex_schema() {
         let start = ThreadRealtimeStartParams {
             thread_id: "thr_1".into(),
             output_modality: RealtimeOutputModality::Audio,
