@@ -104,12 +104,12 @@ final class LiveTF5Hi18nImageCacheTests: XCTestCase {
         XCTAssertEqual(WorkspaceTab.threads.museComposerPlaceholder, "New thread")
     }
 
-    func testProjectYmlBundlesLocalizableCatalogAndPreservesCurrentProjectVersion5() throws {
+    func testProjectYmlBundlesLocalizableCatalogAndPreservesCurrentProjectVersion6() throws {
         let projectYmlURL = Self.mobileIOSRoot().appendingPathComponent("project.yml")
         let content = try String(contentsOf: projectYmlURL, encoding: .utf8)
         XCTAssertTrue(
-            content.contains("CURRENT_PROJECT_VERSION: \"5\""),
-            "project.yml must keep CURRENT_PROJECT_VERSION at 5 for TestFlight build 5"
+            content.contains("CURRENT_PROJECT_VERSION: \"6\""),
+            "project.yml must keep CURRENT_PROJECT_VERSION at 6 for TestFlight build 6"
         )
         let occurrences = content.components(separatedBy: "Resources/Localizable.xcstrings").count - 1
         XCTAssertEqual(
