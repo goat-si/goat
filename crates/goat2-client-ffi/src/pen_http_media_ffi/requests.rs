@@ -1,7 +1,13 @@
 //! Request deserialization, validation, zeroization, response formatting, and pinned media proxy upstream.
 
 use super::dialer::{DialContext, DialShared, context_key};
-use super::records::{PenHttpFailure, PenHttpFailureKind, invalid};
+use super::records::{
+    MAX_MEDIA_ENV_ID_BYTES, PenHttpFailure, PenHttpFailureKind, PenMediaCacheError,
+    PenMediaCacheKind, PenMediaDiskCacheConfig, PenMediaDiskCacheEntry,
+    PenMediaDiskCacheReservation, PenMediaDiskCacheStats, derive_cache_key, hex_lower, invalid,
+    is_cache_bin_name, is_hex_64, lock, normalize_content_type, validate_cache_dir_syntax,
+    validate_disk_cache_config, validate_printable_field,
+};
 use goat2_mobile_transport::pen::identity::{
     PenIdentity, decode_key_32, encode_b64url, valid_node_id, valid_service_name,
 };
@@ -14,10 +20,14 @@ use goat2_mobile_transport::svc::media_proxy::{
 };
 use goat2_mobile_transport::svc::owner_gen::valid_owner_name;
 use hyper::Method;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use std::path::PathBuf;
-use std::sync::Arc;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -71,6 +81,8 @@ pub(super) struct FetchFields {
     pub(super) keep_partial: Option<bool>,
     #[serde(default)]
     pub(super) append_on206: Option<bool>,
+    #[serde(default)]
+    pub(super) media_cache_dir: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -276,4 +288,626 @@ impl MediaUpstream for PinnedUpstream {
             out
         })
     }
+}
+
+const MEDIA_CACHE_INDEX_FILENAME: &str = "index.json";
+const MEDIA_CACHE_INDEX_VERSION: u32 = 1;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskCacheIndex {
+    v: u32,
+    entries: Vec<PenMediaDiskCacheEntry>,
+}
+
+/// Extracts and validates the optional `mediaCacheDir` field from a Pen HTTP fetch request JSON.
+#[uniffi::export]
+pub fn pen_http_fetch_media_cache_dir(
+    request_json: String,
+) -> Result<Option<String>, PenMediaCacheError> {
+    guard_cache(|| {
+        let req: FetchFields = parse(request_json)
+            .map_err(|f| PenMediaCacheError::InvalidConfig { reason: f.message })?;
+        match req.media_cache_dir {
+            Some(dir) => {
+                validate_cache_dir_syntax(&dir)?;
+                Ok(Some(dir))
+            }
+            None => Ok(None),
+        }
+    })
+}
+
+/// Bounded, cross-launch disk cache index for Pen HTTP media fetches (`media_cache_dir`,
+/// 100 images / 48 MiB, 12 videos / 96 MiB, 7d TTL, atomic `.part` publish).
+#[derive(uniffi::Object)]
+pub struct PenMediaDiskCache {
+    config: PenMediaDiskCacheConfig,
+    canonical_dir: PathBuf,
+    lock: Mutex<()>,
+}
+
+#[uniffi::export]
+impl PenMediaDiskCache {
+    /// Opens or creates `config.media_cache_dir` and validates bounded image/video/TTL caps.
+    #[uniffi::constructor]
+    pub fn new(config: PenMediaDiskCacheConfig) -> Result<Arc<Self>, PenMediaCacheError> {
+        guard_cache(move || {
+            validate_disk_cache_config(&config)?;
+            let canonical_dir = ensure_cache_dir(&config.media_cache_dir)?;
+            Ok(Arc::new(Self {
+                config,
+                canonical_dir,
+                lock: Mutex::new(()),
+            }))
+        })
+    }
+
+    pub fn config(&self) -> PenMediaDiskCacheConfig {
+        self.config.clone()
+    }
+
+    /// Computes the deterministic, collision-free SHA-256 hex key for `(environment_id, path, kind)`.
+    pub fn cache_key(
+        &self,
+        environment_id: String,
+        path: String,
+        kind: PenMediaCacheKind,
+    ) -> Result<String, PenMediaCacheError> {
+        guard_cache(|| derive_cache_key(&environment_id, &path, kind))
+    }
+
+    /// Reserves a unique `.part` sink path inside `media_cache_dir` for `PenHttpMedia::fetch_to_sink`.
+    pub fn prepare_part_path(
+        &self,
+        environment_id: String,
+        path: String,
+        kind: PenMediaCacheKind,
+    ) -> Result<PenMediaDiskCacheReservation, PenMediaCacheError> {
+        guard_cache(|| {
+            let _guard = lock(&self.lock);
+            let cache_key = derive_cache_key(&environment_id, &path, kind)?;
+            let canonical_dir = ensure_cache_dir(&self.config.media_cache_dir)?;
+            let nonce = random_hex_12()?;
+            let part_path = canonical_dir.join(format!("{cache_key}.{nonce}.part"));
+            let final_path = canonical_dir.join(format!("{cache_key}.bin"));
+            Ok(PenMediaDiskCacheReservation {
+                cache_key,
+                part_path: part_path.to_string_lossy().into_owned(),
+                final_path: final_path.to_string_lossy().into_owned(),
+            })
+        })
+    }
+
+    /// Atomically publishes a completed `.part` file inside `media_cache_dir` to its final slot,
+    /// enforces 7d TTL and per-bucket LRU quotas, and persists `index.json` atomically.
+    pub fn publish_part(
+        &self,
+        environment_id: String,
+        path: String,
+        kind: PenMediaCacheKind,
+        part_path: String,
+        content_type: String,
+        now_ms: i64,
+    ) -> Result<PenMediaDiskCacheEntry, PenMediaCacheError> {
+        guard_cache(|| {
+            let _guard = lock(&self.lock);
+            let cache_key = derive_cache_key(&environment_id, &path, kind)?;
+            let content_type = normalize_content_type(&content_type)?;
+            let ttl_i64 = i64::try_from(self.config.ttl_ms).map_err(|_| {
+                PenMediaCacheError::InvalidConfig {
+                    reason: "ttl_ms exceeds i64::MAX".into(),
+                }
+            })?;
+            let expires_at_ms =
+                now_ms
+                    .checked_add(ttl_i64)
+                    .ok_or_else(|| PenMediaCacheError::InvalidConfig {
+                        reason: "expires_at_ms overflow".into(),
+                    })?;
+
+            let resolved_part = self.resolve_confined_part(&part_path)?;
+            let meta = fs::symlink_metadata(&resolved_part).map_err(|e| {
+                PenMediaCacheError::InvalidPath {
+                    reason: format!("stat part file: {}", e.kind()),
+                }
+            })?;
+            if !meta.file_type().is_file() {
+                return Err(PenMediaCacheError::PathEscape {
+                    reason: "part path must be a regular non-symlink file".into(),
+                });
+            }
+
+            let size_bytes = meta.len();
+            if size_bytes == 0 {
+                let _ = fs::remove_file(&resolved_part);
+                return Err(PenMediaCacheError::InvalidPath {
+                    reason: "part file is empty".into(),
+                });
+            }
+            let max_bucket_bytes = match kind {
+                PenMediaCacheKind::Image => self.config.max_image_bytes,
+                PenMediaCacheKind::Video => self.config.max_video_bytes,
+            };
+            if size_bytes > max_bucket_bytes {
+                let _ = fs::remove_file(&resolved_part);
+                return Err(PenMediaCacheError::TooLarge {
+                    bytes: size_bytes,
+                    max: max_bucket_bytes,
+                });
+            }
+
+            let file = File::open(&resolved_part).map_err(|e| PenMediaCacheError::Io {
+                reason: format!("open part file: {}", e.kind()),
+            })?;
+            verify_same_file_identity(&meta, &file)?;
+            file.sync_all().map_err(|e| PenMediaCacheError::Io {
+                reason: format!("sync part file: {}", e.kind()),
+            })?;
+            drop(file);
+
+            let final_path = self.canonical_dir.join(format!("{cache_key}.bin"));
+            fs::rename(&resolved_part, &final_path).map_err(|e| PenMediaCacheError::Io {
+                reason: format!("publish part file atomically: {}", e.kind()),
+            })?;
+
+            let entry = PenMediaDiskCacheEntry {
+                cache_key: cache_key.clone(),
+                environment_id,
+                path,
+                kind,
+                file_path: final_path.to_string_lossy().into_owned(),
+                content_type,
+                size_bytes,
+                created_at_ms: now_ms,
+                last_accessed_at_ms: now_ms,
+                expires_at_ms,
+            };
+
+            let mut index = self.load_index();
+            index.entries.retain(|e| e.cache_key != cache_key);
+            index.entries.push(entry.clone());
+            self.evict_expired_and_over_quota(&mut index, now_ms, Some(&cache_key));
+            if let Err(err) = self.persist_index(&index) {
+                let _ = fs::remove_file(&final_path);
+                return Err(err);
+            }
+            Ok(entry)
+        })
+    }
+
+    /// Looks up a live, non-expired cached media file, verifying disk integrity and updating LRU.
+    pub fn lookup(
+        &self,
+        environment_id: String,
+        path: String,
+        kind: PenMediaCacheKind,
+        now_ms: i64,
+    ) -> Result<Option<PenMediaDiskCacheEntry>, PenMediaCacheError> {
+        guard_cache(|| {
+            let _guard = lock(&self.lock);
+            let cache_key = derive_cache_key(&environment_id, &path, kind)?;
+            let mut index = self.load_index();
+            let Some(pos) = index.entries.iter().position(|e| e.cache_key == cache_key) else {
+                return Ok(None);
+            };
+            let entry = &index.entries[pos];
+            let final_path = self.canonical_dir.join(format!("{cache_key}.bin"));
+            let valid_file = fs::symlink_metadata(&final_path).ok().is_some_and(|m| {
+                m.file_type().is_file() && m.len() == entry.size_bytes && m.len() > 0
+            });
+            let expired = entry.expires_at_ms <= now_ms;
+            let scope_matches =
+                entry.environment_id == environment_id && entry.path == path && entry.kind == kind;
+
+            if expired || !valid_file || !scope_matches {
+                index.entries.remove(pos);
+                let _ = fs::remove_file(&final_path);
+                let _ = self.persist_index(&index);
+                return Ok(None);
+            }
+
+            if now_ms > index.entries[pos].last_accessed_at_ms {
+                index.entries[pos].last_accessed_at_ms = now_ms;
+                let _ = self.persist_index(&index);
+            }
+            let mut hit = index.entries[pos].clone();
+            hit.file_path = final_path.to_string_lossy().into_owned();
+            Ok(Some(hit))
+        })
+    }
+
+    /// Safely unlinks an abandoned `.part` file inside `media_cache_dir`. Returns `true` if removed.
+    pub fn abort_part(&self, part_path: String) -> bool {
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let _guard = lock(&self.lock);
+            let Ok(resolved) = self.resolve_confined_part(&part_path) else {
+                return false;
+            };
+            let Ok(meta) = fs::symlink_metadata(&resolved) else {
+                return false;
+            };
+            if !meta.file_type().is_file() {
+                return false;
+            }
+            fs::remove_file(&resolved).is_ok()
+        }))
+        .unwrap_or(false)
+    }
+
+    /// Purges all cached media files and index entries belonging to `environment_id`.
+    pub fn purge_environment(&self, environment_id: String) -> Result<u32, PenMediaCacheError> {
+        guard_cache(|| {
+            validate_printable_field("environment_id", &environment_id, MAX_MEDIA_ENV_ID_BYTES)?;
+            let _guard = lock(&self.lock);
+            let mut index = self.load_index();
+            let mut removed = 0u32;
+            index.entries.retain(|entry| {
+                if entry.environment_id == environment_id {
+                    let _ = fs::remove_file(
+                        self.canonical_dir.join(format!("{}.bin", entry.cache_key)),
+                    );
+                    removed = removed.saturating_add(1);
+                    false
+                } else {
+                    true
+                }
+            });
+            if removed > 0 {
+                self.persist_index(&index)?;
+            }
+            Ok(removed)
+        })
+    }
+
+    /// Evicts expired entries, enforces image/video quotas, and sweeps orphaned `.bin` files.
+    pub fn prune(&self, now_ms: i64) -> Result<PenMediaDiskCacheStats, PenMediaCacheError> {
+        guard_cache(|| {
+            let _guard = lock(&self.lock);
+            let mut index = self.load_index();
+            let mut evicted = self.evict_expired_and_over_quota(&mut index, now_ms, None);
+            evicted = evicted.saturating_add(self.sweep_orphan_bins(&index));
+            self.persist_index(&index)?;
+            Ok(compute_stats(&index, now_ms, evicted))
+        })
+    }
+
+    /// Returns live non-expired counts and byte totals without mutating disk.
+    pub fn stats(&self, now_ms: i64) -> Result<PenMediaDiskCacheStats, PenMediaCacheError> {
+        guard_cache(|| {
+            let _guard = lock(&self.lock);
+            let index = self.load_index();
+            Ok(compute_stats(&index, now_ms, 0))
+        })
+    }
+
+    /// Removes all cached media entries and `.bin`/`.part` files inside `media_cache_dir`.
+    pub fn clear(&self) -> Result<u32, PenMediaCacheError> {
+        guard_cache(|| {
+            let _guard = lock(&self.lock);
+            let index = self.load_index();
+            let count = u32::try_from(index.entries.len()).unwrap_or(u32::MAX);
+            if let Ok(read_dir) = fs::read_dir(&self.canonical_dir) {
+                for entry in read_dir.flatten() {
+                    let path = entry.path();
+                    let name = entry.file_name();
+                    let Some(name_str) = name.to_str() else {
+                        continue;
+                    };
+                    if (is_cache_bin_name(name_str) || name_str.ends_with(".part"))
+                        && fs::symlink_metadata(&path)
+                            .ok()
+                            .is_some_and(|m| m.file_type().is_file())
+                    {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
+            self.persist_index(&DiskCacheIndex {
+                v: MEDIA_CACHE_INDEX_VERSION,
+                entries: Vec::new(),
+            })?;
+            Ok(count)
+        })
+    }
+}
+
+impl PenMediaDiskCache {
+    fn resolve_confined_part(&self, raw: &str) -> Result<PathBuf, PenMediaCacheError> {
+        let parsed = file_path(raw, "partPath")
+            .map_err(|f| PenMediaCacheError::InvalidPath { reason: f.message })?;
+        let Some(file_name) = parsed.file_name().and_then(|n| n.to_str()) else {
+            return Err(PenMediaCacheError::InvalidPath {
+                reason: "partPath missing filename".into(),
+            });
+        };
+        if !file_name.ends_with(".part")
+            || file_name.starts_with("index.")
+            || file_name.contains(['/', '\\', '\0'])
+        {
+            return Err(PenMediaCacheError::PathEscape {
+                reason: "partPath must be a direct .part file inside media_cache_dir".into(),
+            });
+        }
+        let Some(parent) = parsed.parent() else {
+            return Err(PenMediaCacheError::PathEscape {
+                reason: "partPath missing parent directory".into(),
+            });
+        };
+        let canon_parent =
+            fs::canonicalize(parent).map_err(|_| PenMediaCacheError::PathEscape {
+                reason: "partPath parent does not resolve inside media_cache_dir".into(),
+            })?;
+        if canon_parent != self.canonical_dir {
+            return Err(PenMediaCacheError::PathEscape {
+                reason: "partPath escapes media_cache_dir".into(),
+            });
+        }
+        Ok(canon_parent.join(file_name))
+    }
+
+    fn load_index(&self) -> DiskCacheIndex {
+        let path = self.canonical_dir.join(MEDIA_CACHE_INDEX_FILENAME);
+        let Ok(raw) = fs::read_to_string(&path) else {
+            return DiskCacheIndex {
+                v: MEDIA_CACHE_INDEX_VERSION,
+                entries: Vec::new(),
+            };
+        };
+        match serde_json::from_str::<DiskCacheIndex>(&raw) {
+            Ok(mut idx) if idx.v == MEDIA_CACHE_INDEX_VERSION => {
+                // Reject any tampered index entry whose cache_key is not a 64-char hex digest.
+                idx.entries.retain(|e| is_hex_64(&e.cache_key));
+                idx
+            }
+            _ => DiskCacheIndex {
+                v: MEDIA_CACHE_INDEX_VERSION,
+                entries: Vec::new(),
+            },
+        }
+    }
+
+    fn persist_index(&self, index: &DiskCacheIndex) -> Result<(), PenMediaCacheError> {
+        let payload = serde_json::to_vec(index).map_err(|e| PenMediaCacheError::Io {
+            reason: format!("serialize media cache index: {e}"),
+        })?;
+        let nonce = random_hex_12()?;
+        let tmp_path = self.canonical_dir.join(format!("index.{nonce}.json.part"));
+        let final_path = self.canonical_dir.join(MEDIA_CACHE_INDEX_FILENAME);
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path).map_err(|e| PenMediaCacheError::Io {
+            reason: format!("create temp media cache index: {}", e.kind()),
+        })?;
+        if let Err(e) = file.write_all(&payload).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(PenMediaCacheError::Io {
+                reason: format!("write temp media cache index: {}", e.kind()),
+            });
+        }
+        drop(file);
+        if let Err(e) = fs::rename(&tmp_path, &final_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(PenMediaCacheError::Io {
+                reason: format!("publish media cache index atomically: {}", e.kind()),
+            });
+        }
+        Ok(())
+    }
+
+    fn evict_expired_and_over_quota(
+        &self,
+        index: &mut DiskCacheIndex,
+        now_ms: i64,
+        protected_key: Option<&str>,
+    ) -> u32 {
+        let mut evicted = 0u32;
+        index.entries.retain(|entry| {
+            let final_path = self.canonical_dir.join(format!("{}.bin", entry.cache_key));
+            let exists = fs::symlink_metadata(&final_path).ok().is_some_and(|m| {
+                m.file_type().is_file() && m.len() == entry.size_bytes && m.len() > 0
+            });
+            if entry.expires_at_ms <= now_ms || !exists {
+                let _ = fs::remove_file(&final_path);
+                evicted = evicted.saturating_add(1);
+                false
+            } else {
+                true
+            }
+        });
+        evicted = evicted.saturating_add(self.evict_bucket(
+            index,
+            PenMediaCacheKind::Image,
+            self.config.max_images as usize,
+            self.config.max_image_bytes,
+            protected_key,
+        ));
+        evicted = evicted.saturating_add(self.evict_bucket(
+            index,
+            PenMediaCacheKind::Video,
+            self.config.max_videos as usize,
+            self.config.max_video_bytes,
+            protected_key,
+        ));
+        evicted
+    }
+
+    fn evict_bucket(
+        &self,
+        index: &mut DiskCacheIndex,
+        kind: PenMediaCacheKind,
+        max_count: usize,
+        max_bytes: u64,
+        protected_key: Option<&str>,
+    ) -> u32 {
+        let mut bucket: Vec<(bool, i64, i64, String, u64)> = index
+            .entries
+            .iter()
+            .filter(|e| e.kind == kind)
+            .map(|e| {
+                (
+                    protected_key.is_some_and(|pk| pk == e.cache_key),
+                    e.last_accessed_at_ms,
+                    e.created_at_ms,
+                    e.cache_key.clone(),
+                    e.size_bytes,
+                )
+            })
+            .collect();
+        let mut total_bytes: u64 = bucket
+            .iter()
+            .fold(0u64, |acc, (_, _, _, _, sz)| acc.saturating_add(*sz));
+        let mut count = bucket.len();
+        if count <= max_count && total_bytes <= max_bytes {
+            return 0;
+        }
+        // Evict unprotected LRU entries first; protected newly-published key sorts last.
+        bucket.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+        let mut drop_keys = HashSet::new();
+        for (_, _, _, key, sz) in bucket {
+            if count <= max_count && total_bytes <= max_bytes {
+                break;
+            }
+            let _ = fs::remove_file(self.canonical_dir.join(format!("{key}.bin")));
+            drop_keys.insert(key);
+            count = count.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(sz);
+        }
+        let evicted = u32::try_from(drop_keys.len()).unwrap_or(u32::MAX);
+        if !drop_keys.is_empty() {
+            index.entries.retain(|e| !drop_keys.contains(&e.cache_key));
+        }
+        evicted
+    }
+
+    fn sweep_orphan_bins(&self, index: &DiskCacheIndex) -> u32 {
+        let live: HashMap<&str, ()> = index
+            .entries
+            .iter()
+            .map(|e| (e.cache_key.as_str(), ()))
+            .collect();
+        let mut removed = 0u32;
+        if let Ok(read_dir) = fs::read_dir(&self.canonical_dir) {
+            for entry in read_dir.flatten() {
+                let name = entry.file_name();
+                let Some(name_str) = name.to_str() else {
+                    continue;
+                };
+                if let Some(stem) = name_str.strip_suffix(".bin")
+                    && is_hex_64(stem)
+                    && !live.contains_key(stem)
+                    && fs::symlink_metadata(entry.path())
+                        .ok()
+                        .is_some_and(|m| m.file_type().is_file())
+                    && fs::remove_file(entry.path()).is_ok()
+                {
+                    removed = removed.saturating_add(1);
+                }
+            }
+        }
+        removed
+    }
+}
+
+fn guard_cache<T>(
+    f: impl FnOnce() -> Result<T, PenMediaCacheError>,
+) -> Result<T, PenMediaCacheError> {
+    std::panic::catch_unwind(AssertUnwindSafe(f)).unwrap_or(Err(PenMediaCacheError::Internal))
+}
+
+fn ensure_cache_dir(dir: &str) -> Result<PathBuf, PenMediaCacheError> {
+    let path = Path::new(dir);
+    fs::create_dir_all(path).map_err(|e| PenMediaCacheError::Io {
+        reason: format!("create media_cache_dir: {}", e.kind()),
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    let canonical = fs::canonicalize(path).map_err(|e| PenMediaCacheError::Io {
+        reason: format!("canonicalize media_cache_dir: {}", e.kind()),
+    })?;
+    let meta = fs::symlink_metadata(&canonical).map_err(|e| PenMediaCacheError::Io {
+        reason: format!("stat media_cache_dir: {}", e.kind()),
+    })?;
+    if !meta.file_type().is_dir() {
+        return Err(PenMediaCacheError::InvalidPath {
+            reason: "media_cache_dir must be a directory".into(),
+        });
+    }
+    Ok(canonical)
+}
+
+fn compute_stats(
+    index: &DiskCacheIndex,
+    now_ms: i64,
+    evicted_entries: u32,
+) -> PenMediaDiskCacheStats {
+    let mut image_count = 0u32;
+    let mut image_bytes = 0u64;
+    let mut video_count = 0u32;
+    let mut video_bytes = 0u64;
+    for entry in &index.entries {
+        if entry.expires_at_ms <= now_ms {
+            continue;
+        }
+        match entry.kind {
+            PenMediaCacheKind::Image => {
+                image_count = image_count.saturating_add(1);
+                image_bytes = image_bytes.saturating_add(entry.size_bytes);
+            }
+            PenMediaCacheKind::Video => {
+                video_count = video_count.saturating_add(1);
+                video_bytes = video_bytes.saturating_add(entry.size_bytes);
+            }
+        }
+    }
+    PenMediaDiskCacheStats {
+        image_count,
+        image_bytes,
+        video_count,
+        video_bytes,
+        evicted_entries,
+    }
+}
+
+fn verify_same_file_identity(meta: &fs::Metadata, file: &File) -> Result<(), PenMediaCacheError> {
+    let opened = file.metadata().map_err(|e| PenMediaCacheError::Io {
+        reason: format!("stat opened part file: {}", e.kind()),
+    })?;
+    if !opened.is_file() || opened.len() != meta.len() {
+        return Err(PenMediaCacheError::PathEscape {
+            reason: "part file changed before publish".into(),
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
+            return Err(PenMediaCacheError::PathEscape {
+                reason: "part file inode changed before publish".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn random_hex_12() -> Result<String, PenMediaCacheError> {
+    let mut buf = [0u8; 12];
+    getrandom::fill(&mut buf).map_err(|_| PenMediaCacheError::Io {
+        reason: "entropy unavailable".into(),
+    })?;
+    Ok(hex_lower(&buf))
 }
