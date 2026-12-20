@@ -187,6 +187,8 @@ internal class LiveSettingsSuiteService(
     private val cachedVoiceByEnv = ConcurrentHashMap<String, SettingsVoiceEnvironmentState>()
     private val knownDecisionsById = ConcurrentHashMap<String, SettingsDecisionItem>()
     private val cachedConnectorsByEnv = ConcurrentHashMap<String, List<SettingsConnector>>()
+    private val cachedConnectorSurfaceHashByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
+    private val cachedConnectorOAuthUrlById = ConcurrentHashMap<String, String>()
     private val cachedApprovalsByEnv = ConcurrentHashMap<String, List<SettingsConnectorApproval>>()
     private val cachedChannelsByEnv = ConcurrentHashMap<String, List<SettingsChannel>>()
     private val cachedMemoryByEnv = ConcurrentHashMap<String, List<SettingsMemoryItem>>()
@@ -331,22 +333,29 @@ internal class LiveSettingsSuiteService(
         .put("muteExemptNeedsYou", true)
 
     private fun normalizeNotificationsJson(raw: JSONObject): JSONObject {
-        val out = defaultNotificationsJson()
-        raw.optString("agentScope").takeIf { it == "all_agents" || it == "owned_agents_only" }
-            ?.let { out.put("agentScope", it) }
-        raw.optJSONObject("quietHours")?.let { qh ->
-            val qhOut = JSONObject()
-                .put("enabled", qh.optBoolean("enabled", false))
-                .put("start", qh.optString("start").ifBlank { "22:00" })
-                .put("end", qh.optString("end").ifBlank { "08:00" })
-            qh.optString("timezone").takeIf { it.isNotBlank() }?.let { qhOut.put("timezone", it) }
-            out.put("quietHours", qhOut)
+        val out = JSONObject(raw.toString())
+        val defaults = defaultNotificationsJson()
+        val scope = raw.optString("agentScope")
+        if (scope == "all_agents" || scope == "owned_agents_only") {
+            out.put("agentScope", scope)
+        } else if (!out.has("agentScope") || out.isNull("agentScope")) {
+            out.put("agentScope", defaults.getString("agentScope"))
         }
-        raw.optString("turnCompleteMode").takeIf { it.isNotBlank() }?.let { out.put("turnCompleteMode", it) }
-        if (raw.has("phoneOnlyWhenAway")) out.put("phoneOnlyWhenAway", raw.optBoolean("phoneOnlyWhenAway", true))
-        if (raw.has("awayAfterSecs")) out.put("awayAfterSecs", raw.optInt("awayAfterSecs", 60))
-        if (raw.has("heldEscalationSecs")) out.put("heldEscalationSecs", raw.optInt("heldEscalationSecs", 30))
-        if (raw.has("muteExemptNeedsYou")) out.put("muteExemptNeedsYou", raw.optBoolean("muteExemptNeedsYou", true))
+        val qh = raw.optJSONObject("quietHours")
+        val qhOut = if (qh != null) JSONObject(qh.toString()) else JSONObject()
+        qhOut.put("enabled", qh?.optBoolean("enabled", false) ?: false)
+        qhOut.put("start", qh?.optString("start").orEmpty().ifBlank { "22:00" })
+        qhOut.put("end", qh?.optString("end").orEmpty().ifBlank { "08:00" })
+        qh?.optString("timezone")?.takeIf { it.isNotBlank() }?.let { qhOut.put("timezone", it) }
+        out.put("quietHours", qhOut)
+        val turnMode = raw.optString("turnCompleteMode")
+        out.put("turnCompleteMode", turnMode.ifBlank { defaults.getString("turnCompleteMode") })
+        out.put("phoneOnlyWhenAway", if (raw.has("phoneOnlyWhenAway")) raw.optBoolean("phoneOnlyWhenAway", true) else true)
+        val awaySecs = if (raw.has("awayAfterSecs")) raw.optInt("awayAfterSecs", 60) else 60
+        out.put("awayAfterSecs", awaySecs.coerceIn(5, 3600))
+        val heldSecs = if (raw.has("heldEscalationSecs")) raw.optInt("heldEscalationSecs", 30) else 30
+        out.put("heldEscalationSecs", heldSecs.coerceIn(0, 300))
+        out.put("muteExemptNeedsYou", if (raw.has("muteExemptNeedsYou")) raw.optBoolean("muteExemptNeedsYou", true) else true)
         return out
     }
 
@@ -920,6 +929,7 @@ internal class LiveSettingsSuiteService(
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val t = arr.optJSONObject(i) ?: continue
+                        if (isAppEventSchedule(t)) continue
                         val parsed = parseScheduledTaskRecord(envId, t)
                         val label = t.optString("scheduleLabel").ifBlank {
                             describeScheduledTaskSchedule(parsed.schedule)
@@ -1085,9 +1095,13 @@ internal class LiveSettingsSuiteService(
         val snapPair = performHostHttp(envId, "GET", "/api/connectors/snapshot")
         if (snapPair != null && snapPair.first in 200..299) {
             runCatching { JSONObject(snapPair.second) }.getOrNull()?.let { root ->
-                val (connectors, approvals) = parseConnectorsSnapshot(root)
+                val botAccessMap = fetchMainBotConnectorAccess(envId)
+                val (connectors, approvals, surfaceHashes) = parseConnectorsSnapshot(root, botAccessMap)
                 cachedConnectorsByEnv[envId] = connectors
                 cachedApprovalsByEnv[envId] = approvals
+                val hashMap = cachedConnectorSurfaceHashByEnv.computeIfAbsent(envId) { ConcurrentHashMap() }
+                hashMap.clear()
+                hashMap.putAll(surfaceHashes)
                 return
             }
         }
@@ -1115,22 +1129,66 @@ internal class LiveSettingsSuiteService(
         }
     }
 
+    private suspend fun fetchMainBotConnectorAccess(envId: String): Map<String, SettingsConnectorAccess> {
+        val botsPair = performHostHttp(envId, "GET", "/api/connectors/bots") ?: return emptyMap()
+        if (botsPair.first !in 200..299) return emptyMap()
+        val root = runCatching { JSONObject(botsPair.second) }.getOrNull() ?: return emptyMap()
+        val arr = root.optJSONArray("bots") ?: return emptyMap()
+        val mainBotId = resolvedMainBotId(envId)
+        var targetBot: JSONObject? = null
+        for (i in 0 until arr.length()) {
+            val b = arr.optJSONObject(i) ?: continue
+            val id = b.optString("botId")
+            if (id == mainBotId) {
+                targetBot = b
+                break
+            }
+            if (targetBot == null && b.optString("role") == "main") {
+                targetBot = b
+            }
+        }
+        val bindings = targetBot?.optJSONObject("connectors") ?: return emptyMap()
+        val grants = bindings.optJSONObject("connectors") ?: return emptyMap()
+        val out = LinkedHashMap<String, SettingsConnectorAccess>()
+        val keys = grants.keys()
+        while (keys.hasNext()) {
+            val connId = keys.next()
+            val grant = grants.optJSONObject(connId) ?: continue
+            val rawAccess = grant.optString("access")
+            if (rawAccess.isNotBlank()) {
+                out[connId] = parseConnectorAccess(rawAccess, enabled = rawAccess != "off")
+            }
+        }
+        return out
+    }
+
     private data class PlannedHostRpc(
         val method: String,
         val params: JSONObject,
         val onSuccess: ((String) -> Unit)? = null,
     )
 
+    private fun desktopOnlyFailure(message: String): M4CResult.Failure =
+        M4CResult.Failure(M4CServiceError.ValidationFailed(message))
+
+    internal fun lastConnectorOAuthUrl(connectorId: String): String? =
+        cachedConnectorOAuthUrlById[connectorId]
+
     override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> {
         val envId = targetEnvironmentId()
         when (mutation) {
             is SettingsMutation.RunConfirmed -> return applyConfirmed(envId, mutation.confirmation)
-            is SettingsMutation.SetConnectorAccess -> return applyConnectorAccess(envId, mutation.connectorId, mutation.access)
+            is SettingsMutation.SetConnectorAccess -> return applyConnectorAccess(envId, mutation.connectorId, mutation.access, mutation.botId)
+            is SettingsMutation.CompleteConnectorOAuth -> return applyConnectorOAuthComplete(envId, mutation.state, mutation.code)
+            is SettingsMutation.SaveConnectorSecret -> return applyConnectorVaultSecret(envId, mutation.connectorId, mutation.slotName, mutation.value)
+            is SettingsMutation.Toggle -> {
+                desktopOnlyToggleMessage(mutation.id)?.let { return desktopOnlyFailure(it) }
+            }
             is SettingsMutation.Choose -> {
                 if (mutation.id.startsWith(SettingsControlIds.CONNECTOR_ACCESS_PREFIX)) {
                     val connectorId = mutation.id.removePrefix(SettingsControlIds.CONNECTOR_ACCESS_PREFIX)
                     val access = SettingsConnectorAccess.entries.getOrNull(mutation.index) ?: return loadSnapshot()
-                    return applyConnectorAccess(envId, connectorId, access)
+                    return applyConnectorAccess(envId, connectorId, access, null)
                 }
             }
             is SettingsMutation.Act -> {
@@ -1141,9 +1199,15 @@ internal class LiveSettingsSuiteService(
                 }
                 if (mutation.id.startsWith(SettingsControlIds.CONNECTOR_TOGGLE_PREFIX)) {
                     val connectorId = mutation.id.removePrefix(SettingsControlIds.CONNECTOR_TOGGLE_PREFIX)
-                    val existing = envId?.let { cachedConnectorsByEnv[it] }?.firstOrNull { it.id == connectorId }
-                    val nextAccess = if (existing?.enabled == true) SettingsConnectorAccess.OFF else SettingsConnectorAccess.READ
-                    return applyConnectorAccess(envId, connectorId, nextAccess)
+                    return applyConnectorToggle(envId, connectorId)
+                }
+                if (mutation.id.startsWith(SettingsControlIds.CONNECTOR_RECONSENT_PREFIX)) {
+                    val connectorId = mutation.id.removePrefix(SettingsControlIds.CONNECTOR_RECONSENT_PREFIX)
+                    return applyConnectorReconsentOrOAuth(envId, connectorId)
+                }
+                if (mutation.id.startsWith(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX)) {
+                    val connectorId = mutation.id.removePrefix(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX)
+                    return applyConnectorOAuthLogin(envId, connectorId)
                 }
                 if (mutation.id.startsWith(SettingsControlIds.GOAT_BOT_RESET_SESSION_PREFIX)) {
                     val botId = mutation.id.removePrefix(SettingsControlIds.GOAT_BOT_RESET_SESSION_PREFIX)
@@ -1194,6 +1258,8 @@ internal class LiveSettingsSuiteService(
                 PlannedHostRpc("update_project", JSONObject().put("projectId", mutation.projectKey).put("archived", mutation.archived))
             is SettingsMutation.RunConfirmed,
             is SettingsMutation.SetConnectorAccess,
+            is SettingsMutation.CompleteConnectorOAuth,
+            is SettingsMutation.SaveConnectorSecret,
             -> null
         }
         if (planned == null) return loadSnapshot()
@@ -1211,19 +1277,23 @@ internal class LiveSettingsSuiteService(
         }
     }
 
+    private fun desktopOnlyToggleMessage(id: String): String? = when (id) {
+        SettingsControlIds.THREAD_RESUME_LIMITS ->
+            "Auto-resuming threads after usage limits is managed on GOAT Desktop."
+        SettingsControlIds.THREAD_SNOOZE ->
+            "Snoozing limited threads is managed on GOAT Desktop."
+        SettingsControlIds.THREAD_AUTO_SETTLE_MERGED ->
+            "Auto-settling merged threads is managed on GOAT Desktop."
+        SettingsControlIds.SERVER_AWAKE ->
+            "Keep awake while agents work is managed on GOAT Desktop."
+        SettingsControlIds.SERVER_UPDATES ->
+            "Automatic server updates are managed on GOAT Desktop."
+        SettingsControlIds.GOAT_BOT_AUTO_WORKER ->
+            "Auto-worker settings are managed on GOAT Desktop."
+        else -> null
+    }
+
     private fun handleToggleMutation(envId: String?, id: String, value: Boolean): PlannedHostRpc? = when {
-        id == SettingsControlIds.THREAD_RESUME_LIMITS ->
-            PlannedHostRpc("update_settings", JSONObject().put("autoResumeLimitedThreads", value)) {
-                recordConfirmedHostToggle(envId, id, value)
-            }
-        id == SettingsControlIds.THREAD_SNOOZE ->
-            PlannedHostRpc("update_settings", JSONObject().put("snoozeLimitedThreads", value)) {
-                recordConfirmedHostToggle(envId, id, value)
-            }
-        id == SettingsControlIds.THREAD_AUTO_SETTLE_MERGED ->
-            PlannedHostRpc("update_settings", JSONObject().put("sidebarAutoSettleOnMerge", value)) {
-                recordConfirmedHostToggle(envId, id, value)
-            }
         id == SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS ->
             PlannedHostRpc("update_settings", JSONObject().put("promptSuggestions", value)) {
                 recordConfirmedHostToggle(envId, id, value)
@@ -1247,18 +1317,6 @@ internal class LiveSettingsSuiteService(
             val merged = currentHostNotificationsJson(envId).put("phoneOnlyWhenAway", value)
             PlannedHostRpc("update_settings", JSONObject().put("notifications", merged))
         }
-        id == SettingsControlIds.SERVER_AWAKE ->
-            PlannedHostRpc("update_settings", JSONObject().put("keepAwakeWhileAgentsWork", value)) {
-                recordConfirmedHostToggle(envId, id, value)
-            }
-        id == SettingsControlIds.SERVER_UPDATES ->
-            PlannedHostRpc("update_settings", JSONObject().put("automaticServerUpdates", value)) {
-                recordConfirmedHostToggle(envId, id, value)
-            }
-        id == SettingsControlIds.GOAT_BOT_AUTO_WORKER ->
-            PlannedHostRpc("update_settings", JSONObject().put("autoWorker", value)) {
-                recordConfirmedHostToggle(envId, id, value)
-            }
         id == SettingsControlIds.GOAT_BOT_SESSION_ROUTING -> {
             val botId = resolvedMainBotId(envId)
             PlannedHostRpc(
@@ -1534,48 +1592,197 @@ internal class LiveSettingsSuiteService(
         envId: String?,
         connectorId: String,
         access: SettingsConnectorAccess,
+        explicitBotId: String? = null,
     ): M4CResult<SettingsSuiteSnapshot> {
+        val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
         val wireAccess = when (access) {
             SettingsConnectorAccess.OFF -> "off"
             SettingsConnectorAccess.READ -> "read_only"
             SettingsConnectorAccess.READ_WRITE -> "read_write"
         }
-        val botId = resolvedMainBotId(envId)
-        if (envId != null) {
-            val httpRes = performHostHttp(
-                envId,
-                "POST",
-                "/api/connectors/bot-scope",
-                JSONObject()
-                    .put("botId", botId)
-                    .put("connectorId", connectorId)
-                    .put("access", wireAccess),
+        val botId = explicitBotId?.takeIf { it.isNotBlank() } ?: resolvedMainBotId(target)
+        val httpRes = performHostHttp(
+            target,
+            "POST",
+            "/api/connectors/bot-scope",
+            JSONObject()
+                .put("botId", botId)
+                .put("connectorId", connectorId)
+                .put("access", wireAccess),
+        ) ?: return M4CResult.Failure(M4CServiceError.Offline("Connector tunnel is unavailable."))
+        if (httpRes.first !in 200..299) {
+            return M4CResult.Failure(
+                if (httpRes.first == 503) M4CServiceError.Offline(extractHttpError(httpRes.second, "Could not reach connector host."))
+                else M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, "Could not update connector access on this host.")),
             )
-            if (httpRes != null) {
-                if (httpRes.first in 200..299) {
-                    cachedConnectorsByEnv[envId] = cachedConnectorsByEnv[envId].orEmpty().map { c ->
-                        if (c.id == connectorId) {
-                            c.copy(
-                                access = access,
-                                enabled = access != SettingsConnectorAccess.OFF,
-                                status = if (access == SettingsConnectorAccess.OFF) SettingsConnectorStatus.DISABLED else SettingsConnectorStatus.CONNECTED,
-                            )
-                        } else c
-                    }
-                    return loadSnapshot()
-                }
-                if (httpRes.first !in setOf(404, 405, 501)) {
-                    return M4CResult.Failure(M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, "Could not update connector access.")))
-                }
+        }
+        cachedConnectorsByEnv[target] = cachedConnectorsByEnv[target].orEmpty().map { c ->
+            if (c.id == connectorId) c.copy(access = access) else c
+        }
+        return loadSnapshot()
+    }
+
+    private suspend fun applyConnectorToggle(
+        envId: String?,
+        connectorId: String,
+    ): M4CResult<SettingsSuiteSnapshot> {
+        val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+        var existing = cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId }
+        if (existing == null) {
+            refreshConnectors(target)
+            existing = cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId }
+        }
+        val nextEnabled = !(existing?.enabled ?: true)
+        val httpRes = performHostHttp(
+            target,
+            "POST",
+            "/api/connectors/update",
+            JSONObject()
+                .put("connectorId", connectorId)
+                .put("enabled", nextEnabled),
+        ) ?: return M4CResult.Failure(M4CServiceError.Offline("Connector tunnel is unavailable."))
+        if (httpRes.first !in 200..299) {
+            return M4CResult.Failure(
+                if (httpRes.first == 503) M4CServiceError.Offline(extractHttpError(httpRes.second, "Could not reach connector host."))
+                else M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, "Could not update connector state.")),
+            )
+        }
+        cachedConnectorsByEnv[target] = cachedConnectorsByEnv[target].orEmpty().map { c ->
+            if (c.id == connectorId) {
+                c.copy(
+                    enabled = nextEnabled,
+                    status = if (nextEnabled) SettingsConnectorStatus.CONNECTED else SettingsConnectorStatus.DISABLED,
+                )
+            } else c
+        }
+        return loadSnapshot()
+    }
+
+    private suspend fun applyConnectorReconsentOrOAuth(
+        envId: String?,
+        connectorId: String,
+    ): M4CResult<SettingsSuiteSnapshot> {
+        val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+        var existing = cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId }
+        if (existing == null) {
+            refreshConnectors(target)
+            existing = cachedConnectorsByEnv[target]?.firstOrNull { it.id == connectorId }
+        }
+        if (existing != null && existing.status != SettingsConnectorStatus.NEEDS_RECONSENT && existing.oauthSupported) {
+            return applyConnectorOAuthLogin(target, connectorId)
+        }
+        var surfaceHash = cachedConnectorSurfaceHashByEnv[target]?.get(connectorId).orEmpty()
+        if (surfaceHash.isBlank()) {
+            refreshConnectors(target)
+            surfaceHash = cachedConnectorSurfaceHashByEnv[target]?.get(connectorId).orEmpty()
+        }
+        if (surfaceHash.isBlank()) {
+            return M4CResult.Failure(
+                M4CServiceError.ValidationFailed("Connector surface hash is unavailable; refresh connectors and try again."),
+            )
+        }
+        val httpRes = performHostHttp(
+            target,
+            "POST",
+            "/api/connectors/update",
+            JSONObject()
+                .put("connectorId", connectorId)
+                .put("reconsent", true)
+                .put("expectedSurfaceHash", surfaceHash),
+        ) ?: return M4CResult.Failure(M4CServiceError.Offline("Connector tunnel is unavailable."))
+        if (httpRes.first !in 200..299) {
+            return M4CResult.Failure(
+                if (httpRes.first == 503) M4CServiceError.Offline(extractHttpError(httpRes.second, "Could not reach connector host."))
+                else M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, "Could not re-consent connector.")),
+            )
+        }
+        return loadSnapshot()
+    }
+
+    private suspend fun applyConnectorOAuthLogin(
+        envId: String?,
+        connectorId: String,
+    ): M4CResult<SettingsSuiteSnapshot> {
+        val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+        val scheme = BuildConfig.APP_SCHEME.trim().takeIf { it in CONNECTOR_MOBILE_SCHEMES }
+        val body = JSONObject()
+            .put("server", connectorId)
+            .put("returnToMobileApp", scheme != null)
+            .apply { if (scheme != null) put("mobileScheme", scheme) }
+        val httpRes = performHostHttp(target, "POST", "/api/connectors/oauth/login", body)
+            ?: return M4CResult.Failure(M4CServiceError.Offline("Connector tunnel is unavailable."))
+        if (httpRes.first !in 200..299) {
+            val fallback = if (httpRes.first == 412) {
+                "Configure GOAT2_MCP_OAUTH_MOBILE_REDIRECT_URI on your computer or complete OAuth on GOAT Desktop and use the manual callback fallback."
+            } else {
+                "Could not start connector OAuth sign-in."
             }
+            return M4CResult.Failure(
+                if (httpRes.first == 503) M4CServiceError.Offline(extractHttpError(httpRes.second, "Could not reach connector host."))
+                else M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, fallback)),
+            )
         }
-        val params = JSONObject()
-            .put("name", connectorId)
-            .put("enabled", access != SettingsConnectorAccess.OFF)
-        return when (val res = performScopedRpc(envId, "patch_mcp_server", params)) {
-            is CoreValueResult.Failure -> res.toM4c()
-            is CoreValueResult.Success -> loadSnapshot()
+        runCatching { JSONObject(httpRes.second) }.getOrNull()
+            ?.optString("authorizationUrl")
+            ?.trim()
+            ?.takeIf { it.startsWith("https://") }
+            ?.let { url -> cachedConnectorOAuthUrlById[connectorId] = url }
+        return loadSnapshot()
+    }
+
+    private suspend fun applyConnectorOAuthComplete(
+        envId: String?,
+        state: String,
+        code: String,
+    ): M4CResult<SettingsSuiteSnapshot> {
+        val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+        val trimmedState = state.trim()
+        val trimmedCode = code.trim()
+        if (trimmedState.isEmpty() || trimmedCode.isEmpty()) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("OAuth state and authorization code are required."))
         }
+        val httpRes = performHostHttp(
+            target,
+            "POST",
+            "/api/connectors/oauth/complete",
+            JSONObject().put("state", trimmedState).put("code", trimmedCode),
+        ) ?: return M4CResult.Failure(M4CServiceError.Offline("Connector tunnel is unavailable."))
+        if (httpRes.first !in 200..299) {
+            return M4CResult.Failure(
+                if (httpRes.first == 503) M4CServiceError.Offline(extractHttpError(httpRes.second, "Could not reach connector host."))
+                else M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, "Could not complete connector OAuth callback.")),
+            )
+        }
+        return loadSnapshot()
+    }
+
+    private suspend fun applyConnectorVaultSecret(
+        envId: String?,
+        connectorId: String,
+        slotName: String,
+        value: String,
+    ): M4CResult<SettingsSuiteSnapshot> {
+        val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+        val trimmedSlot = slotName.trim()
+        if (trimmedSlot.isEmpty() || value.isEmpty()) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Secret slot name and value are required."))
+        }
+        val httpRes = performHostHttp(
+            target,
+            "POST",
+            "/api/connectors/vault-secret",
+            JSONObject()
+                .put("connectorId", connectorId)
+                .put("slotName", trimmedSlot)
+                .put("value", value),
+        ) ?: return M4CResult.Failure(M4CServiceError.Offline("Connector tunnel is unavailable."))
+        if (httpRes.first !in 200..299) {
+            return M4CResult.Failure(
+                if (httpRes.first == 503) M4CServiceError.Offline(extractHttpError(httpRes.second, "Could not reach connector host."))
+                else M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, "Could not save connector secret to host vault.")),
+            )
+        }
+        return loadSnapshot()
     }
 
     private suspend fun applyConfirmed(
@@ -1586,10 +1793,16 @@ internal class LiveSettingsSuiteService(
         is SettingsConfirmation.SignOut -> {
             val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
             val httpRes = performHostHttp(target, "POST", "/api/account/logout", JSONObject())
-            cloudCallsProvider()?.signOutCloudAccount()
-            if (httpRes != null && httpRes.first !in 200..299) {
-                M4CResult.Failure(M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, "Could not sign out on this machine.")))
+                ?: return M4CResult.Failure(M4CServiceError.Offline("Account tunnel is unavailable."))
+            if (httpRes.first !in 200..299) {
+                val fallback = if (httpRes.first == 403) {
+                    "A remote caller cannot log out, unbind, or switch the account on this machine. Sign out directly on GOAT Desktop."
+                } else {
+                    "Could not sign out on this machine."
+                }
+                M4CResult.Failure(M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, fallback)))
             } else {
+                cloudCallsProvider()?.signOutCloudAccount()
                 cachedAccountState = cachedAccountState?.copy(signedIn = false)
                 loadSnapshot()
             }
@@ -1600,7 +1813,12 @@ internal class LiveSettingsSuiteService(
             if (httpRes == null) {
                 M4CResult.Failure(M4CServiceError.Offline("Account tunnel is unavailable."))
             } else if (httpRes.first !in 200..299) {
-                M4CResult.Failure(M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, "Could not unbind mesh from account.")))
+                val fallback = if (httpRes.first == 403) {
+                    "A remote caller cannot log out, unbind, or switch the account on this machine. Unbind directly on GOAT Desktop."
+                } else {
+                    "Could not unbind mesh from account."
+                }
+                M4CResult.Failure(M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, fallback)))
             } else {
                 cachedAccountState = cachedAccountState?.copy(signedIn = false, meshBound = false, deletedMeshStillBound = false)
                 loadSnapshot()
@@ -1827,23 +2045,12 @@ internal class LiveSettingsSuiteService(
 
     override suspend fun setChecklistDismissed(dismissed: Boolean): M4CResult<SettingsSuiteSnapshot> {
         synchronized(localPreferencesLock) { localToggles["onboarding.checklistDismissed"] = dismissed }
-        if (dismissed) {
-            val now = LiveGoatCoreClientProjections.formatRfc3339Utc(runtime.clockMs())
-            val params = JSONObject().put("patch", JSONObject().put("onboardingCompletedAt", now))
-            val res = performScopedRpc(null, "client_settings_update", params)
-            if (res is CoreValueResult.Failure) return res.toM4c()
-        }
         return loadSnapshot()
     }
 
     override suspend fun resetChecklistProgress(): M4CResult<SettingsSuiteSnapshot> {
         synchronized(localPreferencesLock) { localToggles["onboarding.checklistDismissed"] = false }
-        val now = LiveGoatCoreClientProjections.formatRfc3339Utc(runtime.clockMs())
-        val params = JSONObject().put("patch", JSONObject().put("onboardingStartedAt", now))
-        return when (val res = performScopedRpc(null, "client_settings_update", params)) {
-            is CoreValueResult.Failure -> res.toM4c()
-            is CoreValueResult.Success -> loadSnapshot()
-        }
+        return loadSnapshot()
     }
 
     override suspend fun reconnectMachine(machineId: String): M4CResult<SettingsSuiteSnapshot> {
@@ -2041,8 +2248,8 @@ internal class LiveSettingsSuiteService(
             ?: (runtime.frames.hostSupportsCapability(environmentId, "host_memory") ||
                 runtime.frames.memoryStatusFor(environmentId) != null ||
                 connected)
-        val cleanupJson = hostSettings?.optJSONObject("storageCleanup")
-            ?: hostSettings?.optJSONObject("worktreeCleanup")
+        val cleanupJson = hostSettings?.optJSONObject("worktreeCleanup")
+            ?: hostSettings?.optJSONObject("storageCleanup")
         val worktreeCleanup = if (cleanupJson != null) {
             WorktreeCleanupSettings(
                 worktreeKeepRecent = if (cleanupJson.has("worktreeKeepRecent") && !cleanupJson.isNull("worktreeKeepRecent")) cleanupJson.optInt("worktreeKeepRecent") else null,
@@ -2071,9 +2278,17 @@ internal class LiveSettingsSuiteService(
                 machineKind = meta?.platform,
                 localEnvironmentCount = ws.hosts.size,
                 currentHub = currentHub,
+                canMaintain = false,
+                canManageProviders = false,
+                canUpdateSettings = false,
                 memoryReachable = memoryReachable,
                 serverVersion = serverVersion,
-                capabilities = EnvironmentCapabilities(),
+                capabilities = EnvironmentCapabilities(
+                    storageCleanup = false,
+                    serverSelfUpdate = "desktop-managed",
+                    desktopAppUpdate = false,
+                    serverUpdateThreadContinuation = false,
+                ),
                 worktreeCleanup = worktreeCleanup,
                 providers = providers,
                 directConnection = EnvironmentDirectConnectionState(
@@ -2102,20 +2317,8 @@ internal class LiveSettingsSuiteService(
         }
     }
 
-    override suspend fun setEnvironmentEnabled(environmentId: String, enabled: Boolean): M4CResult<EnvironmentDetailData> {
-        val params = JSONObject().put("machine", runtime.machineRefJson(environmentId)).put("enabled", enabled)
-        return when (val res = performScopedRpc(environmentId, "set_machine_enabled", params)) {
-            is CoreValueResult.Failure -> res.toM4c()
-            is CoreValueResult.Success -> {
-                machineEnabledOverrides[environmentId] = enabled
-                when (val detail = loadEnvironmentDetail(environmentId)) {
-                    is M4CResult.Failure -> detail
-                    is M4CResult.Success -> detail.value?.let { M4CResult.Success(it.copy(enabled = enabled)) }
-                        ?: M4CResult.Failure(M4CServiceError.NotFound("Environment"))
-                }
-            }
-        }
-    }
+    override suspend fun setEnvironmentEnabled(environmentId: String, enabled: Boolean): M4CResult<EnvironmentDetailData> =
+        desktopOnlyFailure("Enabling or disabling a machine is only available on GOAT Desktop.")
 
     override suspend fun removeEnvironment(environmentId: String): M4CResult<Unit> =
         when (val res = removeHost(environmentId)) {
@@ -2125,10 +2328,7 @@ internal class LiveSettingsSuiteService(
             is CoreActionResult.Rejected -> M4CResult.Failure(M4CServiceError.ValidationFailed(res.message))
         }
 
-    override suspend fun updateWorktreeCleanup(
-        environmentId: String,
-        patch: WorktreeCleanupPatch,
-    ): M4CResult<EnvironmentDetailData> {
+    internal fun encodeWorktreeCleanupSettingsPayload(patch: WorktreeCleanupPatch): JSONObject {
         val wc = JSONObject().apply {
             if (patch.hasWorktreeKeepRecent) put("worktreeKeepRecent", patch.worktreeKeepRecent ?: JSONObject.NULL)
             if (patch.hasWorktreeAfterDays) put("worktreeAfterDays", patch.worktreeAfterDays ?: JSONObject.NULL)
@@ -2137,31 +2337,21 @@ internal class LiveSettingsSuiteService(
             if (patch.hasWorktreeSnapshotDays) put("worktreeSnapshotDays", patch.worktreeSnapshotDays ?: JSONObject.NULL)
             patch.worktreeCleanupPreview?.let { put("worktreeCleanupPreview", it) }
         }
-        return when (val res = performScopedRpc(environmentId, "update_settings", JSONObject().put("storageCleanup", wc))) {
-            is CoreValueResult.Failure -> res.toM4c()
-            is CoreValueResult.Success -> when (val detail = loadEnvironmentDetail(environmentId)) {
-                is M4CResult.Failure -> detail
-                is M4CResult.Success -> detail.value?.let { M4CResult.Success(it) }
-                    ?: M4CResult.Failure(M4CServiceError.NotFound("Environment"))
-            }
-        }
+        return JSONObject().put("worktreeCleanup", wc)
     }
+
+    override suspend fun updateWorktreeCleanup(
+        environmentId: String,
+        patch: WorktreeCleanupPatch,
+    ): M4CResult<EnvironmentDetailData> =
+        desktopOnlyFailure("Worktree cleanup settings are managed on GOAT Desktop.")
 
     override suspend fun respondWorktreeCleanupPreview(
         environmentId: String,
         previewId: String,
         response: String,
-    ): M4CResult<EnvironmentDetailData> {
-        val params = JSONObject().put("previewId", previewId).put("response", response)
-        return when (val res = performScopedRpc(environmentId, "respond_worktree_cleanup_preview", params)) {
-            is CoreValueResult.Failure -> res.toM4c()
-            is CoreValueResult.Success -> when (val detail = loadEnvironmentDetail(environmentId)) {
-                is M4CResult.Failure -> detail
-                is M4CResult.Success -> detail.value?.let { M4CResult.Success(it) }
-                    ?: M4CResult.Failure(M4CServiceError.NotFound("Environment"))
-            }
-        }
-    }
+    ): M4CResult<EnvironmentDetailData> =
+        desktopOnlyFailure("Responding to a worktree cleanup preview is only available on GOAT Desktop.")
 
     override suspend fun checkEnvironmentUpdate(environmentId: String): M4CResult<String?> {
         val params = JSONObject()
@@ -2215,17 +2405,8 @@ internal class LiveSettingsSuiteService(
     override suspend fun updateEnvironmentServer(
         environmentId: String,
         targetVersion: String,
-    ): M4CResult<EnvironmentDetailData> {
-        val params = JSONObject().put("serverIds", JSONArray().put(environmentId)).put("runtimeIds", JSONArray())
-        return when (val res = performScopedRpc(environmentId, "fleet_update_apply", params)) {
-            is CoreValueResult.Failure -> res.toM4c()
-            is CoreValueResult.Success -> when (val detail = loadEnvironmentDetail(environmentId)) {
-                is M4CResult.Failure -> detail
-                is M4CResult.Success -> detail.value?.let { M4CResult.Success(it) }
-                    ?: M4CResult.Failure(M4CServiceError.NotFound("Environment"))
-            }
-        }
-    }
+    ): M4CResult<EnvironmentDetailData> =
+        desktopOnlyFailure("Applying a GOAT server update is only available on GOAT Desktop.")
 
     override suspend fun refreshEnvironmentProviders(environmentId: String): M4CResult<EnvironmentDetailData> =
         when (val res = performScopedRpc(environmentId, "refresh_providers", JSONObject().put("refreshModels", true))) {
@@ -2242,14 +2423,7 @@ internal class LiveSettingsSuiteService(
         driver: String,
         instanceId: String,
     ): M4CResult<EnvironmentDetailData> =
-        when (val res = performScopedRpc(environmentId, "update_provider", JSONObject().put("instanceId", instanceId))) {
-            is CoreValueResult.Failure -> res.toM4c()
-            is CoreValueResult.Success -> when (val detail = loadEnvironmentDetail(environmentId)) {
-                is M4CResult.Failure -> detail
-                is M4CResult.Success -> detail.value?.let { M4CResult.Success(it) }
-                    ?: M4CResult.Failure(M4CServiceError.NotFound("Environment"))
-            }
-        }
+        desktopOnlyFailure("Updating provider runtimes is only available on GOAT Desktop.")
 
     // ---- Scheduled Tasks CRUD ----
 
@@ -2284,7 +2458,9 @@ internal class LiveSettingsSuiteService(
                 val root = runCatching { JSONObject(res.value) }.getOrNull()
                 val arr = root?.optJSONArray("scheduledTasks") ?: root?.optJSONArray("tasks") ?: continue
                 for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)?.let { tasks.add(parseScheduledTaskRecord(env.environmentId, it)) }
+                    val obj = arr.optJSONObject(i) ?: continue
+                    if (isAppEventSchedule(obj)) continue
+                    tasks.add(parseScheduledTaskRecord(env.environmentId, obj))
                 }
             }
         }
@@ -2297,7 +2473,9 @@ internal class LiveSettingsSuiteService(
         query: String,
     ): M4CResult<List<ScheduledTaskBranchOption>> {
         val cwd = runtime.frames.projectsForEnvironment(environmentId)
-            .firstOrNull { it.id == projectId }?.workspaceRoot?.ifBlank { "." } ?: "."
+            .firstOrNull { it.id == projectId }?.workspaceRoot?.trim()
+            ?.takeIf { isAbsoluteWorkspacePath(it) }
+            ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Project workspace path is unavailable."))
         val params = JSONObject().put("cwd", cwd).apply { if (query.isNotBlank()) put("query", query) }
         return when (val res = performScopedRpc(environmentId, LiveGitHostCalls.METHOD_LIST_REFS, params)) {
             is CoreValueResult.Failure -> res.toM4c()
@@ -2322,16 +2500,24 @@ internal class LiveSettingsSuiteService(
         input: ScheduledTaskUpsertRequest,
     ): M4CResult<ScheduledTaskRecord> {
         val isUpdate = !input.id.isNullOrBlank() && input.requireExisting
+        if (!isUpdate && input.schedule is ScheduledTaskSchedule.Webhook) {
+            return desktopOnlyFailure("Webhook routines can only be created on GOAT Desktop.")
+        }
         val method = if (isUpdate) "update_scheduled_task" else "create_scheduled_task"
         val params = JSONObject().apply {
-            if (isUpdate) put("scheduledTaskId", input.id)
+            if (isUpdate) {
+                put("scheduledTaskId", input.id)
+            } else {
+                if (input.projectId.isNotBlank()) put("projectId", input.projectId)
+                input.threadId?.takeIf { it.isNotBlank() }?.let { put("boundThreadId", it) }
+            }
             input.title.trim().takeIf { it.isNotEmpty() }?.let { put("title", it.take(200)) }
             put("prompt", input.prompt.trim().ifEmpty { input.title.trim().ifEmpty { "Scheduled task" } })
             put("enabled", input.enabled)
-            if (input.projectId.isNotBlank()) put("projectId", input.projectId)
-            input.threadId?.takeIf { it.isNotBlank() }?.let { put("boundThreadId", it) }
             normalizeNotificationPolicy(input.notificationPolicy)?.let { put("notificationPolicy", it) }
-            put("schedule", encodeSchedule(input.schedule))
+            if (!isUpdate || input.schedule !is ScheduledTaskSchedule.Webhook) {
+                put("schedule", encodeSchedule(input.schedule))
+            }
         }
         return when (val res = performScopedRpc(environmentId, method, params)) {
             is CoreValueResult.Failure -> res.toM4c()
@@ -2370,8 +2556,11 @@ internal class LiveSettingsSuiteService(
             patch.title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it.take(200)) }
             patch.prompt?.trim()?.takeIf { it.isNotEmpty() }?.let { put("prompt", it) }
             patch.enabled?.let { put("enabled", it) }
-            patch.schedule?.let { put("schedule", encodeSchedule(it)) }
+            patch.schedule?.takeIf { it !is ScheduledTaskSchedule.Webhook }?.let { put("schedule", encodeSchedule(it)) }
             normalizeNotificationPolicy(patch.notificationPolicy)?.let { put("notificationPolicy", it) }
+        }
+        if (patch.schedule is ScheduledTaskSchedule.Webhook && params.length() <= 1) {
+            return desktopOnlyFailure("Webhook routine schedules can only be edited on GOAT Desktop.")
         }
         return when (val res = performScopedRpc(environmentId, "update_scheduled_task", params)) {
             is CoreValueResult.Failure -> res.toM4c()
@@ -2386,16 +2575,7 @@ internal class LiveSettingsSuiteService(
         environmentId: String,
         taskId: String,
     ): M4CResult<ScheduledTaskRecord> =
-        when (val res = performScopedRpc(environmentId, "rotate_webhook_token", JSONObject().put("scheduledTaskId", taskId))) {
-            is CoreValueResult.Failure -> res.toM4c()
-            is CoreValueResult.Success -> {
-                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val taskObj = root.optJSONObject("scheduledTask")
-                    ?: root.optJSONObject("scheduledTaskWebhookRotation")?.optJSONObject("task")
-                    ?: root
-                M4CResult.Success(parseScheduledTaskRecord(environmentId, taskObj))
-            }
-        }
+        desktopOnlyFailure("Rotating a webhook URL token is only available on GOAT Desktop. Rotate the signing secret from mobile instead.")
 
     override suspend fun rotateScheduledTaskWebhookSecret(
         environmentId: String,
@@ -2424,6 +2604,12 @@ internal class LiveSettingsSuiteService(
         }
 
     // ---- Parsers ----
+
+    private fun isAppEventSchedule(obj: JSONObject): Boolean =
+        obj.optJSONObject("schedule")?.optString("type")?.equals("app_event", ignoreCase = true) == true
+
+    private fun isAbsoluteWorkspacePath(path: String): Boolean =
+        path.startsWith("/") || (path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
 
     private fun normalizeNotificationPolicy(raw: String?): String? = when (raw?.trim()) {
         "all_runs", "failed_runs_only", "important_updates" -> raw.trim()
@@ -2689,8 +2875,12 @@ internal class LiveSettingsSuiteService(
         }
     }
 
-    private fun parseConnectorsSnapshot(root: JSONObject): Pair<List<SettingsConnector>, List<SettingsConnectorApproval>> {
+    private fun parseConnectorsSnapshot(
+        root: JSONObject,
+        botAccessByConnectorId: Map<String, SettingsConnectorAccess> = emptyMap(),
+    ): Triple<List<SettingsConnector>, List<SettingsConnectorApproval>, Map<String, String>> {
         val connArr = root.optJSONArray("connectors") ?: JSONArray()
+        val surfaceHashes = LinkedHashMap<String, String>()
         val connectors = buildList(connArr.length()) {
             for (i in 0 until connArr.length()) {
                 val c = connArr.optJSONObject(i) ?: continue
@@ -2706,16 +2896,23 @@ internal class LiveSettingsSuiteService(
                     "disabled" -> SettingsConnectorStatus.DISABLED
                     else -> if (enabled) SettingsConnectorStatus.CONNECTED else SettingsConnectorStatus.DISABLED
                 }
+                c.optString("surfaceHash").trim().takeIf { it.isNotEmpty() }?.let { surfaceHashes[id] = it }
                 val spec = c.optJSONObject("spec")
                 val oauthSupported = spec?.optBoolean("oauth_supported", false) == true ||
                     spec?.optBoolean("oauthSupported", false) == true ||
                     c.optBoolean("oauthSupported", false)
+                val explicitAccess = c.optString("access").takeIf { it.isNotBlank() }
+                val resolvedAccess = when {
+                    explicitAccess != null -> parseConnectorAccess(explicitAccess, enabled)
+                    id in botAccessByConnectorId -> botAccessByConnectorId.getValue(id)
+                    else -> parseConnectorAccess(null, enabled)
+                }
                 add(
                     SettingsConnector(
                         id = id,
                         name = c.optString("displayName").ifBlank { c.optString("name").ifBlank { id } },
                         status = status,
-                        access = parseConnectorAccess(c.optString("access"), enabled),
+                        access = resolvedAccess,
                         enabled = enabled,
                         healthDetail = c.optString("healthDetail").ifBlank { null },
                         oauthSupported = oauthSupported,
@@ -2729,7 +2926,8 @@ internal class LiveSettingsSuiteService(
                 val a = appArr.optJSONObject(i) ?: continue
                 val id = a.optString("approvalId").ifBlank { a.optString("id").ifBlank { continue } }
                 val connectorId = a.optString("connectorId")
-                val kind = if (a.optString("kind").equals("draft_to_send", ignoreCase = true)) {
+                val rawKind = a.optString("kind").lowercase(Locale.US)
+                val kind = if (rawKind == "draft_to_send") {
                     SettingsConnectorApprovalKind.DRAFT_TO_SEND
                 } else {
                     SettingsConnectorApprovalKind.INSTALL
@@ -2740,6 +2938,11 @@ internal class LiveSettingsSuiteService(
                         a.optString("name").ifBlank { connectorId.ifBlank { id } }
                     }
                 }
+                val recipientTarget = a.optString("recipientOrTarget").ifBlank { null }
+                val allowedDomains = parseStringList(a.optJSONArray("allowedDomains")).ifEmpty {
+                    listOfNotNull(recipientTarget)
+                }
+                val bodyPreview = a.optString("bodyPreview").ifBlank { a.optString("argumentsPreview") }
                 add(
                     SettingsConnectorApproval(
                         id = id,
@@ -2755,11 +2958,11 @@ internal class LiveSettingsSuiteService(
                         cc = parseStringList(a.optJSONArray("cc")),
                         bcc = parseStringList(a.optJSONArray("bcc")),
                         attachmentNames = parseStringList(a.optJSONArray("attachmentNames")),
-                        subject = a.optString("subject"),
-                        bodyPreview = a.optString("bodyPreview"),
+                        subject = a.optString("subject").ifBlank { a.optString("reason") },
+                        bodyPreview = bodyPreview,
                         serverUrl = a.optString("serverUrl").ifBlank { null },
                         command = a.optString("command").ifBlank { null },
-                        allowedDomains = parseStringList(a.optJSONArray("allowedDomains")),
+                        allowedDomains = allowedDomains,
                         scopes = parseStringList(a.optJSONArray("scopes")),
                         readToolCount = a.optJSONArray("readTools")?.length() ?: 0,
                         writeToolCount = a.optJSONArray("writeTools")?.length() ?: 0,
@@ -2768,7 +2971,7 @@ internal class LiveSettingsSuiteService(
                 )
             }
         }
-        return connectors to approvals
+        return Triple(connectors, approvals, surfaceHashes)
     }
 
     private fun parseVoiceCatalog(environmentId: String, raw: String): SettingsVoiceEnvironmentState {
@@ -2804,20 +3007,33 @@ internal class LiveSettingsSuiteService(
 
     private fun extractHttpError(raw: String, fallback: String): String {
         val obj = runCatching { JSONObject(raw) }.getOrNull()
-        return obj?.optString("message")?.ifBlank { null }
-            ?: obj?.optString("error")?.ifBlank { null }
-            ?: fallback
+        val message = obj?.optString("message")?.trim()?.takeIf { it.isNotEmpty() && !isGenericDeviceHttpError(it) }
+        if (message != null) return message
+        val error = obj?.optString("error")?.trim()?.takeIf { it.isNotEmpty() && !isGenericDeviceHttpError(it) }
+        return error ?: fallback
     }
+
+    private fun isGenericDeviceHttpError(msg: String): Boolean =
+        msg.startsWith("Device request failed (HTTP ", ignoreCase = true) ||
+            msg.contains("does not expose device previews", ignoreCase = true)
 
     companion object {
         private const val CANONICAL_MAIN_BOT_ID = "goat"
         private val HTTP_STATUS_REGEX = Regex("""HTTP (\d{3})""")
+        private val CONNECTOR_MOBILE_SCHEMES = setOf(
+            "goat2",
+            "goat2-dev",
+            "goat2-preview",
+            "goat2-native",
+            "goat2-native-dev",
+        )
 
         /**
          * Canonical `ClientFrame` methods in `crates/goat2-contracts` that accept an optional
          * `"machine"` routing object. Closed frames (scheduled tasks, project CRUD, appearance,
          * client settings, fleet updates, pool_primary_set) forbid unknown fields and MUST NOT
-         * receive an injected `"machine"` property.
+         * receive an injected `"machine"` property. Strictly `LocalUiOnly` frames (`patch_mcp_server`,
+         * `set_machine_enabled`, `update_provider`) are never dispatched from mobile.
          */
         private val MACHINE_ROUTABLE_RPCS = setOf(
             "update_settings",
@@ -2836,10 +3052,7 @@ internal class LiveSettingsSuiteService(
             "slack_channel",
             "archive_thread",
             "delete_thread",
-            "patch_mcp_server",
-            "set_machine_enabled",
             "refresh_providers",
-            "update_provider",
             "list_refs",
         )
 

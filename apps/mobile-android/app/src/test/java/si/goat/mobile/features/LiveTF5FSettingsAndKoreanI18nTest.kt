@@ -1286,14 +1286,11 @@ class LiveTF5FSettingsAndKoreanI18nTest {
         val ok = service.apply(SettingsMutation.Act("connector.approve.apr-99"))
         assertTrue("Succeeding approval must return Success: $ok", ok is M4CResult.Success)
 
-        // P2-4: Fallback patch_mcp_server must NOT send unsupported "access" field
+        // P0-21/P0-22: When /api/connectors/bot-scope returns 404, must NOT fall back to LocalUiOnly patch_mcp_server
         bridge.sentRpcs.clear()
-        service.apply(SettingsMutation.SetConnectorAccess("github-mcp", SettingsConnectorAccess.READ))
-        val mcpRpc = bridge.sentRpcs.last { it.method == "patch_mcp_server" }
-        val mcpParams = JSONObject(mcpRpc.paramsJson)
-        assertEquals("github-mcp", mcpParams.getString("name"))
-        assertTrue(mcpParams.getBoolean("enabled"))
-        assertFalse("P2-4: patch_mcp_server must not send unsupported access field", mcpParams.has("access"))
+        val scope404 = service.apply(SettingsMutation.SetConnectorAccess("github-mcp", SettingsConnectorAccess.READ))
+        assertTrue("404 on /api/connectors/bot-scope must fail cleanly without patch_mcp_server fallback", scope404 is M4CResult.Failure)
+        assertFalse("LocalUiOnly patch_mcp_server must NEVER be sent over Pen", bridge.sentRpcs.any { it.method == "patch_mcp_server" })
     }
 
     @Test
@@ -1450,7 +1447,7 @@ class LiveTF5FSettingsAndKoreanI18nTest {
         val inFilter = wh.filters?.first { it.path == "action" } as WebhookFilterValue.InList
         assertEquals(listOf("opened", "reopened"), inFilter.values)
 
-        // P1-4 encodeSchedule: upsert preserves signature, maxDeliveryAgeMinutes, dedupe, and filters with "value"
+        // P0-22: update_scheduled_task via upsertScheduledTask omits projectId, boundThreadId, and webhook schedule (closed frame + phone_policy_routines)
         bridge.sentRpcs.clear()
         val upsert = service.upsertScheduledTask(
             "env-hub-1",
@@ -1479,16 +1476,11 @@ class LiveTF5FSettingsAndKoreanI18nTest {
             ),
         )
         assertTrue("upsertScheduledTask failed: $upsert", upsert is M4CResult.Success)
-        val sentSchedule = JSONObject(bridge.sentRpcs.last { it.method == "update_scheduled_task" }.paramsJson)
-            .getJSONObject("schedule")
-        assertEquals("X-Hub-Signature-256", sentSchedule.getJSONObject("signature").getString("header"))
-        assertEquals(15, sentSchedule.getInt("maxDeliveryAgeMinutes"))
-        assertEquals("delivery_id", sentSchedule.getJSONObject("dedupe").getString("replayKey"))
-        val sentFilters = sentSchedule.getJSONArray("filters")
-        assertEquals(3, sentFilters.length())
-        assertEquals("opened", sentFilters.getJSONObject(0).getJSONArray("value").getString(0))
-        assertEquals("goat", sentFilters.getJSONObject(1).getString("value"))
-        assertFalse(sentFilters.getJSONObject(2).has("value"))
+        val sentUpdate = JSONObject(bridge.sentRpcs.last { it.method == "update_scheduled_task" }.paramsJson)
+        assertEquals("st-wh-1", sentUpdate.getString("scheduledTaskId"))
+        assertFalse("closed_update_scheduled_task forbids projectId", sentUpdate.has("projectId"))
+        assertFalse("phone_policy_routines forbids boundThreadId on update", sentUpdate.has("boundThreadId"))
+        assertFalse("phone_policy_routines forbids webhook schedule on update", sentUpdate.has("schedule"))
 
         // P1-5: Legacy locale listener can be replaced and cleared without retaining an Activity
         val appContext = RuntimeEnvironment.getApplication()
