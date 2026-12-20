@@ -128,6 +128,40 @@ pub struct ScheduledTaskWebhookFilter {
     pub value: Option<serde_json::Value>,
 }
 
+/// Category of an external MCP server event (`goat://mcp/events`) that can fire a scheduled task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledTaskMcpEventKind {
+    ToolsListChanged,
+    ResourcesUpdated,
+    ResourcesListChanged,
+    PromptsListChanged,
+    ServerStateChanged,
+    ToolApprovalBlocked,
+    Notification,
+}
+
+/// Optional narrowing of an MCP event trigger. Every set field must match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduledTaskMcpEventFilter {
+    /// Exact JSON-RPC notification method, e.g. `notifications/resources/updated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(min = 1, max = 128))]
+    pub method: Option<String>,
+    /// Prefix the event's resource URI must start with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(min = 1, max = 512))]
+    pub uri_prefix: Option<String>,
+    /// Predicates over the event payload (paths are relative to the payload root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(max = 16))]
+    pub payload: Option<Vec<ScheduledTaskWebhookFilter>>,
+}
+
 /// Trigger configuration for a scheduled task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
@@ -207,6 +241,53 @@ pub enum ScheduledTaskSchedule {
         #[serde(default)]
         same_conversation: bool,
     },
+    /// Fires on each matching event an external MCP server publishes on this host.
+    McpEvent {
+        #[schemars(length(min = 1, max = 128))]
+        server: String,
+        event_kind: ScheduledTaskMcpEventKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        filter: Option<ScheduledTaskMcpEventFilter>,
+    },
+    /// Fires on a lifecycle event of a thread in the routine's own project (opt-in; the routine's
+    /// own run threads and bot threads never fire it). Filters see only the safe_generic payload.
+    ThreadEvent {
+        event_kind: ScheduledTaskThreadEventKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        filter: Option<ScheduledTaskThreadEventFilter>,
+    },
+}
+
+/// Thread lifecycle event that can fire a `thread_event` scheduled task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+pub enum ScheduledTaskThreadEventKind {
+    /// A run of the thread finished with outcome `completed`.
+    #[serde(rename = "thread.completed")]
+    ThreadCompleted,
+    /// The thread now waits for a person (a question, sign-in or resend).
+    #[serde(rename = "thread.needs_input")]
+    ThreadNeedsInput,
+    /// A run of the thread finished with outcome `failed`.
+    #[serde(rename = "thread.failed")]
+    ThreadFailed,
+    /// The thread now waits for a person's approval.
+    #[serde(rename = "approval.requested")]
+    ApprovalRequested,
+    /// A pull request linked to the thread appeared or changed state.
+    #[serde(rename = "pr.updated")]
+    PrUpdated,
+}
+
+/// Optional narrowing of a thread event trigger: predicates over its safe_generic payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduledTaskThreadEventFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(max = 16))]
+    pub payload: Option<Vec<ScheduledTaskWebhookFilter>>,
 }
 
 /// Summary of a single firing/run of a scheduled task.

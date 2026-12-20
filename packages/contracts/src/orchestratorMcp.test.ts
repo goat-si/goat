@@ -21,8 +21,10 @@ import { ThreadResult } from "./threadResult.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 
+import { OrchestratorMcpListScheduledTasksResult } from "./orchestratorMcpScheduledTask.ts";
 import {
   OrchestratorMcpScheduledTask,
+  OrchestratorMcpScheduleTaskResult,
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpScheduleTaskInput,
   OrchestratorMcpUpdateScheduledTaskInput,
@@ -883,4 +885,77 @@ it("decodes a running-task next in a newer host's wording", () => {
       next,
     }).next,
   ).toBe(next);
+});
+
+describe("mcp_event schedules on the MCP surface", () => {
+  const mcpEvent = { type: "mcp_event", server: "github", eventKind: "resources_updated" };
+
+  it("lets an update clear the filter with null and keeps the filter on create", () => {
+    const update = Schema.decodeUnknownSync(OrchestratorMcpUpdateScheduledTaskInput);
+    expect(update({ scheduledTaskId: "task", schedule: { ...mcpEvent, filter: null } }).schedule).toEqual({
+      ...mcpEvent,
+      filter: null,
+    });
+    expect(
+      update({
+        scheduledTaskId: "task",
+        schedule: { ...mcpEvent, filter: { uriPrefix: "repo://" } },
+      }).schedule,
+    ).toEqual({ ...mcpEvent, filter: { uriPrefix: "repo://" } });
+    const create = Schema.decodeUnknownSync(OrchestratorMcpScheduleTaskInput);
+    expect(create({ prompt: "Look", schedule: mcpEvent }).schedule).toEqual(mcpEvent);
+  });
+
+  it("decodes mcp_event tasks in schedule.create and schedule.list results", () => {
+    const task = {
+      scheduledTaskId: "task-mcp",
+      title: "On change",
+      prompt: "Look",
+      enabled: true,
+      projectId: "project",
+      boundThreadId: null,
+      schedule: { ...mcpEvent, filter: { payload: [{ path: "state", op: "equals", value: "crashed" }] } },
+      nextRunAt: null,
+      lastRunStatus: "never",
+    };
+    expect(Schema.decodeUnknownSync(OrchestratorMcpScheduleTaskResult)(task).schedule.type).toBe(
+      "mcp_event",
+    );
+    const listed = Schema.decodeUnknownSync(OrchestratorMcpListScheduledTasksResult)({ tasks: [task] });
+    expect(listed.tasks[0]?.schedule).toEqual(task.schedule);
+  });
+});
+
+describe("thread_event schedules on the MCP surface", () => {
+  const threadEvent = { type: "thread_event", eventKind: "thread.failed" };
+
+  it("decodes create and update inputs, including filter null on update", () => {
+    const create = Schema.decodeUnknownSync(OrchestratorMcpScheduleTaskInput);
+    expect(create({ prompt: "Triage", schedule: threadEvent }).schedule).toEqual(threadEvent);
+    const update = Schema.decodeUnknownSync(OrchestratorMcpUpdateScheduledTaskInput);
+    expect(
+      update({ scheduledTaskId: "task", schedule: { ...threadEvent, filter: null } }).schedule,
+    ).toEqual({ ...threadEvent, filter: null });
+  });
+
+  it("decodes thread_event tasks in schedule.create and schedule.list results", () => {
+    const task = {
+      scheduledTaskId: "task-thread",
+      title: "On failure",
+      prompt: "Triage",
+      enabled: true,
+      projectId: "project",
+      boundThreadId: null,
+      schedule: threadEvent,
+      nextRunAt: null,
+      lastRunStatus: "never",
+    };
+    expect(Schema.decodeUnknownSync(OrchestratorMcpScheduleTaskResult)(task).schedule).toEqual(
+      threadEvent,
+    );
+    expect(
+      Schema.decodeUnknownSync(OrchestratorMcpListScheduledTasksResult)({ tasks: [task] }).tasks[0]
+        ?.schedule,
+    ).toEqual(threadEvent);
+  });
 });
