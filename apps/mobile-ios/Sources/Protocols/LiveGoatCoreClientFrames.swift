@@ -106,6 +106,11 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var pendingInboxParts: [String: PendingInboxParts] = [:]
     private var hostLabelsByEnv: [String: String] = [:]
     private var phoneIDByEnv: [String: String] = [:]
+    private var seenPhoneAlertKeys: Set<String> = []
+    private var seenPhoneAlertOrder: [String] = []
+    private var seenTempWebAlertKeys: Set<String> = []
+    private var seenTempWebAlertOrder: [String] = []
+    private static let maxAlertDedupEntries = 256
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
@@ -125,6 +130,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var onCardsCaughtUp: (@Sendable (_ environmentID: String) -> Void)?
     var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
     var onNotificationDismissed: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostNotificationDismissEvent) -> Void)?
+    var onPhoneAlert: (@Sendable (_ environmentID: String, _ event: HostPhoneAlertEvent) -> Void)?
+    var onTemporaryWebSessionAlert: (@Sendable (_ environmentID: String, _ alert: HostTemporaryWebSessionAlertEvent) -> Void)?
 
     static func buildPongReplyIfPing(_ rawJSON: String) -> String? {
         guard rawJSON.contains("\"ping\""),
@@ -351,6 +358,11 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             parsedBotBundlesByKey.removeValue(forKey: "hub:\(environmentID)")
             inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
+            let alertPrefix = "\(environmentID)\u{0000}"
+            seenPhoneAlertKeys = seenPhoneAlertKeys.filter { !$0.hasPrefix(alertPrefix) }
+            seenPhoneAlertOrder.removeAll { $0.hasPrefix(alertPrefix) }
+            seenTempWebAlertKeys = seenTempWebAlertKeys.filter { !$0.hasPrefix(alertPrefix) }
+            seenTempWebAlertOrder.removeAll { $0.hasPrefix(alertPrefix) }
         }
         threadList.clearEnvironment(environmentID)
         catalog.clearEnvironment(environmentID)
@@ -370,8 +382,10 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
               let frameType = root["type"] as? String else {
             return
         }
-        memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
-        livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
+        if frameType != "phone_hello" {
+            memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
+            livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
+        }
         var workspaceChanged = botSettings.handleFrame(frameType, root: root, environmentID: environmentID)
         var changedThreadsToNotify: [(environmentID: String, rawThreadID: String)] = []
         var cardsCaughtUpEnv: String?
@@ -395,7 +409,11 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 let entitlement = (pushObj["entitlement"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 onPushTargetUpdated?(environmentID, HostPushTarget(baseURL: baseURL, accountID: accountID, entitlement: entitlement))
             }
+            // Promote socketIDByEnv via onPhoneHello BEFORE notifying livePreview/memory consumers so
+            // reconnect handlers never race against an unpromoted pendingSocketIDByEnv.
             onPhoneHello?(environmentID, socketID)
+            memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
+            livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
             memory.notifyAccessChanged(environmentID)
             workspaceChanged = true
 
@@ -545,6 +563,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 onNotificationDismissed?(environmentID, socketID, event)
             }
 
+        case "phone_alert":
+            handlePhoneAlertFrame(root, environmentID: environmentID)
+
+        case "temporary_web_session_alert":
+            handleTemporaryWebSessionAlertFrame(root, environmentID: environmentID)
+
         case "error":
             let code = (root["code"] as? String) ?? "unknown"
             let msg = (root["message"] as? String) ?? ""
@@ -564,6 +588,84 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         for changed in changedThreadsToNotify {
             onThreadChanged?(changed.environmentID, changed.rawThreadID)
         }
+    }
+
+    private func handlePhoneAlertFrame(_ root: [String: Any], environmentID: String) {
+        guard let eventID = (root["eventId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+              let rawKind = (root["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              let kind = HostPhoneAlertEvent.Kind(rawValue: rawKind),
+              let threadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty else {
+            return
+        }
+        let dedupKey = "\(environmentID)\u{0000}\(eventID)"
+        let accepted: Bool = lock.withLock {
+            guard seenPhoneAlertKeys.insert(dedupKey).inserted else { return false }
+            seenPhoneAlertOrder.append(dedupKey)
+            if seenPhoneAlertOrder.count > Self.maxAlertDedupEntries {
+                let evicted = seenPhoneAlertOrder.removeFirst()
+                seenPhoneAlertKeys.remove(evicted)
+            }
+            return true
+        }
+        guard accepted else { return }
+        let botID = (root["botId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let requestID = (root["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let preview = (root["preview"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let viaPush = (root["viaPush"] as? Bool) ?? false
+        let event = HostPhoneAlertEvent(
+            environmentID: environmentID,
+            eventID: eventID,
+            kind: kind,
+            threadID: threadID,
+            botID: botID,
+            requestID: requestID,
+            preview: preview,
+            viaPush: viaPush
+        )
+        onPhoneAlert?(environmentID, event)
+        NotificationCenter.default.post(
+            name: .goatLivePhoneAlert,
+            object: nil,
+            userInfo: ["event": event]
+        )
+    }
+
+    private func handleTemporaryWebSessionAlertFrame(_ root: [String: Any], environmentID: String) {
+        let payload = (root["alert"] as? [String: Any]) ?? root
+        guard let sessionID = (payload["sessionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+              let origin = (payload["origin"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+              let createdAt = (payload["createdAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+              let expiresAt = (payload["expiresAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty else {
+            return
+        }
+        let dedupKey = "\(environmentID)\u{0000}\(sessionID)"
+        let accepted: Bool = lock.withLock {
+            guard seenTempWebAlertKeys.insert(dedupKey).inserted else { return false }
+            seenTempWebAlertOrder.append(dedupKey)
+            if seenTempWebAlertOrder.count > Self.maxAlertDedupEntries {
+                let evicted = seenTempWebAlertOrder.removeFirst()
+                seenTempWebAlertKeys.remove(evicted)
+            }
+            return true
+        }
+        guard accepted else { return }
+        let browserLabel = (payload["browserLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let ipRegion = (payload["ipRegion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let alert = HostTemporaryWebSessionAlertEvent(
+            environmentID: environmentID,
+            sessionID: sessionID,
+            origin: origin,
+            browserLabel: browserLabel,
+            ipRegion: ipRegion,
+            createdAt: createdAt,
+            expiresAt: expiresAt
+        )
+        onTemporaryWebSessionAlert?(environmentID, alert)
+        NotificationCenter.default.post(
+            name: .goatLiveTemporaryWebSessionAlert,
+            object: nil,
+            userInfo: ["alert": alert]
+        )
     }
 
     private func registerInlineRequestTargets(in lines: [[String: Any]], environmentID: String, rawThreadID: String) {

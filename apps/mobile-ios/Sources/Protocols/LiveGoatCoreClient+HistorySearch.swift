@@ -10,7 +10,51 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
         query: String,
         scope: HistorySearchScope
     ) async throws -> HistorySearchResult {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return .empty }
         let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+
+        // For in-thread search on remote fleet threads (`goat2-remote:<node>:<id>`), route through
+        // `ClientFrame::FindInThread` (with `machine`) instead of dropping to empty.
+        if scope == .thread,
+           (HistorySearchWire.decodeRemoteThreadID(threadID) != nil
+            || (try? resolveReadPageTarget(threadID: threadID, machineID: environmentID).remoteMachineWire) != nil) {
+            let found = try await findInThread(
+                environmentID: environmentID,
+                threadID: threadID,
+                query: trimmed,
+                includeInherited: true
+            )
+            let remoteHost = found.machineNodeId ?? HistorySearchWire.decodeRemoteThreadID(threadID)?.nodeId
+            let hostName = remoteHost.map { machineDisplayName(for: $0) }
+            let hitThreadID: String = {
+                if let remoteHost, !remoteHost.isEmpty {
+                    let wireID = found.threadId.isEmpty ? rawThreadID : found.threadId
+                    return "goat2-remote:\(remoteHost):\(wireID)"
+                }
+                return found.threadId.isEmpty ? rawThreadID : found.threadId
+            }()
+            var seenEntries = Set<String>()
+            let hits: [HistorySearchHit] = found.matches.compactMap { coord in
+                guard seenEntries.insert(coord.entryId).inserted else { return nil }
+                return HistorySearchHit(
+                    threadId: hitThreadID,
+                    title: "",
+                    source: .assistant,
+                    snippet: trimmed,
+                    messageId: coord.entryId,
+                    messageCreatedAt: nil,
+                    hostName: hostName
+                )
+            }
+            return HistorySearchResult(
+                hits: hits,
+                localOnly: false,
+                truncated: found.truncated,
+                indexComplete: !found.incomplete
+            )
+        }
+
         guard let params = HistorySearchWire.requestParams(
             query: query,
             scope: scope,
@@ -31,6 +75,73 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
             clientRequestID: UUID().uuidString
         )
         return try HistorySearchWire.parseResponseJSON(rawJSON)
+    }
+
+    /// Calls canonical `ClientFrame::FindInThread` (`find_in_thread` -> `HostFrame::ThreadFindMatches`),
+    /// routing remote fleet threads (`goat2-remote:<nodeId>:<rawThreadId>`) via `machine` on the owning transport.
+    public func findInThread(
+        environmentID: String?,
+        threadID: String,
+        query: String,
+        includeInherited: Bool = true
+    ) async throws -> ThreadFindResult {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .empty(threadId: HostScopedThreadID.rawThreadID(from: threadID))
+        }
+
+        let transportEnvID: String
+        let wireThreadID: String
+        let remoteMachineWire: [String: Any]?
+        if let target = try? resolveReadPageTarget(threadID: threadID, machineID: environmentID) {
+            transportEnvID = target.transportEnvironmentID
+            wireThreadID = target.wireThreadID
+            remoteMachineWire = target.remoteMachineWire
+        } else if let decoded = HistorySearchWire.decodeRemoteThreadID(threadID) {
+            let resolvedEnv = (environmentID?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? HostScopedThreadID.environmentID(from: threadID)
+                ?? lock.withLock {
+                    let connected = Set(socketIDByEnv.keys)
+                    if let peer = frames.catalog.fleetPeer(nodeID: decoded.nodeId, connectedTransports: connected) {
+                        return peer.transportEnvironmentID
+                    }
+                    return activeMachineID ?? machineOrder.first
+                }
+            guard let envID = resolvedEnv, !envID.isEmpty else {
+                throw GoatCoreError.environmentOffline(environmentID: "")
+            }
+            transportEnvID = envID
+            wireThreadID = decoded.rawThreadId
+            let displayName = machineDisplayName(for: decoded.nodeId)
+            remoteMachineWire = ["nodeId": decoded.nodeId, "name": displayName.isEmpty ? decoded.nodeId : displayName]
+        } else {
+            let resolvedEnv = (environmentID?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? HostScopedThreadID.environmentID(from: threadID)
+                ?? lock.withLock { activeMachineID ?? machineOrder.first }
+            guard let envID = resolvedEnv, !envID.isEmpty else {
+                throw GoatCoreError.environmentOffline(environmentID: "")
+            }
+            transportEnvID = envID
+            wireThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+            remoteMachineWire = nil
+        }
+
+        guard let params = HistorySearchWire.findInThreadRequestParams(
+            query: trimmed,
+            threadId: wireThreadID,
+            machine: remoteMachineWire,
+            includeInherited: includeInherited
+        ) else {
+            return .empty(threadId: wireThreadID)
+        }
+
+        let rawJSON = try await performCanonicalRPC(
+            environmentID: transportEnvID,
+            method: "find_in_thread",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: nil
+        )
+        return try HistorySearchWire.parseFindInThreadResponseJSON(rawJSON)
     }
 
     /// Calls canonical host `search_threads` RPC for Threads tab search (2..=200 UTF-16 units)
@@ -121,16 +232,17 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
             let listStatus: ThreadListStatus = {
                 switch statusRaw {
                 case "running", "working", "starting": return .working
-                case "needs_you", "approval", "waiting": return .approval
+                case "waiting", "queued": return .waiting
+                case "needs_you", "approval": return .approval
                 case "input": return .input
+                case "request": return .request
                 case "failed", "error": return .failed
-                case "limited": return .limited
+                case "limited", "usage_limit": return .limited
                 default: return live?.status ?? .ready
                 }
             }()
             let runState = listStatus.runState
-            let updatedAt = (hit["updatedAt"] as? String)
-                .flatMap { ISO8601DateFormatter().date(from: $0) } ?? live?.updatedAt
+            let updatedAt = HistorySearchWire.parseISO8601Date(hit["updatedAt"] as? String) ?? live?.updatedAt
             let projectID = (hit["projectId"] as? String) ?? live?.projectID ?? ""
             let projectName = live?.projectName ?? ""
             return ThreadSummary(
@@ -143,7 +255,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
                 unreadCount: live?.unreadCount ?? 0,
                 isPinned: live?.isPinned ?? false,
                 isArchived: archived,
-                isOwnedAgent: live?.isOwnedAgent ?? (kindStr == "bot" || kindStr == "worker"),
+                isOwnedAgent: live?.isOwnedAgent ?? (kindStr != "worker"),
                 machineID: hitMachineID,
                 status: listStatus,
                 projectID: projectID,

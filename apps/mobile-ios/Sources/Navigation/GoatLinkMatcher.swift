@@ -12,7 +12,10 @@ enum GoatLinkMatcher {
     static func match(_ segments: [String]) -> Match? {
         var best: (match: Match, literals: Int)?
         for name in GoatRouteName.allCases {
-            let patterns = (name.linkingPath.map { [$0] } ?? []) + name.linkingAliases
+            var patterns = (name.linkingPath.map { [$0] } ?? []) + name.linkingAliases
+            if name == .goatBot {
+                patterns.append(contentsOf: ["bot/:environmentId/:botId", "bot/:botId"])
+            }
             for pattern in patterns {
                 guard let params = bind(pattern: pattern, to: segments) else { continue }
                 let literals = pattern.split(separator: "/").filter { !$0.hasPrefix(":") }.count
@@ -86,7 +89,14 @@ enum GoatLinkMatcher {
             guard let environmentId = p["environmentId"], let projectId = p["projectId"],
                   let repository = p["repository"], let number = p["number"].flatMap(Int.init) else { return nil }
             return .pullRequest(environmentId: environmentId, projectId: projectId, repository: repository, number: number)
-        case .goatBot: return .goatBot()
+        case .goatBot:
+            let botID = (p["botId"] ?? query["botId"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let envID = (p["environmentId"] ?? query["rosterEnvironmentId"] ?? query["environmentId"])?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return .goatBot(
+                botId: (botID?.isEmpty == false) ? botID : nil,
+                rosterEnvironmentId: (envID?.isEmpty == false) ? envID : nil
+            )
         case .thread:
             // `new/draft` links are rebuilt by `GoatDeepLink` before matching.
             return ref().map { .thread(.existing($0)) }

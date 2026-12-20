@@ -123,14 +123,23 @@ public enum GoatDeepLink: Equatable, Sendable {
         }
 
         let envID = firstNonEmptyString(in: payload, keys: ["environmentId", "environment_id", "machineId", "machine_id", "nodeId", "node_id"]) ?? ""
+        let botID = firstNonEmptyString(in: payload, keys: ["botId", "bot_id"])
+        if kind == "bot_reply", let botID {
+            return .detail(.goatBot(botId: botID, rosterEnvironmentId: envID.isEmpty ? nil : envID))
+        }
         if let threadID = firstNonEmptyString(in: payload, keys: ["threadId", "thread_id"]) {
             let scoped = envID.isEmpty ? threadID : HostScopedThreadID.format(environmentID: envID, threadID: threadID)
             let resolvedEnv = envID.isEmpty ? (HostScopedThreadID.environmentID(from: threadID) ?? "") : envID
             return .detail(.thread(.existing(GoatThreadRef(environmentId: resolvedEnv, threadId: scoped))))
         }
-        if let botID = firstNonEmptyString(in: payload, keys: ["botId", "bot_id"]) {
-            let path = envID.isEmpty ? "bots" : "bot/\(envID)/\(botID)"
-            return parse(path: path) ?? .tab(.bots)
+        if let botID {
+            if !envID.isEmpty,
+               let encodedEnv = envID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+               let encodedBot = botID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+               let parsed = parse(path: "bot/\(encodedEnv)/\(encodedBot)") {
+                return parsed
+            }
+            return .detail(.goatBot(botId: botID, rosterEnvironmentId: envID.isEmpty ? nil : envID))
         }
         if kind == "needs_you" || firstNonEmptyString(in: payload, keys: ["requestId", "request_id"]) != nil {
             return .tab(.inbox)
