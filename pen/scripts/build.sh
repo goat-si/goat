@@ -103,6 +103,41 @@ else
 	shasum -a 256 "$BIN"-*.gz >SHA256SUMS
 fi
 
+# Sign SHA256SUMS -> SHA256SUMS.sig with the Ed25519 release signing key (fail closed if missing).
+sign_key_file="${GOAT2_PEN_SIGNING_KEY_FILE:-}"
+sign_tmp=""
+if [ -z "$sign_key_file" ] && [ -n "${GOAT2_RELEASE_ED25519_PRIVATE_KEY:-}" ]; then
+	sign_tmp="$(mktemp "$out/.sign-key.XXXXXX")"
+	chmod 0600 "$sign_tmp"
+	printf '%s\n' "$GOAT2_RELEASE_ED25519_PRIVATE_KEY" >"$sign_tmp"
+	sign_key_file="$sign_tmp"
+fi
+if [ -z "$sign_key_file" ] || [ ! -f "$sign_key_file" ]; then
+	[ -z "$sign_tmp" ] || rm -f "$sign_tmp"
+	echo "build.sh: Ed25519 signing key required (set GOAT2_PEN_SIGNING_KEY_FILE or GOAT2_RELEASE_ED25519_PRIVATE_KEY)" >&2
+	exit 1
+fi
+if command -v openssl >/dev/null 2>&1 && openssl version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9])\.'; then
+	sig_raw="$(mktemp "$out/.sig.XXXXXX")"
+	openssl pkeyutl -sign -rawin -inkey "$sign_key_file" -in SHA256SUMS -out "$sig_raw"
+	openssl base64 -A -in "$sig_raw" >SHA256SUMS.sig
+	printf '\n' >>SHA256SUMS.sig
+	rm -f "$sig_raw"
+elif command -v python3 >/dev/null 2>&1; then
+	python3 -I - "$sign_key_file" SHA256SUMS SHA256SUMS.sig <<'PYTHON'
+import base64, pathlib, sys
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
+key = load_pem_private_key(pathlib.Path(sys.argv[1]).read_bytes(), password=None)
+sig = key.sign(pathlib.Path(sys.argv[2]).read_bytes())
+pathlib.Path(sys.argv[3]).write_text(base64.b64encode(sig).decode("ascii") + "\n", encoding="ascii")
+PYTHON
+else
+	[ -z "$sign_tmp" ] || rm -f "$sign_tmp"
+	echo "build.sh: OpenSSL 3+ or Python 3 with cryptography is required to sign SHA256SUMS" >&2
+	exit 1
+fi
+[ -z "$sign_tmp" ] || rm -f "$sign_tmp"
+
 modcache="$(cd "$here" && "$GO" env GOMODCACHE)"
 {
 	echo "pen $V, part of GOAT (https://github.com/goat-si/goat)."
