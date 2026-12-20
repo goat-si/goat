@@ -3,6 +3,7 @@ package si.goat.mobile
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.Build
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,12 +15,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.FfiBoundaryMetricsSnapshot
+import si.goat.mobile.core.FleetSelectionStore
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.GoatCoreLog
 import si.goat.mobile.core.LiveGoatCoreClient
 import si.goat.mobile.core.NativeClientBridge
 import si.goat.mobile.core.PenChannel
 import si.goat.mobile.core.SharedPreferencesAppPreferencesStore
+import si.goat.mobile.core.ThreadsFilterStore
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.core.UniFFINativeClientBridge
 import si.goat.mobile.cutover.AndroidEncryptedSecretStore
@@ -27,13 +30,16 @@ import si.goat.mobile.cutover.AndroidKeyStoreLookup
 import si.goat.mobile.cutover.CutoverHydrationResult
 import si.goat.mobile.cutover.CutoverMachineHydrator
 import si.goat.mobile.cutover.CutoverPairedMachineStore
+import si.goat.mobile.cutover.CutoverSentinelState
 import si.goat.mobile.cutover.KeyStoreLookup
 import si.goat.mobile.cutover.LegacyExpoSecureStoreMigrator
 import si.goat.mobile.cutover.LocalCatalogMetadataProvider
 import si.goat.mobile.cutover.MigrationReport
 import si.goat.mobile.cutover.SQLiteCatalogMetadataProvider
 import si.goat.mobile.cutover.SecureSecretStore
+import si.goat.mobile.features.media.UnifiedMediaCache
 import si.goat.mobile.lifecycle.GoatAndroidLifecycleDriver
+import si.goat.mobile.lifecycle.GoatJvmCacheMemoryTrimParticipant
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
@@ -74,11 +80,12 @@ sealed interface CutoverMigrationState {
 
 class GoatNativeApplication : Application() {
     val lifecycleDriver: GoatAndroidLifecycleDriver = GoatAndroidLifecycleDriver()
+    private val jvmCacheTrimParticipant = GoatJvmCacheMemoryTrimParticipant()
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val migrationRunning = AtomicBoolean(false)
     private val liveClientInitFuture = AtomicReference<CompletableFuture<LiveGoatCoreClient?>?>(null)
-    private val preferencesStore: SharedPreferencesAppPreferencesStore by lazy {
+    internal val preferencesStore: SharedPreferencesAppPreferencesStore by lazy {
         SharedPreferencesAppPreferencesStore(this)
     }
 
@@ -107,7 +114,9 @@ class GoatNativeApplication : Application() {
      */
     val coreClient: GoatCoreClient by lazy {
         val channel = PenChannel.fromBuildConfig()
-        if (UniFFINativeClientBridge.isAvailable()) {
+        // Use Class.forName(name, false, loader) so main-thread coreClient resolution before
+        // setContent never triggers UniFFI/JNA <clinit> or synchronous .so loading.
+        if (isUniFfiNativeBridgeLinked()) {
             CutoverGatedGoatCoreClient(
                 penChannel = channel,
                 cutoverState = cutoverMigrationState,
@@ -116,7 +125,7 @@ class GoatNativeApplication : Application() {
                 preferencesStore = preferencesStore,
             )
         } else {
-            val diag = UniFFINativeClientBridge.availabilityDiagnostic()
+            val diag = uniFfiAvailabilityDiagnostic()
             val status = "Active core client: UnboundGoatCoreClient (penChannel=${channel.wireName}, reason=$diag)"
             lastCoreStartupStatus = status
             GoatCoreLog.w(status)
@@ -141,6 +150,14 @@ class GoatNativeApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         lifecycleDriver.attach(this)
+        lifecycleDriver.registerMemoryParticipant(jvmCacheTrimParticipant)
+        lifecycleDriver.registerLifecycleParticipant(jvmCacheTrimParticipant)
+        preferencesStore.preloadAsync(appScope)
+        appScope.launch(Dispatchers.IO) {
+            UnifiedMediaCache.initCacheDir(this@GoatNativeApplication.cacheDir)
+            FleetSelectionStore.preload(this@GoatNativeApplication)
+            ThreadsFilterStore.preload(this@GoatNativeApplication)
+        }
         registerNetworkRetryCallback()
         scheduleLegacySecureStoreMigration()
     }
@@ -208,6 +225,7 @@ class GoatNativeApplication : Application() {
             secretStoreFactory = secretStoreFactory,
             keyStoreLookup = keyStoreLookup,
             localCatalogMetadataProvider = localCatalogMetadataProvider,
+            bypassSentinel = true,
         )
     }
 
@@ -216,6 +234,7 @@ class GoatNativeApplication : Application() {
         secretStoreFactory: () -> SecureSecretStore = { AndroidEncryptedSecretStore.open(this) },
         keyStoreLookup: KeyStoreLookup = AndroidKeyStoreLookup(),
         localCatalogMetadataProvider: LocalCatalogMetadataProvider = SQLiteCatalogMetadataProvider.forContext(this),
+        bypassSentinel: Boolean = false,
     ) {
         if (!migrationRunning.compareAndSet(false, true)) return
         _cutoverHydrationResult.value = null
@@ -223,6 +242,34 @@ class GoatNativeApplication : Application() {
 
         appScope.launch(dispatcher) {
             try {
+                // Fast-path persistent cutover sentinel: avoids opening legacy SecureStore.xml,
+                // SQLite catalog metadata, or Keystore/Tink during migration on subsequent cold starts.
+                if (!bypassSentinel) {
+                    when (LegacyExpoSecureStoreMigrator.readCutoverSentinel(this@GoatNativeApplication)) {
+                        CutoverSentinelState.NO_LEGACY_DATA -> {
+                            _cutoverMigrationState.value = CutoverMigrationState.NoLegacyData
+                            warmLiveCoreClientOffMainThread()
+                            return@launch
+                        }
+
+                        CutoverSentinelState.COMPLETED -> {
+                            _cutoverMigrationState.value = CutoverMigrationState.Completed(
+                                MigrationReport(
+                                    alreadyMigrated = true,
+                                    markedComplete = true,
+                                    migratedKeys = emptyList(),
+                                    skippedExistingKeys = emptyList(),
+                                    failures = emptyList(),
+                                ),
+                            )
+                            warmLiveCoreClientOffMainThread()
+                            return@launch
+                        }
+
+                        CutoverSentinelState.NONE -> Unit
+                    }
+                }
+
                 // All SharedPreferences, SQLite, and KeyStore disk IO runs strictly off the main thread.
                 val legacyPrefs = getSharedPreferences(
                     LegacyExpoSecureStoreMigrator.LEGACY_PREFS_NAME,
@@ -231,6 +278,10 @@ class GoatNativeApplication : Application() {
                 val hasLegacyCatalogMetadata =
                     localCatalogMetadataProvider.readCatalogMetadataEnvelopeJson() != null
                 if (legacyPrefs.all.isEmpty() && !hasLegacyCatalogMetadata) {
+                    LegacyExpoSecureStoreMigrator.writeCutoverSentinel(
+                        this@GoatNativeApplication,
+                        CutoverSentinelState.NO_LEGACY_DATA,
+                    )
                     _cutoverMigrationState.value = CutoverMigrationState.NoLegacyData
                     warmLiveCoreClientOffMainThread()
                     return@launch
@@ -251,9 +302,22 @@ class GoatNativeApplication : Application() {
                         store = CutoverPairedMachineStore(targetStore),
                         localCatalogMetadataProvider = localCatalogMetadataProvider,
                     )
+                    val hydrationFailed =
+                        hydration.source == "catalog_v2_error" ||
+                            hydration.source == "catalog_v2_invalid" ||
+                            (hydration.machines.isNotEmpty() && !hydration.didPersist && hydration.source != "already_initialized")
+                    if (!hydrationFailed) {
+                        LegacyExpoSecureStoreMigrator.writeCutoverSentinel(
+                            this@GoatNativeApplication,
+                            CutoverSentinelState.COMPLETED,
+                        )
+                    } else {
+                        LegacyExpoSecureStoreMigrator.clearCutoverSentinel(this@GoatNativeApplication)
+                    }
                     _cutoverHydrationResult.value = hydration
                     _cutoverMigrationState.value = completed
                 } else {
+                    LegacyExpoSecureStoreMigrator.clearCutoverSentinel(this@GoatNativeApplication)
                     _cutoverMigrationState.value = CutoverMigrationState.Incomplete(
                         report = report,
                         retryable = true,
@@ -263,6 +327,7 @@ class GoatNativeApplication : Application() {
                     warmLiveCoreClientOffMainThread()
                 }
             } catch (error: Throwable) {
+                LegacyExpoSecureStoreMigrator.clearCutoverSentinel(this@GoatNativeApplication)
                 val category = error::class.simpleName ?: "CutoverMigrationException"
                 _cutoverMigrationState.value = CutoverMigrationState.Failed(
                     errorCategory = category,
@@ -303,7 +368,7 @@ class GoatNativeApplication : Application() {
     }
 
     private fun warmLiveCoreClientOffMainThread() {
-        if (!UniFFINativeClientBridge.isAvailable()) return
+        if (!isUniFfiNativeBridgeLinked()) return
         appScope.launch(Dispatchers.IO) {
             resolveOrOpenLiveCoreClient()
         }
@@ -316,8 +381,8 @@ class GoatNativeApplication : Application() {
     private fun resolveOrOpenLiveCoreClient(): LiveGoatCoreClient? {
         liveCoreClient?.let { return it }
         val channel = PenChannel.fromBuildConfig()
-        if (!UniFFINativeClientBridge.isAvailable()) {
-            val diag = UniFFINativeClientBridge.availabilityDiagnostic()
+        if (!isUniFfiNativeBridgeLinked()) {
+            val diag = uniFfiAvailabilityDiagnostic()
             val status = "Active core client: UnboundGoatCoreClient (penChannel=${channel.wireName}, reason=$diag)"
             lastCoreStartupStatus = status
             GoatCoreLog.w(status)
@@ -384,5 +449,41 @@ class GoatNativeApplication : Application() {
 
     companion object {
         const val CONVERSATION_CACHE_DIR_NAME: String = "goat-conversation-cache"
+        private const val UNIFFI_HANDLE_CLASS: String = "${UniFFINativeClientBridge.PKG}.NativeClientHandle"
+        private const val UNIFFI_TOP_LEVEL_CLASS: String = "${UniFFINativeClientBridge.PKG}.Goat_client_coreKt"
+
+        /**
+         * Probes class presence without running `<clinit>` (`initialize = false`), ensuring
+         * UniFFI/JNA native library loading never happens on the main thread before `setContent`.
+         */
+        internal fun isClassLoadableWithoutInit(
+            className: String,
+            classLoader: ClassLoader? = GoatNativeApplication::class.java.classLoader,
+        ): Boolean = runCatching {
+            Class.forName(className, false, classLoader)
+        }.isSuccess
+
+        internal fun isUniFfiNativeBridgeLinked(
+            classLoader: ClassLoader? = GoatNativeApplication::class.java.classLoader,
+            fingerprint: String = Build.FINGERPRINT,
+        ): Boolean {
+            if (fingerprint.equals("robolectric", ignoreCase = true)) return false
+            return isClassLoadableWithoutInit(UNIFFI_HANDLE_CLASS, classLoader) &&
+                isClassLoadableWithoutInit(UNIFFI_TOP_LEVEL_CLASS, classLoader)
+        }
+
+        internal fun uniFfiAvailabilityDiagnostic(
+            classLoader: ClassLoader? = GoatNativeApplication::class.java.classLoader,
+            fingerprint: String = Build.FINGERPRINT,
+        ): String {
+            if (fingerprint.equals("robolectric", ignoreCase = true)) {
+                return "robolectric_jvm_fingerprint"
+            }
+            val missing = buildList {
+                if (!isClassLoadableWithoutInit(UNIFFI_HANDLE_CLASS, classLoader)) add(UNIFFI_HANDLE_CLASS)
+                if (!isClassLoadableWithoutInit(UNIFFI_TOP_LEVEL_CLASS, classLoader)) add(UNIFFI_TOP_LEVEL_CLASS)
+            }
+            return if (missing.isEmpty()) "available" else "missing_classes=${missing.joinToString(",")}"
+        }
     }
 }

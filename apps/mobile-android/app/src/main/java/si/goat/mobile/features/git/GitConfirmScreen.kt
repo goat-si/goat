@@ -14,7 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -135,8 +135,8 @@ fun GitConfirmDestination(
     val controller = remember(route.ref, route.confirmAction, coreClient) {
         GitConfirmController(route.ref, route.confirmAction, coreClient, scope)
     }
-    val uiState by controller.uiState.collectAsState()
-    val actionSnapshot by GitActionStateStore.state.collectAsState()
+    val uiState by controller.uiState.collectAsStateWithLifecycle()
+    val actionSnapshot by GitActionStateStore.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(route.ref, route.confirmAction) { controller.load() }
 

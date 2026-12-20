@@ -83,6 +83,7 @@ async fn live_probe_and_one_turn() {
     let mut spec = SessionSpec::new(
         ThreadId::from("thr_live"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("opencode"),
             model_selection: selection.clone(),

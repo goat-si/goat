@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.File
 
 enum class MigrationFailureReason {
     NON_STRING_ENTRY,
@@ -24,6 +25,12 @@ data class MigrationFailure(
     /** Sanitized diagnostic reason (never contains raw ciphertext, JSON fragments, or secrets). */
     val detail: String,
 )
+
+enum class CutoverSentinelState(val wireValue: String) {
+    NONE(""),
+    NO_LEGACY_DATA("no_legacy_data"),
+    COMPLETED("completed"),
+}
 
 data class MigrationReport(
     val alreadyMigrated: Boolean,
@@ -418,10 +425,57 @@ class LegacyExpoSecureStoreMigrator(
 
     companion object {
         const val LEGACY_PREFS_NAME = "SecureStore"
+        const val CUTOVER_SENTINEL_FILE_NAME = "goat2_cutover_sentinel_v1"
         const val DEFAULT_KEYCHAIN_SERVICE = "key_v1"
         const val MIGRATION_MARKER_KEY = "migrated_from_expo_secure_store_v1"
         const val MARKER_DONE_VALUE = "true"
         const val REMOVED_STORAGE_VALUE = "__goat_storage_removed_v1__"
+
+        private fun sentinelFile(context: Context): File =
+            File(context.applicationContext.noBackupFilesDir, CUTOVER_SENTINEL_FILE_NAME)
+
+        /**
+         * Reads the device-local persistent cutover sentinel stored under `noBackupFilesDir`
+         * (automatically excluded from Android Auto Backup and D2D transfer) so subsequent cold
+         * starts skip legacy `SecureStore.xml`, SQLite catalog checks, and redundant Keystore/Tink
+         * migration work once cutover has cleanly settled.
+         */
+        fun readCutoverSentinel(context: Context): CutoverSentinelState {
+            val raw = runCatching {
+                val file = sentinelFile(context)
+                if (file.isFile) file.readText(Charsets.UTF_8).trim() else null
+            }.getOrNull()
+            return when (raw) {
+                CutoverSentinelState.NO_LEGACY_DATA.wireValue -> CutoverSentinelState.NO_LEGACY_DATA
+                CutoverSentinelState.COMPLETED.wireValue -> CutoverSentinelState.COMPLETED
+                else -> CutoverSentinelState.NONE
+            }
+        }
+
+        /**
+         * Durably persists [state] to `noBackupFilesDir/goat2_cutover_sentinel_v1` (intended for
+         * IO thread use). Never records non-terminal or failed states; passing
+         * [CutoverSentinelState.NONE] clears the sentinel.
+         */
+        fun writeCutoverSentinel(context: Context, state: CutoverSentinelState): Boolean {
+            if (state == CutoverSentinelState.NONE) return clearCutoverSentinel(context)
+            return runCatching {
+                val target = sentinelFile(context)
+                target.parentFile?.mkdirs()
+                val tmp = File(target.parentFile, "$CUTOVER_SENTINEL_FILE_NAME.tmp")
+                tmp.writeText(state.wireValue, Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(state.wireValue, Charsets.UTF_8)
+                    tmp.delete()
+                }
+                true
+            }.getOrDefault(false)
+        }
+
+        fun clearCutoverSentinel(context: Context): Boolean = runCatching {
+            val target = sentinelFile(context)
+            !target.exists() || target.delete()
+        }.getOrDefault(false)
 
         /** Mirrors `@goat2/contracts/legacyT3Names` `legacyStorageKey` for cross-OS cutover parity. */
         fun legacyStorageKey(key: String): String? = when {

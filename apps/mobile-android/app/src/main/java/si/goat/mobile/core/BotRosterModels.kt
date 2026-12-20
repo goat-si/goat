@@ -173,14 +173,20 @@ fun newBotUnavailable(roster: BotRosterSnapshot): String? {
     }
 }
 
+private val BOT_PLAIN_FENCE_REGEX = Regex("```[^\\n]*\\n?")
+private val BOT_PLAIN_LINK_REGEX = Regex("!?\\[([^\\]]*)]\\([^)]*\\)")
+private val BOT_PLAIN_PREFIX_REGEX = Regex("(?m)^\\s{0,3}(#{1,6}\\s+|>\\s?|[-*+]\\s+|\\d+[.)]\\s+)")
+private val BOT_PLAIN_EMPHASIS_REGEX = Regex("\\*\\*|__|~~|[*`]")
+private val BOT_PLAIN_WHITESPACE_REGEX = Regex("\\s+")
+
 /** RN features/goat-bot/goatBotPlainLine.ts:5-13. */
 fun botPlainLine(markdown: String): String = markdown
-    .replace(Regex("```[^\\n]*\\n?"), " ")
-    .replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")
-    .replace(Regex("(?m)^\\s{0,3}(#{1,6}\\s+|>\\s?|[-*+]\\s+|\\d+[.)]\\s+)"), "")
-    .replace(Regex("\\*\\*|__|~~|[*`]"), "")
+    .replace(BOT_PLAIN_FENCE_REGEX, " ")
+    .replace(BOT_PLAIN_LINK_REGEX, "$1")
+    .replace(BOT_PLAIN_PREFIX_REGEX, "")
+    .replace(BOT_PLAIN_EMPHASIS_REGEX, "")
     .replace('|', ' ')
-    .replace(Regex("\\s+"), " ")
+    .replace(BOT_PLAIN_WHITESPACE_REGEX, " ")
     .trim()
 
 /** RN packages/goat2-client/src/shared/goatBotNames.ts:3-12. */

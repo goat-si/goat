@@ -45,6 +45,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.ByteArrayInputStream
 import kotlin.math.abs
 import si.goat.mobile.R
@@ -253,6 +256,43 @@ internal fun LiveVisualWebViewSurface(
     var ready by remember { mutableStateOf(false) }
     var overflowX by remember { mutableStateOf(false) }
     val webViewHolder = remember { arrayOfNulls<LiveVisualPlatformWebView>(1) }
+    val rendererGone = remember { booleanArrayOf(false) }
+    val webViewPaused = remember { booleanArrayOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var lifecycleResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+
+    fun syncWebViewActive(active: Boolean) {
+        val view = webViewHolder[0] ?: return
+        if (rendererGone[0]) return
+        if (!active && !webViewPaused[0]) {
+            webViewPaused[0] = true
+            runCatching { view.onPause() }
+        } else if (active && webViewPaused[0]) {
+            webViewPaused[0] = false
+            runCatching { view.onResume() }
+        }
+    }
+
+    val latestVisible by rememberUpdatedState(visible)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    lifecycleResumed = false
+                    syncWebViewActive(false)
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    lifecycleResumed = true
+                    syncWebViewActive(latestVisible)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val patchController = remember(scope, context) {
         LiveVisualPatchController(
@@ -286,6 +326,10 @@ internal fun LiveVisualWebViewSurface(
         patchController.updateVisibilityScript(visibilityScript)
     }
 
+    LaunchedEffect(visible, lifecycleResumed, generation) {
+        syncWebViewActive(visible && lifecycleResumed)
+    }
+
     DisposableEffect(patchController) {
         onDispose {
             patchController.dispose()
@@ -301,8 +345,12 @@ internal fun LiveVisualWebViewSurface(
                     pendingRevealCancelled = true
                     val existing = webViewHolder[0]
                     webViewHolder[0] = null
+                    webViewPaused[0] = false
                     if (existing != null) {
                         runCatching {
+                            if (!rendererGone[0]) {
+                                existing.onPause()
+                            }
                             existing.removeJavascriptInterface(LIVE_VISUAL_ANDROID_BRIDGE_NAME)
                             existing.stopLoading()
                             existing.loadUrl(LIVE_VISUAL_BASE_URL)
@@ -460,6 +508,7 @@ internal fun LiveVisualWebViewSurface(
                             view: WebView,
                             detail: RenderProcessGoneDetail,
                         ): Boolean {
+                            rendererGone[0] = true
                             val fatalError = patchController.onRenderProcessGone()
                             if (fatalError != null) {
                                 latestOnError?.invoke(fatalError)
@@ -473,7 +522,13 @@ internal fun LiveVisualWebViewSurface(
                         }
                     }
 
+                    rendererGone[0] = false
                     webViewHolder[0] = webView
+                    val shouldPause = !latestVisible || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                    webViewPaused[0] = shouldPause
+                    if (shouldPause) {
+                        runCatching { webView.onPause() }
+                    }
                     webView.loadDataWithBaseURL(
                         LIVE_VISUAL_BASE_URL,
                         shellHtml,

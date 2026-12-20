@@ -67,7 +67,9 @@ fun WorkspaceTabPanes(
         WorkspaceTab.FIXED_ORDER.filter { it in visited || it == selected }.forEach { tab ->
             key(tab) {
                 val shown = tab == selected
-                val owner = owners.getOrPut(tab) { PaneLifecycleOwner() }
+                val owner = owners.getOrPut(tab) {
+                    PaneLifecycleOwner().also { it.update(parent.lifecycle.currentState, shown) }
+                }
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -104,6 +106,7 @@ private class PaneLifecycleOwner : LifecycleOwner {
     fun update(parent: Lifecycle.State, shown: Boolean) {
         if (registry.currentState == Lifecycle.State.DESTROYED) return
         val target = if (shown || parent < Lifecycle.State.CREATED) parent else minOf(parent, Lifecycle.State.CREATED)
+        if (registry.currentState == target) return
         if (target == Lifecycle.State.DESTROYED) destroy() else registry.currentState = target
     }
 

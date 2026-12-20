@@ -78,6 +78,7 @@ fn start_thread(
     text: Option<&str>,
 ) -> ClientFrame {
     ClientFrame::StartThread {
+        additional_workspace_roots: None,
         machine: None,
         req_id: req_id.into(),
         client_request_id: key.into(),
@@ -656,6 +657,7 @@ async fn side_chat_create_and_pre_compact_fork_with_redacted_9_section_summary()
     // Create a child thread, run one quick turn so it has a provider session, then test `goal.pause` + `goal.resume`.
     let child_started = host_mcp
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             machine: None,
             req_id: "m-child".into(),
             client_request_id: "mk-child".into(),

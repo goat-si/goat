@@ -25,7 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -116,8 +116,8 @@ fun PullRequestDetailRouteScreen(
         viewModel.startLiveChecksPolling()
         onDispose { viewModel.stopLiveChecksPolling() }
     }
-    val state by viewModel.state.collectAsState()
-    val draftState = reviewDrafts?.state?.collectAsState()?.value
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val draftState = reviewDrafts?.state?.collectAsStateWithLifecycle()?.value
     val pendingReviewCount = draftState?.drafts?.get(PullRequestReviewDraftStore.key(target))?.comments?.size ?: 0
 
     val reviewRoute = remember(target) { PullRequestRoutes.review(target, PullRequestReviewMode.REVIEW) }

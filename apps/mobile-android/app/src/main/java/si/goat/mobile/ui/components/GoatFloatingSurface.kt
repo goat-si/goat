@@ -9,7 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -20,9 +20,10 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -46,25 +47,26 @@ fun Modifier.goatDropShadow(
 ): Modifier = if (color.alpha <= 0f || radius <= 0.dp) {
     this
 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-    drawBehind { drawShadowOutside(shape, color, radius, offsetY) }
-} else {
-    shadow(elevation = radius / 2, shape = shape, ambientColor = color, spotColor = color)
-}
-
-private fun DrawScope.drawShadowOutside(shape: Shape, color: Color, radius: Dp, offsetY: Dp) {
-    val outline = shape.createOutline(size, layoutDirection, this)
-    val outlinePath = Path().apply { addOutline(outline) }
-    clipPath(outlinePath, clipOp = ClipOp.Difference) {
-        drawIntoCanvas { canvas ->
-            val paint = Paint()
-            paint.asFrameworkPaint().apply {
+    drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val outlinePath = Path().apply { addOutline(outline) }
+        val paint = Paint().apply {
+            asFrameworkPaint().apply {
                 isAntiAlias = true
                 this.color = android.graphics.Color.TRANSPARENT
                 setShadowLayer(radius.toPx(), 0f, offsetY.toPx(), color.toArgb())
             }
-            canvas.drawOutline(outline, paint)
+        }
+        onDrawBehind {
+            clipPath(outlinePath, clipOp = ClipOp.Difference) {
+                drawIntoCanvas { canvas ->
+                    canvas.drawOutline(outline, paint)
+                }
+            }
         }
     }
+} else {
+    shadow(elevation = radius / 2, shape = shape, ambientColor = color, spotColor = color)
 }
 
 private fun Path.addOutline(outline: Outline) {
@@ -109,21 +111,25 @@ fun Modifier.goatFloatingSurface(
 }
 
 /** Thin specular rim, bright at the top and fading down (WorkspaceGlassChrome.swift:24-34, :109-114). */
-fun Modifier.goatGlassHighlight(colors: GoatColorTokens, shape: Shape): Modifier = drawBehind {
+fun Modifier.goatGlassHighlight(colors: GoatColorTokens, shape: Shape): Modifier = drawWithCache {
     val inset = GoatLayout.BorderWidth.toPx()
-    val width = GoatGlass.HighlightWidth.toPx()
+    val innerSize = size.copy(width = size.width - inset * 2, height = size.height - inset * 2)
+    if (innerSize.width <= 0f || innerSize.height <= 0f) {
+        return@drawWithCache onDrawBehind { }
+    }
     val brush = Brush.verticalGradient(
         listOf(
             Color.White.copy(alpha = GoatGlass.highlightTop(colors.isDark)),
             Color.White.copy(alpha = GoatGlass.highlightBottom(colors.isDark)),
         ),
     )
-    val innerSize = size.copy(width = size.width - inset * 2, height = size.height - inset * 2)
-    if (innerSize.width <= 0f || innerSize.height <= 0f) return@drawBehind
     val outline = shape.createOutline(innerSize, layoutDirection, this)
-    drawContext.transform.translate(inset, inset)
-    drawOutline(outline, brush, style = androidx.compose.ui.graphics.drawscope.Stroke(width))
-    drawContext.transform.translate(-inset, -inset)
+    val stroke = Stroke(GoatGlass.HighlightWidth.toPx())
+    onDrawBehind {
+        translate(left = inset, top = inset) {
+            drawOutline(outline, brush, style = stroke)
+        }
+    }
 }
 
 /** Stateless floating surface container; see [goatFloatingSurface]. */

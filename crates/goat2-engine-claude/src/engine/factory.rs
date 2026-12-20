@@ -278,6 +278,11 @@ impl EngineFactory for ClaudeEngineFactory {
             return Err(EngineError::Unsupported("terminal_resume".into()));
         }
         let (mut launch, _) = instance_launch(&self.options.launch, Some(target));
+        for path in engine.additional_workspace_roots.iter().flatten() {
+            launch
+                .launch_args
+                .extend(["--add-dir".to_owned(), path.clone()]);
+        }
         let mut compiled = CompiledModel::compile(&engine.model_selection);
         apply_instance_model_route(
             &self.model_routes,

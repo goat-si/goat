@@ -5,12 +5,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,9 +22,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.RichContentSharing
+import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContainer
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -52,49 +56,75 @@ fun HighlightedCodeBlock(
 
     val label = remember(language) { displayLanguageName(language) }
     val highlightable = isFinal && fenceHighlightable(code, openCode = null)
-    val highlighted = remember(code, language, colors.isDark, highlightable) {
-        SyntaxHighlighter.highlight(
+    val cachedHighlighted = remember(code, language, colors.isDark, highlightable) {
+        SyntaxHighlighter.cachedHighlightOrNull(
             code = code,
             language = language,
             isDark = colors.isDark,
             enabled = highlightable,
         )
     }
+    val plainFallback = remember(code) { AnnotatedString(code) }
+    var asyncHighlighted by remember(code, language, colors.isDark, highlightable) {
+        mutableStateOf<AnnotatedString?>(null)
+    }
+    LaunchedEffect(code, language, colors.isDark, highlightable, cachedHighlighted) {
+        if (cachedHighlighted != null) return@LaunchedEffect
+        asyncHighlighted = SyntaxHighlighter.highlightAsync(
+            code = code,
+            language = language,
+            isDark = colors.isDark,
+            enabled = highlightable,
+        )
+    }
+    val highlighted = cachedHighlighted ?: asyncHighlighted ?: plainFallback
+    val insideSelection = LocalInsideSelectionContainer.current
 
     CodeBlockFrame(
         label = label,
         modifier = modifier,
         actions = {
-            CodeBlockHeaderActionButton(
-                icon = Icons.AutoMirrored.Outlined.WrapText,
-                label = stringResource(
-                    if (wrapped) R.string.rich_code_disable_line_wrap else R.string.rich_code_wrap_lines,
-                ),
-                active = wrapped,
-                onClick = { wrapped = !wrapped },
-            )
-            CodeBlockHeaderButton(
-                icon = Icons.Outlined.ContentCopy,
-                label = stringResource(R.string.rich_code_copy),
-                onClick = {
-                    RichContentSharing.copyText(
-                        context,
-                        code,
-                        label = context.getString(R.string.artifacts_kind_code),
-                    )
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                },
-            )
+            DisableSelection {
+                CodeBlockHeaderActionButton(
+                    icon = Icons.AutoMirrored.Outlined.WrapText,
+                    label = stringResource(
+                        if (wrapped) R.string.rich_code_disable_line_wrap else R.string.rich_code_wrap_lines,
+                    ),
+                    active = wrapped,
+                    onClick = { wrapped = !wrapped },
+                )
+                CodeBlockHeaderButton(
+                    icon = Icons.Outlined.ContentCopy,
+                    label = stringResource(R.string.rich_code_copy),
+                    onClick = {
+                        RichContentSharing.copyText(
+                            context,
+                            code,
+                            label = context.getString(R.string.artifacts_kind_code),
+                        )
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    },
+                )
+            }
         },
     ) {
         val codeText = @Composable {
-            SelectionContainer {
+            if (insideSelection) {
                 Text(
                     text = highlighted,
                     style = GoatTokens.MonoStyle.copy(color = colors.foreground),
                     softWrap = wrapped,
                     modifier = Modifier.padding(CodePadding),
                 )
+            } else {
+                SelectionContainer {
+                    Text(
+                        text = highlighted,
+                        style = GoatTokens.MonoStyle.copy(color = colors.foreground),
+                        softWrap = wrapped,
+                        modifier = Modifier.padding(CodePadding),
+                    )
+                }
             }
         }
         if (wrapped) {

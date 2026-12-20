@@ -148,6 +148,7 @@ mod tests {
         let mut spec = SessionSpec::new(
             ThreadId::from("thr-skill-scope"),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("codex"),
                 model_selection: ModelSelection {

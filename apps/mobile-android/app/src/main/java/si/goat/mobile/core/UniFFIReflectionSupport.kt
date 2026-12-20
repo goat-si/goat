@@ -1,68 +1,182 @@
 package si.goat.mobile.core
 
 import java.lang.reflect.Constructor
+import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Kotlin-JVM reflection helpers specifically handling UniFFI-generated `@JvmInline value class`
  * unsigned types (`ULong`, `UInt`, `UShort`), mangled method/getter names (`foo-<hash>`),
  * boxed nullable unsigned parameters, and synthetic `DefaultConstructorMarker` constructors.
+ *
+ * All class, method, constructor, property-accessor, enum, and unsigned-unbox handles are cached
+ * in lock-free [ConcurrentHashMap] tables so hot FFI paths never repeat `Class.getMethods()` /
+ * `Class.getConstructors()` / `Class.forName()` allocations.
  */
 internal object UniFFIReflectionSupport {
+    private val MISSING: Any = Any()
+
+    private data class MethodKey(
+        val clazz: Class<*>,
+        val baseName: String,
+        val argCount: Int,
+    )
+
+    private class ResolvedMethod(
+        val method: Method,
+        val paramTypes: Array<Class<*>>,
+    )
+
+    private class ClassMethodsSnapshot(
+        val publicMethods: Array<Method>,
+        val declaredMethods: Array<Method>,
+    )
+
+    private data class PropertyKey(
+        val clazz: Class<*>,
+        val propertyName: String,
+    )
+
+    private sealed interface PropertyAccessor {
+        class Getter(val method: Method) : PropertyAccessor
+        class FieldAccess(val field: Field) : PropertyAccessor
+        data object Missing : PropertyAccessor
+    }
+
+    private class CtorMeta(
+        val ctor: Constructor<*>,
+        val paramTypes: Array<Class<*>>,
+        val hasMarker: Boolean,
+    )
+
+    private data class CtorLookupKey(
+        val clazz: Class<*>,
+        val withMarker: Boolean,
+        val argTypes: List<Class<*>?>,
+    )
+
+    private data class EnumKey(
+        val className: String,
+        val constantName: String,
+    )
+
     private val defaultConstructorMarkerClass: Class<*>? = runCatching {
         Class.forName("kotlin.jvm.internal.DefaultConstructorMarker")
     }.getOrNull()
 
-    fun loadClassOrNull(name: String): Class<*>? = runCatching {
-        Class.forName(name)
-    }.getOrNull()
+    private val classCache = ConcurrentHashMap<String, Any>()
+    private val classMethodsCache = ConcurrentHashMap<Class<*>, ClassMethodsSnapshot>()
+    private val methodCache = ConcurrentHashMap<MethodKey, Any>()
+    private val propertyAccessorCache = ConcurrentHashMap<PropertyKey, PropertyAccessor>()
+    private val classCtorsCache = ConcurrentHashMap<Class<*>, List<CtorMeta>>()
+    private val ctorLookupCache = ConcurrentHashMap<CtorLookupKey, Any>()
+    private val enumCache = ConcurrentHashMap<EnumKey, Any>()
+    private val unboxMethodCache = ConcurrentHashMap<Class<*>, Any>()
+
+    /** Number of cold JVM reflection metadata scans (`getMethods`/`getConstructors`/`getDeclaredField`). */
+    internal val reflectionScanCount = AtomicLong(0L)
+
+    internal fun resetCachesForTest() {
+        classCache.clear()
+        classMethodsCache.clear()
+        methodCache.clear()
+        propertyAccessorCache.clear()
+        classCtorsCache.clear()
+        ctorLookupCache.clear()
+        enumCache.clear()
+        unboxMethodCache.clear()
+        reflectionScanCount.set(0L)
+    }
+
+    fun loadClassOrNull(name: String): Class<*>? {
+        val cached = classCache[name]
+        if (cached != null) return cached as? Class<*>
+        val loaded = runCatching { Class.forName(name) }.getOrNull()
+        if (loaded != null) {
+            classCache.putIfAbsent(name, loaded)
+        }
+        return loaded
+    }
+
+    fun requireClass(name: String): Class<*> =
+        loadClassOrNull(name) ?: throw ClassNotFoundException(name)
 
     fun findMethod(clazz: Class<*>, baseName: String, argCount: Int): Method? =
-        clazz.methods.firstOrNull { method ->
+        resolveMethod(clazz, baseName, argCount)?.method
+
+    private fun methodsSnapshotFor(clazz: Class<*>): ClassMethodsSnapshot =
+        classMethodsCache.computeIfAbsent(clazz) { c ->
+            reflectionScanCount.incrementAndGet()
+            ClassMethodsSnapshot(c.methods, c.declaredMethods)
+        }
+
+    private fun resolveMethod(clazz: Class<*>, baseName: String, argCount: Int): ResolvedMethod? {
+        val key = MethodKey(clazz, baseName, argCount)
+        val cached = methodCache[key]
+        if (cached != null) return cached as? ResolvedMethod
+        val snapshot = methodsSnapshotFor(clazz)
+        val found = snapshot.publicMethods.firstOrNull { method ->
             method.parameterCount == argCount &&
                 (method.name == baseName || method.name.startsWith("$baseName-"))
-        } ?: clazz.declaredMethods.firstOrNull { method ->
+        } ?: snapshot.declaredMethods.firstOrNull { method ->
             method.parameterCount == argCount &&
                 (method.name == baseName || method.name.startsWith("$baseName-"))
         }?.also { it.isAccessible = true }
+        val resolved = found?.let { ResolvedMethod(it, it.parameterTypes) }
+        methodCache.putIfAbsent(key, resolved ?: MISSING)
+        return resolved
+    }
 
     fun invokeStatic(clazz: Class<*>, baseName: String, vararg args: Any?): Any? {
-        val method = findMethod(clazz, baseName, args.size)
+        val resolved = resolveMethod(clazz, baseName, args.size)
             ?: throw NoSuchMethodException("${clazz.name}.$baseName(${args.size} args)")
-        val coerced = coerceArgs(method.parameterTypes, args)
-        return unwrapInvocation { method.invoke(null, *coerced) }
+        val coerced = coerceArgs(resolved.paramTypes, args)
+        return unwrapInvocation { resolved.method.invoke(null, *coerced) }
     }
 
     fun invokeInstance(target: Any, baseName: String, vararg args: Any?): Any? {
-        val method = findMethod(target.javaClass, baseName, args.size)
+        val resolved = resolveMethod(target.javaClass, baseName, args.size)
             ?: throw NoSuchMethodException("${target.javaClass.name}.$baseName(${args.size} args)")
-        val coerced = coerceArgs(method.parameterTypes, args)
-        return unwrapInvocation { method.invoke(target, *coerced) }
+        val coerced = coerceArgs(resolved.paramTypes, args)
+        return unwrapInvocation { resolved.method.invoke(target, *coerced) }
     }
 
     fun constructRecord(clazz: Class<*>, vararg args: Any?): Any {
         val exactCtor = selectConstructor(clazz, args, withMarker = false)
         if (exactCtor != null) {
-            exactCtor.isAccessible = true
-            val coerced = coerceArgs(exactCtor.parameterTypes, args)
-            return unwrapInvocation { exactCtor.newInstance(*coerced) }
+            val coerced = coerceArgs(exactCtor.paramTypes, args)
+            return unwrapInvocation { exactCtor.ctor.newInstance(*coerced) }
                 ?: error("Constructor ${clazz.name} returned null")
         }
         val markedCtor = selectConstructor(clazz, args, withMarker = true)
             ?: throw NoSuchMethodException("${clazz.name}.<init>(${args.size} args)")
-        markedCtor.isAccessible = true
         val extended = arrayOfNulls<Any?>(args.size + 1)
         System.arraycopy(args, 0, extended, 0, args.size)
         extended[args.size] = null
-        val coerced = coerceArgs(markedCtor.parameterTypes, extended)
-        return unwrapInvocation { markedCtor.newInstance(*coerced) }
+        val coerced = coerceArgs(markedCtor.paramTypes, extended)
+        return unwrapInvocation { markedCtor.ctor.newInstance(*coerced) }
             ?: error("Constructor ${clazz.name} returned null")
     }
 
     fun readProperty(target: Any, propertyName: String): Any? {
+        val clazz = target.javaClass
+        val accessor = resolvePropertyAccessor(clazz, propertyName)
+        return when (accessor) {
+            is PropertyAccessor.Getter -> unboxUnsigned(unwrapInvocation { accessor.method.invoke(target) })
+            is PropertyAccessor.FieldAccess -> unboxUnsigned(accessor.field.get(target))
+            PropertyAccessor.Missing -> null
+        }
+    }
+
+    private fun resolvePropertyAccessor(clazz: Class<*>, propertyName: String): PropertyAccessor {
+        val key = PropertyKey(clazz, propertyName)
+        propertyAccessorCache[key]?.let { return it }
         val getterPrefix = "get" + propertyName.replaceFirstChar { it.uppercaseChar() }
-        val method = target.javaClass.methods.firstOrNull { m ->
+        val snapshot = methodsSnapshotFor(clazz)
+        val method = snapshot.publicMethods.firstOrNull { m ->
             m.parameterCount == 0 && (
                 m.name == getterPrefix ||
                     m.name.startsWith("$getterPrefix-") ||
@@ -70,13 +184,17 @@ internal object UniFFIReflectionSupport {
                     m.name.startsWith("$propertyName-")
                 )
         }
-        if (method != null) {
-            return unboxUnsigned(unwrapInvocation { method.invoke(target) })
+        val resolved: PropertyAccessor = if (method != null) {
+            PropertyAccessor.Getter(method)
+        } else {
+            reflectionScanCount.incrementAndGet()
+            val field = runCatching {
+                clazz.getDeclaredField(propertyName).apply { isAccessible = true }
+            }.getOrNull()
+            if (field != null) PropertyAccessor.FieldAccess(field) else PropertyAccessor.Missing
         }
-        val field = runCatching {
-            target.javaClass.getDeclaredField(propertyName).apply { isAccessible = true }
-        }.getOrNull() ?: return null
-        return unboxUnsigned(field.get(target))
+        propertyAccessorCache.putIfAbsent(key, resolved)
+        return resolved
     }
 
     fun readString(target: Any, propertyName: String, default: String = ""): String =
@@ -101,11 +219,15 @@ internal object UniFFIReflectionSupport {
         readProperty(target, propertyName) as? Boolean ?: default
 
     fun enumConstant(className: String, constantName: String): Any {
-        val clazz = Class.forName(className)
+        val key = EnumKey(className, constantName)
+        enumCache[key]?.let { return it }
+        val clazz = requireClass(className)
         val constants = clazz.enumConstants
             ?: throw IllegalStateException("$className is not an enum")
-        return constants.firstOrNull { (it as Enum<*>).name == constantName }
+        val resolved = constants.firstOrNull { (it as Enum<*>).name == constantName }
             ?: throw IllegalArgumentException("Unknown enum constant $className.$constantName")
+        enumCache.putIfAbsent(key, resolved)
+        return resolved
     }
 
     fun toLongOrNull(raw: Any?): Long? = when (raw) {
@@ -118,25 +240,48 @@ internal object UniFFIReflectionSupport {
         else -> unboxUnsigned(raw).let { if (it === raw) null else toLongOrNull(it) }
     }
 
+    private fun constructorsFor(clazz: Class<*>): List<CtorMeta> =
+        classCtorsCache.computeIfAbsent(clazz) { c ->
+            reflectionScanCount.incrementAndGet()
+            val marker = defaultConstructorMarkerClass
+            (c.constructors.asSequence() + c.declaredConstructors.asSequence())
+                .distinct()
+                .map { ctor ->
+                    ctor.isAccessible = true
+                    val params = ctor.parameterTypes
+                    CtorMeta(
+                        ctor = ctor,
+                        paramTypes = params,
+                        hasMarker = marker != null && params.lastOrNull() == marker,
+                    )
+                }
+                .toList()
+        }
+
     private fun selectConstructor(
         clazz: Class<*>,
         args: Array<out Any?>,
         withMarker: Boolean,
-    ): Constructor<*>? {
+    ): CtorMeta? {
+        val argTypes = ArrayList<Class<*>?>(args.size)
+        for (arg in args) argTypes.add(arg?.javaClass)
+        val lookupKey = CtorLookupKey(clazz, withMarker, argTypes)
+        val cached = ctorLookupCache[lookupKey]
+        if (cached != null) return cached as? CtorMeta
+
         val targetCount = if (withMarker) args.size + 1 else args.size
         val marker = defaultConstructorMarkerClass
-        return (clazz.constructors.asSequence() + clazz.declaredConstructors.asSequence())
-            .distinct()
-            .firstOrNull { ctor ->
-                if (ctor.parameterCount != targetCount) return@firstOrNull false
-                val params = ctor.parameterTypes
-                if (!withMarker) {
-                    if (marker != null && params.lastOrNull() == marker) return@firstOrNull false
-                } else {
-                    if (marker == null || params.lastOrNull() != marker) return@firstOrNull false
-                }
-                args.indices.all { i -> isParamCompatible(params[i], args[i]) }
+        val resolved = constructorsFor(clazz).firstOrNull { meta ->
+            if (meta.paramTypes.size != targetCount) return@firstOrNull false
+            if (!withMarker) {
+                if (meta.hasMarker) return@firstOrNull false
+            } else {
+                if (marker == null || !meta.hasMarker) return@firstOrNull false
             }
+            args.indices.all { i -> isParamCompatible(meta.paramTypes[i], args[i]) }
+        }
+        ctorLookupCache.putIfAbsent(lookupKey, resolved ?: MISSING)
+        return resolved
     }
 
     private fun isParamCompatible(paramType: Class<*>, value: Any?): Boolean {
@@ -195,12 +340,18 @@ internal object UniFFIReflectionSupport {
             is UShort -> value.toInt()
             is UByte -> value.toInt()
             else -> {
-                val name = value.javaClass.name
+                val clazz = value.javaClass
+                val name = clazz.name
                 if (name == "kotlin.ULong" || name == "kotlin.UInt" || name == "kotlin.UShort") {
-                    runCatching {
-                        val unbox = value.javaClass.methods.firstOrNull { it.name.startsWith("unbox") }
-                        unbox?.invoke(value) ?: value
-                    }.getOrDefault(value)
+                    val cached = unboxMethodCache.computeIfAbsent(clazz) { c ->
+                        methodsSnapshotFor(c).publicMethods.firstOrNull { it.name.startsWith("unbox") } ?: MISSING
+                    }
+                    val unbox = cached as? Method
+                    if (unbox != null) {
+                        runCatching { unbox.invoke(value) }.getOrDefault(value)
+                    } else {
+                        value
+                    }
                 } else {
                     value
                 }

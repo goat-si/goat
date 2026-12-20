@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -74,12 +76,16 @@ class ThreadFeedController(
     private val local = MutableStateFlow(FeedLocalState())
     private val olderHistoryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    private val connectionStateFlow = coreClient.workspace
+        .map { it.connectionState }
+        .distinctUntilChanged()
+
     val uiState: StateFlow<ThreadFeedUiState> = combine(
         coreClient.observeThread(threadId),
-        coreClient.workspace,
+        connectionStateFlow,
         local,
-    ) { snapshot, workspace, state ->
-        project(snapshot, workspace.connectionState, state)
+    ) { snapshot, connectionState, state ->
+        project(snapshot, connectionState, state)
     }.stateIn(scope, SharingStarted.Eagerly, ThreadFeedUiState())
 
     private fun project(
@@ -94,7 +100,14 @@ class ThreadFeedController(
             connectionState = connection.toThreadConnectionPhase(),
         )
         if (snapshot == null) return ThreadFeedUiState(presentation = presentation, errorMessage = state.errorMessage)
-        val source = ThreadFeedSourceResolver.resolve(snapshot)
+        val atHistoryCap = isSnapshotAtHistoryCap(snapshot)
+        val boundedSnapshot = capSnapshotHistory(snapshot)
+        val resolvedSource = ThreadFeedSourceResolver.resolve(boundedSnapshot)
+        val source = if (resolvedSource.entries.size > MAX_THREAD_HISTORY_ITEMS) {
+            resolvedSource.copy(entries = resolvedSource.entries.takeLast(MAX_THREAD_HISTORY_ITEMS))
+        } else {
+            resolvedSource
+        }
         feedState.observeLatestRun(source.latestRun)
         val rows = feedState.rows(source)
         val approvals = snapshot.openApprovals()
@@ -105,7 +118,7 @@ class ThreadFeedController(
         val question = questions.getOrNull(questionIndex)
         return ThreadFeedUiState(
             rows = rows,
-            hasMoreHistory = snapshot.hasMoreHistory,
+            hasMoreHistory = snapshot.hasMoreHistory && !atHistoryCap,
             presentation = presentation,
             canOperateThread = snapshot.canOperateThread,
             approval = approval,
@@ -239,9 +252,9 @@ class ThreadFeedController(
         }
     }
 
-    private var loadingOlderHistory = false
-
     fun loadOlderHistory() {
+        val current = coreClient.observeThread(threadId).value
+        if (current != null && isSnapshotAtHistoryCap(current)) return
         if (!olderHistoryInFlight.compareAndSet(false, true)) return
         scope.launch {
             try {
@@ -283,6 +296,50 @@ private fun errorText(result: CoreActionResult): String? = when (result) {
     is CoreActionResult.Rejected -> result.message
     is CoreActionResult.Unavailable -> result.reason
     else -> null
+}
+
+/**
+ * Maximum newest history items/entries retained in the rendered feed window so long coordinator
+ * threads and repeated pagination stay bounded for 120Hz scrolling and memory safety.
+ */
+internal const val MAX_THREAD_HISTORY_ITEMS: Int = 500
+
+private fun isSnapshotAtHistoryCap(snapshot: ThreadDetailSnapshot): Boolean =
+    snapshot.items.size >= MAX_THREAD_HISTORY_ITEMS ||
+        (snapshot.feed?.entries?.size ?: 0) >= MAX_THREAD_HISTORY_ITEMS
+
+private fun capSnapshotHistory(snapshot: ThreadDetailSnapshot): ThreadDetailSnapshot {
+    val feed = snapshot.feed
+    var droppedFeedMessageIds: Set<String> = emptySet()
+    val cappedFeed = if (feed != null && feed.entries.size > MAX_THREAD_HISTORY_ITEMS) {
+        val dropCount = feed.entries.size - MAX_THREAD_HISTORY_ITEMS
+        val droppedIds = HashSet<String>()
+        for (idx in 0 until dropCount) {
+            val entry = feed.entries[idx]
+            if (entry is si.goat.mobile.core.ThreadFeedSourceEntry.Message) {
+                droppedIds.add(entry.message.item.id)
+            }
+        }
+        droppedFeedMessageIds = droppedIds
+        feed.copy(entries = feed.entries.takeLast(MAX_THREAD_HISTORY_ITEMS))
+    } else {
+        feed
+    }
+    val filteredItems = if (droppedFeedMessageIds.isNotEmpty()) {
+        snapshot.items.filterNot { it.id in droppedFeedMessageIds }
+    } else {
+        snapshot.items
+    }
+    val cappedItems = if (filteredItems.size > MAX_THREAD_HISTORY_ITEMS) {
+        filteredItems.take(MAX_THREAD_HISTORY_ITEMS)
+    } else {
+        filteredItems
+    }
+    return if (cappedItems === snapshot.items && cappedFeed === feed) {
+        snapshot
+    } else {
+        snapshot.copy(items = cappedItems, feed = cappedFeed)
+    }
 }
 
 /** The host refusal reason for a request already settled elsewhere (RN `threadRequests.ts:43-60`). */

@@ -2,6 +2,7 @@ package si.goat.mobile.core
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -187,7 +188,7 @@ class LiveGoatCoreClient private constructor(
 
     private lateinit var pairingController: LiveGoatCoreClientPairing
 
-    private val runtime = LiveGoatCoreClientRuntime(
+    internal val runtime = LiveGoatCoreClientRuntime(
         penChannel = penChannel,
         onAlertFrame = alertPoster?.let { poster -> { env, raw -> poster.onFrame(env, raw, _preferences.value.notificationPrivacy) } },
         bridge = bridge,
@@ -415,8 +416,26 @@ class LiveGoatCoreClient private constructor(
             }
             runtime.rebuildHostList()
             // Dial every paired machine, each with the identity it knows (iOS dials all offline machines).
-            for (host in hosts) {
-                tryDial(host)
+            // First wave (active host + up to 3 peers) dials immediately; larger fleets stagger in waves
+            // so 21+ paired machines never burst Pen socket handshakes simultaneously.
+            hosts.forEachIndexed { index, host ->
+                val staggerMs = LiveGoatCoreClientReconnect.computeWaveStaggerDelayMs(index)
+                if (staggerMs <= 0L) {
+                    tryDial(host)
+                } else {
+                    runtime.scope.launch {
+                        delay(staggerMs)
+                        if (visible &&
+                            pairingController.getHost(host.environmentId) != null &&
+                            !runtime.isConnected(host.environmentId) &&
+                            !runtime.hasPendingSocket(host.environmentId) &&
+                            !runtime.reconnect.isUserDisconnected(host.environmentId) &&
+                            !runtime.reconnect.isRevoked(host.environmentId)
+                        ) {
+                            tryDial(host)
+                        }
+                    }
+                }
             }
         }
         runtime.scheduleDrain()
@@ -489,6 +508,7 @@ class LiveGoatCoreClient private constructor(
         val flow = threadFlows.getOrPut(scoped.compositeId) {
             MutableStateFlow(runtime.defaultThreadSnapshot(scoped.compositeId))
         }
+        runtime.touchThreadFlow(scoped.compositeId)
         if (scoped.environmentId.isNotEmpty() && scoped.threadId.isNotEmpty()) {
             val surface = NativeClientSurface.Thread(scoped.environmentId, scoped.threadId)
             lastForegroundSurface = surface
@@ -496,6 +516,7 @@ class LiveGoatCoreClient private constructor(
             runtime.ensureThreadSubscribed(scoped)
             runtime.setActiveThreadPresence(scoped.environmentId, scoped.threadId)
         }
+        runtime.evictIdleThreadFlowsIfNeeded()
         return flow.asStateFlow()
     }
 
@@ -725,7 +746,9 @@ class LiveGoatCoreClient private constructor(
 
     override suspend fun clearThreadUnreadBelow(threadId: String): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)
-        threadFlows[scoped.compositeId]?.update { it?.copy(unreadBelowCount = 0) }
+        threadFlows[scoped.compositeId]?.update { current ->
+            if (current == null || current.unreadBelowCount == 0) current else current.copy(unreadBelowCount = 0)
+        }
         return CoreActionResult.Accepted
     }
 
@@ -851,6 +874,15 @@ class LiveGoatCoreClient private constructor(
 
     override fun clearActiveThreadPresence(environmentId: String?, rawThreadId: String?) {
         runtime.clearActiveThreadPresence(environmentId, rawThreadId)
+        val surface = lastForegroundSurface
+        val matchesSurface = surface is NativeClientSurface.Thread && (
+            environmentId == null ||
+                (surface.environmentId == environmentId && (rawThreadId == null || surface.threadId == rawThreadId))
+            )
+        if (matchesSurface) {
+            lastForegroundSurface = NativeClientSurface.Workspace
+            runCatching { bridge.setActiveSurface(NativeClientSurface.Workspace, clockMs()) }
+        }
     }
 
     override suspend fun handleOAuthCallback(callbackUrl: String) = cloudAuthController.completeOAuthCallback(callbackUrl)
@@ -1003,8 +1035,15 @@ class LiveGoatCoreClient private constructor(
         runtime.retryOfflineHostsImmediately(reason = "network")
     }
 
-    override fun onUiHidden() { runCatching { bridge.trimMemory(keepActiveSurface = true) } }
+    override fun onUiHidden() {
+        runtime.evictIdleThreadFlowsIfNeeded()
+        runCatching { bridge.trimMemory(keepActiveSurface = true) }
+    }
+
     override fun onTrimMemory(androidLevel: Int, severity: MemoryPressureLevel) {
+        val targetCap = if (severity == MemoryPressureLevel.CRITICAL) 2 else LiveGoatCoreClientRuntime.MAX_CACHED_THREAD_FLOWS
+        runtime.evictIdleThreadFlowsIfNeeded(maxEntries = targetCap)
+        botAvatarCache.clearMemory()
         runCatching { bridge.trimMemory(keepActiveSurface = severity != MemoryPressureLevel.CRITICAL) }
     }
 

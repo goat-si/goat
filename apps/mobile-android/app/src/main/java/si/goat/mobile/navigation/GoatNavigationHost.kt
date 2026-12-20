@@ -27,11 +27,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -79,17 +84,39 @@ fun GoatNavigationHost(
     val backProgress = router.popProgress
     LaunchedEffect(top?.key) { router.poppedByGesture = false }
 
+    // While the back gesture runs, the screen it returns to shows under the moving card.
+    // A gesture on a sheet moves only the sheet; the page under it stays put.
+    val pageGesture = sheets.isEmpty() && backProgress > 0f
+    // Clamp occluded home() to CREATED so retained workspace tabs stop collecting while an opaque
+    // card or full-screen modal covers them; unclamp while a predictive back gesture reveals Home.
+    val homeOccluded = top != null && !(pageGesture && below == null)
+    val homeLifecycleOwner = remember(lifecycleOwner) {
+        HomeLifecycleOwner().also { it.update(lifecycleOwner.lifecycle.currentState, homeOccluded) }
+    }
+    val latestHomeOccluded by rememberUpdatedState(homeOccluded)
+    DisposableEffect(lifecycleOwner, homeLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            homeLifecycleOwner.update(lifecycleOwner.lifecycle.currentState, latestHomeOccluded)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            homeLifecycleOwner.destroy()
+        }
+    }
+    SideEffect { homeLifecycleOwner.update(lifecycleOwner.lifecycle.currentState, homeOccluded) }
+
     CompositionLocalProvider(LocalGoatNavigator provides navigator) {
         Box(modifier.fillMaxSize()) {
             // Nothing under an open route or sheet is reachable by TalkBack (pass-3 N1-06).
             Box(Modifier.fillMaxSize().then(if (stack.isNotEmpty()) Modifier.clearAndSetSemantics {} else Modifier)) {
-                CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides router.homeOwner) {
+                CompositionLocalProvider(
+                    LocalLifecycleOwner provides homeLifecycleOwner,
+                    LocalOnBackPressedDispatcherOwner provides router.homeOwner,
+                ) {
                     holder.SaveableStateProvider(HOME_KEY) { home() }
                 }
             }
-            // While the back gesture runs, the screen it returns to shows under the moving card.
-            // A gesture on a sheet moves only the sheet; the page under it stays put.
-            val pageGesture = sheets.isEmpty() && backProgress > 0f
             if (top != null && pageGesture && below != null) {
                 EntryContent(below, navigator, holder, router, fill = true)
             }
@@ -195,4 +222,21 @@ private fun AnimatedContentTransitionScope<GoatStackEntry?>.stackTransition(skip
     }
     transform.targetContentZIndex = if (pushing) 1f else -1f
     return transform.using(null)
+}
+
+/** Clamps occluded home() lifecycle to at most CREATED so background workspace collectors pause. */
+private class HomeLifecycleOwner : LifecycleOwner {
+    private val registry = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle get() = registry
+
+    fun update(parent: Lifecycle.State, occluded: Boolean) {
+        if (registry.currentState == Lifecycle.State.DESTROYED) return
+        val target = if (!occluded || parent < Lifecycle.State.CREATED) parent else minOf(parent, Lifecycle.State.CREATED)
+        if (registry.currentState == target) return
+        if (target == Lifecycle.State.DESTROYED) destroy() else registry.currentState = target
+    }
+
+    fun destroy() {
+        if (registry.currentState != Lifecycle.State.INITIALIZED) registry.currentState = Lifecycle.State.DESTROYED
+    }
 }

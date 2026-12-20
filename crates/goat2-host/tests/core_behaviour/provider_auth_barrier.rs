@@ -190,6 +190,7 @@ async fn a_cursor_browser_account_switch_recycles_live_sessions_before_next_turn
     // Start a Cursor thread under Account A and complete turn 1 so the ACP session stays warm/idle.
     let id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

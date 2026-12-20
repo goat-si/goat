@@ -11,10 +11,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -23,6 +28,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.withContext
+import si.goat.mobile.features.media.defaultMediaDecodeDispatcher
 
 @Composable
 internal fun DeviceFrame(
@@ -32,8 +39,16 @@ internal fun DeviceFrame(
     viewModel: DevicePreviewViewModel,
 ) {
     val bytes = state.frame
-    val image = remember(bytes) {
-        bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+    var image by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(bytes) {
+        if (bytes == null) {
+            image = null
+        } else {
+            val decoded = withContext(defaultMediaDecodeDispatcher()) {
+                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+            }
+            if (decoded != null) image = decoded
+        }
     }
     BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val frameModifier = if (physical || !maxWidth.value.isFinite() || !maxHeight.value.isFinite()) {
@@ -49,12 +64,13 @@ internal fun DeviceFrame(
                 .devicePointerInput(canControl = state.canControl, physical = physical, viewModel = viewModel),
             contentAlignment = Alignment.Center,
         ) {
-            if (image != null) {
+            val currentImage = image
+            if (currentImage != null) {
                 val degrees = streamRotationDegrees(state, physical)
                 BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     val sideways = degrees == 90f || degrees == -90f
                     Image(
-                        bitmap = image,
+                        bitmap = currentImage,
                         contentDescription = label,
                         contentScale = if (physical) ContentScale.Fit else ContentScale.FillBounds,
                         modifier = (

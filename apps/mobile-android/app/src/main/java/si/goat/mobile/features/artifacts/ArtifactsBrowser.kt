@@ -34,7 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -164,7 +164,7 @@ private fun ScopedArtifactsList(
         controller.refreshList(connected = connected)
     }
 
-    val state by controller.uiState.collectAsState()
+    val state by controller.uiState.collectAsStateWithLifecycle()
     val list = state.list
 
     when {

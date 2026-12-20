@@ -10645,6 +10645,16 @@
     "EngineConfig": {
       "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",
       "properties": {
+        "additionalWorkspaceRoots": {
+          "description": "Additional user-selected working directories for this thread, on the engine host.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "cwd": {
           "type": "string"
         },
@@ -41305,6 +41315,10 @@
         },
         "mobileRoutineCrud": {
           "description": "This host lets a paired owner phone create, edit and delete scheduled tasks and\nrotate a webhook routine's token (`create_scheduled_task`, `update_scheduled_task`\nbeyond `enabled`, `delete_scheduled_task`, `rotate_scheduled_task_webhook_token`\nwith `orchestration:operate` and `settings:write`). Phones offer those controls only\nwhen this is true. Omitted when false, which is also what a host before it sends.",
+          "type": "boolean"
+        },
+        "multiFolderThreads": {
+          "description": "Local chats can include additional workspace folders for Codex and Claude.",
           "type": "boolean"
         },
         "penImpl": {

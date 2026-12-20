@@ -5,6 +5,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ThreadLocalRandom
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -12,11 +13,13 @@ import kotlin.coroutines.coroutineContext
  * (1:1 parity with iOS `#6715` `LiveGoatCoreClient+Reconnect.swift`).
  *
  * - Retries indefinitely on non-revoked drops (`4404`, `1006`, pending dial failure) using
- *   exponential backoff (`1s -> 2s -> 4s -> 8s -> 16s -> 30s` cap) until connected, revoked
- *   (`4401`), or explicitly disconnected by the user.
+ *   jittered exponential backoff (`1s -> 2s -> 4s -> 8s -> 16s -> 30s` cap + bounded jitter)
+ *   until connected, revoked (`4401`), or explicitly disconnected by the user.
  * - Stops immediately on `4401` (`unlisted`) so revoked devices stay in `AuthExpired` until
  *   explicitly re-paired or manually retried.
- * - Supports immediate foreground / network-available retry for all offline non-revoked hosts.
+ * - Supports immediate foreground / network-available retry for offline non-revoked hosts,
+ *   staggering large multi-machine fleets (> 4 hosts) in waves to avoid Pen socket cap/handshake
+ *   thundering herds while keeping the first wave immediate.
  */
 internal class LiveGoatCoreClientReconnect(
     private val scope: CoroutineScope,
@@ -28,6 +31,9 @@ internal class LiveGoatCoreClientReconnect(
     private val baseDelayMs: Long = DEFAULT_BASE_DELAY_MS,
     private val maxDelayMs: Long = DEFAULT_MAX_DELAY_MS,
     private val dialLock: (String) -> Any = { it },
+    private val jitterMsProvider: (environmentId: String, rawDelayMs: Long) -> Long = ::defaultJitterMs,
+    private val staggerWaveSize: Int = DEFAULT_STAGGER_WAVE_SIZE,
+    private val staggerWaveDelayMs: Long = DEFAULT_STAGGER_WAVE_DELAY_MS,
 ) {
     private val userDisconnectedEnvs = ConcurrentHashMap.newKeySet<String>()
     private val revokedEnvs = ConcurrentHashMap.newKeySet<String>()
@@ -104,7 +110,13 @@ internal class LiveGoatCoreClientReconnect(
         if (hostLookup(environmentId) == null) return
 
         val attempt = reconnectAttempts.compute(environmentId) { _, prev -> (prev ?: 0) + 1 } ?: 1
-        val delayMs = computeBackoffDelayMs(attempt, baseDelayMs, maxDelayMs)
+        val rawDelayMs = computeBackoffDelayMs(attempt, baseDelayMs, maxDelayMs)
+        val jitter = if (allHostsProvider().size > 1) {
+            jitterMsProvider(environmentId, rawDelayMs).coerceIn(0L, maxOf(0L, rawDelayMs / 2L))
+        } else {
+            0L
+        }
+        val delayMs = (rawDelayMs + jitter).coerceAtMost(maxDelayMs.coerceAtLeast(baseDelayMs))
         reconnectJobs.remove(environmentId)?.cancel()
         val job = scope.launch {
             delay(delayMs)
@@ -133,16 +145,33 @@ internal class LiveGoatCoreClientReconnect(
         val targets = allHostsProvider().map { it.environmentId }.filter(::eligible)
         if (targets.isEmpty()) return
         GoatCoreLog.i("Immediate Pen reconnect triggered reason=$reason hosts=${targets.size}")
-        for (id in targets) {
+        val waveSize = staggerWaveSize.coerceAtLeast(1)
+        targets.forEachIndexed { index, id ->
             resetBackoff(id)
-            // Runtime atomically replaces the pending id before closing the superseded socket.
-            scope.launch { retry(id) }
+            val staggerDelayMs = computeWaveStaggerDelayMs(index, waveSize, staggerWaveDelayMs)
+            if (staggerDelayMs <= 0L) {
+                // Runtime atomically replaces the pending id before closing the superseded socket.
+                scope.launch { retry(id) }
+            } else {
+                val job = scope.launch {
+                    delay(staggerDelayMs)
+                    coroutineContext[Job]?.let { currentJob ->
+                        reconnectJobs.remove(id, currentJob)
+                    }
+                    if (!eligible(id)) return@launch
+                    retry(id)
+                }
+                reconnectJobs[id] = job
+                if (!foreground) cancelPendingTimer(id)
+            }
         }
     }
 
     companion object {
         const val DEFAULT_BASE_DELAY_MS: Long = 1_000L
         const val DEFAULT_MAX_DELAY_MS: Long = 30_000L
+        const val DEFAULT_STAGGER_WAVE_SIZE: Int = 4
+        const val DEFAULT_STAGGER_WAVE_DELAY_MS: Long = 120L
 
         internal fun computeBackoffDelayMs(
             attempt: Int,
@@ -152,6 +181,25 @@ internal class LiveGoatCoreClientReconnect(
             val shift = (attempt - 1).coerceIn(0, 5)
             val raw = baseDelayMs.coerceAtLeast(10L) shl shift
             return raw.coerceAtMost(maxDelayMs.coerceAtLeast(baseDelayMs))
+        }
+
+        internal fun computeWaveStaggerDelayMs(
+            index: Int,
+            waveSize: Int = DEFAULT_STAGGER_WAVE_SIZE,
+            waveDelayMs: Long = DEFAULT_STAGGER_WAVE_DELAY_MS,
+        ): Long {
+            if (index < waveSize || waveDelayMs <= 0L) return 0L
+            val waveIndex = index / waveSize
+            val intraWaveSlot = index % waveSize
+            return waveIndex * waveDelayMs + intraWaveSlot * 15L
+        }
+
+        private fun defaultJitterMs(environmentId: String, rawDelayMs: Long): Long {
+            val maxJitter = (rawDelayMs / 4L).coerceAtLeast(0L)
+            if (maxJitter <= 0L) return 0L
+            val randomSpread = ThreadLocalRandom.current().nextLong(maxJitter + 1L)
+            val envSpread = ((environmentId.hashCode().toLong() and 0x7FFF_FFFFL) % (maxJitter + 1L))
+            return ((randomSpread + envSpread) / 2L).coerceIn(0L, maxJitter)
         }
     }
 }

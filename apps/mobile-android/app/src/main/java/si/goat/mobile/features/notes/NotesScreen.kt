@@ -28,7 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -74,7 +74,7 @@ fun NotesDestination(coreClient: GoatCoreClient) {
     val navigator = LocalGoatNavigator.current
     val context = LocalContext.current
     val colors = GoatTheme.colors
-    val workspace by coreClient.workspace.collectAsState()
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val environments = workspace.hosts
     var indexState by rememberSaveable(stateSaver = NotesIndexSavedStateSaver) {
         mutableStateOf(NotesIndexSavedState())
@@ -185,7 +185,7 @@ private fun EnvironmentNotesSection(
     val context = LocalContext.current
     val colors = GoatTheme.colors
     val outboxController = remember(coreClient) { NotesOutboxRegistry.controllerFor(coreClient) }
-    val outbox by outboxController.rows.collectAsState()
+    val outbox by outboxController.rows.collectAsStateWithLifecycle()
 
     var feed by remember(environmentId) { mutableStateOf<NotesFeedSnapshot?>(null) }
     var feedError by remember(environmentId) { mutableStateOf<String?>(null) }

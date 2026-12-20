@@ -243,6 +243,14 @@ afterEach(() => {
 });
 
 describe("UpdateEverythingDialog tab-scoped updates & Hub-first guard", () => {
+  it("opens on a staged app update before other runtimes without overriding the user's tab", async () => {
+    const { push } = installBridge(desktopState({ status: "ready", preStaged: true, stagedVersion: NEXT, availableVersion: NEXT }));
+    await mountOpenDialog(makeCheck({ runtimes: [makeRuntime("runtime:local:codex", "local", "codex", "Codex")] }));
+    expect(getTab("app_and_servers").getAttribute("aria-selected")).toBe("true");
+    act(() => { getTab("runtimes").click(); });
+    push(desktopState({ status: "ready", preStaged: true, stagedVersion: NEXT, availableVersion: NEXT }));
+    expect(getTab("runtimes").getAttribute("aria-selected")).toBe("true");
+  });
   it("Apps tab apply sends ONLY serverIds and zero runtimeIds even when runtimes are checked on the other tab", async () => {
     const snapshot = makeCheck({
       appAndServers: [
@@ -263,8 +271,7 @@ describe("UpdateEverythingDialog tab-scoped updates & Hub-first guard", () => {
 
     // Select-all on Apps tab toggles ONLY Apps/servers without touching Runtimes.
     act(() => { getSelectAllCheckbox().click(); });
-    expect(getApplyBtn().textContent).toBe("Update 0");
-    expect(getApplyBtn().disabled).toBe(true);
+    expect(getApplyBtn()).toBeNull();
     act(() => { getSelectAllCheckbox().click(); });
     expect(getApplyBtn().textContent).toBe("Update 2");
 
@@ -285,7 +292,7 @@ describe("UpdateEverythingDialog tab-scoped updates & Hub-first guard", () => {
       } satisfies FleetUpdateApplyResult);
     });
     await flushMicrotasks();
-    expect(getApplyBtn().textContent).toBe("Update 0");
+    expect(getApplyBtn()).toBeNull();
 
     act(() => { getTab("runtimes").click(); });
     expect(getApplyBtn().textContent).toBe("Update 2");
@@ -310,10 +317,9 @@ describe("UpdateEverythingDialog tab-scoped updates & Hub-first guard", () => {
     expect(getTab("runtimes").getAttribute("aria-selected")).toBe("true");
     expect(getApplyBtn().textContent).toBe("Update 2");
 
-    // Select-all on Runtimes tab clears ONLY runtimes -> Update 0 disabled.
+    // Select-all on Runtimes tab clears ONLY runtimes; the empty selection has no apply action.
     act(() => { getSelectAllCheckbox().click(); });
-    expect(getApplyBtn().textContent).toBe("Update 0");
-    expect(getApplyBtn().disabled).toBe(true);
+    expect(getApplyBtn()).toBeNull();
     act(() => { getSelectAllCheckbox().click(); });
     expect(getApplyBtn().textContent).toBe("Update 2");
 
@@ -333,7 +339,7 @@ describe("UpdateEverythingDialog tab-scoped updates & Hub-first guard", () => {
       } satisfies FleetUpdateApplyResult);
     });
     await flushMicrotasks();
-    expect(getApplyBtn().textContent).toBe("Update 0");
+    expect(getApplyBtn()).toBeNull();
 
     // Switching back to Apps tab: both servers are still checked and ready.
     act(() => { getTab("app_and_servers").click(); });
@@ -368,8 +374,7 @@ describe("UpdateEverythingDialog tab-scoped updates & Hub-first guard", () => {
     act(() => { getTab("runtimes").click(); });
     expect(getApplyBtn().textContent).toBe("Update 1");
     act(() => { getSelectAllCheckbox().click(); });
-    expect(getApplyBtn().textContent).toBe("Update 0");
-    expect(getApplyBtn().disabled).toBe(true);
+    expect(getApplyBtn()).toBeNull();
 
     // Back to Apps tab: once Desktop App becomes up-to-date, Child server unlocks.
     act(() => { getTab("app_and_servers").click(); });

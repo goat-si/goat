@@ -308,6 +308,7 @@ mod tests {
                 launched_by: None,
                 bot_work_kind: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {

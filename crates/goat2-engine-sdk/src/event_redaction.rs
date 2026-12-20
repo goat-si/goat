@@ -629,6 +629,7 @@ mod tests {
         let mut spec = SessionSpec::new(
             goat2_contracts::ThreadId::from("t"),
             goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "muse".into(),
                 model_selection: goat2_contracts::ModelSelection {

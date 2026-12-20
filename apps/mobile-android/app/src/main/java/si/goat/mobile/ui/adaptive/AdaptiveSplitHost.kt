@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -50,6 +51,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -113,6 +118,13 @@ internal fun AdaptiveSplitHost(
     val band = panes.foldBand
     // RN disables New thread until a hub is paired (AndroidWorkspaceNavigation.android.tsx:151).
     val newThread: (() -> Unit)? = onStartNewTask
+    val opaqueOverlayIndex = projection.overlays.indexOfLast { it.route.presentation !is GoatRoutePresentation.FormSheet }
+    val overlaySheets = projection.overlays.drop(opaqueOverlayIndex + 1)
+    val belowOpaqueOverlay = projection.overlays.take(opaqueOverlayIndex.coerceAtLeast(0))
+        .lastOrNull { it.route.presentation !is GoatRoutePresentation.FormSheet }
+    val overlayBackGesture = overlaySheets.isEmpty() && router.popProgress > 0f
+    val hasOpaqueOverlay = opaqueOverlayIndex >= 0 && !(overlayBackGesture && belowOpaqueOverlay == null)
+    val sidebarLifecycleOwner = rememberClampedSplitLifecycleOwner(lifecycleOwner, occluded = hasOpaqueOverlay)
 
     CompositionLocalProvider(LocalGoatNavigator provides navigator) {
         Box(Modifier.fillMaxSize().background(colors.navSurface)) {
@@ -125,7 +137,10 @@ internal fun AdaptiveSplitHost(
                 if (panes.sidebarVisible) {
                     Row(Modifier.offset(x = panes.railWidth.dp).width((panes.listPaneWidth + panes.listPaneGap).dp).fillMaxHeight()) {
                         Box(Modifier.width(panes.listPaneWidth.dp).fillMaxHeight().background(colors.screen)) {
-                            CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides router.homeOwner) {
+                            CompositionLocalProvider(
+                                LocalLifecycleOwner provides sidebarLifecycleOwner,
+                                LocalOnBackPressedDispatcherOwner provides router.homeOwner,
+                            ) {
                                 holder.SaveableStateProvider(HOME_KEY + "-list-" + navigator.selectedTab.route) {
                                     sidebar(navigator.selectedTab)
                                 }
@@ -141,7 +156,7 @@ internal fun AdaptiveSplitHost(
                         .fillMaxHeight()
                         .background(colors.screen),
                 ) {
-                    DetailColumn(navigator, router, holder, projection, panes, hubConnected, newThread, homeContent)
+                    DetailColumn(navigator, router, holder, projection, panes, hubConnected, newThread, hasOpaqueOverlay, homeContent)
                 }
                 if (panes.railWidth > 0f) {
                     WorkspaceNavigationRail(
@@ -175,15 +190,22 @@ private fun DetailColumn(
     panes: AdaptiveWorkspacePanes,
     hubConnected: Boolean,
     newThread: (() -> Unit)?,
+    hasOpaqueOverlay: Boolean,
     homeContent: @Composable (WorkspaceTab) -> Unit,
 ) {
     val top = projection.detail.lastOrNull()
     // A sheet or modal on top takes the gesture; the detail page moves only when it is the top entry.
     val backProgress = if (projection.overlays.isEmpty()) router.popProgress else 0f
     val below = projection.detail.dropLast(1).lastOrNull()
+    val parentLifecycle = LocalLifecycleOwner.current
+    val splitHomeOccluded = hasOpaqueOverlay || (top != null && !(backProgress > 0f && below == null))
+    val homeDetailLifecycleOwner = rememberClampedSplitLifecycleOwner(parentLifecycle, occluded = splitHomeOccluded)
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().then(if (top != null) Modifier.clearAndSetSemantics {} else Modifier)) {
-            CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides router.homeOwner) {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides homeDetailLifecycleOwner,
+                LocalOnBackPressedDispatcherOwner provides router.homeOwner,
+            ) {
                 holder.SaveableStateProvider(HOME_KEY + "-" + navigator.selectedTab.route) {
                     SplitHomeDetail(navigator, panes, hubConnected, newThread, homeContent)
                 }
@@ -373,4 +395,44 @@ private fun detailTransition(initial: GoatStackEntry?, target: GoatStackEntry?):
     }
     transform.targetContentZIndex = if (pushing) 1f else -1f
     return transform
+}
+
+@Composable
+private fun rememberClampedSplitLifecycleOwner(
+    parent: LifecycleOwner,
+    occluded: Boolean,
+): LifecycleOwner {
+    val owner = remember(parent) {
+        SplitPaneLifecycleOwner().also { it.update(parent.lifecycle.currentState, occluded) }
+    }
+    val latestOccluded by rememberUpdatedState(occluded)
+    DisposableEffect(parent, owner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            owner.update(parent.lifecycle.currentState, latestOccluded)
+        }
+        parent.lifecycle.addObserver(observer)
+        onDispose {
+            parent.lifecycle.removeObserver(observer)
+            owner.destroy()
+        }
+    }
+    SideEffect { owner.update(parent.lifecycle.currentState, occluded) }
+    return owner
+}
+
+/** Clamps an occluded split pane (SplitHomeDetail under a detail card, or panes under a modal) to CREATED. */
+private class SplitPaneLifecycleOwner : LifecycleOwner {
+    private val registry = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle get() = registry
+
+    fun update(parent: Lifecycle.State, occluded: Boolean) {
+        if (registry.currentState == Lifecycle.State.DESTROYED) return
+        val target = if (!occluded || parent < Lifecycle.State.CREATED) parent else minOf(parent, Lifecycle.State.CREATED)
+        if (registry.currentState == target) return
+        if (target == Lifecycle.State.DESTROYED) destroy() else registry.currentState = target
+    }
+
+    fun destroy() {
+        if (registry.currentState != Lifecycle.State.INITIALIZED) registry.currentState = Lifecycle.State.DESTROYED
+    }
 }

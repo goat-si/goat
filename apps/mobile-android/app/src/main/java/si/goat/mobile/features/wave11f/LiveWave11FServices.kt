@@ -772,32 +772,42 @@ private class LiveDevicePreviewSource(
     }
 }
 
-/** Pure-Kotlin RFC 4648 Base64 decoder (safe on JVM unit tests & minSdk 24 without android.util.Base64 stubs). */
-private fun decodeBase64Strict(raw: String): ByteArray? {
-    val clean = raw.filterNot { it.isWhitespace() }
-    if (clean.isEmpty()) return null
-    val table = IntArray(128) { -1 }
-    for (c in 'A'..'Z') table[c.code] = c.code - 'A'.code
-    for (c in 'a'..'z') table[c.code] = c.code - 'a'.code + 26
-    for (c in '0'..'9') table[c.code] = c.code - '0'.code + 52
-    table['+'.code] = 62
-    table['-'.code] = 62
-    table['/'.code] = 63
-    table['_'.code] = 63
+private val BASE64_DECODE_TABLE: IntArray = IntArray(128) { -1 }.apply {
+    for (c in 'A'..'Z') this[c.code] = c.code - 'A'.code
+    for (c in 'a'..'z') this[c.code] = c.code - 'a'.code + 26
+    for (c in '0'..'9') this[c.code] = c.code - '0'.code + 52
+    this['+'.code] = 62
+    this['-'.code] = 62
+    this['/'.code] = 63
+    this['_'.code] = 63
+}
 
-    val unpadded = clean.trimEnd('=')
-    if (unpadded.isEmpty() || unpadded.length % 4 == 1) return null
-    val out = ByteArray((unpadded.length * 3) / 4)
+/** Pure-Kotlin RFC 4648 Base64 decoder (safe on JVM unit tests & minSdk 24 without android.util.Base64 stubs). */
+internal fun decodeBase64Strict(raw: String): ByteArray? {
+    var hasWhitespace = false
+    for (idx in 0 until raw.length) {
+        if (raw[idx].isWhitespace()) {
+            hasWhitespace = true
+            break
+        }
+    }
+    val clean = if (hasWhitespace) raw.filterNot { it.isWhitespace() } else raw
+    if (clean.isEmpty()) return null
+    var unpaddedLen = clean.length
+    while (unpaddedLen > 0 && clean[unpaddedLen - 1] == '=') unpaddedLen--
+    if (unpaddedLen == 0 || unpaddedLen % 4 == 1) return null
+    val table = BASE64_DECODE_TABLE
+    val out = ByteArray((unpaddedLen * 3) / 4)
     var outIdx = 0
     var i = 0
-    while (i < unpadded.length) {
-        val c0 = unpadded[i].code
-        val c1 = unpadded.getOrNull(i + 1)?.code ?: return null
+    while (i < unpaddedLen) {
+        val c0 = clean[i].code
+        val c1 = if (i + 1 < unpaddedLen) clean[i + 1].code else return null
         val v0 = if (c0 < 128) table[c0] else -1
         val v1 = if (c1 < 128) table[c1] else -1
         if (v0 < 0 || v1 < 0) return null
-        val c2 = unpadded.getOrNull(i + 2)?.code ?: -1
-        val c3 = unpadded.getOrNull(i + 3)?.code ?: -1
+        val c2 = if (i + 2 < unpaddedLen) clean[i + 2].code else -1
+        val c3 = if (i + 3 < unpaddedLen) clean[i + 3].code else -1
         val v2 = if (c2 >= 0) (if (c2 < 128) table[c2] else -1) else -1
         val v3 = if (c3 >= 0) (if (c3 < 128) table[c3] else -1) else -1
         if ((c2 >= 0 && v2 < 0) || (c3 >= 0 && v3 < 0)) return null

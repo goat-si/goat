@@ -128,6 +128,7 @@ async fn mcp_turn(env: &[(&str, &str)], outcome: RequestOutcome) -> Turn {
         ..SessionSpec::new(
             "t".into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "cursor".into(),
                 model_selection: model(),

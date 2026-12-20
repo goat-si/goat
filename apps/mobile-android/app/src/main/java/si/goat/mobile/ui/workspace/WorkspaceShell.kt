@@ -1,5 +1,8 @@
 package si.goat.mobile.ui.workspace
 
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -7,11 +10,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -20,6 +21,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -27,53 +29,57 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import si.goat.mobile.CutoverMigrationState
-import androidx.lifecycle.Lifecycle
 import si.goat.mobile.core.BotRosterSnapshot
+import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.FleetKeyValueStore
 import si.goat.mobile.core.GoatBotRosterClient
-import si.goat.mobile.ui.features.bots.BotsTabHeaderTrailing
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.InboxQueueClient
-import si.goat.mobile.core.InboxQueueSnapshot
-import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.features.artifacts.ArtifactNoticeOverlay
 import si.goat.mobile.features.cloudprojects.ProvideQrApprovalLauncher
+import si.goat.mobile.features.voiceinput.GlobalVoiceInputControl
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatNavigatorEffects
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.open
+import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceRoot
+import si.goat.mobile.ui.components.GoatFloatingDockLayout
 import si.goat.mobile.ui.features.bots.BotsScreen
+import si.goat.mobile.ui.features.bots.BotsTabHeaderTrailing
 import si.goat.mobile.ui.features.inbox.FailClosedInboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxHistoryHeader
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.inbox.InboxTabHeaderTitle
-import si.goat.mobile.ui.features.library.LibraryScreen
 import si.goat.mobile.ui.features.library.LibraryDestination
 import si.goat.mobile.ui.features.library.LibrarySearchState
 import si.goat.mobile.ui.features.library.LibraryTabHeaderTrailing
-import si.goat.mobile.features.voiceinput.GlobalVoiceInputControl
-import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceRoot
-import si.goat.mobile.ui.components.GoatFloatingDockLayout
 import si.goat.mobile.ui.features.threads.ThreadsInlineSearchRow
 import si.goat.mobile.ui.features.threads.ThreadsScreen
 import si.goat.mobile.ui.features.threads.ThreadsTabHeaderTitle
@@ -143,7 +149,7 @@ private fun WorkspaceContent(
         holder.retryCutover = { latestRetry() }
         holder.biometricAuthorizer = biometricAuthorizer
     }
-    LaunchedEffect(tabs, isPreviewDemoActive) { tabs.library.setPreviewDemoActive(isPreviewDemoActive) }
+    LaunchedEffect(tabs, isPreviewDemoActive) { tabs.updatePreviewDemoActive(isPreviewDemoActive) }
 
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -161,93 +167,62 @@ private fun WorkspaceContent(
         }
     }
 
-    val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
-    val threadsState by tabs.threads.uiState.collectAsStateWithLifecycle()
-    val emptyInboxQueue = remember { MutableStateFlow(InboxQueueSnapshot()) }
-    val inboxQueue by ((coreClient as? InboxQueueClient)?.inboxQueue ?: emptyInboxQueue).collectAsStateWithLifecycle()
-    val inboxCount = if (coreClient is InboxQueueClient) inboxQueue.items.size else snapshot.needsYouCount
     val librarySearch = remember(coreClient) { LibrarySearchState() }
-    val hooks = rememberWorkspaceComposerHooks(navigator, coreClient, fleet.selection.selectedMachineId, threadsState.selectedMachineLabel)
+    val hooks = rememberLazyWorkspaceComposerHooks(navigator, coreClient, fleet.selection.selectedMachineId)
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     // What the phone dock covers at the bottom, for the dictation pill's floor (0 without a dock).
     var dockCovers by remember { mutableStateOf(0.dp) }
-    val openThread: (String) -> Unit = { threadId ->
-        if (threadId.isNotBlank()) {
-            navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(threadRefFor(threadId, snapshot))))
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val openThread: (String) -> Unit = remember(navigator, coreClient, mainHandler) {
+        { threadId: String ->
+            if (threadId.isNotBlank()) {
+                val route = GoatRoute.Thread(
+                    GoatThreadTarget.Existing(threadRefFor(threadId, coreClient.workspace.value)),
+                )
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    navigator.selectDetail(route)
+                } else {
+                    mainHandler.post { navigator.selectDetail(route) }
+                }
+            }
         }
     }
-    val tabBody: @Composable (WorkspaceTab) -> Unit = { tab ->
-        WorkspaceTabBody(tab, navigator, coreClient, tabs, cutoverStateFlow, onRetryCutover, isPreviewDemoActive, onTogglePreviewDemo, openThread, librarySearch)
+    val onOpenAccount: () -> Unit = remember { { menuOpen = true } }
+    val onDockCoversChange: (Dp) -> Unit = remember { { dockCovers = it } }
+    val tabBody: @Composable (WorkspaceTab) -> Unit = remember(
+        navigator, coreClient, tabs, cutoverStateFlow, onRetryCutover,
+        isPreviewDemoActive, onTogglePreviewDemo, openThread, librarySearch,
+    ) {
+        { tab ->
+            WorkspaceTabBody(
+                tab, navigator, coreClient, tabs, cutoverStateFlow, onRetryCutover,
+                isPreviewDemoActive, onTogglePreviewDemo, openThread, librarySearch,
+            )
+        }
     }
-    val header: @Composable (WorkspaceTab) -> Unit = { tab ->
-        val slotTrailing = WorkspaceTabHeaderSlots.trailing(tab, tabs)
-        val slotTitle = WorkspaceTabHeaderSlots.title(tab, tabs)
-        WorkspaceTabHeader(
-            title = stringResource(tab.labelRes),
-            accountInitial = snapshot.accountInitial,
-            onOpenAccount = { menuOpen = true },
-            trailingAction = slotTrailing ?: when (tab) {
-                WorkspaceTab.BOTS -> if (snapshot.hosts.isNotEmpty() || tabs.bots.canPair()) {
-                    {
-                        BotsTabHeaderTrailing {
-                            val roster = (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()
-                            tabs.bots.openNewBot(snapshot, roster)
-                        }
-                    }
-                } else {
-                    null
-                }
-                WorkspaceTab.THREADS -> {
-                    {
-                        ThreadsTabHeaderTrailing(
-                            isSearchOpen = threadsState.isSearchOpen,
-                            onOpenSearch = tabs.threads::openSearch,
-                            onCancelSearch = tabs.threads::cancelSearch,
-                        )
-                    }
-                }
-                WorkspaceTab.INBOX -> {
-                    { InboxHistoryHeader(navigator) }
-                }
-                WorkspaceTab.LIBRARY -> {
-                    { LibraryTabHeaderTrailing(librarySearch) }
-                }
-            },
-            subRow = if (tab == WorkspaceTab.THREADS && threadsState.isSearchOpen) {
-                {
-                    ThreadsInlineSearchRow(
-                        query = threadsState.searchQuery,
-                        onQueryChange = tabs.threads::updateSearchQuery,
-                        onClear = { tabs.threads.updateSearchQuery("") },
-                        onCancelSearch = tabs.threads::cancelSearch,
-                    )
-                }
-            } else {
-                null
-            },
-            titleSlot = slotTitle ?: when (tab) {
-                WorkspaceTab.BOTS -> botsMachinePillTitle(snapshot, fleet, navigator) { tabs.bots.openFleet(snapshot) }
-                WorkspaceTab.THREADS -> {
-                    {
-                        ThreadsTabHeaderTitle(
-                            connectionState = threadsState.connectionState,
-                            isOffline = threadsState.isOffline,
-                            isLoading = threadsState.isLoading,
-                            hasMachines = threadsState.fleetMachines.isNotEmpty(),
-                        )
-                    }
-                }
-                WorkspaceTab.INBOX -> {
-                    { InboxTabHeaderTitle(count = inboxCount) }
-                }
-                WorkspaceTab.LIBRARY -> null
-            },
-        )
+    val header: @Composable (WorkspaceTab) -> Unit = remember(
+        coreClient, tabs, fleet, navigator, librarySearch, onOpenAccount,
+    ) {
+        { tab ->
+            WorkspaceScopedTabHeader(tab, coreClient, tabs, fleet, navigator, librarySearch, onOpenAccount)
+        }
     }
-    val withHeader: @Composable (WorkspaceTab) -> Unit = { tab ->
-        Column(Modifier.fillMaxSize().background(GoatTheme.colors.screen)) {
-            header(tab)
-            Box(Modifier.weight(1f).fillMaxWidth()) { tabBody(tab) }
+    val withHeader: @Composable (WorkspaceTab) -> Unit = remember(header, tabBody) {
+        { tab ->
+            Column(Modifier.fillMaxSize().background(GoatTheme.colors.screen)) {
+                header(tab)
+                Box(Modifier.weight(1f).fillMaxWidth()) { tabBody(tab) }
+            }
+        }
+    }
+    val homeContent: @Composable (WorkspaceTab) -> Unit = remember(withHeader) {
+        { tab -> if (tab != WorkspaceTab.THREADS && tab != WorkspaceTab.BOTS) withHeader(tab) }
+    }
+    val compactContent: @Composable () -> Unit = remember(navigator, coreClient, hooks, header, tabBody, onDockCoversChange) {
+        {
+            GoatNavigationHost(navigator = navigator) {
+                WorkspacePhoneHome(navigator, coreClient, hooks, header, tabBody, onDockCoversChange)
+            }
         }
     }
 
@@ -258,29 +233,255 @@ private fun WorkspaceContent(
             // dictation pill shows while an unfocused composer's dictation is active, over phone and split layouts.
             GlobalVoiceInputControl(minBottomOffset = dictationPillFloor(dockCovers, dockShowing = navigator.stack.isEmpty())) {
                 ProvideQrApprovalLauncher(coreClient) {
-                    AdaptiveWorkspaceRoot(
+                    WorkspaceAdaptiveShell(
                         navigator = navigator,
                         coreClient = coreClient,
-                        inboxBadgeCount = snapshot.needsYouCount,
                         onStartNewTask = hooks.startNewTask,
                         sidebar = withHeader,
-                        homeContent = { tab -> if (tab != WorkspaceTab.THREADS && tab != WorkspaceTab.BOTS) withHeader(tab) },
-                        compactContent = {
-                            GoatNavigationHost(navigator = navigator) {
-                                WorkspacePhoneHome(navigator, snapshot, hooks, header, tabBody) { dockCovers = it }
-                            }
-                        },
+                        homeContent = homeContent,
+                        compactContent = compactContent,
                         // The open account menu is modal: TalkBack reaches only the menu (AccountMenuPopover.tsx:226
                         // accessibilityViewIsModal; pass-6 N7-504).
                         modifier = if (menuOpen) Modifier.clearAndSetSemantics { } else Modifier,
                     )
                 }
             }
-            WorkspaceAccountMenu(menuOpen, { menuOpen = false }, navigator, snapshot, hooks)
+            WorkspaceAccountMenu(menuOpen, { menuOpen = false }, navigator, coreClient, hooks)
         }
         // Lane A12's save, restore, delete and share notices over the whole stack (RN Stack.tsx:587, pass-8 N9-303).
         ArtifactNoticeOverlay(Modifier.align(Alignment.BottomCenter))
     }
+}
+
+@Composable
+private fun WorkspaceAdaptiveShell(
+    navigator: GoatNavigator,
+    coreClient: GoatCoreClient,
+    onStartNewTask: (() -> Unit)?,
+    sidebar: @Composable (WorkspaceTab) -> Unit,
+    homeContent: @Composable (WorkspaceTab) -> Unit,
+    compactContent: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val inboxBadgeCount by remember(coreClient) {
+        coreClient.workspace.map { it.needsYouCount }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = coreClient.workspace.value.needsYouCount)
+    AdaptiveWorkspaceRoot(
+        navigator = navigator,
+        coreClient = coreClient,
+        inboxBadgeCount = inboxBadgeCount,
+        onStartNewTask = onStartNewTask,
+        sidebar = sidebar,
+        homeContent = homeContent,
+        compactContent = compactContent,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun rememberLazyWorkspaceComposerHooks(
+    navigator: GoatNavigator,
+    coreClient: GoatCoreClient,
+    selectedMachineId: String?,
+): WorkspaceComposerHooks {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val canStart = navigator.canOpen(GoatRouteName.Thread) && (!coreClient.supportsNewTaskCatalog ||
+        (navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))) &&
+            navigator.canOpen(GoatRouteName.NewTaskProject)))
+    val canOpenTerminal = navigator.canOpen(GoatRouteName.ThreadTerminal)
+    return remember(navigator, coreClient, selectedMachineId, canStart, canOpenTerminal, scope, context) {
+        WorkspaceComposerHooks(
+            startNewTask = if (!canStart) null else ({
+                val machineName = coreClient.workspace.value.hosts
+                    .firstOrNull { it.id == selectedMachineId }
+                    ?.name
+                scope.launch {
+                    startWorkspaceThread(navigator, coreClient, machineName) { message ->
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }),
+            openTerminalLauncher = if (!canOpenTerminal) null else ({
+                val ws = coreClient.workspace.value
+                val targetRef = navigator.stack.asReversed()
+                    .firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef }
+                    ?: ws.threads.firstOrNull()?.let { threadRefFor(it.id, ws) }
+                    ?: selectedMachineId?.let { GoatThreadRef(it, "") }
+                    ?: ws.hosts.firstOrNull()?.let { GoatThreadRef(it.id, "") }
+                if (targetRef != null) {
+                    navigator.navigate(GoatRoute.ThreadTerminal(targetRef))
+                }
+            }),
+            selectedMachineId = selectedMachineId,
+        )
+    }
+}
+
+private data class ThreadsHeaderTitleSlice(
+    val connectionState: CoreConnectionState,
+    val isOffline: Boolean,
+    val isLoading: Boolean,
+    val hasMachines: Boolean,
+)
+
+@Composable
+private fun WorkspaceScopedTabHeader(
+    tab: WorkspaceTab,
+    coreClient: GoatCoreClient,
+    tabs: WorkspaceTabViewModels,
+    fleet: WorkspaceFleet,
+    navigator: GoatNavigator,
+    librarySearch: LibrarySearchState,
+    onOpenAccount: () -> Unit,
+) {
+    val accountInitial by remember(coreClient) {
+        coreClient.workspace.map { it.accountInitial }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = coreClient.workspace.value.accountInitial)
+    val slotTrailing = WorkspaceTabHeaderSlots.trailing(tab, tabs)
+    val slotTitle = WorkspaceTabHeaderSlots.title(tab, tabs)
+    val threadsSearchOpen = if (tab == WorkspaceTab.THREADS) {
+        val threadsVm = tabs.threads
+        remember(threadsVm) {
+            threadsVm.uiState.map { it.isSearchOpen }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = threadsVm.uiState.value.isSearchOpen).value
+    } else {
+        false
+    }
+    WorkspaceTabHeader(
+        title = stringResource(tab.labelRes),
+        accountInitial = accountInitial,
+        onOpenAccount = onOpenAccount,
+        trailingAction = slotTrailing ?: when (tab) {
+            WorkspaceTab.BOTS -> {
+                { BotsScopedHeaderTrailing(coreClient, tabs) }
+            }
+            WorkspaceTab.THREADS -> {
+                {
+                    ThreadsTabHeaderTrailing(
+                        isSearchOpen = threadsSearchOpen,
+                        onOpenSearch = tabs.threads::openSearch,
+                        onCancelSearch = tabs.threads::cancelSearch,
+                    )
+                }
+            }
+            WorkspaceTab.INBOX -> {
+                { InboxHistoryHeader(navigator) }
+            }
+            WorkspaceTab.LIBRARY -> {
+                { LibraryTabHeaderTrailing(librarySearch) }
+            }
+        },
+        subRow = if (tab == WorkspaceTab.THREADS && threadsSearchOpen) {
+            {
+                val threadsVm = tabs.threads
+                val searchQuery by remember(threadsVm) {
+                    threadsVm.uiState.map { it.searchQuery }.distinctUntilChanged()
+                }.collectAsStateWithLifecycle(initialValue = threadsVm.uiState.value.searchQuery)
+                ThreadsInlineSearchRow(
+                    query = searchQuery,
+                    onQueryChange = threadsVm::updateSearchQuery,
+                    onClear = { threadsVm.updateSearchQuery("") },
+                    onCancelSearch = threadsVm::cancelSearch,
+                )
+            }
+        } else {
+            null
+        },
+        titleSlot = slotTitle ?: when (tab) {
+            WorkspaceTab.BOTS -> {
+                { BotsScopedHeaderTitle(coreClient, tabs, fleet, navigator) }
+            }
+            WorkspaceTab.THREADS -> {
+                {
+                    val threadsVm = tabs.threads
+                    val slice by remember(threadsVm) {
+                        threadsVm.uiState.map { state ->
+                            ThreadsHeaderTitleSlice(
+                                connectionState = state.connectionState,
+                                isOffline = state.isOffline,
+                                isLoading = state.isLoading,
+                                hasMachines = state.fleetMachines.isNotEmpty(),
+                            )
+                        }.distinctUntilChanged()
+                    }.collectAsStateWithLifecycle(
+                        initialValue = with(threadsVm.uiState.value) {
+                            ThreadsHeaderTitleSlice(
+                                connectionState = connectionState,
+                                isOffline = isOffline,
+                                isLoading = isLoading,
+                                hasMachines = fleetMachines.isNotEmpty(),
+                            )
+                        },
+                    )
+                    ThreadsTabHeaderTitle(
+                        connectionState = slice.connectionState,
+                        isOffline = slice.isOffline,
+                        isLoading = slice.isLoading,
+                        hasMachines = slice.hasMachines,
+                    )
+                }
+            }
+            WorkspaceTab.INBOX -> {
+                { InboxScopedHeaderTitle(coreClient) }
+            }
+            WorkspaceTab.LIBRARY -> null
+        },
+    )
+}
+
+@Composable
+private fun BotsScopedHeaderTrailing(
+    coreClient: GoatCoreClient,
+    tabs: WorkspaceTabViewModels,
+) {
+    val hasHosts by remember(coreClient) {
+        coreClient.workspace.map { it.hosts.isNotEmpty() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = coreClient.workspace.value.hosts.isNotEmpty())
+    if (hasHosts || tabs.bots.canPair()) {
+        BotsTabHeaderTrailing {
+            val roster = (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()
+            tabs.bots.openNewBot(coreClient.workspace.value, roster)
+        }
+    }
+}
+
+@Composable
+private fun BotsScopedHeaderTitle(
+    coreClient: GoatCoreClient,
+    tabs: WorkspaceTabViewModels,
+    fleet: WorkspaceFleet,
+    navigator: GoatNavigator,
+) {
+    val hostsSnapshot by remember(coreClient) {
+        coreClient.workspace.distinctUntilChanged { a, b -> a.hosts == b.hosts }
+    }.collectAsStateWithLifecycle(initialValue = coreClient.workspace.value)
+    val pill = botsMachinePillTitle(hostsSnapshot, fleet, navigator) {
+        tabs.bots.openFleet(coreClient.workspace.value)
+    }
+    if (pill != null) {
+        pill()
+    } else {
+        si.goat.mobile.ui.components.GoatHeaderTitle(stringResource(WorkspaceTab.BOTS.labelRes))
+    }
+}
+
+@Composable
+private fun InboxScopedHeaderTitle(coreClient: GoatCoreClient) {
+    val inboxCount by remember(coreClient) {
+        if (coreClient is InboxQueueClient) {
+            coreClient.inboxQueue.map { it.items.size }.distinctUntilChanged()
+        } else {
+            coreClient.workspace.map { it.needsYouCount }.distinctUntilChanged()
+        }
+    }.collectAsStateWithLifecycle(
+        initialValue = if (coreClient is InboxQueueClient) {
+            coreClient.inboxQueue.value.items.size
+        } else {
+            coreClient.workspace.value.needsYouCount
+        },
+    )
+    InboxTabHeaderTitle(count = inboxCount)
 }
 
 /** One tab's body, with RN's entry points: threads, bots, pairing and Library sections through the navigator. */
@@ -328,7 +529,7 @@ private fun WorkspaceTabBody(
 @Composable
 private fun WorkspacePhoneHome(
     navigator: GoatNavigator,
-    snapshot: WorkspaceSnapshot,
+    coreClient: GoatCoreClient,
     hooks: WorkspaceComposerHooks,
     header: @Composable (WorkspaceTab) -> Unit,
     tabBody: @Composable (WorkspaceTab) -> Unit,
@@ -371,9 +572,9 @@ private fun WorkspacePhoneHome(
     GoatFloatingDockLayout(
         modifier = Modifier.fillMaxSize().background(GoatTheme.colors.screen),
         dock = {
-            WorkspaceMuseDock(
+            WorkspaceScopedPhoneDock(
+                coreClient = coreClient,
                 selectedTab = selectedTab.takeUnless { navigator.isSettingsOpen },
-                needsYouCount = snapshot.needsYouCount,
                 composer = composer,
                 onComposer = onComposer,
                 onSelectTab = { navigator.selectTab(it) },
@@ -398,13 +599,33 @@ private fun WorkspacePhoneHome(
     }
 }
 
+@Composable
+private fun WorkspaceScopedPhoneDock(
+    coreClient: GoatCoreClient,
+    selectedTab: WorkspaceTab?,
+    composer: DockComposer?,
+    onComposer: () -> Unit,
+    onSelectTab: (WorkspaceTab) -> Unit,
+) {
+    val needsYouCount by remember(coreClient) {
+        coreClient.workspace.map { it.needsYouCount }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = coreClient.workspace.value.needsYouCount)
+    WorkspaceMuseDock(
+        selectedTab = selectedTab,
+        needsYouCount = needsYouCount,
+        composer = composer,
+        onComposer = onComposer,
+        onSelectTab = onSelectTab,
+    )
+}
+
 /** RN AccountMenuPopover over the whole workspace (AccountMenuPopover.tsx:109-355). */
 @Composable
 private fun WorkspaceAccountMenu(
     open: Boolean,
     onClose: () -> Unit,
     navigator: GoatNavigator,
-    snapshot: WorkspaceSnapshot,
+    coreClient: GoatCoreClient,
     hooks: WorkspaceComposerHooks,
 ) {
     var pickingMachine by rememberSaveable { mutableStateOf(false) }
@@ -419,6 +640,7 @@ private fun WorkspaceAccountMenu(
     LaunchedEffect(open) { if (open) openedOver = topKey }
     LaunchedEffect(topKey) { if (open && topKey != openedOver) close() }
     if (!open) return
+    val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
     // Composed after the navigation host, so Back reaches the menu first; it closes the whole menu (:222).
     BackHandler { close() }
     val hosts = snapshot.hosts

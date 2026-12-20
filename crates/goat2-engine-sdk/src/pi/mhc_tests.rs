@@ -44,6 +44,7 @@ fn session_spec(path: &CliPath) -> SessionSpec {
     let mut spec = SessionSpec::new(
         "test".into(),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: "mhc".into(),
             model_selection: ModelSelection {

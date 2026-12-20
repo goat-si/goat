@@ -188,6 +188,7 @@ pub async fn start_thread_with_parent_and_mode(
 ) -> (ThreadId, Caller) {
     let id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -257,6 +258,7 @@ pub async fn start_thread_with_mode(
 ) -> (ThreadId, Caller) {
     let id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -349,6 +351,7 @@ pub async fn start_thread_in_project(
 ) -> (ThreadId, Caller) {
     let id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode,
             attachments: None,

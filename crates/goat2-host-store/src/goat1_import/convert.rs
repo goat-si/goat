@@ -451,6 +451,7 @@ fn engine(payload: &Value, project_root: Option<&str>, ctx: &Context<'_>) -> Eng
         .unwrap_or(ctx.default_cwd)
         .to_owned();
     EngineConfig {
+        additional_workspace_roots: None,
         provider_instance_id: model_selection.instance_id.clone(),
         model_selection,
         runtime_mode,

@@ -7,6 +7,7 @@ import { RailMedia } from "../media-gen/RailMedia.tsx";
 import { GalleryIcon } from "../media-gen/GalleryIcon.tsx";
 import { type BotRowData } from "../host/store.ts";
 import { useUi } from "../ui-state/uiState.ts";
+import { RAIL_REORDER_KEYS } from "../ui-state/workspaceRailOrder.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { mergeProps } from "@base-ui/react/merge-props";
@@ -21,7 +22,7 @@ export const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El 
 });
 
 export function railTrigger(original: P.El, trigger: P.El): P.El {
-  return mergeProps<"div">(trigger, { role: "button", tabIndex: 0, ...original }) as P.El;
+  return mergeProps<"div">(trigger, { "aria-keyshortcuts": RAIL_REORDER_KEYS, role: "button", tabIndex: 0, ...original }) as P.El;
 }
 
 /** The Terminals workspace's mark (lane T2): a terminal window with a prompt, 1.75px monochrome stroke. Plain functions,

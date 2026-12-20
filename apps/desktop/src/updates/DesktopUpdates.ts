@@ -13,55 +13,19 @@ import {
   buildBlockedInstallationDownloadPatch, buildBundleSwapResetPatch, buildDownloadReadyPatch,
   buildDownloadStartPatch, buildRestartSnapshot, buildUnlinkedBundlePatch,
   isDownloadBlockedNoticeId, isRetryableUpdateErrorStatus, parseDownloadProgress, parseUpdateInfo, refreshRunningWork,
-  relocalizeUpdateMessage, renderInstallationNotice, resolveInstallationNoticeId, type InstallationNoticeId,
+  relocalizeUpdateMessage, renderInstallationNotice, resolveInstallationNoticeId,
+  type DesktopUpdateInstallPolicy, type DesktopUpdatesOptions, type InstallChoice,
+  type InstallationNoticeId, type RunningWorkPort, type UpdateActionResult,
 } from "./desktopUpdatesHelpers.ts";
 import {
   available, checkFailure, checkStart, downloadFailure, initialState, isReadyUpdateStatus, noUpdate,
   type AppliedDesktopUpdateInfo, type DesktopUpdateInstallRequest, type DesktopUpdateState, type StagingSubPhase,
 } from "./updateMachine.ts";
-import type { UpdateInfo, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
-import { isPersonAway, type PresencePort } from "./updatePresence.ts";
+import type { UpdateHostIdentity, UpdateInfo, UpdaterEvent, UpdaterListener } from "./UpdaterPort.ts";
+import { isPersonAway } from "./updatePresence.ts";
 import { readUpdateReadiness } from "./updateReadinessGate.ts";
 
-export interface RunningWorkPort {
-  count(): number;
-  subscribe(listener: () => void): () => void;
-  refresh?(): Promise<number>;
-}
-export type InstallChoice = "now" | "when-work-finishes" | "later";
-export type DesktopUpdateInstallPolicy = DesktopUpdateState["installPolicy"];
-export interface DesktopUpdatesOptions {
-  currentVersion: string;
-  channel: DesktopUpdateChannel;
-  installPolicy?: DesktopUpdateInstallPolicy;
-  updater: UpdaterPort & { detectBundleSwap?: () => Promise<boolean> | boolean };
-  runningWork: RunningWorkPort;
-  storage: UpdateStoragePort;
-  runtimeInfo?: { hostArch: string; appArch: string; runningUnderArm64Translation: boolean };
-  installationNotice?: string;
-  askInstall: () => Promise<InstallChoice>;
-  /** True when at least one trusted renderer window can display the in-app RestartActiveWorkDialog. */
-  hasLiveWindow?: () => boolean;
-  /** Cancels any active handoff/helper cleanly before returning to ready. */
-  cancelHandOff?: () => Promise<void>;
-  /** Escape hatch: forces immediate quit & relaunch (stalled restart or unlinked bundle). */
-  forceQuitAndRelaunch?: () => Promise<void> | void;
-  /** Path to install-helper.log surfaced in error details. */
-  updateLogPath?: string;
-  detectBundleSwap?: (downloadedFile: string) => Promise<boolean> | boolean;
-  sleep?: (ms: number) => Promise<void>;
-  now?: () => Date;
-  checkTimeoutMs?: number;
-  idleInstallDelayMs?: number;
-  restartStallTimeoutMs?: number;
-  /** A hung swap may be force-quit: false where an installer helper owns the relaunch (Windows NSIS handoff). */
-  swapEscapeHatch?: boolean;
-  presence?: PresencePort;
-  awayRecheckMs?: number;
-  autoDownload?: boolean;
-  log?: (line: string) => void;
-}
-export interface UpdateActionResult { accepted: boolean; completed: boolean; state: DesktopUpdateState }
+export type { DesktopUpdateInstallPolicy, DesktopUpdatesOptions, InstallChoice, RunningWorkPort, UpdateActionResult };
 
 export class DesktopUpdates {
   private state: DesktopUpdateState;
@@ -170,6 +134,13 @@ export class DesktopUpdates {
     const { lastAppliedUpdate: _dismissed, ...rest } = this.state;
     this.set(rest);
     return this.state;
+  }
+
+  noteCancelledHandoff(): void {
+    if (this.disposed || this.state.status === "unlinked_bundle_restart_required") return;
+    this.restartCancelled = true;
+    this.clearRestartStallTimer();
+    this.set({ ...this.state, status: this.readyStatusName(), restart: null, canRetry: true });
   }
 
   markBundleUnlinked(): void {
@@ -671,7 +642,7 @@ export class DesktopUpdates {
           this.deferInstall("explicit");
           return this.result(true, false);
         }
-        return this.performInstall({ interactive: true, deferOrigin: "explicit", force: true });
+        return this.performInstall({ interactive: false, deferOrigin: "explicit" });
       }
       return this.result(false);
     }
@@ -729,17 +700,20 @@ export class DesktopUpdates {
     const preStaged = this.state.preStaged || this.state.stagedVersion === version;
 
     try {
+      const preserveHost = interactive && !force && this.downloadedFile && this.options.liveHostForUpdate
+        ? await this.options.liveHostForUpdate(version, this.downloadedFile)
+        : null;
       const initialWorkRaw = await this.refreshRunningWorkCount();
       const initialWork = initialWorkRaw ?? Math.max(1, this.options.runningWork.count());
       const initiallyIdle = initialWorkRaw === 0;
 
-      if (!interactive && !initiallyIdle) {
+      if (!initiallyIdle && !force && !preserveHost && (!interactive || this.options.liveHostForUpdate)) {
         deferCountAtRefresh = this.options.runningWork.count();
         this.deferInstall(deferOrigin);
         return this.result(true);
       }
 
-      if (!initiallyIdle && !force) {
+      if (!initiallyIdle && !force && !preserveHost) {
         if (this.options.hasLiveWindow?.() === true) {
           this.set({
             ...this.state,
@@ -778,7 +752,7 @@ export class DesktopUpdates {
           startedAtMs: this.nowMs(),
           stallMs,
           activeWorkCount: initialWorkRaw,
-          stoppingStep: "pausing_runs",
+          stoppingStep: preserveHost ? "flushing_threads" : "pausing_runs",
           preStaged,
         }),
       });
@@ -852,7 +826,7 @@ export class DesktopUpdates {
         workRaw: number | null,
       ): Promise<"proceed" | "confirm" | "deferred" | "later"> => {
         const countAtRefresh = this.options.runningWork.count();
-        if (!interactive) {
+        if (!interactive || this.options.liveHostForUpdate) {
           this.clearRestartStallTimer();
           this.set({ ...this.state, status: this.readyStatusName(), restart: null });
           deferCountAtRefresh = countAtRefresh;
@@ -885,7 +859,9 @@ export class DesktopUpdates {
       const finalWorkRaw = await this.refreshRunningWorkCount();
       if (this.restartCancelled) return this.result(true, false);
       const finalWork = finalWorkRaw ?? Math.max(1, this.options.runningWork.count());
-      if (!force && finalWork > approvedWorkCount) {
+      // A new download has a different compatibility proof. Never reuse the old target's grant.
+      const retained = target === version && !missing ? preserveHost : null;
+      if (!force && !retained && finalWork > (this.options.liveHostForUpdate ? 0 : approvedWorkCount)) {
         const decision = await handleWorkIncrease(finalWorkRaw);
         if (decision !== "proceed" || this.restartCancelled) return this.result(true, false);
         approvedWorkCount = finalWork;
@@ -924,7 +900,7 @@ export class DesktopUpdates {
         return this.result(true, false);
       }
       const preQuitWork = preQuitWorkRaw ?? Math.max(1, this.options.runningWork.count());
-      if (!force && preQuitWork > approvedWorkCount) {
+      if (!force && !retained && preQuitWork > (this.options.liveHostForUpdate ? 0 : approvedWorkCount)) {
         await this.options.storage.removeInstallRecord();
         const decision = await handleWorkIncrease(preQuitWorkRaw);
         if (decision !== "proceed" || this.restartCancelled) return this.result(true, false);
@@ -939,13 +915,19 @@ export class DesktopUpdates {
       });
 
       const outcome = await this.options.updater.quitAndInstall(
-        automatic ? { automatic: true } : force ? { force: true } : undefined,
+        retained ? { preserveHost: retained } : automatic ? { automatic: true } : force ? { force: true } : undefined,
       );
+      if (this.restartCancelled && outcome !== "deferred") return this.result(true);
       if (outcome === "deferred") {
         this.clearRestartStallTimer();
         await this.options.storage.removeInstallRecord();
         this.set({ ...this.state, status: this.readyStatusName(), restart: null });
-        this.scheduleRestartWhenIdle(this.awayRecheckDelay());
+        if (deferOrigin === "explicit" && (await this.refreshRunningWorkCount()) !== 0) {
+          deferCountAtRefresh = this.options.runningWork.count();
+          this.deferInstall("explicit");
+        } else {
+          this.scheduleRestartWhenIdle(this.awayRecheckDelay());
+        }
         return this.result(true);
       }
       this.clearRestartStallTimer();
@@ -982,9 +964,16 @@ export class DesktopUpdates {
     this.deferredVersion = this.readyVersion();
     if (!this.deferredVersion) { this.deferredOrigin = null; return; }
     this.deferredOrigin = origin;
-    this.set({ ...this.state, pendingRestartReason: "running-work" });
+    const work = this.options.runningWork;
+    const updateCount = () => {
+      const count = work.reportedCount ? work.reportedCount() : work.count();
+      if (this.state.pendingRestartReason !== "running-work" || this.state.pendingRestartWorkCount !== count) {
+        this.set({ ...this.state, pendingRestartReason: "running-work", pendingRestartWorkCount: count });
+      }
+    };
+    updateCount();
     this.stopWork?.();
-    this.stopWork = this.options.runningWork.subscribe(() => { void this.installWhenIdle(); });
+    this.stopWork = work.subscribe(() => { updateCount(); void this.installWhenIdle(); });
   }
 
   private async installWhenIdle(): Promise<void> {
@@ -994,7 +983,7 @@ export class DesktopUpdates {
     this.deferredOrigin = null;
     this.stopWork?.();
     this.stopWork = undefined;
-    this.set({ ...this.state, pendingRestartReason: null });
+    this.set({ ...this.state, pendingRestartReason: null, pendingRestartWorkCount: null });
     await this.performInstall({ interactive: false, deferOrigin: origin });
   }
 }

@@ -322,6 +322,7 @@ async fn layer2_and_layer3_origin_and_sec_fetch_site_block_cross_origin_ws_and_h
     let thread = goat2_host::api::WsHost::command(
         &running.host,
         goat2_contracts::ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -408,6 +409,7 @@ async fn start_thread_and_get_mcp_token(
 ) -> (ThreadId, String) {
     let thread_id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

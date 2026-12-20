@@ -103,6 +103,7 @@ async fn wait_for(deadline: Duration, mut pred: impl FnMut() -> bool) -> bool {
 
 async fn start_user_thread(host: &Host, label: &str) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
         context_records: None,
         interaction_mode: None,
         attachments: None,

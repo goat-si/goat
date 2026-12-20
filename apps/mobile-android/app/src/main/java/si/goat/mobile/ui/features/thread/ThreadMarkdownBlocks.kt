@@ -142,15 +142,21 @@ internal fun MarkdownMessageBody(
                         else -> MaterialTheme.typography.titleMedium
                     }
                     val presentation = styleInlineMarkdownPresentation(block.text, onOpenThreadLink)
+                    val inlineContent = remember(presentation.threadChips, colors) {
+                        threadRefInlineContent(presentation.threadChips, colors)
+                    }
                     Text(
                         text = presentation.annotated,
-                        inlineContent = threadRefInlineContent(presentation.threadChips, colors),
+                        inlineContent = inlineContent,
                         style = headingStyle,
                         color = proseColor,
                     )
                 }
                 is MarkdownBlock.Bullet -> {
                     val presentation = styleInlineMarkdownPresentation(block.text, onOpenThreadLink)
+                    val inlineContent = remember(presentation.threadChips, colors) {
+                        threadRefInlineContent(presentation.threadChips, colors)
+                    }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -162,7 +168,7 @@ internal fun MarkdownMessageBody(
                         )
                         Text(
                             text = presentation.annotated,
-                            inlineContent = threadRefInlineContent(presentation.threadChips, colors),
+                            inlineContent = inlineContent,
                             style = MaterialTheme.typography.bodyLarge,
                             color = proseColor,
                             modifier = Modifier.weight(1f),
@@ -171,9 +177,12 @@ internal fun MarkdownMessageBody(
                 }
                 is MarkdownBlock.Paragraph -> {
                     val presentation = styleInlineMarkdownPresentation(block.text, onOpenThreadLink)
+                    val inlineContent = remember(presentation.threadChips, colors) {
+                        threadRefInlineContent(presentation.threadChips, colors)
+                    }
                     Text(
                         text = presentation.annotated,
-                        inlineContent = threadRefInlineContent(presentation.threadChips, colors),
+                        inlineContent = inlineContent,
                         style = MaterialTheme.typography.bodyLarge,
                         color = proseColor,
                     )

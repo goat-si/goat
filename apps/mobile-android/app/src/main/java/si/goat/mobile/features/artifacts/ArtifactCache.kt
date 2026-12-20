@@ -2,7 +2,7 @@ package si.goat.mobile.features.artifacts
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -325,7 +325,7 @@ fun rememberArtifactCache(
     host: GoatRichContentHost,
     environmentId: String,
 ): ArtifactCacheState {
-    val epochs by ArtifactCacheEpochStore.epochs.collectAsState()
+    val epochs by ArtifactCacheEpochStore.epochs.collectAsStateWithLifecycle()
     val currentEpoch = epochs[environmentId] ?: 0
 
     data class LoadedCache(
