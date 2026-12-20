@@ -329,15 +329,14 @@ struct LaunchStateDot: View {
     @Environment(\.goatPalette) private var palette
 
     var body: some View {
-        let muted = palette.iconMuted.color
         Group {
             switch state {
             case .attention:
-                Circle().fill(palette.foreground.color)
+                Circle().fill(palette.warning.color)
             case .working:
-                Circle().fill(muted)
+                Circle().fill(palette.focus.color)
             case .finished:
-                Circle().strokeBorder(muted, lineWidth: 1)
+                Circle().strokeBorder(palette.iconMuted.color, lineWidth: 1)
             }
         }
         .frame(width: 6, height: 6)
@@ -352,6 +351,7 @@ public struct ThreadLaunchGroupRowView: View {
     private let depth: Int
     private let expanded: Bool
     private let disabled: Bool
+    private let showsTrailingDivider: Bool
     private let onToggle: () -> Void
 
     public init(
@@ -360,6 +360,7 @@ public struct ThreadLaunchGroupRowView: View {
         depth: Int,
         expanded: Bool,
         disabled: Bool = false,
+        showsTrailingDivider: Bool = false,
         onToggle: @escaping () -> Void
     ) {
         self.label = label
@@ -367,42 +368,71 @@ public struct ThreadLaunchGroupRowView: View {
         self.depth = depth
         self.expanded = expanded
         self.disabled = disabled
+        self.showsTrailingDivider = showsTrailingDivider
         self.onToggle = onToggle
     }
 
+    private var clampedDepth: Int {
+        min(max(depth, 0), LaunchFoldConstants.maxIndent)
+    }
+
     public var body: some View {
-        Button(action: onToggle) {
-            HStack(spacing: 6) {
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.iconMuted.color)
-                    .frame(width: 12)
-                Text(label)
-                    .agentText(size: 12, relativeTo: .caption, digits: true)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                HStack(spacing: 2) {
-                    ForEach(Array(states.enumerated()), id: \.offset) { _, state in
-                        LaunchStateDot(state: state)
+        VStack(spacing: 0) {
+            Button(action: onToggle) {
+                HStack(spacing: 0) {
+                    if clampedDepth > 0 {
+                        LaunchIndentGuideView(depth: clampedDepth)
                     }
+                    HStack(spacing: 6) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.iconMuted.color)
+                            .frame(width: 11)
+                        Text(label)
+                            .agentText(size: 12, weight: .medium, relativeTo: .caption, digits: true)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
+                        if !states.isEmpty {
+                            HStack(spacing: 3) {
+                                ForEach(Array(states.enumerated()), id: \.offset) { _, state in
+                                    LaunchStateDot(state: state)
+                                }
+                            }
+                            .padding(.leading, 2)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(palette.groupedCard.color, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
+                    )
+                    Spacer(minLength: 0)
                 }
+                .padding(.leading, 20)
+                .padding(.trailing, 20)
+                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(.leading, CGFloat((depth + 1) * LaunchFoldConstants.indent + 4))
-            .padding(.trailing, 20)
-            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .opacity(disabled ? 0.5 : 1)
+            .accessibilityLabel("Launched threads: \(label)")
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityHint(
+                expanded
+                    ? "Collapses the threads this thread launched."
+                    : "Expands the threads this thread launched."
+            )
+
+            if showsTrailingDivider {
+                Rectangle()
+                    .fill(palette.hairlineColor)
+                    .frame(height: GoatTokens.Layout.hairlineWidth)
+                    .padding(.leading, 20 + CGFloat(clampedDepth * LaunchFoldConstants.indent))
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.5 : 1)
-        .accessibilityLabel("Launched threads: \(label)")
-        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-        .accessibilityHint(
-            expanded
-                ? "Collapses the threads this thread launched."
-                : "Expands the threads this thread launched."
-        )
     }
 }
 
@@ -418,17 +448,54 @@ public struct ThreadLaunchMoreRowView: View {
         self.onShowMore = onShowMore
     }
 
+    private var clampedDepth: Int {
+        min(max(depth, 0), LaunchFoldConstants.maxIndent)
+    }
+
     public var body: some View {
         let label = launchMoreLabel(hidden: hidden)
         Button(action: onShowMore) {
-            Text(label.text)
-                .agentText(size: 12, relativeTo: .caption, digits: true)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-                .padding(.leading, CGFloat((depth + 1) * LaunchFoldConstants.indent + 18))
-                .contentShape(Rectangle())
+            HStack(spacing: 0) {
+                LaunchIndentGuideView(depth: clampedDepth + 1)
+                Text(label.text)
+                    .agentText(size: 12, weight: .medium, relativeTo: .caption, digits: true)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .padding(.leading, 4)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 20)
+            .padding(.trailing, 20)
+            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label.accessibility)
+    }
+}
+
+/// Subtle vertical 0.5pt guide hairlines drawn in the leading gutter of nested child rows.
+public struct LaunchIndentGuideView: View {
+    @Environment(\.goatPalette) private var palette
+    public let depth: Int
+
+    public init(depth: Int) {
+        self.depth = depth
+    }
+
+    public var body: some View {
+        let levels = min(max(depth, 0), LaunchFoldConstants.maxIndent)
+        HStack(spacing: 0) {
+            ForEach(0..<levels, id: \.self) { _ in
+                HStack(spacing: 0) {
+                    Rectangle()
+                        .fill(palette.hairlineColor)
+                        .frame(width: GoatTokens.Layout.hairlineWidth)
+                        .padding(.leading, 5)
+                    Spacer(minLength: 0)
+                }
+                .frame(width: CGFloat(LaunchFoldConstants.indent))
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

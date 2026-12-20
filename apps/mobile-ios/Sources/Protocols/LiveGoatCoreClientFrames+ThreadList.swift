@@ -510,18 +510,7 @@ extension LiveGoatCoreClientFrames {
                       ),
                       driver != entry.summary.providerID else { continue }
                 let s = entry.summary
-                let updated = ThreadSummary(
-                    id: s.id, title: s.title, projectName: s.projectName, machineName: s.machineName,
-                    previewText: s.previewText, runState: s.runState, unreadCount: s.unreadCount,
-                    isPinned: s.isPinned, isArchived: s.isArchived, isOwnedAgent: s.isOwnedAgent,
-                    machineID: s.machineID, status: s.status, projectID: s.projectID,
-                    projectTitle: s.projectTitle, projectWorkspaceRoot: s.projectWorkspaceRoot,
-                    updatedAt: s.updatedAt, providerID: driver, botSession: s.botSession,
-                    botWorkKind: s.botWorkKind, launchedBy: s.launchedBy,
-                    lineageParentThreadID: s.lineageParentThreadID,
-                    lineageRelationship: s.lineageRelationship,
-                    sideChatOfThreadID: s.sideChatOfThreadID
-                )
+                let updated = s.copying(providerID: driver)
                 envCards[scopedID] = CardEntry(summary: updated, updatedMs: entry.updatedMs, metadata: entry.metadata)
             }
             cardsByEnv[environmentID] = envCards
@@ -535,18 +524,7 @@ extension LiveGoatCoreClientFrames {
             for (envID, var envCards) in cardsByEnv {
                 guard let entry = envCards[scopedID] else { continue }
                 let s = entry.summary
-                let updated = ThreadSummary(
-                    id: s.id, title: s.title, projectName: s.projectName, machineName: s.machineName,
-                    previewText: s.previewText, runState: s.runState, unreadCount: max(0, preservedOpenAsks),
-                    isPinned: s.isPinned, isArchived: s.isArchived, isOwnedAgent: s.isOwnedAgent,
-                    machineID: s.machineID, status: s.status, projectID: s.projectID,
-                    projectTitle: s.projectTitle, projectWorkspaceRoot: s.projectWorkspaceRoot,
-                    updatedAt: s.updatedAt, providerID: s.providerID, botSession: s.botSession,
-                    botWorkKind: s.botWorkKind, launchedBy: s.launchedBy,
-                    lineageParentThreadID: s.lineageParentThreadID,
-                    lineageRelationship: s.lineageRelationship,
-                    sideChatOfThreadID: s.sideChatOfThreadID
-                )
+                let updated = s.copying(unreadCount: max(0, preservedOpenAsks))
                 envCards[scopedID] = CardEntry(summary: updated, updatedMs: entry.updatedMs, metadata: entry.metadata)
                 cardsByEnv[envID] = envCards
                 break

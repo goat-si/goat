@@ -96,6 +96,14 @@ public final class ThreadsViewModel {
     @ObservationIgnored var linkedPullRequestGeneration: UInt64 = 0
     /// Bumped when a sheet or pushed screen over the list closes, so the rows read their data again.
     public internal(set) var rowDataToken: UInt64 = 0
+    /// Bumped when a live `.goatLiveWorkspaceDidChange` signal arrives so lifecycle refreshes even when summary fields match.
+    public internal(set) var liveLifecycleToken: UInt64 = 0
+    /// Bumped when a live `.goatLiveTerminalsDidChange` signal arrives so the Terminals chip & roster refresh live.
+    public internal(set) var terminalsRevision: UInt64 = 0
+    /// Per-parent session page limits for expanded launch groups (`LaunchFoldConstants.page` = 25 per step).
+    public private(set) var launchGroupLimits: [String: Int] = [:]
+    /// Per-selected-thread route overrides for ancestor groups the user explicitly collapsed while selected.
+    public private(set) var routeCollapsedLaunchGroupsBySelection: [String: Set<String>] = [:]
     @ObservationIgnored var navigationDepth = (presentations: 0, path: 0)
     public private(set) var terminalsLoaded = false
 
@@ -253,8 +261,68 @@ public final class ThreadsViewModel {
         input.priorityHolds = priorityHolds
         input.hidesGoatBotThreads = !appPreferences.document.resolvedShowGoatBotThreads
         input.pageLimit = pageLimit
+        input.expandedLaunchGroups = preferences.expandedLaunchGroups
+        input.launchGroupLimits = launchGroupLimits
+        if let selectedThreadID {
+            input.routeCollapsedLaunchGroups = routeCollapsedLaunchGroupsBySelection[selectedThreadID] ?? []
+        }
         input.now = now()
         return ThreadListPartition.build(input)
+    }
+
+    // MARK: Launch-Group Folding (RN use-thread-list-v2-launch-groups.ts)
+
+    public func toggleLaunchGroup(
+        parentID: String,
+        isExpanded: Bool,
+        onRoute: Bool,
+        selectedThreadID: String? = nil
+    ) {
+        let next = !isExpanded
+        if !next {
+            launchGroupLimits.removeValue(forKey: parentID)
+        }
+        if onRoute, let selectedThreadID {
+            var set = routeCollapsedLaunchGroupsBySelection[selectedThreadID] ?? []
+            if next {
+                set.remove(parentID)
+            } else {
+                set.insert(parentID)
+            }
+            if set.isEmpty {
+                routeCollapsedLaunchGroupsBySelection.removeValue(forKey: selectedThreadID)
+            } else {
+                routeCollapsedLaunchGroupsBySelection[selectedThreadID] = set
+            }
+        }
+        preferences.setLaunchGroupExpanded(parentID, expanded: next)
+    }
+
+    public func showMoreLaunchChildren(parentID: String) {
+        let current = launchGroupLimits[parentID] ?? LaunchFoldConstants.page
+        launchGroupLimits[parentID] = current + LaunchFoldConstants.page
+    }
+
+    public func revealLaunchGroups(_ parentIDs: [String]) {
+        preferences.revealLaunchGroups(parentIDs)
+    }
+
+    /// Clears route-collapsed launch-group overrides for previously selected threads (RN `forgetUnselectedRoutes`).
+    public func noteSelectedThread(_ selectedThreadID: String?) {
+        guard !routeCollapsedLaunchGroupsBySelection.isEmpty else { return }
+        if let selectedThreadID {
+            routeCollapsedLaunchGroupsBySelection = routeCollapsedLaunchGroupsBySelection.filter { $0.key == selectedThreadID }
+        } else {
+            routeCollapsedLaunchGroupsBySelection.removeAll()
+        }
+    }
+
+    public func noteLiveWorkspaceSignal() {
+        liveLifecycleToken &+= 1
+    }
+
+    public func noteTerminalsChanged() {
+        terminalsRevision &+= 1
     }
 
     /// RN holds every row Priority shows until Clear read threads releases it (`threadListPriority.ts:187-205`),
@@ -271,21 +339,41 @@ public final class ThreadsViewModel {
     /// may operate it and the read call exists. Requests and work in progress stay. Only the rows this layout's
     /// Priority header shows are considered (`thread-list-v2-priority-header.tsx:32-47`).
     public func priorityClearPlan(threads: [ThreadSummary]) -> ThreadsPriorityClearPlan {
-        let priorityIDs = layout(threads: threads, selectedThreadID: nil).priorityThreadIDs
+        let currentLayout = layout(threads: threads, selectedThreadID: nil)
+        let priorityIDs = currentLayout.priorityThreadIDs
+        let rowsByID = Dictionary(
+            currentLayout.rows.filter { $0.depth == 0 }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func effectiveUnheldRank(for id: String, thread: ThreadSummary, life: ThreadListLifecycle) -> Int? {
+            let ownRank = ThreadListPartition.priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil)
+            return liftedPriorityRank(ownRank, lift: rowsByID[id]?.lift)
+        }
         var release = Set(priorityIDs.filter { id in
-            guard priorityHolds[id] != nil, let thread = threads.first(where: { $0.id == id }) else { return false }
+            guard priorityHolds[id] != nil, let thread = threadsByID[id] else { return false }
             let life = lifecycle.lifecycle(for: id)
-            return ThreadListPartition.priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil) == nil
+            return effectiveUnheldRank(for: id, thread: thread, life: life) == nil
         })
         var markRead: [String] = []
+        var seenMarkRead = Set<String>()
         if lifecycle.calls.contains(.markRead) {
             for id in priorityIDs {
-                guard let thread = threads.first(where: { $0.id == id }) else { continue }
+                guard let thread = threadsByID[id] else { continue }
                 let life = lifecycle.lifecycle(for: id)
-                guard life.canOperate,
-                      ThreadListPartition.priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil) == 2
-                else { continue }
-                markRead.append(id)
+                let rank = effectiveUnheldRank(for: id, thread: thread, life: life)
+                guard rank == 2 else { continue }
+                let ownUnread = thread.unreadCount > 0 || life.isWoke
+                let foldedUnseen = (currentLayout.foldedUnseenByParentID[id] ?? []).filter {
+                    lifecycle.lifecycle(for: $0).canOperate
+                }
+                guard (ownUnread && life.canOperate) || !foldedUnseen.isEmpty else { continue }
+                if ownUnread && life.canOperate && seenMarkRead.insert(id).inserted {
+                    markRead.append(id)
+                }
+                for childID in foldedUnseen where seenMarkRead.insert(childID).inserted {
+                    markRead.append(childID)
+                }
                 release.insert(id)
             }
         }
@@ -303,16 +391,34 @@ public final class ThreadsViewModel {
     }
 
     /// RN `selectPriorityMarkReadTargets` (`threadListPriority.ts:228-248`): every Priority row, whatever its rank, with an
-    /// unseen completion or a wake that this connection may operate; each is released and visited with the single-row
-    /// read call (RN has no bulk call).
+    /// unseen completion or a wake (or folded unseen descendants) that this connection may operate; each is released
+    /// and visited with the single-row read call (RN has no bulk call).
     public func priorityMarkAllPlan(threads: [ThreadSummary]) -> ThreadsPriorityClearPlan {
         guard lifecycle.calls.contains(.markRead) else { return ThreadsPriorityClearPlan(releaseIDs: [], markReadIDs: []) }
-        let targets = layout(threads: threads, selectedThreadID: nil).priorityThreadIDs.filter { id in
-            guard let thread = threads.first(where: { $0.id == id }) else { return false }
+        let currentLayout = layout(threads: threads, selectedThreadID: nil)
+        let threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var release = Set<String>()
+        var markRead: [String] = []
+        var seenMarkRead = Set<String>()
+        for id in currentLayout.priorityThreadIDs {
+            guard let thread = threadsByID[id] else { continue }
             let life = lifecycle.lifecycle(for: id)
-            return life.canOperate && (thread.unreadCount > 0 || life.isWoke)
+            let ownUnread = life.canOperate && (thread.unreadCount > 0 || life.isWoke)
+            let foldedUnseen = (currentLayout.foldedUnseenByParentID[id] ?? []).filter {
+                lifecycle.lifecycle(for: $0).canOperate
+            }
+            if ownUnread {
+                release.insert(id)
+                if seenMarkRead.insert(id).inserted { markRead.append(id) }
+            }
+            if !foldedUnseen.isEmpty {
+                release.insert(id)
+                for childID in foldedUnseen where seenMarkRead.insert(childID).inserted {
+                    markRead.append(childID)
+                }
+            }
         }
-        return ThreadsPriorityClearPlan(releaseIDs: targets, markReadIDs: targets)
+        return ThreadsPriorityClearPlan(releaseIDs: release.sorted(), markReadIDs: markRead)
     }
 
     public func canMarkAllRead(threads: [ThreadSummary]) -> Bool {

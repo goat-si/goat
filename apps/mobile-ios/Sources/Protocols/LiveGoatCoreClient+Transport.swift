@@ -134,6 +134,7 @@ extension LiveGoatCoreClient {
     }
 
     func connectMachineSocket(_ machine: PersistedPairedMachineRecord) throws {
+        frames.catalog.recordLocalNodeID(machine.nodeID, forTransport: machine.environmentID)
         frames.memory.clear(machine.environmentID)
         let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(
             for: machine,
@@ -183,11 +184,16 @@ extension LiveGoatCoreClient {
 
     func emitInitialHostSubscriptions(environmentID: String, socketID: String) {
         for topic in ["subscribe_cards", "subscribe_projects", "subscribe_providers", "subscribe_inbox", "subscribe_fleet", "subscribe_fleet_summary", "subscribe_host_status", "subscribe_settings"] {
+            // RN `connection.ts:176`: `subscribe_cards` must include `includeRemote: true` so relayed
+            // remote-machine cards stream live (older hosts ignore it and still serve local cards).
+            let paramsJSON: String? = (topic == "subscribe_cards")
+                ? LiveGoatCoreClientProjections.encodeJSON(["includeRemote": true])
+                : nil
             try? bridge.subscribeTopic(
                 socketID: socketID,
                 environmentID: environmentID,
                 topic: topic,
-                paramsJSON: nil,
+                paramsJSON: paramsJSON,
                 cursor: nil
             )
         }
@@ -195,6 +201,10 @@ extension LiveGoatCoreClient {
 
     func notifyWorkspaceChanged() {
         NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
+    }
+
+    func notifyTerminalsChanged() {
+        NotificationCenter.default.post(name: .goatLiveTerminalsDidChange, object: nil)
     }
 
     func notifyThreadChanged(
@@ -589,16 +599,9 @@ extension LiveGoatCoreClient {
     ) async throws -> ThreadSummary {
         let scoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
         if let live = frames.liveThreads(environmentID: environmentID).first(where: { $0.id == scoped }) {
-            return ThreadSummary(
-                id: live.id, title: live.title, projectName: live.projectName, machineName: live.machineName,
-                previewText: live.previewText, runState: live.runState,
-                unreadCount: live.unreadCount, isPinned: fallbackPinned ?? live.isPinned,
-                isArchived: fallbackArchived ?? live.isArchived, isOwnedAgent: live.isOwnedAgent, machineID: live.machineID,
-                status: live.status, projectID: live.projectID, projectTitle: live.projectTitle,
-                projectWorkspaceRoot: live.projectWorkspaceRoot, updatedAt: live.updatedAt,
-                providerID: live.providerID, botSession: live.botSession, botWorkKind: live.botWorkKind,
-                launchedBy: live.launchedBy, lineageParentThreadID: live.lineageParentThreadID,
-                lineageRelationship: live.lineageRelationship, sideChatOfThreadID: live.sideChatOfThreadID
+            return live.copying(
+                isPinned: fallbackPinned ?? live.isPinned,
+                isArchived: fallbackArchived ?? live.isArchived
             )
         }
         let cards = (try? bridge.queryShellCards(environmentID: environmentID, limit: 200)) ?? []
@@ -887,6 +890,60 @@ extension LiveGoatCoreClient {
 
     func rememberTerminalSessions(_ sessions: [TerminalSessionItem]) {
         lock.withLock { for s in sessions { cachedTerminals[s.sessionID] = s } }
+    }
+
+    func reconcileTerminalSessions(environmentID: String, rawThreadID: String, sessions: [TerminalSessionItem]) {
+        lock.withLock {
+            let incomingIDs = Set(sessions.map(\.sessionID))
+            for (id, existing) in cachedTerminals
+                where existing.environmentID == environmentID
+                    && HostScopedThreadID.rawThreadID(from: existing.threadID) == rawThreadID
+                    && !incomingIDs.contains(id) {
+                cachedTerminals.removeValue(forKey: id)
+            }
+            for s in sessions {
+                cachedTerminals[s.sessionID] = s
+            }
+        }
+    }
+
+    func updateCachedTerminalStatus(
+        environmentID: String,
+        sessionID: String,
+        status: TerminalStatus,
+        exitCode: Int?
+    ) {
+        lock.withLock {
+            guard let existing = cachedTerminals[sessionID] else { return }
+            let resolvedExitCode: Int? = (status == .running || status == .starting)
+                ? nil
+                : (exitCode ?? existing.exitCode)
+            cachedTerminals[sessionID] = TerminalSessionItem(
+                sessionID: existing.sessionID,
+                environmentID: existing.environmentID.isEmpty ? environmentID : existing.environmentID,
+                threadID: existing.threadID,
+                cwd: existing.cwd,
+                status: status,
+                exitCode: resolvedExitCode,
+                dimensions: existing.dimensions,
+                metadata: existing.metadata,
+                reconnectGeneration: existing.reconnectGeneration,
+                cursor: existing.cursor,
+                outputLines: existing.outputLines
+            )
+        }
+    }
+
+    func clearCachedTerminals(environmentID: String) {
+        lock.withLock {
+            cachedTerminals = cachedTerminals.filter { $0.value.environmentID != environmentID }
+        }
+    }
+
+    func connectedEnvironmentIDs() -> [String] {
+        lock.withLock {
+            machineOrder.filter { socketIDByEnv[$0] != nil }
+        }
     }
 
     func cachedTerminalSession(id: String) -> TerminalSessionItem? {

@@ -37,12 +37,27 @@ extension ThreadsViewModel {
         await pager.load(scope: pagerScope, pageLimit: pageLimit, fetch: fetch)
     }
 
-    /// The threads the list partitions: the host page, then while browsing the held Priority rows, the selected
-    /// thread and queued sends the page missed (RN exemptions, `threadListV2.ts:530-553`). Exemptions keep RN's
-    /// `inScope`: never archived and on the chosen machine; the partition applies the project rule.
+    /// The threads the list partitions: the host page overlaid with fresher live `ThreadSummary` entries from
+    /// `snapshot.threads` (so live `card_changed` status transitions like `idle` -> `working` render immediately
+    /// without waiting for an async pager round-trip), plus browsing exemptions (held Priority rows, selected
+    /// thread, queued sends, live active work, and foldable child threads of listed parents).
     public func listedThreads(snapshot: WorkspaceSnapshot?, selectedThreadID: String? = nil) -> [ThreadSummary] {
-        var listed = pageIsStale ? [] : pager.threads
-        guard browsing, let snapshot else { return listed }
+        guard !pageIsStale, !pager.failed else { return [] }
+        var listed = pager.threads
+        guard let snapshot else { return listed }
+        let liveByID = Dictionary(
+            snapshot.threads.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        // Overlay fresher live ThreadSummary values in-place (O(N)) so Working/NeedsYou/Unread/ChildCounts
+        // update on the very same frame `workspace.snapshot` changes.
+        if !listed.isEmpty && !liveByID.isEmpty {
+            listed = listed.compactMap { row in
+                guard let fresher = liveByID[row.id] else { return row }
+                return fresher.isArchived ? nil : fresher
+            }
+        }
+        guard browsing else { return listed }
         var seen = Set(listed.map(\.id))
         let candidates = snapshot.threads.filter { thread in
             !thread.isArchived && (selectedMachineID == nil || thread.machineID == selectedMachineID)
@@ -55,6 +70,18 @@ extension ThreadsViewModel {
         add { priorityHolds[$0.id] != nil }
         if let selectedThreadID { add { $0.id == selectedThreadID } }
         add { lifecycle.lifecycle(for: $0.id).hasQueuedSend }
+        // Only overlay new live active/child cards once the host page has hydrated at least one row
+        // (or when the host page finished non-pending with empty/partial data), preserving fail-closed tests.
+        if !pager.isPending || !pager.threads.isEmpty {
+            add { [.approval, .input, .working, .waiting].contains($0.status) }
+            // C-Gate P1-2: resolve only foldable descendants whose ancestor is already in `listed`
+            // (spanning machines so cross-machine children stay attached to their launcher when a
+            // machine filter is active, without injecting orphaned/detached children past pagination).
+            let descendants = ThreadListPartition.collectFoldableDescendants(of: listed, from: snapshot.threads)
+            for child in descendants where seen.insert(child.id).inserted {
+                listed.append(child)
+            }
+        }
         return listed
     }
 

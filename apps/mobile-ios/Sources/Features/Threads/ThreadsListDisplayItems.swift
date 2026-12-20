@@ -9,6 +9,8 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
     case pending(NewTaskPendingDraft, showTrailingDivider: Bool)
     case pendingLoadError(String)
     case row(ThreadListRowModel)
+    case launchGroup(ThreadListLaunchGroupModel)
+    case launchMore(parentID: String, depth: Int, hidden: Int)
     case shelfHeader(ThreadListShelf, count: Int, expanded: Bool)
 
     var id: String {
@@ -19,6 +21,8 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
         case .pending(let draft, _): return "pending:\(draft.id)"
         case .pendingLoadError: return "pending-load-error"
         case .row(let row): return "row:\(row.id)"
+        case .launchGroup(let group): return "launch-group:\(group.parentID)"
+        case .launchMore(let parentID, _, _): return "launch-more:\(parentID)"
         case .shelfHeader(let shelf, _, _): return "shelf:\(shelf.rawValue)"
         }
     }
@@ -32,45 +36,58 @@ enum ThreadsListDisplayItems {
     /// `pendingError` is a failed pending-creations listing, shown under Unsent with a retry.
     static func build(items: [ThreadListItem], pending: [NewTaskPendingDraft], pendingError: String? = nil) -> [ThreadsListDisplayItem] {
         var section: Section = .none
-        var priorityRows: [ThreadListRowModel] = []
-        var activeRows: [ThreadListRowModel] = []
-        var shelves: [(shelf: ThreadListShelf, count: Int, expanded: Bool, rows: [ThreadListRowModel])] = []
+        var priorityCount = 0
+        var priorityEntries: [ThreadsListDisplayItem] = []
+        var activeEntries: [ThreadsListDisplayItem] = []
+        var shelves: [(shelf: ThreadListShelf, count: Int, expanded: Bool, entries: [ThreadsListDisplayItem])] = []
 
-        for item in items {
-            switch item {
-            case .priorityHeader:
-                section = .priority
-            case .threadsDivider:
-                section = .active
-            case .shelfHeader(let shelf, let count, let expanded):
-                section = .shelf
-                shelves.append((shelf: shelf, count: count, expanded: expanded, rows: []))
-            case .row(let row):
-                switch section {
-                case .priority:
-                    priorityRows.append(row)
-                case .none, .active:
-                    activeRows.append(row)
-                case .shelf:
-                    if !shelves.isEmpty {
-                        shelves[shelves.count - 1].rows.append(row)
-                    } else {
-                        activeRows.append(row)
-                    }
+        func appendEntry(_ entry: ThreadsListDisplayItem) {
+            switch section {
+            case .priority:
+                priorityEntries.append(entry)
+            case .none, .active:
+                activeEntries.append(entry)
+            case .shelf:
+                if !shelves.isEmpty {
+                    shelves[shelves.count - 1].entries.append(entry)
+                } else {
+                    activeEntries.append(entry)
                 }
             }
         }
 
+        for item in items {
+            switch item {
+            case .priorityHeader(let count):
+                section = .priority
+                priorityCount = count
+            case .threadsDivider:
+                section = .active
+            case .shelfHeader(let shelf, let count, let expanded):
+                section = .shelf
+                shelves.append((shelf: shelf, count: count, expanded: expanded, entries: []))
+            case .row(let row):
+                appendEntry(.row(row))
+            case .launchGroup(let group):
+                appendEntry(.launchGroup(group))
+            case .launchMore(let parentID, let depth, let hidden):
+                appendEntry(.launchMore(parentID: parentID, depth: depth, hidden: hidden))
+            }
+        }
+
         var result: [ThreadsListDisplayItem] = []
-        if !priorityRows.isEmpty {
-            result.append(.priorityHeader(count: priorityRows.count))
-            result += priorityRows.map { .row($0) }
+        if !priorityEntries.isEmpty {
+            let rootPriorityCount = priorityEntries.reduce(into: 0) { count, entry in
+                if case .row(let row) = entry, row.depth == 0 { count += 1 }
+            }
+            result.append(.priorityHeader(count: max(priorityCount, rootPriorityCount)))
+            result += priorityEntries
         }
 
         // RN threadListV2ListItems.ts:351-364: under Priority, "Threads" heads the Unsent rows and the active rows,
         // drawn when either follows; the Unsent rows come before the active rows.
         let hasUnsent = !pending.isEmpty || pendingError != nil
-        if !priorityRows.isEmpty && (hasUnsent || !activeRows.isEmpty) {
+        if !priorityEntries.isEmpty && (hasUnsent || !activeEntries.isEmpty) {
             result.append(.threadsDivider)
         }
         if hasUnsent {
@@ -78,17 +95,20 @@ enum ThreadsListDisplayItems {
             for (index, draft) in pending.enumerated() {
                 let nextIsPending = index + 1 < pending.count || pendingError != nil
                 // A hairline before the next Unsent row or the first active row (:396-401).
-                result.append(.pending(draft, showTrailingDivider: nextIsPending || !activeRows.isEmpty))
+                result.append(.pending(draft, showTrailingDivider: nextIsPending || !activeEntries.isEmpty))
             }
             if let pendingError {
                 result.append(.pendingLoadError(pendingError))
             }
         }
-        result += activeRows.map { .row($0) }
+        result += activeEntries
 
-        for entry in shelves where entry.count > 0 || !entry.rows.isEmpty {
-            result.append(.shelfHeader(entry.shelf, count: max(entry.count, entry.rows.count), expanded: entry.expanded))
-            result += entry.rows.map { .row($0) }
+        for entry in shelves where entry.count > 0 || !entry.entries.isEmpty {
+            let rootShelfCount = entry.entries.reduce(into: 0) { count, item in
+                if case .row(let row) = item, row.depth == 0 { count += 1 }
+            }
+            result.append(.shelfHeader(entry.shelf, count: max(entry.count, rootShelfCount), expanded: entry.expanded))
+            result += entry.entries
         }
         return result
     }
