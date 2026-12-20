@@ -81,7 +81,7 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
     }
 
     func testP0_1_BotsTabViewNeverPassesDisplayNameAsMachineIDAndPassesCreatedMachineID() throws {
-        let botsTabSource = try readSource("Features/Bots/BotsTabView.swift")
+        let botsTabSource = try readSource("Features/Bots/Tab/BotsTabView.swift")
         XCTAssertFalse(
             botsTabSource.contains("machineID: bot.machineName"),
             "BotsTabView must never pass display name bot.machineName as machineID"
@@ -128,7 +128,7 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
     }
 
     func testP0_2_WorkspaceShellDoesNotRecreatePairingViewModelInlineInSheet() throws {
-        let shellSource = try readSource("Features/Workspace/WorkspaceShellView.swift")
+        let shellSource = try readSource("Navigation/WorkspaceShellView.swift")
         XCTAssertFalse(
             shellSource.contains("PairingViewModel("),
             "WorkspaceShellView must not construct PairingViewModel inline inside .sheet"
@@ -138,7 +138,7 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
     // MARK: - P0-3: Native List for working swipeActions on Threads
 
     func testP0_3_ThreadsTabUsesListSoSwipeActionsActivate() throws {
-        let threadsTabSource = try readSource("Features/Threads/ThreadsTabView.swift")
+        let threadsTabSource = try readSource("Features/Threads/List/ThreadsTabView.swift")
         XCTAssertTrue(
             threadsTabSource.contains("List {") || threadsTabSource.contains("List("),
             "ThreadsTabView must render rows in a plain List so .swipeActions work"
@@ -204,12 +204,12 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
     }
 
     func testP0_4_HeaderTrailingActionsDoNotUnconditionallyOpenPairing() throws {
-        let threadsTabSource = try readSource("Features/Threads/ThreadsTabView.swift")
+        let threadsTabSource = try readSource("Features/Threads/List/ThreadsTabView.swift")
         XCTAssertFalse(
             threadsTabSource.contains("onTrailingTap: { workspace.presentPairing() }"),
             "ThreadsTabView square.and.pencil must not unconditionally open Pairing"
         )
-        let botsTabSource = try readSource("Features/Bots/BotsTabView.swift")
+        let botsTabSource = try readSource("Features/Bots/Tab/BotsTabView.swift")
         XCTAssertFalse(
             botsTabSource.contains("onTrailingTap: { workspace.presentPairing() }"),
             "BotsTabView plus button must not unconditionally open Pairing"
@@ -289,14 +289,14 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
     }
 
     func testP1_1_And_P1_2_NoChromaticRunningFailedCompletedOrIdleNoise() throws {
-        let threadRow = try readSource("Features/Threads/ThreadRowView.swift")
+        let threadRow = try readSource("Features/Threads/List/ThreadRowView.swift")
         XCTAssertFalse(threadRow.contains("palette.statusOnline"), "Thread rows must not use green statusOnline")
         // RN tints the destructive swipe (Stop) and the Failed status word danger (pass 8 L8-03,
         // thread-list-v2-row-meta.tsx:54-59); nothing else on the row is.
         XCTAssertEqual(threadRow.components(separatedBy: "palette.danger").count - 1, 2, "Only Stop and Failed are danger")
         XCTAssertTrue(threadRow.contains("primary.destructive ? palette.danger.color"))
 
-        let botsComponents = try readSource("Features/Bots/BotsComponents.swift")
+        let botsComponents = try readSource("Features/Bots/Tab/BotsComponents.swift")
         XCTAssertTrue(
             botsComponents.contains("palette.statusOnline"),
             "Working rows use the RN online dot, not a fabricated Offline pill"
@@ -308,7 +308,7 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
         XCTAssertFalse(inboxComponents.contains("palette.danger"), "Failed run inbox items must stay neutral ink, never red")
         XCTAssertFalse(inboxComponents.contains("\"checkmark.circle\""), "Completed inbox rows must drop checkmark.circle badge (PHIL-02)")
 
-        let libraryComponents = try readSource("Features/Library/LibraryComponents.swift")
+        let libraryComponents = try readSource("Features/Library/Memory/LibraryComponents.swift")
         XCTAssertFalse(
             libraryComponents.contains("Volatile cache cleared.") && libraryComponents.contains("palette.statusOnline.color)\n                    .goatTabularDigits()"),
             "Cache cleared notice must use neutral ink, not green statusOnline"
@@ -316,12 +316,12 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
     }
 
     func testP1_3_OpaqueDockSafeAreaInsetNoMedallionAndNoNestedCardBorders() throws {
-        let shellSource = try readSource("Features/Workspace/WorkspaceShellView.swift")
+        let shellSource = try readSource("Navigation/WorkspaceShellView.swift")
         XCTAssertFalse(shellSource.contains(".ultraThinMaterial"), "Floating dock must be opaque by default (INV-06)")
         XCTAssertFalse(shellSource.contains(".padding(.bottom, 74)"), "Shell must use safeAreaInset instead of hardcoded 74pt padding")
         XCTAssertTrue(shellSource.contains(".safeAreaInset(edge: .bottom"), "Shell must reserve bottom dock clearance via safeAreaInset")
 
-        let botsComponents = try readSource("Features/Bots/BotsComponents.swift")
+        let botsComponents = try readSource("Features/Bots/Tab/BotsComponents.swift")
         XCTAssertFalse(
             botsComponents.contains(".clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))"),
             "Bot avatar must not be wrapped in a medallion backing"
@@ -339,11 +339,11 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
             XCTAssertFalse(machinesSource.contains("Remove host"), "\(machinesFile): Machines sheet never removes a machine")
         }
 
-        let libraryComponentsSource = try readSource("Features/Library/LibraryComponents.swift")
+        let libraryComponentsSource = try readSource("Features/Library/Memory/LibraryComponents.swift")
         XCTAssertFalse(libraryComponentsSource.contains("GoatRouteBadge("), "ConnectedMachinesSettingsCard must use borderless GoatCardRouteBadge inside cards")
         XCTAssertFalse(libraryComponentsSource.contains("GoatSecondaryButton("), "Library cards must use borderless GoatCardActionButton inside cards")
 
-        let cardPrimitivesSource = try readSource("Features/Workspace/WorkspaceCardPrimitives.swift")
+        let cardPrimitivesSource = try readSource("Navigation/WorkspaceCardPrimitives.swift")
         let routeBadgeSection = cardPrimitivesSource
             .components(separatedBy: "struct GoatCardRouteBadge")
             .dropFirst()
@@ -361,15 +361,15 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
             "Inbox bucket filter bar must render unconditionally to keep invariant silhouette (PHIL-04)"
         )
 
-        let threadsComponents = try readSource("Features/Threads/ThreadsFilterRow.swift")
+        let threadsComponents = try readSource("Features/Threads/List/ThreadsFilterRow.swift")
         XCTAssertFalse(threadsComponents.contains("if !machines.isEmpty"), "Threads host filter slot must remain invariant (PHIL-04)")
         XCTAssertFalse(threadsComponents.contains("GoatFilterChip"), "Threads filter bar must use unified Menu grammar (PHIL-05)")
 
-        let libraryComponents = try readSource("Features/Library/LibraryComponents.swift")
+        let libraryComponents = try readSource("Features/Library/Memory/LibraryComponents.swift")
         XCTAssertFalse(libraryComponents.contains("GoatFilterChip"), "Settings cards must use unified flat choice rows (PHIL-05)")
         XCTAssertTrue(libraryComponents.contains("GoatFlatChoiceRow"))
 
-        let botsTabSource = try readSource("Features/Bots/BotsTabView.swift")
+        let botsTabSource = try readSource("Features/Bots/Tab/BotsTabView.swift")
         XCTAssertFalse(
             botsTabSource.contains("OwnedAgentsOnly"),
             "User-facing copy must not expose internal identifier OwnedAgentsOnly"

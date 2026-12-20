@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// The usage screen's data seam.
 public protocol UsageServiceProtocol: Sendable {
@@ -75,11 +78,16 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
                         } catch {
                             let msg = error.localizedDescription
                             let lower = msg.lowercased()
-                            let missingScope = lower.contains("diagnostics")
-                                || lower.contains("permission")
-                                || lower.contains("scope")
-                                || lower.contains("denied")
-                                || lower.contains("forbidden")
+                            let missingScope: Bool = {
+                                #if canImport(GoatClientCore)
+                                if let kind = ArtifactsClientError.classifyWireRPCErrorKind(rawMessage: msg),
+                                   kind == "forbidden" || kind == "unauthorized" {
+                                    return true
+                                }
+                                #endif
+                                return lower.contains("diagnostics") || lower.contains("permission")
+                                    || lower.contains("scope") || lower.contains("denied") || lower.contains("forbidden")
+                            }()
                             return (idx, UsageEnvironmentRecord(
                                 id: machine.id,
                                 label: machine.name,

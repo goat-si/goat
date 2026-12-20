@@ -3,7 +3,7 @@ package si.goat.mobile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.alertPreviewLine
+import si.goat.mobile.core.push.alertPreviewLine
 
 class PhoneAlertSanitizerTest {
     @Test fun skipsCodeAndRemovesMarkdownLinks() {

@@ -18,17 +18,17 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.ArtifactDeleted
-import si.goat.mobile.core.ArtifactDetail
-import si.goat.mobile.core.ArtifactKeyValueStore
-import si.goat.mobile.core.ArtifactListRead
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.ArtifactText
-import si.goat.mobile.core.ArtifactVersionRecord
-import si.goat.mobile.core.ArtifactWrite
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallError
-import si.goat.mobile.core.HostCallResult
+import si.goat.mobile.core.media.ArtifactDeleted
+import si.goat.mobile.core.media.ArtifactDetail
+import si.goat.mobile.core.media.ArtifactKeyValueStore
+import si.goat.mobile.core.media.ArtifactListRead
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.ArtifactText
+import si.goat.mobile.core.media.ArtifactVersionRecord
+import si.goat.mobile.core.media.ArtifactWrite
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallError
+import si.goat.mobile.core.media.HostCallResult
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

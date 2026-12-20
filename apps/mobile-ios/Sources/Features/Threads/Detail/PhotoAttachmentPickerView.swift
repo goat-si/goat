@@ -1,0 +1,612 @@
+import Foundation
+import SwiftUI
+#if canImport(PhotosUI)
+import PhotosUI
+#endif
+#if canImport(UIKit) && !os(macOS)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+
+/// Horizontal bounded draft strip displaying photo thumbnails, tabular sizes, and unclipped `>= 44pt` remove buttons.
+public struct PhotoAttachmentDraftStripView: View {
+    @Environment(\.goatPalette) private var palette
+    public let state: PhotoAttachmentStripState
+    public let onRemove: (String) -> Void
+    public let onPreview: ((PhotoAttachmentDraft) -> Void)?
+
+    public init(
+        state: PhotoAttachmentStripState,
+        onRemove: @escaping (String) -> Void,
+        onPreview: ((PhotoAttachmentDraft) -> Void)? = nil
+    ) {
+        self.state = state
+        self.onRemove = onRemove
+        self.onPreview = onPreview
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let errorMessage = state.lastError?.errorDescription {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(palette.danger.color)
+                    Text(errorMessage)
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.danger.color)
+                }
+                .accessibilityElement(children: .combine)
+            }
+
+            if !state.items.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(state.items) { draft in
+                            draftTile(draft)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    private func draftTile(_ draft: PhotoAttachmentDraft) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            // Keep the full 44x44pt remove hit target inside the tile bounds so ScrollView never clips it.
+            ZStack(alignment: .topTrailing) {
+                if let onPreview {
+                    Button {
+                        onPreview(draft)
+                    } label: {
+                        thumbnailFrame(draft)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 10)
+                    .padding(.trailing, 10)
+                    .accessibilityLabel("Preview \(draft.fileName)")
+                } else {
+                    thumbnailFrame(draft)
+                        .padding(.top, 10)
+                        .padding(.trailing, 10)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(draft.fileName)
+                }
+
+                Button {
+                    onRemove(draft.id)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(palette.primary.color)
+                        .background(Circle().fill(palette.card.color).padding(2))
+                        .goatMinTouchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(draft.fileName)")
+            }
+
+            Text(draft.sizeLabel)
+                .font(GoatTokens.Typography.badge)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .goatTabularDigits()
+                .lineLimit(1)
+        }
+        .frame(width: 82, alignment: .leading)
+    }
+
+    private func thumbnailFrame(_ draft: PhotoAttachmentDraft) -> some View {
+        thumbnailContent(draft)
+            .frame(width: 72, height: 72)
+            .background(palette.groupedCard.color)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+            )
+    }
+
+    @ViewBuilder
+    private func thumbnailContent(_ draft: PhotoAttachmentDraft) -> some View {
+        let data = draft.thumbnailData ?? draft.compressedData
+        PhotoDraftCachedThumbnailView(data: data, iconMutedColor: palette.iconMuted.color)
+    }
+}
+
+private struct PhotoDraftCachedThumbnailView: View {
+    let data: Data
+    let iconMutedColor: Color
+
+    @State private var decoded: GoatCachedImage?
+    @State private var decodedKey: String?
+
+    private static let maxPixelDimension = 240
+
+    var body: some View {
+        let key = GoatImageCache.dataCacheKey(for: data, maxPixelDimension: Self.maxPixelDimension)
+        let resolved = (decodedKey == key ? decoded : nil)
+            ?? GoatImageCache.shared.cachedImage(forKey: key)
+        Group {
+            if let resolved {
+                resolved.swiftUIImage
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "photo")
+                    .font(.system(size: 20, weight: .regular))
+                    .foregroundStyle(iconMutedColor)
+            }
+        }
+        .task(id: key) {
+            if let hit = GoatImageCache.shared.cachedImage(forKey: key) {
+                decodedKey = key
+                decoded = hit
+                return
+            }
+            guard !data.isEmpty, GoatImageCache.hasValidImageHeader(in: data) else { return }
+            if let result = await GoatImageCache.shared.decode(
+                data: data,
+                key: key,
+                maxPixelDimension: Self.maxPixelDimension
+            ), !Task.isCancelled {
+                decodedKey = key
+                decoded = result
+            }
+        }
+    }
+}
+
+/// Native `PhotosUI` `PhotosPicker` + camera trigger sheet + bounded draft strip (`PHIL-01..07`).
+public struct PhotoAttachmentPickerView: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.dismiss) private var dismiss
+
+    public let limits: PhotoAttachmentLimits
+    public let stagingDirectory: URL
+    public let onCommit: ([PhotoAttachmentDraft]) -> Void
+    public let onPreview: ((PhotoAttachmentDraft) -> Void)?
+
+    @State private var stripState: PhotoAttachmentStripState
+    @State private var isProcessing: Bool = false
+    @State private var isCameraPresented: Bool = false
+    @State private var ownedStagedURIs: Set<String> = []
+    @State private var didCommit: Bool = false
+    @State private var isViewDismissed: Bool = false
+    #if canImport(PhotosUI)
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    #endif
+
+    private let processor = PhotoAttachmentProcessor()
+
+    public init(
+        limits: PhotoAttachmentLimits = .default,
+        initialDrafts: [PhotoAttachmentDraft] = [],
+        stagingDirectory: URL? = nil,
+        onCommit: @escaping ([PhotoAttachmentDraft]) -> Void,
+        onPreview: ((PhotoAttachmentDraft) -> Void)? = nil
+    ) {
+        self.limits = limits
+        self.stagingDirectory = stagingDirectory ?? PhotoAttachmentProcessor.defaultStagingDirectory()
+        self.onCommit = onCommit
+        self.onPreview = onPreview
+        self._stripState = State(initialValue: PhotoAttachmentStripState(limits: limits, items: initialDrafts))
+    }
+
+    /// Checks whether camera capture is safe to invoke (hardware present AND `NSCameraUsageDescription` configured).
+    public static func isCameraCaptureSupported(
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary
+    ) -> Bool {
+        #if canImport(UIKit) && !os(macOS)
+        guard LiveQRScannerView.hasCameraUsageDescription(in: infoDictionary) else {
+            return false
+        }
+        return UIImagePickerController.isSourceTypeAvailable(.camera)
+        #else
+        return false
+        #endif
+    }
+
+    private var isCameraHardwareAvailable: Bool {
+        Self.isCameraCaptureSupported()
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            headerBar
+
+            if !stripState.isEmpty || stripState.lastError != nil {
+                PhotoAttachmentDraftStripView(
+                    state: stripState,
+                    onRemove: { id in removeDraft(id: id) },
+                    onPreview: onPreview
+                )
+            }
+
+            if isProcessing {
+                HStack(spacing: 8) {
+                    ProgressView().tint(palette.primary.color)
+                    Text("Optimizing photo...")
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+            }
+
+            sourceActionsCard
+
+            GoatPrimaryButton(
+                commitButtonTitle,
+                systemImage: "arrow.up.circle",
+                isFullWidth: true,
+                isDisabled: stripState.isEmpty || isProcessing
+            ) {
+                didCommit = true
+                onCommit(stripState.items)
+                dismiss()
+            }
+        }
+        .padding(GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.sheet.color.ignoresSafeArea())
+        .onDisappear {
+            isViewDismissed = true
+            guard !didCommit, !ownedStagedURIs.isEmpty else { return }
+            let toCleanup = ownedStagedURIs
+            ownedStagedURIs.removeAll()
+            let currentProcessor = processor
+            Task {
+                for uri in toCleanup {
+                    await currentProcessor.removeStagedFile(atURI: uri)
+                }
+            }
+        }
+        #if canImport(UIKit) && !os(macOS)
+        .sheet(isPresented: $isCameraPresented) {
+            CameraImagePickerRepresentable { captured in
+                isCameraPresented = false
+                guard let captured else { return }
+                Task {
+                    await ingestCapturedCGImage(captured.cgImage, orientation: captured.orientation)
+                }
+            }
+            .ignoresSafeArea()
+        }
+        #endif
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 10) {
+            Text("Attach photos")
+                .font(GoatTokens.Typography.headerTitle)
+                .foregroundStyle(palette.foreground.color)
+
+            if !stripState.isEmpty {
+                Text("\(stripState.items.count) / \(limits.maxAttachments)")
+                    .font(GoatTokens.Typography.badge)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .goatTabularDigits()
+            }
+
+            Spacer()
+
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.icon.color)
+                    .goatMinTouchTarget()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close photo picker")
+        }
+    }
+
+    private var sourceActionsCard: some View {
+        let remaining = stripState.remainingCapacity
+        let isAtCap = stripState.isAtCapacity
+        let busy = isProcessing
+        let librarySubtitle = isAtCap
+            ? "Maximum \(limits.maxAttachments) photos attached"
+            : "Select up to \(remaining) more"
+        let libraryEnabled = !isAtCap && !busy
+        let cameraEnabled = isCameraHardwareAvailable && !isAtCap && !busy
+
+        return VStack(spacing: 0) {
+            #if canImport(PhotosUI)
+            PhotosPicker(
+                selection: $selectedPhotoItems,
+                maxSelectionCount: max(1, remaining),
+                matching: .images,
+                photoLibrary: .shared()
+            ) {
+                PhotoAttachmentSourceRowView(
+                    symbol: "photo.on.rectangle",
+                    title: "Photo Library",
+                    subtitle: librarySubtitle,
+                    isEnabled: libraryEnabled
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!libraryEnabled)
+            .onChange(of: selectedPhotoItems) { _, pickedItems in
+                guard !pickedItems.isEmpty else { return }
+                let batch = pickedItems
+                selectedPhotoItems = []
+                Task {
+                    await ingestPickedPhotoItems(batch)
+                }
+            }
+            #else
+            PhotoAttachmentSourceRowView(
+                symbol: "photo.on.rectangle",
+                title: "Photo Library",
+                subtitle: "Unavailable on this platform",
+                isEnabled: false
+            )
+            #endif
+
+            Divider().overlay(palette.hairlineColor)
+
+            Button {
+                guard isCameraHardwareAvailable else { return }
+                isCameraPresented = true
+            } label: {
+                PhotoAttachmentSourceRowView(
+                    symbol: "camera",
+                    title: "Take Photo",
+                    subtitle: isCameraHardwareAvailable
+                        ? "Capture a new image with the camera"
+                        : "Camera unavailable on this device",
+                    isEnabled: cameraEnabled
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!cameraEnabled)
+        }
+        .goatCardStyle(palette, radius: GoatTokens.Radius.card)
+    }
+
+    private var commitButtonTitle: String {
+        let count = stripState.items.count
+        if count == 0 {
+            return "Attach photos"
+        }
+        return count == 1 ? "Attach 1 photo" : "Attach \(count) photos"
+    }
+
+    private func removeDraft(id: String) {
+        guard let removed = stripState.remove(id: id) else { return }
+        if ownedStagedURIs.remove(removed.localURI) != nil {
+            let uri = removed.localURI
+            let currentProcessor = processor
+            Task {
+                await currentProcessor.removeStagedFile(atURI: uri)
+            }
+        }
+    }
+
+    private func admitAndPersist(_ processedDraft: PhotoAttachmentDraft) async {
+        // Validate admission BEFORE writing anything to disk so rejected/duplicate drafts leave zero orphan files.
+        guard !isViewDismissed, case .success = stripState.append(processedDraft) else {
+            return
+        }
+        do {
+            let persisted = try await processor.persistToStaging(processedDraft, directory: stagingDirectory)
+            // If the sheet was cancelled/dismissed or the draft was removed while writing, delete the late file.
+            guard !isViewDismissed,
+                  stripState.items.contains(where: { $0.id == processedDraft.id }) else {
+                await processor.removeStagedFile(atURI: persisted.localURI)
+                return
+            }
+            ownedStagedURIs.insert(persisted.localURI)
+            stripState.replaceURI(id: persisted.id, localURI: persisted.localURI)
+        } catch {
+            _ = stripState.remove(id: processedDraft.id)
+            stripState.recordExternalError(.unsupportedImageData(fileName: processedDraft.fileName))
+        }
+    }
+
+    #if canImport(PhotosUI)
+    private func ingestPickedPhotoItems(_ items: [PhotosPickerItem]) async {
+        isProcessing = true
+        defer { isProcessing = false }
+
+        for (offset, item) in items.enumerated() {
+            if stripState.isAtCapacity {
+                stripState.recordExternalError(.attachmentCapReached(maxCount: limits.maxAttachments))
+                break
+            }
+            do {
+                guard let rawData = try await item.loadTransferable(type: Data.self) else {
+                    continue
+                }
+                let fileName = item.itemIdentifier.map { "photo-\($0.prefix(8)).jpg" } ?? "photo-\(offset + 1).jpg"
+                let draft = try await processor.processImageData(
+                    rawData,
+                    fileName: fileName,
+                    limits: limits,
+                    stagingDirectory: nil
+                )
+                await admitAndPersist(draft)
+            } catch let error as PhotoAttachmentValidationError {
+                stripState.recordExternalError(error)
+            } catch {
+                stripState.recordExternalError(.unsupportedImageData(fileName: "photo-\(offset + 1).jpg"))
+            }
+        }
+    }
+    #endif
+
+    private func ingestCapturedCGImage(_ cgImage: CGImage, orientation: CGImagePropertyOrientation) async {
+        isProcessing = true
+        defer { isProcessing = false }
+        if stripState.isAtCapacity {
+            stripState.recordExternalError(.attachmentCapReached(maxCount: limits.maxAttachments))
+            return
+        }
+        do {
+            let draft = try await processor.processCGImage(
+                cgImage,
+                orientation: orientation,
+                fileName: "camera-capture.jpg",
+                limits: limits,
+                stagingDirectory: nil
+            )
+            await admitAndPersist(draft)
+        } catch let error as PhotoAttachmentValidationError {
+            stripState.recordExternalError(error)
+        } catch {
+            stripState.recordExternalError(.unsupportedImageData(fileName: "camera-capture.jpg"))
+        }
+    }
+}
+
+public typealias PhotoAttachmentPicker = PhotoAttachmentPickerView
+
+private struct PhotoAttachmentSourceRowView: View {
+    @Environment(\.goatPalette) private var palette
+    let symbol: String
+    let title: String
+    let subtitle: String
+    let isEnabled: Bool
+
+    nonisolated init(symbol: String, title: String, subtitle: String, isEnabled: Bool) {
+        self.symbol = symbol
+        self.title = title
+        self.subtitle = subtitle
+        self.isEnabled = isEnabled
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(palette.icon.color)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(GoatTokens.Typography.rowTitle)
+                    .foregroundStyle(palette.foreground.color)
+                Text(subtitle)
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(palette.iconMuted.color)
+        }
+        .padding(.horizontal, GoatTokens.Layout.cardPadding)
+        .padding(.vertical, 12)
+        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        .contentShape(Rectangle())
+        .opacity(isEnabled ? 1.0 : 0.45)
+    }
+}
+
+private extension PhotoAttachmentStripState {
+    mutating func recordExternalError(_ error: PhotoAttachmentValidationError) {
+        self = PhotoAttachmentStripState(validatedLimits: limits, items: items, lastError: error)
+    }
+
+    mutating func replaceURI(id: String, localURI: String) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        let existing = items[index]
+        var updated = items
+        updated[index] = PhotoAttachmentDraft(
+            id: existing.id,
+            fileName: existing.fileName,
+            mimeType: existing.mimeType,
+            byteCount: existing.byteCount,
+            pixelWidth: existing.pixelWidth,
+            pixelHeight: existing.pixelHeight,
+            contentDigest: existing.contentDigest,
+            thumbnailData: existing.thumbnailData,
+            compressedData: existing.compressedData,
+            localURI: localURI
+        )
+        self = PhotoAttachmentStripState(validatedLimits: limits, items: updated, lastError: lastError)
+    }
+
+    init(validatedLimits: PhotoAttachmentLimits, items: [PhotoAttachmentDraft], lastError: PhotoAttachmentValidationError?) {
+        self.limits = validatedLimits
+        self.items = items
+        self.lastError = lastError
+    }
+}
+
+#if canImport(UIKit) && !os(macOS)
+private struct CapturedCameraImage: Sendable {
+    let cgImage: CGImage
+    let orientation: CGImagePropertyOrientation
+}
+
+private struct CameraImagePickerRepresentable: UIViewControllerRepresentable {
+    let onFinish: @MainActor (CapturedCameraImage?) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onFinish: onFinish)
+    }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let controller = UIImagePickerController()
+        controller.sourceType = .camera
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let onFinish: @MainActor (CapturedCameraImage?) -> Void
+
+        init(onFinish: @escaping @MainActor (CapturedCameraImage?) -> Void) {
+            self.onFinish = onFinish
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            let callback = onFinish
+            Task { @MainActor in
+                callback(nil)
+            }
+        }
+
+        func imagePickerController(
+            _ picker: UIImagePickerController,
+            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+        ) {
+            let captured: CapturedCameraImage?
+            if let image = info[.originalImage] as? UIImage, let cgImage = image.cgImage {
+                captured = CapturedCameraImage(
+                    cgImage: cgImage,
+                    orientation: Self.cgOrientation(from: image.imageOrientation)
+                )
+            } else {
+                captured = nil
+            }
+            let callback = onFinish
+            Task { @MainActor in
+                callback(captured)
+            }
+        }
+
+        private static func cgOrientation(from uiOrientation: UIImage.Orientation) -> CGImagePropertyOrientation {
+            switch uiOrientation {
+            case .up: return .up
+            case .down: return .down
+            case .left: return .left
+            case .right: return .right
+            case .upMirrored: return .upMirrored
+            case .downMirrored: return .downMirrored
+            case .leftMirrored: return .leftMirrored
+            case .rightMirrored: return .rightMirrored
+            @unknown default: return .up
+            }
+        }
+    }
+}
+#endif

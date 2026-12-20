@@ -132,7 +132,7 @@ pub struct ThreadSendArgs {
     pub thread_id: ThreadId,
     #[serde(default)]
     pub host: Option<String>,
-    #[serde(alias = "message")]
+    #[serde(default, alias = "message")]
     pub text: String,
     /// Only the modes this build knows: an unknown one is `invalid_params` at decode, before the
     /// host sees the call (P0 2026-12-03: `mode: "queue"` reached the store and fenced the thread).
@@ -340,6 +340,8 @@ pub struct TaskCreateArgs {
     pub continue_from: Option<goat2_contracts::ProjectText>,
     #[serde(default)]
     pub isolation: Option<goat2_contracts::ThreadStartMcpIsolation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_strategy: Option<goat2_contracts::WorkspaceStrategy>,
     #[serde(default)]
     pub mode: Option<goat2_contracts::StartMode>,
     #[serde(default)]
@@ -447,6 +449,8 @@ pub struct ThreadListArgs {
     pub include_subagents: Option<bool>,
     #[serde(default)]
     pub detail: Option<ListDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
 }
 
 /// `thread.wait`.
@@ -664,6 +668,16 @@ pub struct TaskReadArgs {
     pub task_id: ThreadId,
     #[serde(default)]
     pub host: Option<String>,
+}
+
+/// MCP `tasks/list`: lists delegated child and launched tasks owned by the calling thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskListArgs {
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
 }
 
 /// `task.cancel` / `goat_task_cancel`.
@@ -1063,6 +1077,18 @@ pub struct McpAttachmentInput {
     pub size_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blob: Option<goat2_contracts::BlobRef>,
+    /// Optional echoed video metadata from upload/pending responses; ignored in favor of the
+    /// host's own sniffed upload record.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "goat2_contracts::serde_util::safe_u64_opt"
+    )]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 impl From<McpAttachmentInput> for goat2_contracts::ChatAttachment {
@@ -1074,6 +1100,9 @@ impl From<McpAttachmentInput> for goat2_contracts::ChatAttachment {
             mime_type: v.mime_type,
             size_bytes: v.size_bytes,
             blob: v.blob,
+            duration_ms: None,
+            width: None,
+            height: None,
         }
     }
 }

@@ -28,15 +28,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.UsageFleetMachine
-import si.goat.mobile.core.UsageFleetOverview
-import si.goat.mobile.core.UsageFleetThread
-import si.goat.mobile.core.UsageFleetThreadState
-import si.goat.mobile.core.UsageHubAccessNotice
-import si.goat.mobile.core.UsageSnapshotData
-import si.goat.mobile.core.UsageTab
-import si.goat.mobile.core.UsageWindowRequest
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /**
  * Pass-5 N6-101 Compose UI verification: UsageFleetPane hides action buttons and disables row

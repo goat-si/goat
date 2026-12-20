@@ -63,7 +63,8 @@
               "owned",
               "pid",
               "exitCode"
-            ]
+            ],
+            "additionalProperties": false
           }
         },
         "truncated": {
@@ -73,7 +74,8 @@
       "required": [
         "terminals",
         "truncated"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -156,7 +158,8 @@
         "gap",
         "status",
         "eof"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -238,7 +241,8 @@
         "owned",
         "pid",
         "exitCode"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -331,7 +335,8 @@
         "owned",
         "pid",
         "exitCode"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -420,7 +425,8 @@
         "owned",
         "pid",
         "exitCode"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -508,7 +514,8 @@
         "owned",
         "pid",
         "exitCode"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -596,7 +603,8 @@
         "owned",
         "pid",
         "exitCode"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {

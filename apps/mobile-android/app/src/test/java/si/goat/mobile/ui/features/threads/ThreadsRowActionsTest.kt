@@ -9,10 +9,28 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.ThreadListActionCall
-import si.goat.mobile.core.ThreadListItemMetadata
-import si.goat.mobile.core.ThreadListStatus
-import si.goat.mobile.core.ThreadSummary
+import si.goat.mobile.features.threads.ThreadListActionCall
+import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.threads.list.CustomSnoozeInput
+import si.goat.mobile.features.threads.list.ResolvedSnoozePreset
+import si.goat.mobile.features.threads.list.SnoozeDurationUnit
+import si.goat.mobile.features.threads.list.THREAD_UNDO_NOTICE_DURATION_MS
+import si.goat.mobile.features.threads.list.ThreadListV2Entry
+import si.goat.mobile.features.threads.list.ThreadListV2RowVariant
+import si.goat.mobile.features.threads.list.ThreadRowAction
+import si.goat.mobile.features.threads.list.ThreadRowActionContext
+import si.goat.mobile.features.threads.list.ThreadRowActionResolver
+import si.goat.mobile.features.threads.list.ThreadTitleRenameResolution
+import si.goat.mobile.features.threads.list.ThreadUndoActionKind
+import si.goat.mobile.features.threads.list.ThreadUndoStep
+import si.goat.mobile.features.threads.list.formatThreadDeletionMessage
+import si.goat.mobile.features.threads.list.planThreadUndo
+import si.goat.mobile.features.threads.list.resolveCustomSnooze
+import si.goat.mobile.features.threads.list.resolveDefaultSnoozePresets
+import si.goat.mobile.features.threads.list.resolveThreadStatusWord
+import si.goat.mobile.features.threads.list.resolveThreadTitleRename
 
 class ThreadsRowActionsTest {
 

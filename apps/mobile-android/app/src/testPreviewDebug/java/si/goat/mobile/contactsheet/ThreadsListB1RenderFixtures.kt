@@ -2,23 +2,23 @@ package si.goat.mobile.contactsheet
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PendingThreadDraft
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.PullRequestBadgeState
-import si.goat.mobile.core.ThreadListItemMetadata
-import si.goat.mobile.core.ThreadListStatus
-import si.goat.mobile.core.ThreadMessageSearchMatch
-import si.goat.mobile.core.ThreadPageCursor
-import si.goat.mobile.core.ThreadSummary
-import si.goat.mobile.core.ThreadsIndexPageRequest
-import si.goat.mobile.core.ThreadsIndexPageResult
-import si.goat.mobile.core.ThreadsListClient
-import si.goat.mobile.core.ThreadsShellMachineCounts
-import si.goat.mobile.core.ThreadsTerminalClient
-import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.threads.PendingThreadDraft
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.models.PullRequestBadgeState
+import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.core.models.ThreadMessageSearchMatch
+import si.goat.mobile.core.models.ThreadPageCursor
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.threads.ThreadsIndexPageRequest
+import si.goat.mobile.features.threads.ThreadsIndexPageResult
+import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.ThreadsShellMachineCounts
+import si.goat.mobile.features.threads.ThreadsTerminalClient
+import si.goat.mobile.core.models.WorkspaceSnapshot
 
 internal object ThreadsListB1RenderFixtures {
 
@@ -163,7 +163,7 @@ internal object ThreadsListB1RenderFixtures {
                 threadId = "b1-settled",
                 environmentId = "host-mac-lan",
                 isSettled = true,
-                historyArchive = si.goat.mobile.core.ThreadHistoryArchive.ARCHIVED,
+                historyArchive = si.goat.mobile.features.threads.ThreadHistoryArchive.ARCHIVED,
                 settledEpochMs = now - 86_400_000L,
                 providerId = "claude",
                 projectWorkspaceRoot = "~/Developer/goat",

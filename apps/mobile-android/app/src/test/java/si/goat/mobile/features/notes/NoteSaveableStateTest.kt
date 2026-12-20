@@ -8,12 +8,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.NoteModelSelection
-import si.goat.mobile.core.NoteOutboxRow
-import si.goat.mobile.core.NoteOutboxState
-import si.goat.mobile.core.NoteStartWorkRequest
-import si.goat.mobile.core.NoteStatus
-import si.goat.mobile.core.NoteWorkTarget
 
 class NoteSaveableStateTest {
 

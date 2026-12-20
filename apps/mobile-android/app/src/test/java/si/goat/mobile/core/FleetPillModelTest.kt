@@ -2,6 +2,9 @@ package si.goat.mobile.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import si.goat.mobile.core.transport.FleetPillDot
+import si.goat.mobile.core.transport.FleetPillPresentation
+import si.goat.mobile.core.transport.fleetPillPresentation
 
 class FleetPillModelTest {
     @Test fun emptyAndFleetStatesDescribeTheSameStatusTheDotShows() {

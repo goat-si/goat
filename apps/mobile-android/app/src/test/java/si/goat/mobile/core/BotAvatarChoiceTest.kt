@@ -2,6 +2,10 @@ package si.goat.mobile.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import si.goat.mobile.features.bots.BotAvatarChoice
+import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.features.bots.botAvatarChoice
+import si.goat.mobile.features.bots.botAvatarColor
 
 class BotAvatarChoiceTest {
     @Test fun memberColorsRequireValidHexAndMainStaysNeutral() {

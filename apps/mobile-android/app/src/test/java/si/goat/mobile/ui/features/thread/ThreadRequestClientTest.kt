@@ -3,7 +3,12 @@ package si.goat.mobile.ui.features.thread
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
-import si.goat.mobile.core.*
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.ProviderApprovalDecision
+import si.goat.mobile.features.threads.ThreadFeedRunStatus
+import si.goat.mobile.features.threads.ThreadFeedSourceEntry
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 
 class ThreadRequestClientTest {
     @Test fun unboundClientReportsUnavailableForNewThreadOperations() = runTest {

@@ -1,8 +1,8 @@
 package si.goat.mobile.features.richcontent
 
-import si.goat.mobile.core.GoatRichContentHost
+import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.features.artifacts.ArtifactViewerScreen
-import si.goat.mobile.features.mcpapp.McpAppFullscreenScreen
+import si.goat.mobile.features.devtools.mcpapp.McpAppFullscreenScreen
 import si.goat.mobile.features.richcontent.media.AttachmentFileScreen
 import si.goat.mobile.features.richcontent.media.NewTaskAttachmentSource
 import si.goat.mobile.features.richcontent.media.ThreadAttachmentDraftTargets

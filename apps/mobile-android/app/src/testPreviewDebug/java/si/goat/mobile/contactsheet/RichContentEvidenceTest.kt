@@ -46,14 +46,14 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HeldThreadRef
-import si.goat.mobile.core.HostCallError
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.MessageAttachmentRef
-import si.goat.mobile.core.PreviewArtifactFixtures
-import si.goat.mobile.core.PreviewRichContentHost
-import si.goat.mobile.core.TurnArtifactTarget
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HeldThreadRef
+import si.goat.mobile.core.media.HostCallError
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.MessageAttachmentRef
+import si.goat.mobile.preview.PreviewArtifactFixtures
+import si.goat.mobile.preview.PreviewRichContentHost
+import si.goat.mobile.core.media.TurnArtifactTarget
 import si.goat.mobile.features.artifacts.ArtifactNoticeOverlay
 import si.goat.mobile.features.artifacts.ArtifactsBrowser
 import si.goat.mobile.features.artifacts.artifactViewerRoute
@@ -66,7 +66,7 @@ import si.goat.mobile.features.richcontent.media.MessageAttachmentList
 import si.goat.mobile.features.richcontent.media.ZipEntryData
 import si.goat.mobile.features.richcontent.media.ZipEntryPreviewScreen
 import si.goat.mobile.features.richcontent.registerRichContentDestinations
-import si.goat.mobile.features.threadboard.encodeRemoteMachineThreadId
+import si.goat.mobile.features.threads.board.encodeRemoteMachineThreadId
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -74,8 +74,8 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 /**
  * Lane A12 evidence: the rich renderers, artifact chips, attachments, the Library artifacts browser and the

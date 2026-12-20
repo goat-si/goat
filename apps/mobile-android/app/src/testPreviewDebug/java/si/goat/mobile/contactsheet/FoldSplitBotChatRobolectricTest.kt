@@ -30,23 +30,23 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.InMemoryFleetKeyValueStore
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.goatbotfull.registerGoatBot
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.bots.chat.registerGoatBot
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceRoot
-import si.goat.mobile.ui.adaptive.LocalWindowFoldSource
-import si.goat.mobile.ui.adaptive.WindowFoldSource
-import si.goat.mobile.ui.features.bots.BotsScreen
-import si.goat.mobile.ui.features.bots.BotsTabState
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.workspace.WorkspaceTab
-import si.goat.mobile.ui.workspace.WorkspaceTabHeader
+import si.goat.mobile.features.adaptive.AdaptiveWorkspaceRoot
+import si.goat.mobile.features.adaptive.LocalWindowFoldSource
+import si.goat.mobile.features.adaptive.WindowFoldSource
+import si.goat.mobile.features.bots.tab.BotsScreen
+import si.goat.mobile.features.bots.tab.BotsTabState
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.WorkspaceTabHeader
 
 /**
  * CEO Addendum #3 regression test: Galaxy Z Fold unfolded split-view (`>= 600dp`, e.g. `673dp x 841dp`)

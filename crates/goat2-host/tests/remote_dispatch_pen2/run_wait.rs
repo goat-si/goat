@@ -353,6 +353,8 @@ async fn a_bound_launchers_settle_wait_never_follows_a_child_it_cannot_read() {
                     role: None,
                     continue_from: None,
                     isolation: None,
+
+                    workspace_strategy: None,
                     mode: None,
                     timeout_ms: None,
                     client_request_id: Some("rrw-settle-child".into()),

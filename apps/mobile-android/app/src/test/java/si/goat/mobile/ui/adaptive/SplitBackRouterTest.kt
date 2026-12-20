@@ -15,6 +15,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRoutePresentation
+import si.goat.mobile.features.adaptive.SplitBackRouter
 
 /** Pass-4 N5-111: in the split a sheet follows the predictive back gesture, as in the phone shell (GoatBackRouter). */
 @RunWith(RobolectricTestRunner::class)

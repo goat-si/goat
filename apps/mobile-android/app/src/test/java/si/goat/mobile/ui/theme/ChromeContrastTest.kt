@@ -5,6 +5,11 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.designsystem.theme.GoatGlass
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.glassTint
+import si.goat.mobile.designsystem.theme.icon
+import si.goat.mobile.designsystem.theme.iconMuted
 
 /**
  * Contrast of translucent chrome after compositing: the floating glass (underlay + iOS tint) over

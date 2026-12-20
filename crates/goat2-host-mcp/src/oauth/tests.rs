@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use super::flow::pkce_challenge;
 use super::{GatewaySession, McpOAuthBroker, McpOAuthScope, NetGuard, gateway_router};
 
+mod challenge;
 mod issuer;
 mod lifecycle;
 mod records;
@@ -73,6 +74,8 @@ struct Fake {
     mcp_return_is_error: AtomicBool,
     mcp_return_empty_object: AtomicBool,
     mcp_return_wrong_id: AtomicBool,
+    /// Optional one-shot or persistent custom (status, WWW-Authenticate) challenge returned by `mcp`.
+    mcp_challenge_override: Mutex<Option<(StatusCode, String)>>,
 }
 
 type S = Arc<Fake>;
@@ -97,6 +100,9 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
         .unwrap_or("")
         .to_owned();
     s.upstream_auth_seen.lock().unwrap().push(auth.clone());
+    if let Some((status, challenge)) = s.mcp_challenge_override.lock().unwrap().clone() {
+        return (status, [(header::WWW_AUTHENTICATE, challenge)]).into_response();
+    }
     let valid = format!("Bearer {}", s.valid_access.lock().unwrap());
     if auth != valid || valid == "Bearer " || s.mcp_always_unauthorized.load(Ordering::SeqCst) {
         let challenge = if s.no_prm.load(Ordering::SeqCst) {

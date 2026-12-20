@@ -34,16 +34,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallResult
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.components.GoatHairline
-import si.goat.mobile.ui.components.GoatSecondaryButton
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.components.GoatHairline
+import si.goat.mobile.designsystem.components.GoatSecondaryButton
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 internal enum class InitialLoadStatus {
     LOADING,
@@ -304,6 +304,49 @@ private fun ScopedArtifactViewer(
 
     DisposableEffect(controller) {
         onDispose { controller.dispose() }
+    }
+
+    DisposableEffect(host, args.environmentId, connected) {
+        val parityHost = host as? ArtifactParityHost
+        val subId = if (connected && parityHost != null) parityHost.subscribeArtifacts(args.environmentId) else null
+        onDispose {
+            if (subId != null && parityHost != null) {
+                parityHost.unsubscribeArtifacts(args.environmentId, subId)
+            }
+        }
+    }
+
+    LaunchedEffect(controller, args.environmentId, connected) {
+        ArtifactInvalidationEpochStore.events.collect { event ->
+            if (event.environmentId != args.environmentId) return@collect
+            val prevViewer = controller.uiState.value.viewer
+            val wasTrackingLatest = prevViewer == null || prevViewer.version == null ||
+                prevViewer.version == prevViewer.artifact.latestVersion
+            val versionAdvanced = prevViewer != null &&
+                event.artifact.artifactId == prevViewer.artifact.artifactId &&
+                event.artifact.latestVersion > prevViewer.artifact.latestVersion
+
+            controller.applyLiveInvalidation(event)
+
+            if (event.deleted && event.artifact.artifactId == initialArtifact.artifactId) {
+                ArtifactNoticeStore.setNotice(strings.deletedNotice())
+                onBack()
+            } else if (
+                !event.deleted &&
+                !event.localWrite &&
+                event.artifact.artifactId == initialArtifact.artifactId &&
+                connected &&
+                versionAdvanced &&
+                wasTrackingLatest
+            ) {
+                controller.openArtifact(
+                    artifact = event.artifact,
+                    connected = true,
+                    initialVersion = event.artifact.latestVersion,
+                    forceInitialVersion = true,
+                )
+            }
+        }
     }
 
     LaunchedEffect(controller, initialArtifact, connected, args.version) {

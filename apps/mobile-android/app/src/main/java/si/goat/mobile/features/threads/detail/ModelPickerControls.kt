@@ -1,0 +1,456 @@
+package si.goat.mobile.features.threads.detail
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerSelection
+
+@Composable
+internal fun PickerDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    cornerRadius: Dp = 14.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = GoatTheme.colors
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        shape = RoundedCornerShape(cornerRadius),
+        containerColor = colors.card,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        content = content,
+    )
+}
+
+@Composable
+internal fun PickerMenuSectionHeader(text: String, verticalPadding: Dp = 6.dp) {
+    Text(
+        text = text,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium,
+        color = GoatTheme.colors.foregroundTertiary,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = verticalPadding),
+    )
+}
+
+@Composable
+internal fun PickerCheckMenuItem(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    leadingIcon: ImageVector? = null,
+) {
+    val colors = GoatTheme.colors
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.foreground,
+            )
+        },
+        leadingIcon = leadingIcon?.let { icon ->
+            {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = colors.foreground,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        },
+        trailingIcon = if (selected) {
+            {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Selected",
+                    tint = colors.foreground,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        } else {
+            null
+        },
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+    )
+}
+
+@Composable
+internal fun EffortSliderDeckRow(
+    model: ComposerModelOption?,
+    draft: ComposerSelection,
+    steps: List<String>,
+    showLabels: Boolean,
+    onEffort: (String) -> Unit,
+    onTogglePersistent: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val hasPersistence = ModelPickerState.persistenceSource(model) != PersistenceSource.NONE
+    val persistentOn = ModelPickerState.isPersistent(draft)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
+            PickerEffortRail(
+                steps = steps,
+                selected = if (persistentOn) "" else draft.effort,
+                dimmed = persistentOn,
+                showLabels = showLabels,
+                onSelect = onEffort,
+            )
+        }
+        if (hasPersistence) {
+            Box(
+                modifier = Modifier
+                    .size(GoatTokens.MinTouchTarget)
+                    .clickable(role = Role.Switch, onClick = onTogglePersistent)
+                    .semantics {
+                        contentDescription = "Persistence mode"
+                        stateDescription = if (persistentOn) "On" else "Off"
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (persistentOn) colors.primary else colors.groupedCard)
+                        .border(GoatTokens.BorderWidth, colors.border, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AllInclusive,
+                        contentDescription = null,
+                        tint = if (persistentOn) colors.onPrimary else colors.foreground,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SpeedCornerButton(
+    model: ComposerModelOption?,
+    draft: ComposerSelection,
+    onMode: (String) -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val speedChoices = ModelPickerState.speedModes(model)
+    if (speedChoices.isEmpty()) {
+        Spacer(modifier = Modifier.size(GoatTokens.MinTouchTarget))
+        return
+    }
+    var expanded by remember { mutableStateOf(false) }
+    val bolts = ComposerModeSemantics.speedBolts(draft.mode)
+    Box {
+        IconButton(
+            onClick = { expanded = true },
+            modifier = Modifier.size(GoatTokens.MinTouchTarget),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = "Speed, ${draft.mode}",
+                    tint = colors.foreground,
+                    modifier = Modifier.size(18.dp),
+                )
+                if (bolts >= 2) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        tint = colors.foreground,
+                        modifier = Modifier.size(18.dp).offset(x = (-6).dp),
+                    )
+                }
+            }
+        }
+        PickerDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            speedChoices.forEach { choice ->
+                PickerCheckMenuItem(
+                    label = choice,
+                    selected = choice == draft.mode,
+                    onClick = {
+                        expanded = false
+                        onMode(choice)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OptionsCornerButton(
+    model: ComposerModelOption?,
+    draft: ComposerSelection,
+    onMode: (String) -> Unit,
+    onRuntimeMode: (String) -> Unit,
+    onTogglePersistent: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val entries = ModelPickerState.optionEntries(model)
+    val persistentOn = ModelPickerState.isPersistent(draft)
+    var expanded by remember { mutableStateOf(false) }
+
+    Box {
+        IconButton(
+            onClick = { expanded = true },
+            modifier = Modifier.size(GoatTokens.MinTouchTarget),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Tune,
+                contentDescription = "Options",
+                tint = colors.foreground,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        PickerDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            if (entries.isNotEmpty()) {
+                PickerMenuSectionHeader("Options")
+                entries.forEach { entry ->
+                    PickerCheckMenuItem(
+                        label = entry.label,
+                        selected = if (entry.persistent) persistentOn else !persistentOn && entry.label == draft.mode,
+                        leadingIcon = if (entry.persistent) Icons.Rounded.AllInclusive else null,
+                        onClick = {
+                            expanded = false
+                            if (entry.persistent) onTogglePersistent() else onMode(entry.label)
+                        },
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+            }
+            PickerMenuSectionHeader("Runtime")
+            PICKER_RUNTIME_MODES.forEach { mode ->
+                PickerCheckMenuItem(
+                    label = mode,
+                    selected = mode == draft.runtimeMode,
+                    onClick = {
+                        expanded = false
+                        onRuntimeMode(mode)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PickerSettingsFooter(
+    model: ComposerModelOption?,
+    draft: ComposerSelection,
+    onMode: (String) -> Unit,
+    onRuntimeMode: (String) -> Unit,
+    onTogglePersistent: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val entries = ModelPickerState.optionEntries(model)
+    val speedChoices = ModelPickerState.speedModes(model)
+    val nonSpeedEntries = entries.filterNot { it.label in speedChoices }
+    val showLeftSpeed = speedChoices.isNotEmpty()
+    val showLeftOptions = nonSpeedEntries.size > 1 || nonSpeedEntries.any { it.persistent }
+    val summary = ModelPickerState.optionsSummary(draft, model)
+    var speedExpanded by remember { mutableStateOf(false) }
+    var optionsExpanded by remember { mutableStateOf(false) }
+    var runtimeExpanded by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            if (showLeftSpeed || showLeftOptions) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (showLeftSpeed) {
+                        val currentSpeed = speedChoices.firstOrNull { it == draft.mode } ?: speedChoices.first()
+                        Box {
+                            FooterMenuTrigger(
+                                label = currentSpeed,
+                                leadingIcon = Icons.Rounded.Bolt,
+                                trailingIcon = Icons.Rounded.ExpandMore,
+                                semanticsLabel = "Speed, $currentSpeed",
+                                onClick = { speedExpanded = true },
+                            )
+                            PickerDropdownMenu(expanded = speedExpanded, onDismissRequest = { speedExpanded = false }) {
+                                speedChoices.forEach { choice ->
+                                    PickerCheckMenuItem(
+                                        label = choice,
+                                        selected = choice == draft.mode,
+                                        onClick = {
+                                            speedExpanded = false
+                                            onMode(choice)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (showLeftOptions) {
+                        Box {
+                            FooterMenuTrigger(
+                                label = summary ?: "Options",
+                                leadingIcon = null,
+                                trailingIcon = Icons.Rounded.ExpandMore,
+                                semanticsLabel = null,
+                                onClick = { optionsExpanded = true },
+                            )
+                            PickerDropdownMenu(expanded = optionsExpanded, onDismissRequest = { optionsExpanded = false }) {
+                                val persistentOn = ModelPickerState.isPersistent(draft)
+                                nonSpeedEntries.forEach { entry ->
+                                    PickerCheckMenuItem(
+                                        label = entry.label,
+                                        selected = if (entry.persistent) persistentOn else !persistentOn && entry.label == draft.mode,
+                                        onClick = {
+                                            optionsExpanded = false
+                                            if (entry.persistent) onTogglePersistent() else onMode(entry.label)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.width(1.dp))
+            }
+
+            // Right-aligned runtime permission control (shield-check + "Full access v").
+            Box {
+                FooterMenuTrigger(
+                    label = draft.runtimeMode,
+                    leadingIcon = Icons.Outlined.VerifiedUser,
+                    trailingIcon = Icons.Rounded.KeyboardArrowDown,
+                    semanticsLabel = "Runtime, ${draft.runtimeMode}",
+                    spacing = 5.dp,
+                    trailingSize = 15.dp,
+                    onClick = { runtimeExpanded = true },
+                )
+                PickerDropdownMenu(expanded = runtimeExpanded, onDismissRequest = { runtimeExpanded = false }) {
+                    PICKER_RUNTIME_MODES.forEach { mode ->
+                        PickerCheckMenuItem(
+                            label = mode,
+                            selected = mode == draft.runtimeMode,
+                            onClick = {
+                                runtimeExpanded = false
+                                onRuntimeMode(mode)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FooterMenuTrigger(
+    label: String,
+    leadingIcon: ImageVector?,
+    trailingIcon: ImageVector,
+    semanticsLabel: String?,
+    spacing: Dp = 4.dp,
+    trailingSize: Dp = 16.dp,
+    onClick: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    Row(
+        modifier = Modifier
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp)
+            .then(
+                if (semanticsLabel != null) {
+                    Modifier.semantics { contentDescription = semanticsLabel }
+                } else {
+                    Modifier
+                },
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+    ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = colors.foregroundMuted,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.foregroundMuted,
+            maxLines = 1,
+        )
+        Icon(
+            imageVector = trailingIcon,
+            contentDescription = null,
+            tint = colors.foregroundTertiary,
+            modifier = Modifier.size(trailingSize),
+        )
+    }
+}

@@ -15,76 +15,10 @@
       "family": "trailing-run-trim"
     },
     {
-      "file": "apps/web/src/components/chat/ChatMarkdownMedia.tsx",
-      "pattern": "/[\\\\/]+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
       "file": "packages/goat2-client/src/shared/composerTrigger.ts",
       "pattern": "/^\\.?[0-9][0-9,._]*(?:[kKmMbBtT]|[eE][0-9]+)?[.,;:!?)]*$/",
       "count": 1,
       "family": "overlapping-quantifiers"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/diffFileOrder.ts",
-      "pattern": "/(?:\\bfrom|\\bimport|\\brequire\\s*\\()\\s*\\(?\\s*[\"']([^\"']+)[\"']/g",
-      "count": 1,
-      "family": "overlapping-quantifiers"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/diffFileOrder.ts",
-      "pattern": "/\\?.*$/",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/diffFileOrder.ts",
-      "pattern": "/\\.(?:test|spec)\\..*$/",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/fileLinks.ts",
-      "pattern": "/[\\\\/]+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/fileLinks.ts",
-      "pattern": "/\\/+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/goatMcpToolLabel.ts",
-      "pattern": "/\\s+(?:complete|completed)\\s*$/i",
-      "count": 1,
-      "family": "unanchored-run"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/hostClassification.ts",
-      "pattern": "/\\.+$/u",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/markdownImages.ts",
-      "pattern": "/[\\\\/]+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/markdownLinks.ts",
-      "pattern": "/[/\\\\]+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/markdownLinks.ts",
-      "pattern": "/\\/+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
     },
     {
       "file": "packages/goat2-client/src/shared/modelShortName.ts",
@@ -95,42 +29,6 @@
     {
       "file": "packages/goat2-client/src/shared/path.ts",
       "pattern": "/-+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/path.ts",
-      "pattern": "/(?:'((?:[^']|'\\\\'')+)'|\"([^\"]+)\")\\s*$/",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/path.ts",
-      "pattern": "/[/\\\\]+$/",
-      "count": 2,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/path.ts",
-      "pattern": "/[\\\\/]+$/g",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/path.ts",
-      "pattern": "/\\/+$/",
-      "count": 3,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/path.ts",
-      "pattern": "/\\/+$/g",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/path.ts",
-      "pattern": "/\\\\+$/u",
       "count": 1,
       "family": "trailing-run-trim"
     },
@@ -147,70 +45,10 @@
       "family": "trailing-run-trim"
     },
     {
-      "file": "packages/goat2-client/src/shared/threadLinkPaste.ts",
-      "pattern": "/[.,;:!?'\"]+$/",
-      "count": 2,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/threadLinkPaste.ts",
-      "pattern": "/\\[(?<wrappedLabel>[^[\\]\\n]*)\\]\\(<(?:goat-thread|t3-thread):\\/\\/v1\\/(?<wrappedId>[^<>\\s]+)>\\)|\\[(?<label>[^[\\]\\n]*)\\]\\((?:goat-thread|t3-thread):\\/\\/v1\\/(?<id>[^\\s()<>[\\]]+)\\)|\\[Thread:\\s*(?<chipLabel>[^[\\]\\n]*)\\]\\(thread:(?<chipFirst>[^\\s():]+)(?::(?<chipSecond>[^\\s()]+))?\\)|(?:goat-thread|t3-thread):\\/\\/v1\\/(?<bareId>[^\\s()<>[\\]]+)/g",
-      "count": 1,
-      "family": "overlapping-quantifiers"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/workspaceFileRead.ts",
-      "pattern": "/[/\\\\]+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/workspaceFileRead.ts",
-      "pattern": "/[\\\\/]+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/workspaceFileRead.ts",
-      "pattern": "/\\/+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/workspaceFileRead.ts",
-      "pattern": "/\\\\+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/zipArchiveSafety.ts",
-      "pattern": "/[. ]+$/u",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/zipArchiveSafety.ts",
-      "pattern": "/\\/+$/u",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/shared/src/codexFileCitations.ts",
-      "pattern": "/\\/+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
       "file": "packages/shared/src/composerContextReferences.ts",
       "pattern": "/^-+|-+$/g",
       "count": 1,
       "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/shared/src/markdownWindowsPaths.ts",
-      "pattern": "/(?:^|\\W)[A-Za-z]:(?:[\\\\/]\\S*)?$/",
-      "count": 1,
-      "family": "unanchored-scan"
     },
     {
       "file": "packages/shared/src/paletteSearch.ts",

@@ -12,9 +12,10 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.app.MainActivity
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

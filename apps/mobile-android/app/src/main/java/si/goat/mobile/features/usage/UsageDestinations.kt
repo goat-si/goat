@@ -1,8 +1,7 @@
 package si.goat.mobile.features.usage
 
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.newtask.startNewTask
-import si.goat.mobile.core.UsageLimitWindowKind
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.threads.newtask.startNewTask
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute

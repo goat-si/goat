@@ -3,7 +3,65 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
 
-import { remarkKeepWindowsPaths, remarkKeepWindowsProsePaths } from "./markdownWindowsPaths.ts";
+import {
+  remarkKeepWindowsPaths,
+  remarkKeepWindowsProsePaths,
+  UNFINISHED_DRIVE_PATH,
+} from "./markdownWindowsPaths.ts";
+import { seededTextCases } from "./linearTextTestUtils.ts";
+
+const ORIGINAL_UNFINISHED_DRIVE_PATH = /(?:^|\W)[A-Za-z]:(?:[\\/]\S*)?$/;
+
+it("matches the original drive-path regex on fixed and seeded inputs", () => {
+  const fixed = [
+    "",
+    "C:",
+    "C:/",
+    "C:\\Users\\me",
+    "before C:/work",
+    "before!D:\\work",
+    "abcC:/no",
+    "_C:/no",
+    ".C:/yes",
+    "C:",
+    "\\",
+    "////",
+    "\\\\server\\share",
+    "문서 🌐C:/작업",
+    "C:/work ",
+    "C:/work\nD:",
+  ];
+  const random = seededTextCases(0xdef01234, [
+    "A",
+    "C",
+    "z",
+    "0",
+    "_",
+    ":",
+    "/",
+    "\\",
+    "!",
+    ".",
+    " ",
+    "\n",
+    "\u2003",
+    "é",
+    "🌐",
+  ]);
+  for (const value of [...fixed, ...random]) {
+    expect(UNFINISHED_DRIVE_PATH.exec(value), JSON.stringify(value)).toEqual(
+      ORIGINAL_UNFINISHED_DRIVE_PATH.exec(value),
+    );
+  }
+});
+
+it("bounds unfinished-drive scans on 65,000-character hostile inputs", () => {
+  for (const hostile of ["a".repeat(65_000) + "C:", "!A:/".repeat(16_250) + "\u0001"]) {
+    const meter = { steps: 0 };
+    UNFINISHED_DRIVE_PATH.exec(hostile, meter);
+    expect(meter.steps).toBeLessThanOrEqual(hostile.length * 2 + 2);
+  }
+});
 
 const plugins = [
   ["paths and destinations", remarkKeepWindowsPaths],
@@ -48,15 +106,11 @@ it.each(plugins)("%s limits drive-path checks to the word containing each escape
   const processor = unified().use(remarkParse).use(plugin);
   const identifiers = Array.from({ length: 200 }, (_, index) => `metric_name_${index}`);
   const markdown = `Supported metrics: ${identifiers.map((name) => name.replaceAll("_", "\\_")).join(", ")}.`;
-  const pattern = /(?:^|\W)[A-Za-z]:(?:[\\/]\S*)?$/.source;
-  const test = RegExp.prototype.test;
+  const test = UNFINISHED_DRIVE_PATH.test;
   let inspectedCharacters = 0;
-  using _test = vi.spyOn(RegExp.prototype, "test").mockImplementation(function (
-    this: RegExp,
-    value: string,
-  ) {
-    if (this.source === pattern) inspectedCharacters += value.length;
-    return test.call(this, value);
+  using _test = vi.spyOn(UNFINISHED_DRIVE_PATH, "test").mockImplementation((value: string) => {
+    inspectedCharacters += value.length;
+    return test(value);
   });
 
   expect(processor.parse(markdown)).toMatchObject({

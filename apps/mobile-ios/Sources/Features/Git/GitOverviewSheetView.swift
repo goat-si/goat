@@ -121,6 +121,7 @@ public struct GitOverviewSheetView: View {
         .task {
             if loadOnAppear {
                 await viewModel.load()
+                await viewModel.observeLiveStatusChanges()
             }
         }
         .alert(

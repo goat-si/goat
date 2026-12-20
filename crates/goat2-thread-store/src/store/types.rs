@@ -14,6 +14,9 @@ pub struct StoreOptions {
     /// closed and reopened (and checked against what the store wrote) on its next append. 128 by
     /// default, so the store stays well under a 256 open-file limit.
     pub max_open_logs: usize,
+    /// Maximum combined SQLite database + WAL size permitted before a destructive or rewrite
+    /// schema migration/rebuild runs on `cards.sqlite` (`32 GiB` by default; overridable in tests).
+    pub migration_preflight_max_bytes: u64,
     /// Injected failures for crash and I/O tests. Not for production use.
     #[doc(hidden)]
     pub faults: Faults,
@@ -25,6 +28,8 @@ impl Default for StoreOptions {
             fsync: true,
             compact_bytes: 64 * 1024 * 1024,
             max_open_logs: 128,
+            migration_preflight_max_bytes:
+                crate::sqlite_space::DEFAULT_MIGRATION_PREFLIGHT_MAX_BYTES,
             faults: Faults::default(),
         }
     }

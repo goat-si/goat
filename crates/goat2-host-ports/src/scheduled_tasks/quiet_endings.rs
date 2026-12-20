@@ -87,8 +87,9 @@ pub fn apply_failure_backoff(
             return;
         }
     };
+    // Event-triggered tasks have no timer: a backoff "retry" would turn them into timed runs.
     if !task.enabled
-        || task.schedule.is_event_driven()
+        || task.schedule.is_event_triggered()
         || (&task.schedule, &task.timing) != fired_with
     {
         return;

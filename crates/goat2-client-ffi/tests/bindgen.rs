@@ -187,6 +187,25 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "open class NotificationCoordinatorHandle: NotificationCoordinatorHandleProtocol, @unchecked Sendable",
         "public enum FfiClientSurface",
         "public struct FfiRpcRequestSpec",
+        // Wave-2 domain handles + ABI-diet wire/rich facade.
+        "open class ArtifactStoreHandle: ArtifactStoreHandleProtocol, @unchecked Sendable",
+        "open class SettingsSuiteStoreHandle: SettingsSuiteStoreHandleProtocol, @unchecked Sendable",
+        "open class UsageAndQueueOpsHandle: UsageAndQueueOpsHandleProtocol, @unchecked Sendable",
+        "open class LiveVoiceSessionHandle: LiveVoiceSessionHandleProtocol, @unchecked Sendable",
+        "open class ConversationFindHandle: ConversationFindHandleProtocol, @unchecked Sendable",
+        "open class BotSessionStoreHandle: BotSessionStoreHandleProtocol, @unchecked Sendable",
+        "public func wireSortPriorityThreadsJson(inputJson: String) -> String",
+        "public func wireClassifyRpcErrorJson(inputJson: String) -> String",
+        "public func wireRedactDiagnosticsText(text: String) -> String",
+        "public func wireRedactDiagnosticsJson(jsonStr: String) -> String",
+        "public func wireParseHostScopedIdJson(raw: String) -> String",
+        "public func wireFormatRelativeTimeJson(iso: String, nowMs: Int64) -> String",
+        "public func richExtractSegmentsJson(markdown: String) -> String",
+        "public func richRouteFenceJson(info: String?, isClosed: Bool, mathEnabled: Bool, genuiBudgeted: Bool) -> String",
+        "public func richValidateGenuiCardJson(raw: String, streaming: Bool) -> String",
+        "public func richBuildLiveHtmlDocumentJson(fragment: String, optionsJson: String) -> String",
+        "public func richNavigationDecisionJson(inputJson: String) -> String",
+        "public func richParseChartJson(raw: String, streaming: Bool) -> String",
     ] {
         assert!(swift.contains(symbol), "Swift bindings lack {symbol:?}");
     }
@@ -294,6 +313,25 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "open class NotificationCoordinatorHandle: Disposable, AutoCloseable, NotificationCoordinatorHandleInterface",
         "sealed class FfiClientSurface",
         "data class FfiRpcRequestSpec",
+        // Wave-2 domain handles + ABI-diet wire/rich facade.
+        "open class ArtifactStoreHandle: Disposable, AutoCloseable, ArtifactStoreHandleInterface",
+        "open class SettingsSuiteStoreHandle: Disposable, AutoCloseable, SettingsSuiteStoreHandleInterface",
+        "open class UsageAndQueueOpsHandle: Disposable, AutoCloseable, UsageAndQueueOpsHandleInterface",
+        "open class LiveVoiceSessionHandle: Disposable, AutoCloseable, LiveVoiceSessionHandleInterface",
+        "open class ConversationFindHandle: Disposable, AutoCloseable, ConversationFindHandleInterface",
+        "open class BotSessionStoreHandle: Disposable, AutoCloseable, BotSessionStoreHandleInterface",
+        "fun `wireSortPriorityThreadsJson`(`inputJson`: kotlin.String): kotlin.String",
+        "fun `wireClassifyRpcErrorJson`(`inputJson`: kotlin.String): kotlin.String",
+        "fun `wireRedactDiagnosticsText`(`text`: kotlin.String): kotlin.String",
+        "fun `wireRedactDiagnosticsJson`(`jsonStr`: kotlin.String): kotlin.String",
+        "fun `wireParseHostScopedIdJson`(`raw`: kotlin.String): kotlin.String",
+        "fun `wireFormatRelativeTimeJson`(`iso`: kotlin.String, `nowMs`: kotlin.Long): kotlin.String",
+        "fun `richExtractSegmentsJson`(`markdown`: kotlin.String): kotlin.String",
+        "fun `richRouteFenceJson`(`info`: kotlin.String?, `isClosed`: kotlin.Boolean, `mathEnabled`: kotlin.Boolean, `genuiBudgeted`: kotlin.Boolean): kotlin.String",
+        "fun `richValidateGenuiCardJson`(`raw`: kotlin.String, `streaming`: kotlin.Boolean): kotlin.String",
+        "fun `richBuildLiveHtmlDocumentJson`(`fragment`: kotlin.String, `optionsJson`: kotlin.String): kotlin.String",
+        "fun `richNavigationDecisionJson`(`inputJson`: kotlin.String): kotlin.String",
+        "fun `richParseChartJson`(`raw`: kotlin.String, `streaming`: kotlin.Boolean): kotlin.String",
     ] {
         assert!(kotlin.contains(symbol), "Kotlin bindings lack {symbol:?}");
     }

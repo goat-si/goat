@@ -12,9 +12,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.HostCallError
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.HostMediaPayload
+import si.goat.mobile.core.media.HostCallError
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.HostMediaPayload
 import java.io.ByteArrayOutputStream
 
 @RunWith(RobolectricTestRunner::class)

@@ -12,7 +12,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
+import si.goat.mobile.app.MainActivity
 
 /** Review finding 1 on a phone: the dock's New thread opens the draft (RN AdaptiveWorkspaceLayout.tsx:504-566), never createThread. */
 @RunWith(RobolectricTestRunner::class)

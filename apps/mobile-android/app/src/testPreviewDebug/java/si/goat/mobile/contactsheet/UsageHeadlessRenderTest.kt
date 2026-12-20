@@ -22,13 +22,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.AppPreferences
-import si.goat.mobile.core.AppThemeMode
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.core.UsageWindowRequest
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.auth.AppPreferences
+import si.goat.mobile.core.auth.AppThemeMode
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.usage.UsageWindowRequest
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetProvider
 import si.goat.mobile.features.usage.widget.buildWidgetSnapshot
 import si.goat.mobile.features.usage.widget.buildWidgetTheme
@@ -39,10 +39,10 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.theme.GoatPaletteTheme
-import si.goat.mobile.ui.theme.GoatThemePaletteId
-import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.designsystem.theme.GoatPaletteTheme
+import si.goat.mobile.designsystem.theme.GoatThemePaletteId
+import si.goat.mobile.navigation.registerWorkspaceDestinations
 
 /**
  * Headless Robolectric renders (Light & Dark) for every Usage screen and state touched by lane A13:
@@ -237,7 +237,7 @@ class UsageHeadlessRenderTest {
                 window = UsageWindowRequest("2026-12-13", "2026-12-19", "UTC"),
             )
         }
-        val envs = (result as si.goat.mobile.core.CoreValueResult.Success).value.environments
+        val envs = (result as si.goat.mobile.features.devtools.CoreValueResult.Success).value.environments
         val nowMs = 1_797_645_300_000L // 5 min after observedAt (fresh)
         val widgetTheme = buildWidgetTheme(
             preferences = AppPreferences(

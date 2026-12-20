@@ -76,6 +76,9 @@ fn request(id: u64) -> Vec<EngineInput> {
         mime_type: "audio/wav".into(),
         size_bytes: 12,
         blob: None,
+        duration_ms: None,
+        width: None,
+        height: None,
     });
     inputs
 }

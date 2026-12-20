@@ -8,6 +8,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.features.media.studio.MediaByteLruCache
+import si.goat.mobile.features.media.studio.bucketDecodeWidthPx
+import si.goat.mobile.features.media.studio.calculateInSampleSize
+import si.goat.mobile.features.media.studio.computeMediaBitmapCacheMaxBytes
+import si.goat.mobile.features.media.studio.mediaBitmapCacheKey
+import si.goat.mobile.features.media.studio.shouldTriggerMediaPagination
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])

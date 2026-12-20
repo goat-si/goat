@@ -18,8 +18,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.ui.components.GoatHapticCue
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.designsystem.components.GoatHapticCue
 
 /**
  * Pass-4 N5-109: Ctrl+[ goes through the same Back as the system (the open rail menu first, then the thread with its

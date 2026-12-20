@@ -1,0 +1,357 @@
+package si.goat.mobile.core.auth
+
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.models.NewTaskBranch
+import si.goat.mobile.core.models.NewTaskBranchPage
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskFleetStartRequest
+import si.goat.mobile.core.models.NewTaskFleetStartResult
+import si.goat.mobile.core.models.NewTaskModelCatalog
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskPullRequestHead
+import si.goat.mobile.core.models.NewTaskStartRequest
+import si.goat.mobile.core.models.NewTaskStarted
+import si.goat.mobile.core.models.NewTaskUploadedAttachment
+import si.goat.mobile.core.models.PaletteProject
+import si.goat.mobile.core.models.ThreadMessageSearchMatch
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.library.projects.ApprovalKeyBindResult
+import si.goat.mobile.features.library.projects.ApproveQrPayload
+import si.goat.mobile.features.library.projects.BindApprovalKeyRequest
+import si.goat.mobile.features.library.projects.CheckoutKey
+import si.goat.mobile.features.library.projects.CloudAccountSnapshot
+import si.goat.mobile.features.library.projects.CloudRunCard
+import si.goat.mobile.features.library.projects.CloudRunPhase
+import si.goat.mobile.features.library.projects.IncomingShareDraft
+import si.goat.mobile.features.library.projects.MeshApprovalRequest
+import si.goat.mobile.features.library.projects.MeshInspect
+import si.goat.mobile.features.library.projects.PhoneApprovalContext
+import si.goat.mobile.features.library.projects.ProjectCheckout
+import si.goat.mobile.features.library.projects.ProjectGroup
+import si.goat.mobile.features.library.projects.ProjectThreadRef
+import si.goat.mobile.features.library.projects.TempWebApprovalRequest
+import si.goat.mobile.features.library.projects.WebInspect
+import si.goat.mobile.features.threads.ComposerAttachHostCalls
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerFileAttachmentCapability
+import si.goat.mobile.features.threads.ThreadPersistenceState
+import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
+import si.goat.mobile.features.usage.ScopedUsageLedgerData
+import si.goat.mobile.features.usage.UsageFleetOverview
+import si.goat.mobile.features.usage.UsageResetCreditOutcome
+import si.goat.mobile.features.usage.UsageScopedTarget
+import si.goat.mobile.features.usage.UsageSnapshotData
+import si.goat.mobile.features.usage.UsageWindowRequest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Live implementation of [Wave12GCloudCoreCalls], [ComposerAttachHostCalls], and facade delegating
+ * NewTask catalog/RPCs, Command Palette search, extended Usage, and Thread fork/history calls to
+ * [LiveNewTaskAndHistoryCalls] and Cloud Auth / QR Approval calls to [LiveCloudAuthAndQrController].
+ */
+internal class LiveCloudAndNewTaskCalls(
+    private val runtime: LiveGoatCoreClientRuntime,
+    private val actions: LiveGoatCoreClientActions,
+    private val cloudAuth: LiveCloudAuthAndQrController,
+    private val reconnectHost: suspend (String) -> CoreActionResult,
+    private val loadUsageSummary: suspend (UsageWindowRequest, Set<String>?, Boolean) -> CoreValueResult<UsageSnapshotData>,
+) : Wave12GCloudCoreCalls, ComposerAttachHostCalls {
+
+    private val newTaskAndHistory = LiveNewTaskAndHistoryCalls(runtime, actions)
+    private val persistenceByThread = ConcurrentHashMap<String, Boolean>()
+    private val pendingShares = ConcurrentHashMap<String, IncomingShareDraft>()
+
+    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
+
+    // ---- NewTask Catalog + Delegates ----
+
+    val newTaskCatalog: StateFlow<NewTaskCatalog> get() = newTaskAndHistory.newTaskCatalog
+
+    suspend fun loadNewTaskModels(environmentId: String, projectId: String): CoreValueResult<NewTaskModelCatalog> =
+        newTaskAndHistory.loadNewTaskModels(environmentId)
+
+    suspend fun loadNewTaskBranches(environmentId: String, projectId: String, query: String, cursor: String?): CoreValueResult<NewTaskBranchPage> =
+        newTaskAndHistory.loadNewTaskBranches(environmentId, projectId, query, cursor)
+
+    suspend fun checkoutNewTaskBranch(environmentId: String, projectId: String, branch: String): CoreValueResult<NewTaskBranch> =
+        newTaskAndHistory.checkoutNewTaskBranch(environmentId, projectId, branch)
+
+    suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> =
+        newTaskAndHistory.startNewTask(request)
+
+    suspend fun rememberNewTaskProject(ref: NewTaskProjectRef): CoreActionResult =
+        newTaskAndHistory.rememberNewTaskProject(ref)
+
+    suspend fun findPullRequestThread(environmentId: String, projectId: String, repository: String, number: Int): CoreValueResult<String?> =
+        newTaskAndHistory.findPullRequestThread(environmentId, projectId, repository, number)
+
+    suspend fun loadPullRequestHead(environmentId: String, projectId: String, repository: String, number: Int): CoreValueResult<NewTaskPullRequestHead> =
+        newTaskAndHistory.loadPullRequestHead(environmentId, projectId, repository, number)
+
+    suspend fun prepareFleetStartAttachments(
+        transportEnvironmentId: String,
+        requestId: String,
+        attachments: List<ComposerAttachment>,
+    ): CoreValueResult<List<NewTaskUploadedAttachment>> =
+        newTaskAndHistory.prepareFleetStartAttachments(attachments)
+
+    suspend fun startFleetThread(request: NewTaskFleetStartRequest): NewTaskFleetStartResult =
+        newTaskAndHistory.startFleetThread(request)
+
+    suspend fun reconnectNewTaskEnvironment(environmentId: String): CoreActionResult = reconnectHost(environmentId)
+
+    suspend fun openNewTaskFleetMachine(transportEnvironmentId: String, machineEnvironmentId: String): CoreValueResult<Unit> =
+        newTaskAndHistory.openNewTaskFleetMachine(transportEnvironmentId, machineEnvironmentId)
+
+    internal fun hydrateFleetMachineOptions(machineEnvironmentId: String, rawJson: String) =
+        newTaskAndHistory.hydrateFleetMachineOptions(machineEnvironmentId, rawJson)
+
+    suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String): CoreActionResult =
+        newTaskAndHistory.rememberNewTaskExecutionMachine(hostEnvironmentId, machineEnvironmentId)
+
+    // ---- Command Palette, Extended Usage & Thread Fork / History Delegates ----
+
+    suspend fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> =
+        newTaskAndHistory.loadPaletteProjects()
+
+    suspend fun searchThreadMessages(environmentIds: List<String>, query: String): CoreValueResult<List<ThreadMessageSearchMatch>> =
+        newTaskAndHistory.searchThreadMessagesScoped(environmentIds, query)
+
+    suspend fun searchThreadMessagesScoped(
+        environmentIds: List<String>,
+        query: String,
+        scope: String? = null,
+        threadId: String? = null,
+        projectIds: List<String>? = null,
+    ): CoreValueResult<List<ThreadMessageSearchMatch>> =
+        newTaskAndHistory.searchThreadMessagesScoped(environmentIds, query, scope, threadId, projectIds)
+
+    suspend fun hostMemoryAvailable(environmentId: String): CoreValueResult<Boolean> =
+        CoreValueResult.Success(runtime.performCanonicalRpc(environmentId, "memory_list_files", JSONObject(), freshCid()) is CoreValueResult.Success)
+
+    suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean): CoreValueResult<ScopedUsageLedgerData> =
+        newTaskAndHistory.loadScopedUsageLedger(target, refresh)
+
+    suspend fun consumeUsageResetCredit(
+        environmentId: String,
+        accountId: String,
+        creditId: String?,
+    ): CoreValueResult<UsageResetCreditOutcome> =
+        CoreValueResult.Failure("Usage reset credit redemption is not supported on this host.", isUnavailable = false)
+
+    // S10-05: Rust `ClientFrame::UpdateSettings` does not expose a Cursor keychain usage toggle.
+    suspend fun enableCursorKeychainUsage(environmentId: String): CoreActionResult =
+        CoreActionResult.Unavailable("Cursor keychain usage is not supported on this host.")
+
+    suspend fun loadFleetUsageSnapshot(): CoreValueResult<UsageFleetOverview> =
+        newTaskAndHistory.loadFleetUsageSnapshot()
+
+    suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> =
+        newTaskAndHistory.forkThreadFromMessage(threadId, messageId)
+
+    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult =
+        newTaskAndHistory.loadOlderThreadHistory(threadId)
+
+    // ---- Wave12GCloudCoreCalls ----
+
+    private fun actionToCloudResult(res: CoreActionResult): CoreValueResult<CloudAccountSnapshot> = when (res) {
+        CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+        is CoreActionResult.Unavailable -> CoreValueResult.Failure(res.reason, isUnavailable = true)
+        is CoreActionResult.Rejected -> CoreValueResult.Failure(res.message)
+    }
+
+    override suspend fun refreshCloudAccount(): CoreValueResult<CloudAccountSnapshot> = cloudAuth.refreshCloudAccount()
+
+    override suspend fun signInCloudAccount(): CoreValueResult<CloudAccountSnapshot> =
+        actionToCloudResult(cloudAuth.beginAccountSignIn())
+
+    override suspend fun cancelCloudSignIn(): CoreValueResult<CloudAccountSnapshot> {
+        cloudAuth.cancelAccountSignIn()
+        return CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+    }
+
+    override suspend fun continueCloudSignIn(): CoreValueResult<CloudAccountSnapshot> =
+        actionToCloudResult(cloudAuth.continueAccountSignIn())
+
+    override suspend fun signOutCloudAccount(): CoreActionResult = cloudAuth.signOutAccount()
+
+    override suspend fun requestCloudMachineApproval(nodeId: String): CoreValueResult<CloudAccountSnapshot> =
+        actionToCloudResult(cloudAuth.connectAccountMachine(nodeId))
+
+    override suspend fun loadLatestCloudRun(threadId: String): CoreValueResult<CloudRunCard?> {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val snap = runtime.threadFlows[scoped.compositeId]?.value
+        val summary = runtime.workspaceFlow.value.threads.firstOrNull {
+            val parsed = HostScopedThreadId.parse(it.id, it.environmentId)
+            parsed.compositeId == scoped.compositeId || parsed.threadId == scoped.threadId
+        }
+        val cloudItem = snap?.items?.firstOrNull {
+            it.body.contains("cloud run", ignoreCase = true) || it.authorLabel.contains("cloud", ignoreCase = true)
+        } ?: return CoreValueResult.Success(null)
+        val phase = when {
+            snap.isStreaming -> CloudRunPhase.RUNNING
+            cloudItem.body.contains("failed", ignoreCase = true) -> CloudRunPhase.FAILED
+            cloudItem.body.contains("cancelled", ignoreCase = true) -> CloudRunPhase.CANCELLED
+            else -> CloudRunPhase.SUCCEEDED
+        }
+        val canOperate = runtime.isConnected(scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() })
+        return CoreValueResult.Success(
+            CloudRunCard(
+                provider = cloudItem.authorLabel.ifBlank { "Cloud" },
+                phase = phase,
+                title = summary?.title?.ifBlank { scoped.threadId } ?: scoped.threadId,
+                message = cloudItem.body.take(240).ifBlank { null },
+                stages = emptyList(),
+                startedAtMs = cloudItem.createdAtEpochMs,
+                endedAtMs = if (phase == CloudRunPhase.RUNNING) null else cloudItem.createdAtEpochMs,
+                taskUrl = null,
+                prUrl = null,
+                hasRetryMetadata = true,
+                canOperate = canOperate,
+                retryAllowed = phase == CloudRunPhase.FAILED || phase == CloudRunPhase.CANCELLED,
+            ),
+        )
+    }
+
+    override suspend fun retryCloudRun(threadId: String): CoreActionResult {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
+        val params = JSONObject().put("threadId", scoped.threadId).apply { machineRef?.let { put("machine", it) } }
+        return actions.rpcToAction(transportEnv, "retry_thread", params)
+    }
+
+    override suspend fun loadManagedProjects(): CoreValueResult<List<ProjectGroup>> {
+        val hostsById = runtime.workspaceFlow.value.hosts.associateBy { it.id }
+        val groups = runtime.frames.allProjects().groupBy { (_, proj) -> proj.title.ifBlank { proj.id } }.map { (name, items) ->
+            ProjectGroup(
+                id = items.first().second.id,
+                name = name,
+                members = items.map { (envId, proj) ->
+                    ProjectCheckout(proj.id, proj.title, envId, hostsById[envId]?.name ?: envId, proj.workspaceRoot)
+                },
+            )
+        }
+        return CoreValueResult.Success(groups)
+    }
+
+    override suspend fun loadManagedProjectThreads(groupId: String, members: Set<CheckoutKey>): CoreValueResult<ProjectThreadsSummary> {
+        val envIds = members.map { it.environmentId }.toSet()
+        val projectIds = members.map { it.projectId }.toSet()
+        val matchingTitles = runtime.frames.allProjects()
+            .filter { (envId, proj) -> (envIds.isEmpty() || envId in envIds) && (projectIds.isEmpty() || proj.id in projectIds || proj.id == groupId) }
+            .map { (envId, proj) -> envId to proj.title.trim().lowercase() }
+            .filter { it.second.isNotEmpty() }
+            .toSet()
+        val threads = runtime.workspaceFlow.value.threads
+            .filter { thread ->
+                if (envIds.isNotEmpty() && thread.environmentId !in envIds) return@filter false
+                val normalizedName = thread.projectName.trim().lowercase()
+                when {
+                    matchingTitles.isNotEmpty() -> (thread.environmentId to normalizedName) in matchingTitles
+                    projectIds.isNotEmpty() -> normalizedName in projectIds.map { it.lowercase() }
+                    else -> true
+                }
+            }
+            .map { ProjectThreadRef(it.id, groupId, it.environmentId) }
+        return CoreValueResult.Success(ProjectThreadsSummary(threads = threads, unloadedCount = 0))
+    }
+
+    override suspend fun deleteManagedProject(environmentId: String, projectId: String, force: Boolean): CoreActionResult =
+        actions.rpcToAction(environmentId, "delete_project", JSONObject().put("projectId", projectId).put("force", force))
+
+    override suspend fun updateManagedProject(environmentId: String, projectId: String, update: ProjectMetadataUpdate): CoreActionResult {
+        val params = JSONObject().put("projectId", projectId).apply {
+            update.title?.let { put("title", it) }
+            update.pinned?.let { put("pinned", it) }
+            update.archived?.let { put("archived", it) }
+        }
+        return actions.rpcToAction(environmentId, "update_project", params)
+    }
+
+    override suspend fun setManagedProjectActionsEnabled(environmentId: String, projectId: String, enabled: Boolean): CoreActionResult =
+        actions.rpcToAction(environmentId, "update_project", JSONObject().put("projectId", projectId).put("repositoryActionsEnabled", enabled))
+
+    override suspend fun inspectMeshJoinQr(payload: ApproveQrPayload.MeshJoin): CoreValueResult<MeshInspect> =
+        cloudAuth.inspectMeshJoinQr(payload)
+
+    override suspend fun inspectTempWebQr(payload: ApproveQrPayload.TempWeb): CoreValueResult<WebInspect> =
+        cloudAuth.inspectTempWebQr(payload)
+
+    override suspend fun resolvePhoneApprovalContext(nodeId: String): CoreValueResult<PhoneApprovalContext> =
+        cloudAuth.resolvePhoneApprovalContext(nodeId)
+
+    override suspend fun approveMeshJoinQr(nodeId: String, body: MeshApprovalRequest): CoreActionResult =
+        cloudAuth.approveMeshJoinQr(nodeId, body)
+
+    override suspend fun approveTempWebQr(body: TempWebApprovalRequest): CoreActionResult =
+        cloudAuth.approveTempWebQr(body)
+
+    override suspend fun requestApprovalKeyBinding(nodeId: String, body: BindApprovalKeyRequest): CoreValueResult<ApprovalKeyBindResult> =
+        cloudAuth.requestApprovalKeyBinding(nodeId, body)
+
+    override suspend fun loadPendingIncomingShares(ingestNative: Boolean): CoreValueResult<List<IncomingShareDraft>> =
+        CoreValueResult.Success(pendingShares.values.toList())
+
+    override suspend fun consumeIncomingShare(id: String): CoreActionResult {
+        pendingShares.remove(id)
+        return CoreActionResult.Accepted
+    }
+
+    // ---- ComposerAttachHostCalls ----
+
+    override suspend fun getComposerFileAttachmentCapability(environmentId: String): CoreValueResult<ComposerFileAttachmentCapability> =
+        CoreValueResult.Success(
+            ComposerFileAttachmentCapability(
+                supported = runtime.isConnected(environmentId),
+                maxUploadBytes = ComposerFileAttachmentCapability.DEFAULT_FILE_UPLOAD_MAX_BYTES,
+                attachmentUploadsEnabled = runtime.isConnected(environmentId),
+            ),
+        )
+
+    override suspend fun getQuestionAttachmentsCapability(environmentId: String): CoreValueResult<Boolean> =
+        CoreValueResult.Success(false)
+
+    override suspend fun getThreadPersistenceState(threadId: String): CoreValueResult<ThreadPersistenceState> =
+        CoreValueResult.Success(ThreadPersistenceState(supported = true, enabled = persistenceByThread[threadId] ?: false, disabled = false))
+
+    override suspend fun setThreadPersistenceEnabled(threadId: String, enabled: Boolean): CoreValueResult<ThreadPersistenceState> {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(envId.ifBlank { null })
+        val currentSel = runtime.frames.threadModels.current(scoped.compositeId)
+        val modelId = currentSel.modelId.trim()
+        val instanceId = currentSel.providerInstanceId?.takeIf { it.isNotBlank() }
+            ?: modelId.takeIf { it.isNotEmpty() }?.let { runtime.frames.usageAndCatalog.providerInstanceId(envId, it) }
+            ?: runtime.frames.usageAndCatalog.availableModels(envId).firstOrNull()?.providerInstanceId
+        val resolvedModelId = modelId.ifEmpty { runtime.frames.usageAndCatalog.availableModels(envId).firstOrNull()?.id.orEmpty() }
+        // S2-01: Persistence mode is an option inside modelSelection.options; never send followUpMode="queue".
+        val options = JSONArray().apply {
+            LiveGoatCoreClientUsageAndCatalog.mapEffortToWire(currentSel.effort)?.let {
+                put(JSONObject().put("id", "reasoningEffort").put("value", it))
+            }
+            put(JSONObject().put("id", "persistenceMode").put("value", enabled))
+        }
+        val params = JSONObject().put("threadId", scoped.threadId).apply {
+            machineRef?.let { put("machine", it) }
+            if (!instanceId.isNullOrBlank() && resolvedModelId.isNotEmpty()) {
+                put("modelSelection", JSONObject().put("instanceId", instanceId).put("model", resolvedModelId).put("options", options))
+            } else {
+                put("followUpMode", if (enabled) "steer" else "followup")
+            }
+        }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_CHANGE_THREAD, params, freshCid())) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> {
+                persistenceByThread[threadId] = enabled
+                CoreValueResult.Success(ThreadPersistenceState(supported = true, enabled = enabled, disabled = false))
+            }
+        }
+    }
+}

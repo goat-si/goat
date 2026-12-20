@@ -79,7 +79,8 @@
               "type": "string"
             }
           },
-          "required": ["availableBytes", "totalBytes", "path"]
+          "required": ["availableBytes", "totalBytes", "path"],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -95,7 +96,8 @@
         "aheadCount",
         "behindCount",
         "disk"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -189,7 +191,8 @@
         "bound",
         "sessionDetached",
         "sessionRestartOnNextTurn"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -272,7 +275,8 @@
         "headSha",
         "restoredFrom",
         "setupScript"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -338,7 +342,8 @@
           "type": "string"
         }
       },
-      "required": ["project", "workspaceRoot", "remoteUrl"]
+      "required": ["project", "workspaceRoot", "remoteUrl"],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -427,7 +432,8 @@
         "force",
         "deletedThreadCount",
         "notes"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -518,7 +524,8 @@
                 "minimum": 0
               }
             },
-            "required": ["path", "status", "additions", "deletions"]
+            "required": ["path", "status", "additions", "deletions"],
+            "additionalProperties": false
           }
         },
         "totalAdditions": {
@@ -549,7 +556,8 @@
         "patch",
         "truncated",
         "filesTruncated"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -617,6 +625,10 @@
         "remainingQueued": {
           "type": "integer",
           "minimum": 0
+        },
+        "queueRevision": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -624,8 +636,10 @@
         "threadId",
         "queuedRunId",
         "mode",
-        "remainingQueued"
-      ]
+        "remainingQueued",
+        "queueRevision"
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {

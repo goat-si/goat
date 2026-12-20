@@ -46,21 +46,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsageExternalLink
-import si.goat.mobile.core.UsageLimitAccount
-import si.goat.mobile.core.UsageLimitAccountStatus
-import si.goat.mobile.core.UsageLimitGroup
-import si.goat.mobile.core.UsageLimitOriginKind
-import si.goat.mobile.core.UsageLimitWindow
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsagePeerMachine
-import si.goat.mobile.core.UsageProviderKind
-import si.goat.mobile.ui.components.GoatProviderGlyph
-import si.goat.mobile.ui.theme.GoatColorTokens
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatProviderGlyph
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private const val LOW_REMAINING_THRESHOLD = 10
 

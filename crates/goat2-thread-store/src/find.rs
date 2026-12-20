@@ -934,4 +934,27 @@ mod tests {
             "NFD query must match NFC Korean compound"
         );
     }
+
+    #[test]
+    fn two_char_cjk_and_english_queries_match_in_find_lines() {
+        let lines = vec![
+            assistant_item(1, "r-1", "m-ko", "배포 프리즈 검색 완료"),
+            assistant_item(2, "r-1", "m-ja", "環境設定とテスト"),
+            assistant_item(3, "r-1", "m-zh", "中文搜索索引"),
+            assistant_item(4, "r-1", "m-en", "Deploy Freeze Search"),
+        ];
+        let cancel = AtomicBool::new(false);
+        for (q, expected_id) in [
+            ("배포", "m-ko"),
+            ("프리즈", "m-ko"),
+            ("검색", "m-ko"),
+            ("設定", "m-ja"),
+            ("搜索", "m-zh"),
+            ("deploy", "m-en"),
+        ] {
+            let scan = find_in_lines(&lines, q, None, None, FIND_MATCHES_MAX_BYTES, &cancel);
+            assert_eq!(scan.total, 1, "query {q}");
+            assert_eq!(scan.matches[0].entry_id, expected_id, "query {q}");
+        }
+    }
 }

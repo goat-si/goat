@@ -57,11 +57,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.MessageAttachmentRef
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.MessageAttachmentRef
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.RichContentSharing
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTokens
 import java.io.File
 import kotlin.math.roundToInt
 

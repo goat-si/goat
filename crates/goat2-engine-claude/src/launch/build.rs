@@ -322,6 +322,52 @@ pub fn build_launch(
     Ok((launch, folds, permission_mode))
 }
 
+/// Environment flags that disable Claude CLI's built-in cloud and IDE MCP connectors even on
+/// newer CLI releases where built-in MCP tools are excluded from `--strict-mcp-config`.
+const BUILTIN_MCP_DISABLE_ENV: [(&str, &str); 3] = [
+    ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
+    ("CLAUDE_CODE_AUTO_CONNECT_IDE", "0"),
+    ("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1"),
+];
+/// Built-in MCP tool patterns denied for strict-MCP launches that still allow `mcp__goat__*`.
+const STRICT_MCP_DENY_RULES: [&str; 3] = [
+    "mcp__claude_ai_*",
+    "mcp__ide__*",
+    "mcp__claude-in-chrome__*",
+];
+const STRICT_MCP_DISALLOWED_TOOLS: &str =
+    "Agent,Task,mcp__claude_ai_*,mcp__ide__*,mcp__claude-in-chrome__*";
+/// Blanket MCP denial for zero-tool launches (bot API confinement).
+const BOT_API_DISALLOWED_TOOLS: &str = "Agent,Task,mcp__*";
+
+fn apply_mcp_lockdown_settings(settings: &mut Map<String, Value>, deny_rules: &[&str]) {
+    settings.insert("disableAllHooks".into(), json!(true));
+    let mut permissions = match settings.remove("permissions") {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    let mut deny = match permissions.remove("deny") {
+        Some(Value::Array(rules)) => rules,
+        _ => Vec::new(),
+    };
+    for rule in deny_rules {
+        if !deny.iter().any(|v| v.as_str() == Some(*rule)) {
+            deny.push(json!(rule));
+        }
+    }
+    permissions.insert("deny".into(), Value::Array(deny));
+    settings.insert("permissions".into(), Value::Object(permissions));
+
+    let mut env_obj = match settings.remove("env") {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    for (k, v) in BUILTIN_MCP_DISABLE_ENV {
+        env_obj.insert(k.to_string(), json!(v));
+    }
+    settings.insert("env".into(), Value::Object(env_obj));
+}
+
 /// Builds a strictly isolated MCP-only Claude CLI launch for sandboxed background sessions
 /// (e.g. Agentic Dreaming):
 /// - Refuses to launch when `managed-mcp.json` prevents `--strict-mcp-config`.
@@ -329,7 +375,9 @@ pub fn build_launch(
 ///   `--permission-mode bypassPermissions`/`auto`, `--add-dir`, `--mcp-config`, or `--settings`
 ///   can NEVER widen permissions.
 /// - Disables all built-in tools (`--tools ""`), slash commands (`--disable-slash-commands`),
-///   user/project MCP configs (`--strict-mcp-config`), and hooks (`disableAllHooks: true`).
+///   user/project MCP configs (`--strict-mcp-config`), built-in cloud/IDE/Chrome MCP connectors
+///   (via `--disallowedTools`, flag-tier `permissions.deny`, and env switches), and hooks
+///   (`disableAllHooks: true`).
 /// - Pre-allows strictly `mcp__goat__<tool>` for each validated tool name in `allowed_tools`.
 pub fn build_strict_mcp_launch(
     options: &LaunchOptions,
@@ -359,7 +407,7 @@ pub fn build_strict_mcp_launch(
     for (key, value) in &request.model.settings {
         settings.insert(key.clone(), json!(value));
     }
-    settings.insert("disableAllHooks".into(), json!(true));
+    apply_mcp_lockdown_settings(&mut settings, &STRICT_MCP_DENY_RULES);
 
     let mut args: Vec<String> = [
         "--output-format",
@@ -381,7 +429,7 @@ pub fn build_strict_mcp_launch(
     args.push("--disable-slash-commands".to_string());
     args.push("--strict-mcp-config".to_string());
     args.extend(["--allowedTools".to_string(), valid_tools.join(",")]);
-    args.extend(["--disallowedTools", "Agent,Task"].map(String::from));
+    args.extend(["--disallowedTools", STRICT_MCP_DISALLOWED_TOOLS].map(String::from));
     args.extend(["--permission-mode", PermissionMode::Default.as_str()].map(String::from));
     args.push("--include-partial-messages".to_string());
     if let SessionIdentity::New(id) = request.identity {
@@ -413,6 +461,9 @@ pub fn build_strict_mcp_launch(
     if let Some(url) = request.mcp_url {
         env.extend(proxy_bypass(url, &options.env));
     }
+    for (k, v) in BUILTIN_MCP_DISABLE_ENV {
+        env.push((k.into(), v.into()));
+    }
     launch.env_set = env
         .into_iter()
         .map(|(k, v)| (OsString::from(k), OsString::from(v)))
@@ -426,7 +477,8 @@ pub fn build_strict_mcp_launch(
 /// - Ignores user launch arguments, so a permission bypass, extra directory, MCP config, or
 ///   settings file cannot widen the session.
 /// - `--tools ""` (no built-in tools), `--disable-slash-commands`, `--strict-mcp-config` with no
-///   `--mcp-config` and no `--allowedTools`, `--disallowedTools Agent,Task`, hooks off.
+///   `--mcp-config` and no `--allowedTools`, `--disallowedTools Agent,Task,mcp__*`,
+///   `permissions.deny: ["mcp__*"]`, built-in MCP env switches off, hooks off.
 /// - Permission mode is approval-required (`default`) whatever the request asked for.
 /// - A new session gets `--session-id`. A resume gets `--resume` and is not ephemeral.
 pub fn build_bot_api_confined_launch(
@@ -443,7 +495,7 @@ pub fn build_bot_api_confined_launch(
     for (key, value) in &request.model.settings {
         settings.insert(key.clone(), json!(value));
     }
-    settings.insert("disableAllHooks".into(), json!(true));
+    apply_mcp_lockdown_settings(&mut settings, &["mcp__*"]);
 
     let mut args: Vec<String> = [
         "--output-format",
@@ -467,7 +519,7 @@ pub fn build_bot_api_confined_launch(
     args.extend(["--tools", ""].map(String::from));
     args.push("--disable-slash-commands".to_string());
     args.push("--strict-mcp-config".to_string());
-    args.extend(["--disallowedTools", "Agent,Task"].map(String::from));
+    args.extend(["--disallowedTools", BOT_API_DISALLOWED_TOOLS].map(String::from));
     args.extend(["--permission-mode", PermissionMode::Default.as_str()].map(String::from));
     args.push("--include-partial-messages".to_string());
     if let SessionIdentity::New(id) = request.identity {
@@ -496,6 +548,9 @@ pub fn build_bot_api_confined_launch(
     launch.env_remove_prefixes = REMOVED_ENV_PREFIXES.map(String::from).to_vec();
     let mut env: Vec<(String, String)> = vec![("CLAUDE_CODE_ENTRYPOINT".into(), "t3-code".into())];
     env.extend(options.cli_overrides());
+    for (k, v) in BUILTIN_MCP_DISABLE_ENV {
+        env.push((k.into(), v.into()));
+    }
     launch.env_set = env
         .into_iter()
         .map(|(k, v)| (OsString::from(k), OsString::from(v)))
@@ -667,6 +722,93 @@ mod strict_mcp_launch_tests {
         let parsed: Value = serde_json::from_str(&args[settings_idx + 1]).expect("settings json");
         assert_eq!(parsed["disableAllHooks"], json!(true));
     }
+
+    #[test]
+    fn strict_mcp_launch_blocks_builtin_mcp_servers_while_preserving_allowed_goat_tools() {
+        let options = LaunchOptions {
+            env: vec![
+                ("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "true".into()),
+                ("CLAUDE_CODE_AUTO_CONNECT_IDE".into(), "1".into()),
+                ("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL".into(), "0".into()),
+            ],
+            ..Default::default()
+        };
+        let model = CompiledModel::compile(&ModelSelection {
+            instance_id: goat2_contracts::ProviderInstanceId::new("claudeAgent"),
+            model: "claude-haiku-5-5".into(),
+            options: None,
+        });
+        let identity = SessionIdentity::New("strict-builtin-mcp-test".into());
+        let req = LaunchRequest {
+            cwd: "/tmp/empty-dream-cwd",
+            model: &model,
+            permission_mode: PermissionMode::BypassPermissions,
+            identity: &identity,
+            mcp_url: Some("http://127.0.0.1:4242/mcp"),
+            subagents: SubagentPolicy::Off,
+        };
+        let allowed = vec!["memory_list".into()];
+        let (launch, _, _) =
+            build_strict_mcp_launch(&options, &req, &allowed).expect("strict launch builds");
+        let args: Vec<String> = launch
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let disallowed_idx = args
+            .iter()
+            .position(|a| a == "--disallowedTools")
+            .expect("--disallowedTools present");
+        let disallowed: Vec<&str> = args[disallowed_idx + 1].split(',').collect();
+        for blocked in [
+            "Agent",
+            "Task",
+            "mcp__claude_ai_*",
+            "mcp__ide__*",
+            "mcp__claude-in-chrome__*",
+        ] {
+            assert!(
+                disallowed.contains(&blocked),
+                "missing {blocked} in --disallowedTools: {disallowed:?}"
+            );
+        }
+        assert!(
+            !disallowed.contains(&"mcp__*"),
+            "must not blanket-deny mcp__* in strict_mcp_launch because deny overrides allowed mcp__goat__*"
+        );
+        let settings_idx = args
+            .iter()
+            .position(|a| a == "--settings")
+            .expect("--settings flag present");
+        let parsed: Value = serde_json::from_str(&args[settings_idx + 1]).expect("settings json");
+        let deny = parsed["permissions"]["deny"]
+            .as_array()
+            .expect("permissions.deny array");
+        for blocked in [
+            "mcp__claude_ai_*",
+            "mcp__ide__*",
+            "mcp__claude-in-chrome__*",
+        ] {
+            assert!(
+                deny.iter().any(|v| v.as_str() == Some(blocked)),
+                "missing {blocked} in settings.permissions.deny: {deny:?}"
+            );
+        }
+        for (k, expected) in [
+            ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
+            ("CLAUDE_CODE_AUTO_CONNECT_IDE", "0"),
+            ("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1"),
+        ] {
+            assert_eq!(parsed["env"][k], json!(expected), "settings.env.{k}");
+            let last_env = launch
+                .env_set
+                .iter()
+                .rev()
+                .find(|(ek, _)| ek == k)
+                .map(|(_, ev)| ev.to_string_lossy().into_owned());
+            assert_eq!(last_env.as_deref(), Some(expected), "launch.env_set.{k}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -696,6 +838,11 @@ mod bot_api_confined_launch_tests {
                 "--plugin-dir".into(),
                 "/plugins".into(),
             ],
+            env: vec![
+                ("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "true".into()),
+                ("CLAUDE_CODE_AUTO_CONNECT_IDE".into(), "1".into()),
+                ("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL".into(), "0".into()),
+            ],
             ..Default::default()
         }
     }
@@ -708,7 +855,8 @@ mod bot_api_confined_launch_tests {
             .collect()
     }
 
-    fn assert_lockdown(args: &[String]) {
+    fn assert_lockdown(launch: &Launch) {
+        let args = args_of(launch);
         assert!(
             args.windows(2)
                 .any(|pair| pair[0] == "--tools" && pair[1].is_empty())
@@ -717,7 +865,7 @@ mod bot_api_confined_launch_tests {
         assert!(args.iter().any(|arg| arg == "--disable-slash-commands"));
         assert!(
             args.windows(2)
-                .any(|pair| pair[0] == "--disallowedTools" && pair[1] == "Agent,Task")
+                .any(|pair| pair[0] == "--disallowedTools" && pair[1] == "Agent,Task,mcp__*")
         );
         assert!(
             args.windows(2)
@@ -755,6 +903,20 @@ mod bot_api_confined_launch_tests {
             .expect("settings");
         let parsed: Value = serde_json::from_str(&args[settings_idx + 1]).expect("settings json");
         assert_eq!(parsed["disableAllHooks"], json!(true));
+        let deny = parsed["permissions"]["deny"]
+            .as_array()
+            .expect("permissions.deny array");
+        assert!(deny.iter().any(|v| v.as_str() == Some("mcp__*")));
+        for (k, expected) in BUILTIN_MCP_DISABLE_ENV {
+            assert_eq!(parsed["env"][k], json!(expected), "settings.env.{k}");
+            let last_env = launch
+                .env_set
+                .iter()
+                .rev()
+                .find(|(ek, _)| ek == k)
+                .map(|(_, ev)| ev.to_string_lossy().into_owned());
+            assert_eq!(last_env.as_deref(), Some(expected), "launch.env_set.{k}");
+        }
     }
 
     #[test]
@@ -776,8 +938,8 @@ mod bot_api_confined_launch_tests {
             launch.cwd.as_deref(),
             Some(std::path::Path::new("/tmp/bot-api-scratch"))
         );
+        assert_lockdown(&launch);
         let args = args_of(&launch);
-        assert_lockdown(&args);
         assert!(args.iter().any(|arg| arg == "--session-id=bot-api-new"));
         assert!(!args.iter().any(|arg| arg.starts_with("--resume")));
     }
@@ -796,8 +958,8 @@ mod bot_api_confined_launch_tests {
         };
         let (launch, _, mode) = build_bot_api_confined_launch(&options(), &req).expect("launch");
         assert_eq!(mode, PermissionMode::Default);
+        assert_lockdown(&launch);
         let args = args_of(&launch);
-        assert_lockdown(&args);
         assert!(args.iter().any(|arg| arg == "--resume=native-session-9"));
         assert!(!args.iter().any(|arg| arg.starts_with("--session-id")));
         let joined = args.join("\n");

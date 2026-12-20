@@ -798,9 +798,16 @@ pub(super) async fn execute_remote_launch(
         });
     } else if message.is_some() || !files.attachments.is_empty() {
         let message = message.unwrap_or_default();
-        // Append the v1 remote reporting note to the launched thread's initial message so the
-        // remote agent knows how to call `origin.report` back to its origin.
-        let initial_text = format!("{message}\n\n{REPORTING_NOTE}");
+        // Append the v1 remote reporting note (and origin boardId when launched by a thread) so
+        // the remote agent knows how to call `origin.report` and `board.*` back to its origin.
+        let initial_text = if incoming_launched_by.is_some() {
+            let board_id = goat2_contracts::BoardId::for_owner(&caller_thread_id);
+            format!(
+                "{message}\n\n{REPORTING_NOTE}\nOrigin board: `{board_id}` (`board.join` / `board.post` / `board.read`)."
+            )
+        } else {
+            format!("{message}\n\n{REPORTING_NOTE}")
+        };
         let input = NewInput {
             context_records: Vec::new(),
             caller_run: None,

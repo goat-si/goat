@@ -263,10 +263,7 @@ public enum PairingAddress {
         guard let parsed = URLComponents(string: "http://\(host)"), let hostname = parsed.host else { return false }
         let bare = hostname.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         if bare.contains(":") { return true }
-        let octets = bare.split(separator: ".", omittingEmptySubsequences: false)
-        return octets.count == 4 && octets.allSatisfy { octet in
-            (1...3).contains(octet.count) && octet.allSatisfy(\.isASCII) && octet.allSatisfy(\.isNumber) && (Int(octet) ?? 256) <= 255
-        }
+        return TailnetHost.parseIPv4Octets(bare) != nil
     }
 
     /// application/x-www-form-urlencoded, as `URLSearchParams.toString()` writes it.

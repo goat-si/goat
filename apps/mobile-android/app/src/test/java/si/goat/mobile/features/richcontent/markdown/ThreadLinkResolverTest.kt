@@ -3,8 +3,8 @@ package si.goat.mobile.features.richcontent.markdown
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.HeldThreadRef
-import si.goat.mobile.features.threadboard.encodeRemoteMachineThreadId
+import si.goat.mobile.core.media.HeldThreadRef
+import si.goat.mobile.features.threads.board.encodeRemoteMachineThreadId
 
 /**
  * Audit N10-201: thread links resolve as RN's `resolveMobileThreadLink` does. These are the cases of RN's

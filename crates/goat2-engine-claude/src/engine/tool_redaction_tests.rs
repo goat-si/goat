@@ -48,6 +48,7 @@ pub(super) fn test_inner_with_events(
         home_from_instance: false,
         usage_cache: ClaudeUsageCache::default(),
         model_routes: ClaudeModelRoutes::default(),
+        pre_compaction_latch: Arc::default(),
         strict_mcp_only_tools: None,
         bot_api_confined: false,
         state: Mutex::new(State {

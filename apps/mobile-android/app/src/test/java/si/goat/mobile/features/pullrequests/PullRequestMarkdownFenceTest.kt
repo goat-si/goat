@@ -2,10 +2,10 @@ package si.goat.mobile.features.pullrequests
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import si.goat.mobile.features.pullrequests.activity.MarkdownBlock
-import si.goat.mobile.features.pullrequests.activity.parseMarkdownBlocks
-import si.goat.mobile.features.pullrequests.detail.PullRequestMarkdownBlock
-import si.goat.mobile.features.pullrequests.detail.PullRequestMarkdownLogic
+import si.goat.mobile.features.prs.activity.MarkdownBlock
+import si.goat.mobile.features.prs.activity.parseMarkdownBlocks
+import si.goat.mobile.features.prs.detail.PullRequestMarkdownBlock
+import si.goat.mobile.features.prs.detail.PullRequestMarkdownLogic
 
 class PullRequestMarkdownFenceTest {
     @Test

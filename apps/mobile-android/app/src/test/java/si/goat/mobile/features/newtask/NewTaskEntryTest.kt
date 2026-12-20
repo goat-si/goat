@@ -4,11 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.NewTaskConnectionPhase
-import si.goat.mobile.core.NewTaskEnvironment
-import si.goat.mobile.core.NewTaskProject
-import si.goat.mobile.core.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -18,6 +18,17 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.features.threads.newtask.FolderPathProblem
+import si.goat.mobile.features.threads.newtask.FolderPathResult
+import si.goat.mobile.features.threads.newtask.NO_PROJECT_START_LOCATION_ID
+import si.goat.mobile.features.threads.newtask.NewTaskEntry
+import si.goat.mobile.features.threads.newtask.folderStartLocation
+import si.goat.mobile.features.threads.newtask.noProjectStartLocation
+import si.goat.mobile.features.threads.newtask.normalizeStartFolderPath
+import si.goat.mobile.features.threads.newtask.projectOnEnvironment
+import si.goat.mobile.features.threads.newtask.resolveNewTaskEntry
+import si.goat.mobile.features.threads.newtask.startLocationFromRef
+import si.goat.mobile.features.threads.newtask.startNewTask
 
 /** RN handleStartNewTask, newTaskDestination and the start locations (citations in NewTaskEntry.kt). */
 class NewTaskEntryTest {

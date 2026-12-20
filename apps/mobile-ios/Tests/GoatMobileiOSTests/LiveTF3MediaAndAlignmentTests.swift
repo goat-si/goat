@@ -969,62 +969,15 @@ final class LiveTF3MediaAndAlignmentTests: XCTestCase {
 
     func testActiveMarkdownScopeIsolatesThreadsAndClearsOnRunFinishedAndItemCompleted() {
         let envA = "env-a"
-        let thrA = "thr-a"
-        let thrB = "thr-b"
 
-        // 1. text_append sets active scope to (envA, thrA)
-        let s1 = UniFFINativeClientBridge.resolveActiveMarkdownScopeTransition(
-            current: nil,
-            environmentID: envA,
-            rawJSON: #"{"type":"text_append","threadId":"thr-a","itemId":"m1","text":"partial"}"#
-        )
-        XCTAssertEqual(s1, .init(environmentID: envA, threadID: thrA))
-
-        // 2. run.finished for a DIFFERENT thread does NOT clear (envA, thrA)
-        let s2 = UniFFINativeClientBridge.resolveActiveMarkdownScopeTransition(
-            current: s1,
-            environmentID: envA,
-            rawJSON: #"{"type":"thread_event","threadId":"thr-b","line":{"type":"run.finished","runId":"r1"}}"#
-        )
-        XCTAssertEqual(s2, .init(environmentID: envA, threadID: thrA))
-        XCTAssertNotEqual(s2?.threadID, thrB)
-
-        // 3. item.completed(assistant_message) for (envA, thrA) clears active scope
-        let s3 = UniFFINativeClientBridge.resolveActiveMarkdownScopeTransition(
-            current: s2,
-            environmentID: envA,
-            rawJSON: #"{"type":"thread_event","threadId":"thr-a","line":{"type":"item.completed","item":{"type":"assistant_message","text":"done"}}}"#
-        )
-        XCTAssertNil(s3)
-
-        // 4. run.finished for (envA, thrA) also clears active scope
-        let s4 = UniFFINativeClientBridge.resolveActiveMarkdownScopeTransition(
-            current: s1,
-            environmentID: envA,
-            rawJSON: #"{"type":"thread_event","threadId":"thr-a","line":{"type":"run.finished","runId":"r1","outcome":"completed"}}"#
-        )
-        XCTAssertNil(s4)
-
-        // 5. Non-assistant streamKind (`reasoning`, `command_output`) must never claim activeMarkdownScope
-        //    and must be flagged by resolveNonAssistantStreamUpdate so VisibleThreadDelta filters them out.
-        let reasoningScope = UniFFINativeClientBridge.resolveActiveMarkdownScopeTransition(
-            current: nil,
-            environmentID: envA,
-            rawJSON: #"{"type":"text_append","threadId":"thr-a","itemId":"r-1","streamKind":"reasoning","text":"thinking..."}"#
-        )
-        XCTAssertNil(reasoningScope, "reasoning streamKind must not claim activeMarkdownScope")
-        let reasoningFilter = UniFFINativeClientBridge.resolveNonAssistantStreamUpdate(
-            environmentID: envA,
-            rawJSON: #"{"type":"text_append","threadId":"thr-a","itemId":"r-1","streamKind":"reasoning","text":"thinking..."}"#
-        )
-        XCTAssertEqual(reasoningFilter.insertKey, "\(envA)::\(thrA)::r-1")
-
-        let assistantFilter = UniFFINativeClientBridge.resolveNonAssistantStreamUpdate(
-            environmentID: envA,
-            rawJSON: #"{"type":"text_append","threadId":"thr-a","itemId":"m-1","streamKind":"assistant_text","text":"hi"}"#
-        )
-        XCTAssertNil(assistantFilter.insertKey)
-        XCTAssertEqual(assistantFilter.removeKey, "\(envA)::\(thrA)::m-1")
+        // Rust `RS-1` owns per-thread active markdown scope and passes `VisibleThreadDelta.streamKind`
+        // directly; verify `isAssistantTextStreamKind` keeps assistant/plan streams and filters non-assistant streams.
+        XCTAssertTrue(UniFFINativeClientBridge.isAssistantTextStreamKind(nil))
+        XCTAssertTrue(UniFFINativeClientBridge.isAssistantTextStreamKind("assistant_text"))
+        XCTAssertTrue(UniFFINativeClientBridge.isAssistantTextStreamKind("assistant"))
+        XCTAssertTrue(UniFFINativeClientBridge.isAssistantTextStreamKind("plan_text"))
+        XCTAssertFalse(UniFFINativeClientBridge.isAssistantTextStreamKind("reasoning"))
+        XCTAssertFalse(UniFFINativeClientBridge.isAssistantTextStreamKind("command_output"))
 
         // Raw `text_append` in LiveGoatCoreClientFrames must NOT emit onThreadChanged (prevents 100ms read_page storm).
         final class AtomicCounter: @unchecked Sendable {

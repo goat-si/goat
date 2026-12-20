@@ -1,0 +1,438 @@
+package si.goat.mobile.features.settings.bot
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.settings.SettingsConfirmation
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.SettingsSuiteUiState
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.pages.archived
+import si.goat.mobile.features.settings.pages.choice
+import si.goat.mobile.features.settings.pages.selected
+
+/**
+ * Interactive GOAT Bot settings screen (RN SettingsGoatBotRouteScreen.tsx:112-813 &
+ * MobileBackupModelsSection.tsx:1-205). Borderless 28dp inset sections, Recessed Precision tokens.
+ */
+@Composable
+internal fun SettingsGoatBotScreen(
+    snapshot: SettingsSuiteSnapshot,
+    state: SettingsSuiteUiState,
+    viewModel: SettingsSuiteViewModel,
+) {
+    val colors = GoatTheme.colors
+    val prefs = snapshot.goatBot
+    val supported = SettingsGoatBotLogic.isHomeSupported(snapshot)
+    val homeClaimed = SettingsGoatBotLogic.isHomeClaimed(snapshot)
+    val homeConnected = SettingsGoatBotLogic.isHomeConnected(snapshot)
+    val activeBots = SettingsGoatBotLogic.activeBots(prefs)
+    val singleBot = activeBots.size == 1
+    val activeMembers = prefs.members.filter { !it.archived }
+    val archivedMembers = prefs.members.filter { it.archived }
+    val candidates = SettingsGoatBotLogic.homeCandidates(snapshot)
+    val allowedBackups = prefs.backupModels.filter { it.allowed }
+    val pendingBackups = prefs.backupModels.filter { !it.allowed }
+    val fromProvider = SettingsGoatBotLogic.currentProviderLabel(prefs)
+    val botName = prefs.mainBotName.ifBlank { "GOAT Bot" }
+
+    var editingProfile by remember { mutableStateOf(false) }
+    var archivedExpanded by remember { mutableStateOf(false) }
+    var modelPickerOpen by remember { mutableStateOf(false) }
+    var backupPickerOpen by remember { mutableStateOf(false) }
+    var resetFeedback by remember { mutableStateOf<String?>(null) }
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (!supported) {
+            item {
+                Text(
+                    text = if (snapshot.environments.isEmpty()) {
+                        "Pair a machine to choose where GOAT Bot runs."
+                    } else {
+                        "Update GOAT on your computer to choose where GOAT Bot runs."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                )
+            }
+        } else {
+            if (homeClaimed) {
+                item {
+                    AutomationInsetSection(title = "Profile") {
+                        AutomationValueRow(
+                            label = botName,
+                            value = when {
+                                !homeConnected -> "Offline"
+                                !prefs.canEditProfile -> "Permission required"
+                                else -> "Edit"
+                            },
+                            enabled = homeConnected && prefs.canEditProfile && !state.isMutating,
+                            onClick = { editingProfile = true },
+                        )
+                        if (prefs.mainBotPurpose.isNotBlank()) {
+                            HorizontalDivider(color = colors.divider)
+                            Text(
+                                text = prefs.mainBotPurpose,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foregroundMuted,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+                item {
+                    val memoryFooter = when {
+                        !homeConnected -> "Changing memory needs the computer connected."
+                        !prefs.canEditProfile -> "This device doesn't have permission to change bot memory."
+                        else -> null
+                    }
+                    AutomationInsetSection(title = "Memory", footer = memoryFooter) {
+                        activeBots.forEachIndexed { index, bot ->
+                            if (index > 0) HorizontalDivider(color = colors.divider)
+                            AutomationToggleRow(
+                                label = "Keep ${bot.name}'s memory separate",
+                                subtitle = "It won't read USER.md or the shared MEMORY.md. Takes effect with its next message.",
+                                checked = bot.excludeSharedMemory,
+                                enabled = homeConnected && prefs.canEditProfile && !state.isMutating,
+                                onCheckedChange = { checked ->
+                                    viewModel.apply(
+                                        SettingsMutation.Toggle(
+                                            SettingsControlIds.GOAT_BOT_MEMORY_ISOLATE_PREFIX + bot.id,
+                                            checked,
+                                        ),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+                item {
+                    AutomationInsetSection(title = "Session and memory", footer = resetFeedback) {
+                        activeBots.forEachIndexed { index, bot ->
+                            if (index > 0) HorizontalDivider(color = colors.divider)
+                            AutomationValueRow(
+                                label = SettingsGoatBotLogic.resetSessionLabel(bot.name, singleBot),
+                                value = if (!homeConnected) "Offline" else null,
+                                enabled = homeConnected && !state.isMutating,
+                                onClick = {
+                                    viewModel.apply(
+                                        SettingsMutation.Act(SettingsControlIds.GOAT_BOT_RESET_SESSION_PREFIX + bot.id),
+                                    )
+                                    resetFeedback = "Session reset. The next message starts a fresh context."
+                                },
+                            )
+                        }
+                        activeBots.forEach { bot ->
+                            HorizontalDivider(color = colors.divider)
+                            AutomationValueRow(
+                                label = SettingsGoatBotLogic.resetMemoryLabel(bot.name, singleBot),
+                                value = if (!homeConnected) "Offline" else null,
+                                destructive = true,
+                                enabled = homeConnected && !state.isMutating,
+                                onClick = {
+                                    viewModel.request(SettingsConfirmation.ResetBotMemory(bot.id, bot.name))
+                                    resetFeedback = "Bot memory reset. Active sessions will start fresh without prior memory."
+                                },
+                            )
+                        }
+                    }
+                }
+                if (activeMembers.isNotEmpty()) {
+                    item {
+                        AutomationInsetSection(title = "Member bots") {
+                            activeMembers.forEachIndexed { index, member ->
+                                if (index > 0) HorizontalDivider(color = colors.divider)
+                                val enabled = homeConnected && prefs.canManageMembers && member.canManage && !state.isMutating
+                                AutomationValueRow(
+                                    label = member.name,
+                                    value = when {
+                                        !homeConnected -> "Offline"
+                                        !prefs.canManageMembers || !member.canManage -> "Permission required"
+                                        else -> "Archive"
+                                    },
+                                    destructive = homeConnected && prefs.canManageMembers && member.canManage,
+                                    enabled = enabled,
+                                    onClick = { viewModel.request(SettingsConfirmation.ArchiveBot(member.id, member.name)) },
+                                )
+                            }
+                        }
+                    }
+                }
+                if (archivedMembers.isNotEmpty()) {
+                    item {
+                        val archivedFooter = if (archivedExpanded) {
+                            "Archived bots keep their conversation until restored or permanently deleted. To delete a bot permanently, use GOAT on its host computer."
+                        } else {
+                            null
+                        }
+                        AutomationInsetSection(title = "Archived bots", footer = archivedFooter) {
+                            AutomationValueRow(
+                                label = "Archived (${archivedMembers.size})",
+                                value = if (archivedExpanded) "Hide" else "Show",
+                                enabled = true,
+                                onClick = { archivedExpanded = !archivedExpanded },
+                            )
+                            if (archivedExpanded) {
+                                archivedMembers.forEach { member ->
+                                    HorizontalDivider(color = colors.divider)
+                                    AutomationValueRow(
+                                        label = member.name,
+                                        value = if (!homeConnected) "Offline" else "Restore",
+                                        enabled = homeConnected && prefs.canManageMembers && member.canManage && !state.isMutating,
+                                        onClick = {
+                                            viewModel.apply(
+                                                SettingsMutation.Act(SettingsControlIds.GOAT_BOT_RESTORE_BOT_PREFIX + member.id),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "The computer where GOAT Bot answers and receives work.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                    )
+                    Text(
+                        text = SettingsGoatBotLogic.homeStatusLabel(snapshot, state.isMutating),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.foreground,
+                    )
+                }
+            }
+
+            item {
+                AutomationInsetSection(title = "Computers") {
+                    candidates.forEachIndexed { index, env ->
+                        if (index > 0) HorizontalDivider(color = colors.divider)
+                        val writable = SettingsGoatBotLogic.isWritable(snapshot, env.id)
+                        AutomationValueRow(
+                            label = env.label,
+                            value = SettingsGoatBotLogic.computerRowValue(snapshot, env),
+                            enabled = env.connected && writable && !state.isMutating,
+                            onClick = { viewModel.apply(SettingsMutation.Act(SettingsControlIds.GOAT_BOT_HOME_PREFIX + env.id)) },
+                        )
+                    }
+                }
+            }
+
+            if (homeClaimed) {
+                item {
+                    AutomationInsetSection(title = "Messages") {
+                        AutomationToggleRow(
+                            label = "Answer with the bot session",
+                            subtitle = "Use the bot session to understand and answer messages. Turn off to use reception first.",
+                            checked = prefs.sessionRouting,
+                            enabled = homeConnected && prefs.canEditModel && !state.isMutating,
+                            onCheckedChange = {
+                                viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_SESSION_ROUTING, it))
+                            },
+                        )
+                    }
+                }
+                item {
+                    AutomationInsetSection(title = "Workers") {
+                        AutomationToggleRow(
+                            label = "Automatically choose a worker computer",
+                            subtitle = "Use connected SSH computers with the same repository and model, based on quota and active work. Instructions, notes and named skills go to the selected computer.",
+                            checked = prefs.autoWorker,
+                            enabled = homeConnected && prefs.canEditModel && !state.isMutating,
+                            onCheckedChange = {
+                                viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_AUTO_WORKER, it))
+                            },
+                        )
+                    }
+                }
+                item {
+                    val modelAllowed = homeConnected && prefs.canEditModel && !state.isMutating
+                    AutomationInsetSection(
+                        title = "Model",
+                        footer = "The model GOAT Bot uses when it looks into something itself.",
+                    ) {
+                        AutomationValueRow(
+                            label = "GOAT Bot model",
+                            value = if (state.isMutating) "Saving\u2026" else prefs.model.ifBlank { "Not chosen yet" },
+                            enabled = modelAllowed && prefs.modelChoices.isNotEmpty(),
+                            onClick = { modelPickerOpen = !modelPickerOpen },
+                        )
+                        if (modelPickerOpen && modelAllowed) {
+                            prefs.modelChoices.forEach { choice ->
+                                HorizontalDivider(color = colors.divider)
+                                val isSelected = choice.label == prefs.model || choice.id == prefs.model
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = GoatTokens.MinTouchTarget)
+                                        .clickable {
+                                            modelPickerOpen = false
+                                            viewModel.apply(SettingsMutation.SelectBotModel(choice.label, choice.provider))
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(selected = isSelected, onClick = null)
+                                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                                        Text(choice.label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                                        Text(choice.provider, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    val backupAllowed = homeConnected && prefs.canEditModel && prefs.backupModelsSupported && !state.isMutating
+                    val full = allowedBackups.size >= prefs.backupLimit
+                    val openChoices = SettingsGoatBotLogic.availableBackupChoices(prefs)
+                    val backupFooter = if (prefs.backupModelsSupported) {
+                        "Models $botName may use, in this order, when its own model can't run. Each reply says which model answered."
+                    } else {
+                        "This host can't keep backup models. Update GOAT on it to choose models $botName may use instead."
+                    }
+                    AutomationInsetSection(title = "Backup models", footer = backupFooter) {
+                        if (allowedBackups.isEmpty()) {
+                            AutomationValueRow(
+                                label = "Ask before switching",
+                                subtitle = "$botName never changes its model on its own",
+                                value = null,
+                                enabled = false,
+                                onClick = {},
+                            )
+                        } else {
+                            allowedBackups.forEachIndexed { index, backup ->
+                                if (index > 0) HorizontalDivider(color = colors.divider)
+                                val cross = backup.provider != fromProvider
+                                AutomationValueRow(
+                                    label = "${index + 1}. ${backup.model}",
+                                    subtitle = if (cross) "${backup.provider} \u00b7 another provider \u00b7 Remove" else "${backup.provider} \u00b7 Remove",
+                                    value = null,
+                                    enabled = backupAllowed,
+                                    onClick = { viewModel.apply(SettingsMutation.RemoveBackupModel(backup.id)) },
+                                )
+                            }
+                        }
+                        if (prefs.backupModelsSupported) {
+                            val hasAddable = pendingBackups.isNotEmpty() || openChoices.isNotEmpty()
+                            HorizontalDivider(color = colors.divider)
+                            AutomationValueRow(
+                                label = "Add a backup model",
+                                value = when {
+                                    full -> "Up to ${prefs.backupLimit}"
+                                    backupPickerOpen -> "Hide"
+                                    else -> null
+                                },
+                                enabled = backupAllowed && !full && hasAddable,
+                                onClick = { backupPickerOpen = !backupPickerOpen },
+                            )
+                            if (backupPickerOpen && !full) {
+                                pendingBackups.forEach { backup ->
+                                    HorizontalDivider(color = colors.divider)
+                                    AutomationValueRow(
+                                        label = backup.model,
+                                        subtitle = "${backup.provider} (another provider)",
+                                        value = "Allow",
+                                        enabled = backupAllowed,
+                                        onClick = {
+                                            backupPickerOpen = false
+                                            viewModel.request(
+                                                SettingsConfirmation.AllowBackupModel(
+                                                    bot = botName,
+                                                    model = backup.model,
+                                                    provider = backup.provider,
+                                                    fromProvider = fromProvider,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
+                                openChoices
+                                    .filter { c -> pendingBackups.none { it.id == c.id || it.model == c.label } }
+                                    .forEach { choice ->
+                                        HorizontalDivider(color = colors.divider)
+                                        val cross = choice.provider != fromProvider
+                                        AutomationValueRow(
+                                            label = choice.label,
+                                            subtitle = if (cross) "${choice.provider} (another provider)" else choice.provider,
+                                            value = null,
+                                            enabled = backupAllowed,
+                                            onClick = {
+                                                backupPickerOpen = false
+                                                if (cross) {
+                                                    viewModel.request(
+                                                        SettingsConfirmation.AllowBackupModel(
+                                                            bot = botName,
+                                                            model = choice.label,
+                                                            provider = choice.provider,
+                                                            fromProvider = fromProvider,
+                                                        ),
+                                                    )
+                                                } else {
+                                                    viewModel.apply(
+                                                        SettingsMutation.AddBackupModel(choice.id, choice.label, choice.provider),
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            AutomationInsetSection(title = "Visibility") {
+                AutomationToggleRow(
+                    label = "Show GOAT Bot threads",
+                    subtitle = "List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device.",
+                    checked = prefs.showGoatBotThreads,
+                    enabled = !state.isMutating,
+                    onCheckedChange = {
+                        viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_SHOW_THREADS, it))
+                    },
+                )
+            }
+        }
+    }
+
+    if (editingProfile) {
+        GoatBotProfileEditDialog(
+            initialName = botName,
+            initialPurpose = prefs.mainBotPurpose,
+            onDismiss = { editingProfile = false },
+            onSave = { name, purpose ->
+                editingProfile = false
+                viewModel.apply(SettingsMutation.UpdateBotProfile(name, purpose))
+            },
+        )
+    }
+}

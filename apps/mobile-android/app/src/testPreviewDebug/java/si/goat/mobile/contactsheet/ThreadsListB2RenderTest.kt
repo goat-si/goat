@@ -43,13 +43,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowTrace
-import si.goat.mobile.core.AppThemeMode
-import si.goat.mobile.core.FleetSelectionStore
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadsFilterStore
-import si.goat.mobile.ui.features.threads.ProcessThreadsTabFilter
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.workspace.GoatWorkspaceApp
+import si.goat.mobile.core.auth.AppThemeMode
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.storage.ThreadsFilterStore
+import si.goat.mobile.features.threads.list.ProcessThreadsTabFilter
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.GoatWorkspaceApp
 
 /**
  * Headless Robolectric interaction verification and Light/Dark in-shell PNG captures for Threads

@@ -114,6 +114,18 @@ impl ForgeHost {
                     ForgeHostError::Unavailable("Could not validate the remote name.".into())
                 }
             })?;
+        if let Some(cli) = &self.cli_credentials {
+            let routed = cli
+                .routed_account_for("github.com", Some(&input.repository))
+                .map_err(|problem| ForgeHostError::Unavailable(problem.message()))?;
+            if let Some(routed_login) = routed
+                && !routed_login.eq_ignore_ascii_case(&input.expected_account)
+            {
+                return Err(ForgeHostError::Precondition(
+                    "The configured GitHub account route for this repository does not match the confirmed publish account. Reopen the dialog and review the account before publishing.".into(),
+                ));
+            }
+        }
         self.pr_driver
             .check_publish_ready(&input.cwd)
             .await

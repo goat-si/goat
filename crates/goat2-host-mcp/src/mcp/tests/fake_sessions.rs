@@ -733,12 +733,59 @@ impl_fake_host! {
         self.routes.lock().unwrap().push("decision.request");
         SurfaceResult::ok(json!({}))
     }
-    async fn task_read(&self, _: &api::Caller, _: api::TaskReadArgs) -> SurfaceResult {
+    async fn is_plan_mode(&self, caller: &api::Caller) -> bool {
+        self.plan_mode_threads
+            .lock()
+            .unwrap()
+            .contains(caller.thread_id.as_str())
+    }
+    async fn caller_in_plan_mode(&self, caller: &api::Caller) -> bool {
+        self.caller_plan_mode_threads
+            .lock()
+            .unwrap()
+            .contains(caller.thread_id.as_str())
+    }
+    async fn task_read(&self, caller: &api::Caller, args: api::TaskReadArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("task.read");
+        if let Some(res) = self
+            .task_read_responses
+            .lock()
+            .unwrap()
+            .get(&(caller.thread_id.as_str().to_owned(), args.task_id.as_str().to_owned()))
+            .cloned()
+        {
+            return res;
+        }
         SurfaceResult::ok(json!({}))
     }
-    async fn task_cancel(&self, _: &api::Caller, _: api::TaskCancelArgs) -> SurfaceResult {
+    async fn task_list(&self, caller: &api::Caller, _args: api::TaskListArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("task.list");
+        if let Some(res) = self
+            .task_list_responses
+            .lock()
+            .unwrap()
+            .get(caller.thread_id.as_str())
+            .cloned()
+        {
+            return res;
+        }
+        SurfaceResult::ok(json!({ "tasks": [] }))
+    }
+    async fn task_cancel(&self, caller: &api::Caller, args: api::TaskCancelArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("task.cancel");
+        self.task_cancel_calls
+            .lock()
+            .unwrap()
+            .push((caller.thread_id.as_str().to_owned(), args.task_id.as_str().to_owned()));
+        if let Some(res) = self
+            .task_cancel_responses
+            .lock()
+            .unwrap()
+            .get(&(caller.thread_id.as_str().to_owned(), args.task_id.as_str().to_owned()))
+            .cloned()
+        {
+            return res;
+        }
         SurfaceResult::ok(json!({}))
     }
     async fn thread_search(&self, _: &api::Caller, _: api::ThreadSearchArgs) -> SurfaceResult {

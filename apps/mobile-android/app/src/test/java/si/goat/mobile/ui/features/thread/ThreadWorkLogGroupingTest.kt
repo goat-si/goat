@@ -2,7 +2,19 @@ package si.goat.mobile.ui.features.thread
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import si.goat.mobile.core.*
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.ThreadFeedLifecycle
+import si.goat.mobile.features.threads.ThreadFeedMessage
+import si.goat.mobile.features.threads.ThreadFeedSourceEntry
+import si.goat.mobile.features.threads.ThreadFeedSubagent
+import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.detail.ThreadFeedGroupedEntry
+import si.goat.mobile.features.threads.detail.groupAdjacentActivities
 
 class ThreadWorkLogGroupingTest {
     private fun activity(id: String, run: String = "r", attempt: String? = null) =

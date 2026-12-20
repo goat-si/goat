@@ -2,6 +2,10 @@ package si.goat.mobile.core
 
 import org.junit.Assert.*
 import org.junit.Test
+import si.goat.mobile.features.bots.BotRosterPhase
+import si.goat.mobile.features.bots.BotRosterSnapshot
+import si.goat.mobile.features.bots.rosterFailure
+import si.goat.mobile.features.bots.rosterWaitExpired
 
 class BotRosterDeadlineTest {
     @Test fun waitingTimesOutOnlyWhenNoReadIsInProgress() {

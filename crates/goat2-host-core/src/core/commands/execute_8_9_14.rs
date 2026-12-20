@@ -92,14 +92,16 @@ pub(super) async fn execute_8(
                 )
                 .into());
             }
-            let has_send =
-                new_text.is_some() || !attachments.is_empty() || !context_records.is_empty();
+            let text_str = new_text.as_deref().unwrap_or("");
+            let has_att = !attachments.is_empty();
+            let has_send = !text_str.trim().is_empty() || has_att || !context_records.is_empty();
             let (mut bound, mut marked) = ((Vec::new(), 0), (Vec::new(), 0));
             if has_send {
                 super::send::prevalidate_user_send(
                     host,
                     &thread_id,
-                    new_text.as_deref().unwrap_or(""),
+                    text_str,
+                    has_att,
                     &context_records,
                 )
                 .await?;

@@ -54,5 +54,5 @@
     <string name="inbox_queue_desktop_state">데스크톱 · %1$s</string>
     <string name="inbox_queue_not_resumable">이 요청의 프로바이더 프로세스를 더 이상 사용할 수 없어요. 계속하려면 실행을 중단하거나 다시 시작하세요.</string>
     <string name="inbox_queue_undo_item">%1$s 실행 취소</string>
-    <string name="inbox_queue_full_access_question">Why am I being asked this?</string>
+    <string name="inbox_queue_full_access_question">왜 이 확인을 요청받았나요?</string>
 </resources>

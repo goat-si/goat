@@ -7,8 +7,10 @@ use crate::clock::{Cancel, timeout};
 use crate::conn::{BoxConn, Conn, Inbox, Link, LinkError, close_code};
 use crate::limits::{
     DIRECT_CLOSE_WAIT, DIRECT_FIRST_MESSAGE, DIRECT_FIRST_MESSAGE_TIMEOUT, DIRECT_IDLE_TIMEOUT,
-    DIRECT_MAX_SESSIONS, DIRECT_PENDING_TIMEOUT, DIRECT_WRITE_TIMEOUT,
+    DIRECT_LIVENESS_STALL_THRESHOLD, DIRECT_MAX_SESSIONS, DIRECT_PENDING_TIMEOUT,
+    DIRECT_WRITE_TIMEOUT,
 };
+use crate::liveness::{LivenessClock, tick_interval};
 use crate::ws::{NetEnv, ReadEnd, Ws, WsWriter, read_message_pongs};
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -21,7 +23,12 @@ use tokio::sync::{Notify, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 /// Registers an upgraded socket and hands it to the accept queue.
-pub(super) async fn upgraded(server: Arc<DirectServer>, ws: Ws, key: String) {
+pub(super) async fn upgraded(
+    server: Arc<DirectServer>,
+    ws: Ws,
+    key: String,
+    abort_rst: Arc<AtomicBool>,
+) {
     let (sink, read) = ws.split();
     let life = server.opts.life.child();
     let c = Arc::new_cyclic(|this| DirectConn {
@@ -29,6 +36,7 @@ pub(super) async fn upgraded(server: Arc<DirectServer>, ws: Ws, key: String) {
         s: Arc::downgrade(&server),
         env: server.env.clone(),
         writer: WsWriter::new(sink),
+        abort_rst,
         key,
         inbox: Inbox::new(),
         life: life.clone(),
@@ -73,6 +81,8 @@ struct DirectConn {
     s: Weak<DirectServer>,
     env: NetEnv,
     writer: Arc<WsWriter>,
+    /// Armed before cutting a confirmed dead link so `CountedTcp::drop` sets `SO_LINGER(on=1, 0)` (TCP RST).
+    abort_rst: Arc<AtomicBool>,
     key: String,
     inbox: Inbox,
     life: Cancel,
@@ -317,18 +327,31 @@ impl DirectConn {
         }
     }
 
-    /// Pings the client every interval and closes the session 4408 when a pong does not come back in time.
+    /// Drives [`LivenessClock`] on an answered direct session: sends one WebSocket ping every interval,
+    /// anchors on the first unanswered probe before sending (so a full send buffer cannot stall detection),
+    /// ticks while ignoring local stalls >= 1 s, and aborts a confirmed dead link with TCP RST (4408).
     async fn pinger(self: Arc<Self>) {
+        enum ProbeOutcome {
+            Pong,
+            Stopped,
+            TimedOut,
+        }
+
         let Some(s) = self.s.upgrade() else { return };
         let (every, wait) = s.keepalive();
         drop(s);
+        let tick = tick_interval(wait);
+        let mut lc = LivenessClock::new(wait, DIRECT_LIVENESS_STALL_THRESHOLD);
+
         loop {
-            let tick = self.env.clock.sleep(every);
+            let sleep = self.env.clock.sleep(every);
             tokio::select! {
-                () = tick => {}
+                () = sleep => {}
+                () = self.timers.cancelled() => return,
                 () = self.life.cancelled() => return,
             }
-            // A ping with its own payload; only its pong answers it.
+            // Anchor on the first unanswered probe BEFORE writing so a stalled send buffer is bounded too.
+            lc.on_probe_sent(self.env.clock.now(), self.env.clock.wall());
             let seq = self.ping_seq.fetch_add(1, Ordering::SeqCst);
             let payload = format!("pen-{seq}").into_bytes();
             let (tx, rx) = oneshot::channel();
@@ -336,32 +359,98 @@ impl DirectConn {
                 .ping_wait
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((payload.clone(), tx));
-            let answered = async {
-                if self
-                    .writer
-                    .send(Message::Ping(Bytes::from(payload)), &self.life)
-                    .await
-                    .is_err()
-                {
-                    return false;
-                }
-                tokio::select! {
-                    r = rx => r.is_ok(),
-                    () = self.life.cancelled() => false,
+
+            // Scope `probe` inside a block so it (and any `WsWriter::sink` mutex guard held by a
+            // backpressured `writer.send`) is dropped BEFORE `abort_dead()` calls `writer.cut().await`.
+            let outcome = {
+                let probe = async {
+                    if self
+                        .writer
+                        .send(Message::Ping(Bytes::from(payload)), &self.life)
+                        .await
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    tokio::select! {
+                        r = rx => r.is_ok(),
+                        () = self.timers.cancelled() => false,
+                        () = self.life.cancelled() => false,
+                    }
+                };
+                tokio::pin!(probe);
+                let mut probe_failed = false;
+
+                loop {
+                    let tick_sleep = self.env.clock.sleep(tick);
+                    tokio::select! {
+                        () = self.done.cancelled() => break ProbeOutcome::Stopped,
+                        () = self.timers.cancelled() => break ProbeOutcome::Stopped,
+                        () = self.life.cancelled() => break ProbeOutcome::Stopped,
+                        ok = &mut probe, if !probe_failed => {
+                            if ok {
+                                lc.on_pong(self.env.clock.now(), self.env.clock.wall());
+                                break ProbeOutcome::Pong;
+                            }
+                            // If a ping write fails because the peer already sent a graceful Close frame,
+                            // let `read_loop` finish delivering buffered frames and the true close code
+                            // rather than clobbering it with 4408/RST; LivenessClock still bounds any
+                            // truly wedged socket until `done` or cutoff.
+                            probe_failed = true;
+                        }
+                        () = tick_sleep => {
+                            let out = lc.tick(self.env.clock.now(), self.env.clock.wall());
+                            if out.dead {
+                                break ProbeOutcome::TimedOut;
+                            }
+                        }
+                    }
                 }
             };
-            let ok = timeout(&*self.env.clock, wait, answered).await == Some(true);
-            if !ok {
-                if !self.life.is_cancelled() {
-                    if let Some(s) = self.s.upgrade() {
-                        s.logf(&format!("direct: a session from {} did not answer a ping within {wait:?}; closing it", self.key));
+            self.clear_ping_wait();
+
+            match outcome {
+                ProbeOutcome::Pong => continue,
+                ProbeOutcome::Stopped => return,
+                ProbeOutcome::TimedOut => {
+                    if !self.timers.is_cancelled()
+                        && !self.life.is_cancelled()
+                        && !self.done.is_cancelled()
+                    {
+                        if let Some(s) = self.s.upgrade() {
+                            s.logf(&format!(
+                                "direct: a session from {} did not answer a ping within {wait:?}; aborting with RST",
+                                self.key
+                            ));
+                        }
+                        self.abort_dead(close_code::TIMEOUT).await;
                     }
-                    self.inbox.drop_all(LinkError::closed(close_code::TIMEOUT));
-                    self.close_now(close_code::TIMEOUT);
+                    return;
                 }
-                return;
             }
         }
+    }
+
+    fn clear_ping_wait(&self) {
+        *self
+            .ping_wait
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Tears down a confirmed dead link immediately: releases the slot, stamps `code` on the inbox before
+    /// closing, arms `SO_LINGER(on=1, 0)` on `CountedTcp`, cancels timers and `life`, and cuts the writer
+    /// directly so `CountedTcp::drop` emits TCP RST without waiting `DIRECT_CLOSE_WAIT`.
+    async fn abort_dead(self: &Arc<Self>, code: u16) {
+        if self.close_once.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.release();
+        self.inbox.drop_all(LinkError::closed(code));
+        self.abort_rst.store(true, Ordering::Release);
+        self.timers.cancel();
+        self.life.cancel();
+        self.writer.cut().await;
     }
 
     /// Ends the socket now: its life (reader, pinger, in-flight writes) and its write half, so its TCP connection and

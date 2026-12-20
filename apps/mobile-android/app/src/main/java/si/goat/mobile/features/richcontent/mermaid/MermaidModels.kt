@@ -3,7 +3,7 @@ package si.goat.mobile.features.richcontent.mermaid
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
-import si.goat.mobile.ui.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatColorTokens
 
 /**
  * Source character limit matching Mermaid's default `maxTextSize = 50000` and Pele's 50,000

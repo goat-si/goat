@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_mount_thread_actions">Acciones del hilo</string>
+    <string name="w11f_mount_copy_thread">Copiar hilo</string>
+    <string name="w11f_mount_open_side_chat">Abrir chat lateral</string>
+    <string name="w11f_mount_computer_use_history">Historial de uso del ordenador</string>
+    <string name="w11f_mount_view_device">Ver dispositivo</string>
+    <string name="w11f_mount_view_browser">Ver navegador</string>
+    <string name="w11f_mount_view_prefix">Ver</string>
+    <string name="w11f_mount_devices_word">dispositivos</string>
+    <string name="w11f_mount_browser_tabs_words">pestañas del navegador</string>
+</resources>

@@ -11,8 +11,8 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.features.agentawareness.*
-import si.goat.mobile.features.cloudprojects.*
+import si.goat.mobile.features.threads.agents.*
+import si.goat.mobile.features.library.projects.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12GFinalReviewFixesTest {

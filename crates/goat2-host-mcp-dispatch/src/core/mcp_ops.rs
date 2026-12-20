@@ -30,9 +30,10 @@ use crate::api::{
     AskKind, Caller, DecisionRequestArgs, ErrorCode, Handoff, HandoffObservation,
     HandoffWithdrawArgs, HtmlListArgs, HtmlRenderArgs, ListDetail, McpGrant, McpHost, NextCall,
     ProjectListArgs, QueuedRunStartArgs, ReportResultArgs, RequestAskArgs, SurfaceError,
-    SurfaceResult, TaskCancelArgs, TaskReadArgs, ThreadListArgs, ThreadReadArgs, ThreadSearchArgs,
-    ThreadSendArgs, ThreadStartMcpInput, ThreadStopArgs, ThreadUnwatchArgs, ThreadWaitArgs,
-    UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs, WorkspaceWriteArgs,
+    SurfaceResult, TaskCancelArgs, TaskListArgs, TaskReadArgs, ThreadListArgs, ThreadReadArgs,
+    ThreadSearchArgs, ThreadSendArgs, ThreadStartMcpInput, ThreadStopArgs, ThreadUnwatchArgs,
+    ThreadWaitArgs, UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs,
+    WorkspaceWriteArgs,
 };
 use crate::mcp::outbound::MCP_LIST_PAGE_MAX_BYTES;
 use crate::skills::builtin::{code_mode_off, effective_code_mode};
@@ -833,6 +834,15 @@ impl McpHost for McpSurface {
         self.mcp_thread_wait(caller, args).await
     }
 
+    fn thread_wait_uses_remote_host(&self, caller: &Caller, thread_id: &ThreadId) -> bool {
+        matches!(
+            crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+                self, caller, thread_id, None
+            ),
+            Ok(Some(_))
+        )
+    }
+
     async fn authorize_thread_interrupt(
         &self,
         caller: &Caller,
@@ -850,7 +860,12 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_stop(&self, caller: &Caller, args: ThreadStopArgs) -> SurfaceResult {
-        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+        match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
             Ok(Some(peer_host)) => {
                 return crate::mcp::remote_dispatch::thread_stop_remote(
                     self,
@@ -901,8 +916,20 @@ impl McpHost for McpSurface {
     async fn thread_status(
         &self,
         caller: &Caller,
-        args: crate::api::ThreadStatusArgs,
+        mut args: crate::api::ThreadStatusArgs,
     ) -> SurfaceResult {
+        let resolved_host = match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        if let Some(peer_host) = resolved_host {
+            args.host = Some(peer_host);
+        }
         if args.host.is_some()
             && outside_client_for_caller(caller).is_none()
             && !crate::bot::capabilities::effective_thread_capabilities(self, &caller.thread_id)
@@ -1562,6 +1589,15 @@ impl McpHost for McpSurface {
             entry["attachmentId"] = json!(upload.attachment_id);
             entry["expiresAt"] = json!(upload.expires_at);
             entry["uploaded"] = json!(upload.uploaded);
+            if let Some(duration_ms) = upload.duration_ms {
+                entry["durationMs"] = json!(duration_ms);
+            }
+            if let Some(width) = upload.width {
+                entry["width"] = json!(width);
+            }
+            if let Some(height) = upload.height {
+                entry["height"] = json!(height);
+            }
             entries.push(entry);
         }
         SurfaceResult::ok(json!({ "uploads": entries }))
@@ -2136,6 +2172,10 @@ impl McpHost for McpSurface {
         self.mcp_task_read(caller, args).await
     }
 
+    async fn task_list(&self, caller: &Caller, args: TaskListArgs) -> SurfaceResult {
+        self.mcp_task_list(caller, args).await
+    }
+
     async fn task_cancel(&self, caller: &Caller, args: TaskCancelArgs) -> SurfaceResult {
         self.mcp_task_cancel(caller, args).await
     }
@@ -2173,6 +2213,18 @@ impl McpHost for McpSurface {
             return crate::mcp::thread_groups::handle_host(self, caller, path, args).await;
         }
         crate::mcp::extra_dispatch::handle_host(self, caller, path, args).await
+    }
+
+    async fn peer_repo_map(&self, peer_id: &str, args: serde_json::Value) -> SurfaceResult {
+        self.mcp_peer_repo_map(peer_id, args).await
+    }
+
+    async fn authorize_remote_repo_map(
+        &self,
+        caller: &Caller,
+        target: &goat2_host_ports::remote_symmetry::RemoteRepoMapTarget,
+    ) -> Result<(), SurfaceResult> {
+        self.mcp_authorize_remote_repo_map(caller, target).await
     }
 
     async fn authorize_device_open(&self, caller: &Caller) -> Result<(), SurfaceResult> {
@@ -2266,6 +2318,9 @@ mod mcp3b_contract_tests;
 
 #[cfg(test)]
 pub(crate) mod task_cancel_pending_start_tests;
+
+#[cfg(test)]
+mod task_list_scoping_tests;
 
 #[cfg(test)]
 mod held_start_stop_tests;

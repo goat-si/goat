@@ -9,11 +9,20 @@ impl McpSurface {
         caller: &Caller,
         args: ThreadReadArgs,
     ) -> SurfaceResult {
+        let remote_host = match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
         if let Err(denied) = crate::core::cross_thread_access::authorize_history_access(
             self,
             caller,
             &args.thread_id,
-            args.host.is_some(),
+            remote_host.is_some(),
             false,
         )
         .await
@@ -56,11 +65,6 @@ impl McpSurface {
                 "maxCharsPerItem must be at least 1",
             );
         }
-        let remote_host =
-            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
-                Ok(h) => h,
-                Err(e) => return e,
-            };
         if let Some(peer_host) = remote_host {
             return crate::mcp::remote_dispatch::thread_read_remote(self, caller, &peer_host, args)
                 .await;
@@ -103,39 +107,47 @@ impl McpSurface {
         let run_limit = args.run_limit.map(|n| n.clamp(1, 50) as usize);
         let max_chars_per_item = args.max_chars_per_item.map(|n| n.clamp(1, 20_000) as usize);
         let store = self.store().clone();
+        let assets = self.files_state().assets().clone();
         let id = card.id.clone();
-        let page = tokio::task::spawn_blocking(move || store.read_page(&id, before, limit)).await;
+        let page = tokio::task::spawn_blocking(move || {
+            let (mut lines, mut store_has_more) = store.read_page(&id, before, limit)?;
+            if let Some(after) = after_position {
+                if lines.first().is_some_and(|l| l.seq <= after) {
+                    store_has_more = false;
+                }
+                lines.retain(|l| l.seq > after);
+            }
+            if view == ThreadReadView::Messages {
+                lines.retain(|l| is_message_view_event(&l.event));
+            } else if view == ThreadReadView::Activity {
+                lines.retain(|l| is_activity_view_event(&l.event));
+            }
+            let mut trimmed_by_runs = false;
+            if let Some(max_runs) = run_limit {
+                let mut kept_runs = std::collections::HashSet::new();
+                for line in lines.iter().rev() {
+                    if let Some(rid) = log_event_run_id(&line.event)
+                        && kept_runs.len() < max_runs
+                    {
+                        kept_runs.insert(rid);
+                    }
+                }
+                let before_len = lines.len();
+                lines.retain(|line| {
+                    log_event_run_id(&line.event).is_none_or(|rid| kept_runs.contains(&rid))
+                });
+                if lines.len() < before_len {
+                    trimmed_by_runs = true;
+                }
+            }
+            if view != ThreadReadView::Activity {
+                enrich_video_attachment_metadata(&assets, &id, &mut lines);
+            }
+            Ok::<_, goat2_thread_store::StoreError>((lines, store_has_more, trimmed_by_runs))
+        })
+        .await;
         match page {
-            Ok(Ok((mut lines, mut store_has_more))) => {
-                if let Some(after) = after_position {
-                    if lines.first().is_some_and(|l| l.seq <= after) {
-                        store_has_more = false;
-                    }
-                    lines.retain(|l| l.seq > after);
-                }
-                if view == ThreadReadView::Messages {
-                    lines.retain(|l| is_message_view_event(&l.event));
-                } else if view == ThreadReadView::Activity {
-                    lines.retain(|l| is_activity_view_event(&l.event));
-                }
-                let mut trimmed_by_runs = false;
-                if let Some(max_runs) = run_limit {
-                    let mut kept_runs = std::collections::HashSet::new();
-                    for line in lines.iter().rev() {
-                        if let Some(rid) = log_event_run_id(&line.event)
-                            && kept_runs.len() < max_runs
-                        {
-                            kept_runs.insert(rid);
-                        }
-                    }
-                    let before_len = lines.len();
-                    lines.retain(|line| {
-                        log_event_run_id(&line.event).is_none_or(|rid| kept_runs.contains(&rid))
-                    });
-                    if lines.len() < before_len {
-                        trimmed_by_runs = true;
-                    }
-                }
+            Ok(Ok((mut lines, store_has_more, trimmed_by_runs))) => {
                 if let Some(max_chars) = max_chars_per_item {
                     for line in &mut lines {
                         truncate_log_line_text(line, max_chars);
@@ -167,9 +179,18 @@ impl McpSurface {
     pub(super) async fn mcp_thread_wait(
         &self,
         caller: &Caller,
-        args: ThreadWaitArgs,
+        mut args: ThreadWaitArgs,
     ) -> SurfaceResult {
-        let has_host = args.host.is_some();
+        let remote_host = match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        let has_host = remote_host.is_some();
         let used_override = match crate::core::cross_thread_access::authorize_history_access(
             self,
             caller,
@@ -192,13 +213,11 @@ impl McpSurface {
             );
         }
         if args.reply_mode() {
+            if let Some(peer_host) = remote_host {
+                args.host = Some(peer_host);
+            }
             return self.thread_wait_reply(caller, args).await;
         }
-        let remote_host =
-            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
-                Ok(h) => h,
-                Err(e) => return e,
-            };
         if let Some(peer_host) = remote_host {
             let res =
                 crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)
@@ -241,7 +260,12 @@ impl McpSurface {
         args: &crate::api::ThreadInterruptArgs,
     ) -> Result<(), SurfaceError> {
         // A thread on another machine is authorized there, against its launch binding.
-        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+        match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
             Ok(Some(_)) => return Ok(()),
             Ok(None) => {}
             Err(SurfaceResult::Error { error }) => return Err(error),
@@ -292,7 +316,12 @@ impl McpSurface {
             let m = "stopCascade is for GOAT threads; interrupt without it.";
             return err(ErrorCode::PermissionDenied, "capability_denied", m);
         }
-        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+        match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
             Ok(Some(peer_host)) => {
                 return crate::mcp::remote_dispatch::thread_interrupt_remote(
                     self, caller, &peer_host, args,
@@ -359,6 +388,74 @@ impl McpSurface {
                 let e = crate::api::command_error(r.code, r.message);
                 SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
             }
+        }
+    }
+}
+
+/// Maximum distinct on-disk video blobs probed per `thread.read` page for legacy log lines whose
+/// attachments were recorded before upload-time video header sniffing.
+const MAX_VIDEO_METADATA_PROBES_PER_READ: usize = 16;
+
+fn enrich_video_attachment_metadata(
+    assets: &crate::assets::AssetService,
+    thread_id: &ThreadId,
+    lines: &mut [goat2_contracts::LogLine],
+) {
+    let mut cache: std::collections::HashMap<
+        String,
+        Option<crate::assets::video_metadata::VideoMetadata>,
+    > = std::collections::HashMap::new();
+    let mut probes = 0usize;
+
+    let mut enrich_slice = |attachments: &mut [goat2_contracts::ChatAttachment]| {
+        for att in attachments {
+            if att.duration_ms.is_some() || att.width.is_some() || att.height.is_some() {
+                continue;
+            }
+            if !crate::assets::video_metadata::is_video_attachment_candidate(
+                &att.mime_type,
+                &att.name,
+            ) {
+                continue;
+            }
+            let Some(blob) = att.blob.as_ref() else {
+                continue;
+            };
+            let meta = if let Some(cached) = cache.get(&blob.path) {
+                *cached
+            } else {
+                if probes >= MAX_VIDEO_METADATA_PROBES_PER_READ {
+                    continue;
+                }
+                probes += 1;
+                let sniffed = assets.sniff_thread_blob_video_metadata(thread_id, blob);
+                cache.insert(blob.path.clone(), sniffed);
+                sniffed
+            };
+            if let Some(meta) = meta {
+                att.duration_ms = meta.duration_ms;
+                att.width = meta.width;
+                att.height = meta.height;
+            }
+        }
+    };
+
+    for line in lines {
+        match &mut line.event {
+            LogEvent::InputAccepted(input) => enrich_slice(&mut input.attachments),
+            LogEvent::ItemCompleted(completed) => match &mut completed.item.body {
+                goat2_contracts::TurnItemBody::UserMessage { attachments, .. } => {
+                    enrich_slice(attachments);
+                }
+                goat2_contracts::TurnItemBody::AssistantMessage {
+                    attachments: Some(attachments),
+                    ..
+                } => {
+                    enrich_slice(attachments);
+                }
+                _ => {}
+            },
+            _ => {}
         }
     }
 }
