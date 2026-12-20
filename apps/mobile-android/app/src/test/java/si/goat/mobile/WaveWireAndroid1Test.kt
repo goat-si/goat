@@ -22,8 +22,10 @@ import si.goat.mobile.core.NativeQuiesceReport
 import si.goat.mobile.core.NativeTrimReport
 import si.goat.mobile.core.ThreadsShellMachineCounts
 import si.goat.mobile.core.UniFFINativeClientBridge
+import si.goat.mobile.cutover.CatalogMetadataReadException
 import si.goat.mobile.cutover.SQLiteCatalogMetadataProvider
 import si.goat.mobile.lifecycle.GoatAndroidLifecycleDriver
+import si.goat.mobile.lifecycle.GoatLifecycleParticipant
 import si.goat.mobile.lifecycle.ProcessAppState
 import java.io.File
 import java.util.UUID
@@ -92,8 +94,10 @@ class WaveWireAndroid1Test {
 
         val summary = bridge.shellSummary()
 
+        assertNotNull(summary)
         assertEquals(1, fakeHandle.shellCardsSummaryCalls)
-        assertEquals(11L, summary.totalCards)
+        assertEquals(2, fakeShell.cardsCountsCalls)
+        assertEquals(11L, summary!!.totalCards)
         assertEquals(9L, summary.ownedCards)
         assertEquals(3L, summary.unreadTotal)
         assertEquals(4L, summary.archivedCards)
@@ -118,6 +122,69 @@ class WaveWireAndroid1Test {
                 needsYouCards = 1,
             ),
             summary.machines["env-linux"],
+        )
+    }
+
+    @Test
+    fun shellSummaryReusesGlobalStatusForSingleEnvAndReturnsNullOnErrors() {
+        // Single-environment fast path avoids a redundant per-env cardsCounts query.
+        val singleShell = FakeShellCacheHandle()
+        val singleHandle = FakeNativeClientHandle(
+            shellCacheObj = singleShell,
+            globalCounts = FakeShellCardCounts(
+                total = 5uL,
+                ownedTotal = 5uL,
+                unreadTotal = 2uL,
+                byEnvironment = listOf(FakeShellCardBucketCount("env-only", 5uL, 2uL)),
+                byStatus = listOf(
+                    FakeShellCardBucketCount("running", 1uL, 0uL),
+                    FakeShellCardBucketCount("needs_approval", 2uL, 2uL),
+                    FakeShellCardBucketCount("archived", 1uL, 0uL),
+                ),
+                byKind = emptyList(),
+            ),
+        )
+        val singleSummary = UniFFINativeClientBridge.createForTest(
+            handle = singleHandle,
+            ffiPackage = FakeFfiNamespace.PACKAGE,
+        ).shellSummary()
+        assertNotNull(singleSummary)
+        assertEquals(0, singleShell.cardsCountsCalls)
+        assertEquals(
+            ThreadsShellMachineCounts("env-only", totalCards = 5, archivedCards = 1, runningCards = 1, needsYouCards = 2),
+            singleSummary!!.machines["env-only"],
+        )
+
+        // Global shellCardsSummary failure must return null (never fabricated all-zero counts).
+        val failingGlobal = FakeNativeClientHandle(throwOnShellSummary = true)
+        assertNull(
+            UniFFINativeClientBridge.createForTest(
+                handle = failingGlobal,
+                ffiPackage = FakeFfiNamespace.PACKAGE,
+            ).shellSummary(),
+        )
+
+        // Mid-loop per-env cardsCounts failure must also return null (never partial zeroed machines).
+        val failingPerEnvShell = FakeShellCacheHandle(throwOnCardsCounts = true)
+        val multiEnvHandle = FakeNativeClientHandle(
+            shellCacheObj = failingPerEnvShell,
+            globalCounts = FakeShellCardCounts(
+                total = 9uL,
+                ownedTotal = 9uL,
+                unreadTotal = 1uL,
+                byEnvironment = listOf(
+                    FakeShellCardBucketCount("env-a", 4uL, 1uL),
+                    FakeShellCardBucketCount("env-b", 5uL, 0uL),
+                ),
+                byStatus = listOf(FakeShellCardBucketCount("running", 3uL, 0uL)),
+                byKind = emptyList(),
+            ),
+        )
+        assertNull(
+            UniFFINativeClientBridge.createForTest(
+                handle = multiEnvHandle,
+                ffiPackage = FakeFfiNamespace.PACKAGE,
+            ).shellSummary(),
         )
     }
 
@@ -216,6 +283,78 @@ class WaveWireAndroid1Test {
             "/data/no_backup/goat-conversation-cache/conversations.sqlite",
             fakeShell.legacyImportRunCalls.single().conversationsDbPath,
         )
+        // Fresh generation fetched for status and again for run.
+        assertEquals(2, fakeShell.generationCalls)
+
+        // Transient error in bridge helper returns false so caller can retry on foreground.
+        val failingShell = FakeShellCacheHandle(initialPhase = null, throwOnLegacyImportRun = true)
+        val failingBridge = UniFFINativeClientBridge.createForTest(
+            handle = FakeNativeClientHandle(shellCacheObj = failingShell),
+            ffiPackage = FakeFfiNamespace.PACKAGE,
+        )
+        assertFalse(failingBridge.runLegacyShellImportIfNeeded(descriptor, nowMs = 1_770_000_000_000L))
+    }
+
+    @Test
+    fun cutoverRustLegacyImportFailsClosedAndTreatsImportedPendingCleanupAsComplete() {
+        // IMPORTED_PENDING_CLEANUP is already complete -> must not re-run legacyImportRun.
+        val pendingCleanupShell = FakeShellCacheHandle(
+            initialPhase = FakeMigrationPhase.IMPORTED_PENDING_CLEANUP,
+            kvByNamespaceKey = mapOf(
+                ("catalog" to SQLiteCatalogMetadataProvider.CATALOG_METADATA_KEY) to """{"schemaVersion":2}""",
+            ),
+        )
+        val readyProvider = SQLiteCatalogMetadataProvider(
+            rustShellCacheHandle = pendingCleanupShell,
+            ffiPackage = FakeFfiNamespace.PACKAGE,
+            nowMs = { 1_770_000_000_000L },
+        )
+        assertEquals("""{"schemaVersion":2}""", readyProvider.readCatalogMetadataEnvelopeJson())
+        assertTrue(pendingCleanupShell.legacyImportRunCalls.isEmpty())
+
+        // Incomplete phase (IMPORTING) must fail closed with CatalogMetadataReadException.
+        val incompleteShell = FakeShellCacheHandle(
+            initialPhase = null,
+            resultPhaseAfterRun = FakeMigrationPhase.IMPORTING,
+        )
+        var threwIncomplete = false
+        try {
+            SQLiteCatalogMetadataProvider(
+                rustShellCacheHandle = incompleteShell,
+                ffiPackage = FakeFfiNamespace.PACKAGE,
+            ).readCatalogMetadataEnvelopeJson()
+        } catch (_: CatalogMetadataReadException) {
+            threwIncomplete = true
+        }
+        assertTrue("Incomplete legacyImportRun phase must fail closed", threwIncomplete)
+
+        // Throwing legacyImportRun or kvGet must fail closed with CatalogMetadataReadException.
+        val throwingRunShell = FakeShellCacheHandle(initialPhase = null, throwOnLegacyImportRun = true)
+        var threwOnRun = false
+        try {
+            SQLiteCatalogMetadataProvider(
+                rustShellCacheHandle = throwingRunShell,
+                ffiPackage = FakeFfiNamespace.PACKAGE,
+            ).readCatalogMetadataEnvelopeJson()
+        } catch (_: CatalogMetadataReadException) {
+            threwOnRun = true
+        }
+        assertTrue("Throwing legacyImportRun must fail closed", threwOnRun)
+
+        val throwingKvShell = FakeShellCacheHandle(
+            initialPhase = FakeMigrationPhase.COMPLETE,
+            throwOnKvGet = true,
+        )
+        var threwOnKv = false
+        try {
+            SQLiteCatalogMetadataProvider(
+                rustShellCacheHandle = throwingKvShell,
+                ffiPackage = FakeFfiNamespace.PACKAGE,
+            ).readCatalogMetadataEnvelopeJson()
+        } catch (_: CatalogMetadataReadException) {
+            threwOnKv = true
+        }
+        assertTrue("Throwing kvGet must fail closed", threwOnKv)
     }
 
     // -------------------------------------------------------------------------
@@ -296,6 +435,43 @@ class WaveWireAndroid1Test {
         assertEquals(64u, updatedImmutable.penTransport.maxPendingOpens)
         assertEquals("/cache/pen-direct-hints.json", updatedImmutable.directHintsPath)
         assertEquals("/cache/pen-direct-hints.json", updatedImmutable.penTransport.directHintsPath)
+
+        // Rust defaults > 64 (e.g., 128u) are inherited untouched without clamping down,
+        // while legacy < 64 values (e.g., 16u) are raised to 64u.
+        val highCapCfg = MutableRs3NativeClientConfig(
+            conversationsDbPath = "/cache/conversations.sqlite",
+            shellStorePath = null,
+            engine = "eng",
+            conversationCache = "cc",
+            shellCache = "sc",
+            penTransport = MutableRs3PenTransportConfig(
+                channel = "RELEASE",
+                pqMode = "PREFER",
+                enforceSocketCap = true,
+                maxActiveSockets = 128u,
+                maxPendingOpens = 128u,
+                allowLoopbackDirect = false,
+                enforceRelayAllowlist = true,
+            ),
+        )
+        val keptHigh = UniFFINativeClientBridge.applyConfigOverrides(
+            baseConfig = highCapCfg,
+            shellStorePath = null,
+            ffiPenChannel = "RELEASE",
+        ) as MutableRs3NativeClientConfig
+        assertEquals(128u, keptHigh.penTransport.maxActiveSockets)
+        assertEquals(128u, keptHigh.penTransport.maxPendingOpens)
+
+        val lowCapCfg = highCapCfg.copy(
+            penTransport = highCapCfg.penTransport.copy(maxActiveSockets = 16u, maxPendingOpens = 16u),
+        )
+        val raisedLow = UniFFINativeClientBridge.applyConfigOverrides(
+            baseConfig = lowCapCfg,
+            shellStorePath = null,
+            ffiPenChannel = "RELEASE",
+        ) as MutableRs3NativeClientConfig
+        assertEquals(64u, raisedLow.penTransport.maxActiveSockets)
+        assertEquals(64u, raisedLow.penTransport.maxPendingOpens)
 
         // Internal accessors for Wave-Wire-Android-2/3.
         val fakeConvo = Any()
@@ -406,25 +582,94 @@ class WaveWireAndroid1Test {
         assertTrue(driver.bindNativeClientBridge(null))
         while (pending.isNotEmpty()) pending.removeFirst().run()
         assertTrue(bridge.events.isEmpty())
+
+        // Token dedup: bind(A) -> bind(null) -> bind(A) while BACKGROUND must emit only ONE catch-up.
+        bridge.events.clear()
+        assertTrue(driver.bindNativeClientBridge(bridge))
+        assertTrue(driver.bindNativeClientBridge(null))
+        assertTrue(driver.bindNativeClientBridge(bridge))
+        while (pending.isNotEmpty()) pending.removeFirst().run()
+        assertEquals(listOf("quiesceAndClose:20@5000"), bridge.events)
+
+        // Stray onPause while already BACKGROUND must be skipped (never revert to willResignActive).
+        bridge.events.clear()
+        driver.onPause(owner)
+        while (pending.isNotEmpty()) pending.removeFirst().run()
+        assertTrue(bridge.events.isEmpty())
+
+        // onStop superseded by onStart/onResume before drain must never quiesce the active bridge.
+        driver.onStart(owner)
+        driver.onResume(owner)
+        while (pending.isNotEmpty()) pending.removeFirst().run()
+        bridge.events.clear()
+        driver.onStop(owner)
+        driver.onStart(owner)
+        driver.onResume(owner)
+        while (pending.isNotEmpty()) pending.removeFirst().run()
+        assertFalse(
+            "Superseded onStop must never fire quiesceAndClose: ${bridge.events}",
+            bridge.events.any { it.startsWith("quiesceAndClose") },
+        )
+        assertEquals("resumeWrites@5000", bridge.events.lastOrNull())
     }
 
     @Test
-    fun bridgeRoutesDeadlineZeroQuiesceToBackgroundTimeExpiring() {
+    fun lifecycleDriverUsesResumeBridgeFirstAndBackgroundParticipantsFirstOrder() {
+        val log = mutableListOf<String>()
+        val owner = FakeLifecycleOwner()
+        val driver = GoatAndroidLifecycleDriver(
+            executor = Executor { it.run() },
+            clockMs = { 7_000L },
+        )
+        val bridge = RecordingLifecycleBridge(sink = log)
+        val participant = object : GoatLifecycleParticipant {
+            override fun willResignActive() { log += "participant.willResignActive" }
+            override fun didEnterBackground() { log += "participant.didEnterBackground" }
+            override fun willEnterForeground() { log += "participant.willEnterForeground" }
+            override fun didBecomeActive() { log += "participant.didBecomeActive" }
+        }
+        driver.bindNativeClientBridge(bridge)
+        driver.registerLifecycleParticipant(participant)
+        log.clear()
+
+        // Foreground resume: Rust bridge resumes writes BEFORE participants wake up.
+        driver.onStart(owner)
+        assertEquals(listOf("resumeWrites@7000", "participant.willEnterForeground"), log)
+
+        log.clear()
+        driver.onResume(owner)
+        assertEquals(listOf("resumeWrites@7000", "participant.didBecomeActive"), log)
+
+        // Background stop: participants flush BEFORE Rust bridge quiesces/closes SQLite.
+        log.clear()
+        driver.onStop(owner)
+        assertEquals(listOf("participant.didEnterBackground", "quiesceAndClose:20@7000"), log)
+    }
+
+    @Test
+    fun bridgeRoutesDeadlineZeroQuiesceToBackgroundTimeExpiringAndFallsBackOnLegacyAbi() {
         val fakeHandle = FakeNativeClientHandle()
         val bridge = UniFFINativeClientBridge.createForTest(handle = fakeHandle)
 
         val immediate = bridge.quiesceAndClose(deadlineMs = 0L, nowMs = 9_000L)
         assertTrue(immediate.safeToSuspend)
-        assertEquals(listOf(9_000L), fakeHandle.backgroundTimeExpiringCalls)
+        assertEquals(listOf(9_000uL), fakeHandle.backgroundTimeExpiringCalls)
         assertTrue(fakeHandle.quiesceAndCloseCalls.isEmpty())
 
         val graceful = bridge.quiesceAndClose(deadlineMs = 20L, nowMs = 9_500L)
         assertTrue(graceful.safeToSuspend)
-        assertEquals(listOf(20L to 9_500L), fakeHandle.quiesceAndCloseCalls)
+        assertEquals(listOf(20uL to 9_500uL), fakeHandle.quiesceAndCloseCalls)
 
         val bg = bridge.didEnterBackground(nowMs = 9_900L)
         assertTrue(bg.safeToSuspend)
-        assertEquals(listOf(9_900L), fakeHandle.didEnterBackgroundCalls)
+        assertEquals(listOf(9_900uL), fakeHandle.didEnterBackgroundCalls)
+
+        // Legacy handle without backgroundTimeExpiring / didEnterBackground falls back to quiesceAndClose.
+        val legacyHandle = LegacyLifecycleOnlyHandle()
+        val legacyBridge = UniFFINativeClientBridge.createForTest(handle = legacyHandle)
+        assertTrue(legacyBridge.quiesceAndClose(deadlineMs = 0L, nowMs = 1_100L).safeToSuspend)
+        assertTrue(legacyBridge.didEnterBackground(nowMs = 1_200L).safeToSuspend)
+        assertEquals(listOf(0uL to 1_100uL, 20uL to 1_200uL), legacyHandle.quiesceCalls)
     }
 
     // -------------------------------------------------------------------------
@@ -441,8 +686,9 @@ class WaveWireAndroid1Test {
 
     private class RecordingLifecycleBridge(
         private val delegate: FakeNativeClientBridge = FakeNativeClientBridge(),
+        private val sink: MutableList<String>? = null,
     ) : NativeClientBridge by delegate {
-        val events = mutableListOf<String>()
+        val events = sink ?: mutableListOf()
 
         override fun willResignActive(nowMs: Long): NativeLifecycleReport {
             events += "willResignActive@$nowMs"
@@ -518,21 +764,39 @@ class WaveWireAndroid1Test {
         private var currentPhase: FakeMigrationPhase? = FakeMigrationPhase.COMPLETE,
         private val perEnvCounts: Map<String, FakeShellCardCounts> = emptyMap(),
         private val kvByNamespaceKey: Map<Pair<String, String>, String> = emptyMap(),
+        private val resultPhaseAfterRun: FakeMigrationPhase? = FakeMigrationPhase.COMPLETE,
+        private val throwOnCardsCounts: Boolean = false,
+        private val throwOnLegacyImportRun: Boolean = false,
+        private val throwOnKvGet: Boolean = false,
     ) {
         constructor(
             initialPhase: FakeMigrationPhase?,
             kvByNamespaceKey: Map<Pair<String, String>, String> = emptyMap(),
+            resultPhaseAfterRun: FakeMigrationPhase? = FakeMigrationPhase.COMPLETE,
+            throwOnLegacyImportRun: Boolean = false,
+            throwOnKvGet: Boolean = false,
         ) : this(
             currentPhase = initialPhase,
             perEnvCounts = emptyMap(),
             kvByNamespaceKey = kvByNamespaceKey,
+            resultPhaseAfterRun = resultPhaseAfterRun,
+            throwOnCardsCounts = false,
+            throwOnLegacyImportRun = throwOnLegacyImportRun,
+            throwOnKvGet = throwOnKvGet,
         )
 
         val legacyImportRunCalls = mutableListOf<FakeFfiNamespace.FfiLegacyImportSources>()
+        var generationCalls: Int = 0
+        var cardsCountsCalls: Int = 0
 
-        fun generation(): ULong = 1uL
+        fun generation(): ULong {
+            generationCalls += 1
+            return generationCalls.toULong()
+        }
 
         fun cardsCounts(generation: ULong, readClass: Any, filter: Any): FakeShellCardCounts {
+            cardsCountsCalls += 1
+            if (throwOnCardsCounts) error("shell store suspended")
             val envId = filter.javaClass.getMethod("getEnvironmentId").invoke(filter) as? String
             return perEnvCounts[envId] ?: FakeShellCardCounts(0uL, 0uL, 0uL, emptyList(), emptyList(), emptyList())
         }
@@ -541,10 +805,11 @@ class WaveWireAndroid1Test {
             FakeMigrationReport(phase = currentPhase)
 
         fun legacyImportRun(generation: ULong, sources: Any, nowMs: Long): FakeMigrationReport {
+            if (throwOnLegacyImportRun) error("corrupt legacy db")
             val typed = sources as FakeFfiNamespace.FfiLegacyImportSources
             legacyImportRunCalls += typed
-            currentPhase = FakeMigrationPhase.COMPLETE
-            return FakeMigrationReport(phase = FakeMigrationPhase.COMPLETE)
+            currentPhase = resultPhaseAfterRun
+            return FakeMigrationReport(phase = resultPhaseAfterRun)
         }
 
         fun kvGet(
@@ -553,7 +818,18 @@ class WaveWireAndroid1Test {
             namespace: String,
             key: String,
             nowMs: Long,
-        ): FakeKvEntry? = kvByNamespaceKey[namespace to key]?.let { FakeKvEntry(namespace, key, it) }
+        ): FakeKvEntry? {
+            if (throwOnKvGet) error("kv read failure")
+            return kvByNamespaceKey[namespace to key]?.let { FakeKvEntry(namespace, key, it) }
+        }
+    }
+
+    class LegacyLifecycleOnlyHandle {
+        val quiesceCalls = mutableListOf<Pair<ULong, ULong>>()
+        fun quiesceAndClose(deadlineMs: ULong, nowMs: ULong): FakeQuiesceReport {
+            quiesceCalls += (deadlineMs to nowMs)
+            return FakeQuiesceReport()
+        }
     }
 
     class FakeNativeClientHandle(
@@ -562,11 +838,12 @@ class WaveWireAndroid1Test {
         private val penTransportObj: Any = Any(),
         private val globalCounts: FakeShellCardCounts = FakeShellCardCounts(0uL, 0uL, 0uL, emptyList(), emptyList(), emptyList()),
         private val scopedMarkdownByKey: Map<Pair<String, String>, FakeMarkdownSnapshot> = emptyMap(),
+        private val throwOnShellSummary: Boolean = false,
     ) {
         var shellCardsSummaryCalls: Int = 0
-        val quiesceAndCloseCalls = mutableListOf<Pair<Long, Long>>()
-        val backgroundTimeExpiringCalls = mutableListOf<Long>()
-        val didEnterBackgroundCalls = mutableListOf<Long>()
+        val quiesceAndCloseCalls = mutableListOf<Pair<ULong, ULong>>()
+        val backgroundTimeExpiringCalls = mutableListOf<ULong>()
+        val didEnterBackgroundCalls = mutableListOf<ULong>()
 
         fun conversationCache(): Any = conversationCacheObj
         fun shellCache(): Any = shellCacheObj
@@ -578,23 +855,24 @@ class WaveWireAndroid1Test {
 
         fun shellCardsSummary(): FakeShellCardCounts {
             shellCardsSummaryCalls += 1
+            if (throwOnShellSummary) error("shell store paused")
             return globalCounts
         }
 
         fun activeMarkdownSnapshotForThread(environmentId: String, threadId: String): FakeMarkdownSnapshot? =
             scopedMarkdownByKey[environmentId to threadId]
 
-        fun quiesceAndClose(deadlineMs: Long, nowMs: Long): FakeQuiesceReport {
+        fun quiesceAndClose(deadlineMs: ULong, nowMs: ULong): FakeQuiesceReport {
             quiesceAndCloseCalls += (deadlineMs to nowMs)
             return FakeQuiesceReport()
         }
 
-        fun backgroundTimeExpiring(nowMs: Long): FakeQuiesceReport {
+        fun backgroundTimeExpiring(nowMs: ULong): FakeQuiesceReport {
             backgroundTimeExpiringCalls += nowMs
             return FakeQuiesceReport()
         }
 
-        fun didEnterBackground(nowMs: Long): FakeQuiesceReport {
+        fun didEnterBackground(nowMs: ULong): FakeQuiesceReport {
             didEnterBackgroundCalls += nowMs
             return FakeQuiesceReport()
         }

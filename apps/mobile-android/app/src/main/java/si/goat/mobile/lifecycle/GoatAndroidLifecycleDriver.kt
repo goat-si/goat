@@ -319,21 +319,26 @@ class GoatAndroidLifecycleDriver(
 
     override fun onPause(owner: LifecycleOwner) {
         // Split-Screen / DeX triggers ON_PAUSE while the UI remains visible: transition to INACTIVE
-        // without triggering SQLite WAL close (which belongs strictly to ON_STOP).
+        // without triggering SQLite WAL close (which belongs strictly to ON_STOP). Skip if already
+        // BACKGROUND so a stray ON_PAUSE never reverts Rust Supervisor from Background to Resigning.
         dispatchLifecycle(
             what = "willResignActive",
             nextState = { current ->
                 if (current == ProcessAppState.ACTIVE) ProcessAppState.INACTIVE else current
             },
+            skipWhen = { current -> current == ProcessAppState.BACKGROUND },
+            bridgeFirst = false,
             invokeBridge = { it.willResignActive(clockMs()) },
         ) { it.willResignActive() }
     }
 
     override fun onStop(owner: LifecycleOwner) {
-        // Genuine process backgrounding: flush SQLite WAL and close handles cleanly via Rust.
+        // Genuine process backgrounding: notify participants first so they can flush or update
+        // surface state, then flush SQLite WAL and close handles cleanly via Rust.
         dispatchLifecycle(
             what = "didEnterBackground",
             nextState = { ProcessAppState.BACKGROUND },
+            bridgeFirst = false,
             invokeBridge = { it.quiesceAndClose(quiesceDeadlineMs, clockMs()) },
         ) { it.didEnterBackground() }
     }
@@ -489,10 +494,13 @@ class GoatAndroidLifecycleDriver(
     private fun dispatchLifecycle(
         what: String,
         nextState: (ProcessAppState) -> ProcessAppState,
+        skipWhen: (ProcessAppState) -> Boolean = { false },
+        bridgeFirst: Boolean = true,
         invokeBridge: (NativeClientBridge) -> Unit,
         invoke: (GoatLifecycleParticipant) -> Unit,
     ) {
         val shouldSchedule = synchronized(lock) {
+            if (skipWhen(state)) return@synchronized false
             state = nextState(state)
             stateEpoch++
             val capturedEpoch = stateEpoch
@@ -508,13 +516,24 @@ class GoatAndroidLifecycleDriver(
                     ) {
                         return@enqueueOnLock
                     }
-                    if (bridgeSnapshot != null && isBridgeBound(bridgeSnapshot.bridge, bridgeSnapshot.token)) {
-                        guarded("rust.$what") { invokeBridge(bridgeSnapshot.bridge) }
-                    }
-                    snapshot.forEach { entry ->
-                        if (isLifecycleRegistrationActive(entry.participant, entry.token)) {
-                            guarded(what) { invoke(entry.participant) }
+                    val runBridge = {
+                        if (bridgeSnapshot != null && isBridgeBound(bridgeSnapshot.bridge, bridgeSnapshot.token)) {
+                            guarded("rust.$what") { invokeBridge(bridgeSnapshot.bridge) }
                         }
+                    }
+                    val runParticipants = {
+                        snapshot.forEach { entry ->
+                            if (isLifecycleRegistrationActive(entry.participant, entry.token)) {
+                                guarded(what) { invoke(entry.participant) }
+                            }
+                        }
+                    }
+                    if (bridgeFirst) {
+                        runBridge()
+                        runParticipants()
+                    } else {
+                        runParticipants()
+                        runBridge()
                     }
                 }
             }

@@ -64,16 +64,14 @@ class SQLiteCatalogMetadataProvider(
     )
 
     fun legacyImportDescriptor(conversationsDbPathOverride: String? = null): LegacyImportDescriptor {
-        val resolvedConv = conversationsDbPathOverride
-            ?: conversationsDbFile?.takeIf { it.isFile }?.absolutePath
-        val resolvedHotShell = legacyHotShellDbFile?.takeIf { it.isFile }?.absolutePath
+        // Pass resolved paths straight through without `isFile`/`isDirectory` pre-filtering so
+        // Rust's `inspect_legacy_db_path`/`inspect_legacy_outbox_dir` treats `NotFound` as `None`
+        // while failing closed on broken symlinks or wrong-type entries.
+        val resolvedConv = conversationsDbPathOverride ?: conversationsDbFile?.absolutePath
+        val resolvedHotShell = legacyHotShellDbFile?.absolutePath
         val sqliteDir = legacyHotShellDbFile?.parentFile
-        val resolvedClient = sqliteDir?.let { File(it, LEGACY_CLIENT_DB_NAME) }
-            ?.takeIf { it.isFile }
-            ?.absolutePath
-        val resolvedOutboxDir = sqliteDir?.parentFile?.let { File(it, LEGACY_THREAD_OUTBOX_DIR) }
-            ?.takeIf { it.isDirectory }
-            ?.absolutePath
+        val resolvedClient = sqliteDir?.let { File(it, LEGACY_CLIENT_DB_NAME).absolutePath }
+        val resolvedOutboxDir = sqliteDir?.parentFile?.let { File(it, LEGACY_THREAD_OUTBOX_DIR).absolutePath }
         return LegacyImportDescriptor(
             hotShellDbPath = resolvedHotShell,
             clientDbPath = resolvedClient,
@@ -321,17 +319,17 @@ class SQLiteCatalogMetadataProvider(
             nowMs: Long = System.currentTimeMillis(),
             ffiPackage: String = UniFFINativeClientBridge.PKG,
         ): Boolean {
-            val generation = UniFFIReflectionSupport.toLongOrNull(
-                UniFFIReflectionSupport.invokeInstance(shellCacheHandle, "generation"),
-            ) ?: 0L
             val readClass = UniFFIReflectionSupport.enumConstant(
                 UniFFINativeClientBridge.resolveFfiClassName(ffiPackage, "CacheReadClass"),
                 "REQUIRED",
             )
+            val statusGen = UniFFIReflectionSupport.toLongOrNull(
+                UniFFIReflectionSupport.invokeInstance(shellCacheHandle, "generation"),
+            ) ?: 0L
             val status = UniFFIReflectionSupport.invokeInstance(
                 shellCacheHandle,
                 "legacyImportStatus",
-                generation,
+                statusGen,
                 readClass,
                 nowMs,
             )
@@ -341,10 +339,13 @@ class SQLiteCatalogMetadataProvider(
                 descriptor = descriptor,
                 ffiPackage = ffiPackage,
             )
+            val runGen = UniFFIReflectionSupport.toLongOrNull(
+                UniFFIReflectionSupport.invokeInstance(shellCacheHandle, "generation"),
+            ) ?: 0L
             val report = UniFFIReflectionSupport.invokeInstance(
                 shellCacheHandle,
                 "legacyImportRun",
-                generation,
+                runGen,
                 ffiSources,
                 nowMs,
             )

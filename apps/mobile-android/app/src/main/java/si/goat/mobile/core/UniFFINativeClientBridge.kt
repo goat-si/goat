@@ -160,43 +160,38 @@ class UniFFINativeClientBridge private constructor(
     /**
      * Reads authoritative global and per-environment shell card counts directly from Rust
      * `NativeClientHandle::shell_cards_summary()` (`RS-1`).
+     *
+     * Returns `null` when `shellCardsSummary()` or any per-environment `cardsCounts()` query fails
+     * (e.g. store suspended/paused/stale generation) so callers never mistake a failed read for an
+     * authoritative all-zero shell store.
      */
-    fun shellSummary(): NativeShellSummaryRecord = runCatching {
-        val raw = invokeInstance(handle, "shellCardsSummary") ?: return NativeShellSummaryRecord()
+    fun shellSummary(): NativeShellSummaryRecord? = runCatching {
+        val raw = invokeInstance(handle, "shellCardsSummary") ?: return null
         val total = readLong(raw, "total")
         val owned = readLong(raw, "ownedTotal")
         val unread = readLong(raw, "unreadTotal")
         val globalStatus = aggregateStatusBuckets(readProperty(raw, "byStatus") as? List<*>)
         val envBuckets = (readProperty(raw, "byEnvironment") as? List<*>).orEmpty().filterNotNull()
         val machines = LinkedHashMap<String, ThreadsShellMachineCounts>(envBuckets.size)
-        if (envBuckets.isNotEmpty()) {
-            val generation = UniFFIReflectionSupport.toLongOrNull(
-                invokeInstance(shellCache, "generation"),
-            ) ?: 0L
-            val readClass = runCatching {
-                enumConstant(resolveFfiClassName(ffiPackage, "CacheReadClass"), "REQUIRED")
-            }.getOrNull()
-            val filterClass = loadClassOrNull(resolveFfiClassName(ffiPackage, "FfiShellCardCountFilter"))
+        if (envBuckets.size == 1) {
+            val envId = readString(envBuckets[0], "key")
+            if (envId.isNotBlank()) {
+                machines[envId] = toMachineCounts(envId, readLong(envBuckets[0], "count"), globalStatus)
+            }
+        } else if (envBuckets.size > 1) {
+            val readClass = enumConstant(resolveFfiClassName(ffiPackage, "CacheReadClass"), "REQUIRED")
+            val filterClass = requireClass(resolveFfiClassName(ffiPackage, "FfiShellCardCountFilter"))
             for (bucket in envBuckets) {
                 val envId = readString(bucket, "key")
                 if (envId.isBlank()) continue
-                val envTotal = readLong(bucket, "count")
-                val envStatus = if (readClass != null && filterClass != null) {
-                    runCatching {
-                        val filter = constructRecord(filterClass, envId, null, false)
-                        val envCounts = invokeInstance(shellCache, "cardsCounts", generation, readClass, filter)
-                        aggregateStatusBuckets(envCounts?.let { readProperty(it, "byStatus") as? List<*> })
-                    }.getOrDefault(StatusCounts())
-                } else {
-                    StatusCounts()
-                }
-                machines[envId] = ThreadsShellMachineCounts(
-                    machineId = envId,
-                    totalCards = envTotal.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
-                    archivedCards = envStatus.archived.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
-                    runningCards = envStatus.running.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
-                    needsYouCards = envStatus.needsYou.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
-                )
+                val generation = UniFFIReflectionSupport.toLongOrNull(
+                    invokeInstance(shellCache, "generation"),
+                ) ?: 0L
+                val filter = constructRecord(filterClass, envId, null, false)
+                val envCounts = invokeInstance(shellCache, "cardsCounts", generation, readClass, filter)
+                    ?: return null
+                val envStatus = aggregateStatusBuckets(readProperty(envCounts, "byStatus") as? List<*>)
+                machines[envId] = toMachineCounts(envId, readLong(bucket, "count"), envStatus)
             }
         }
         NativeShellSummaryRecord(
@@ -208,22 +203,30 @@ class UniFFINativeClientBridge private constructor(
             totalNeedsYou = globalStatus.needsYou,
             machines = machines,
         )
-    }.getOrDefault(NativeShellSummaryRecord())
+    }.getOrNull()
 
     /**
      * Runs Rust's idempotent one-time legacy SQLite import into `shell-store.sqlite` (passing
      * `conversationsDbPath` into `FfiLegacyImportSources`, `RS-1`).
+     *
+     * Returns `true` once import reaches `COMPLETE` or `IMPORTED_PENDING_CLEANUP`, or `false` if
+     * deferred/interrupted/failed so callers can retry on the next foreground transition.
      */
     fun runLegacyShellImportIfNeeded(
         sources: SQLiteCatalogMetadataProvider.LegacyImportDescriptor,
         nowMs: Long = System.currentTimeMillis(),
         ffiPackage: String = this.ffiPackage,
-    ): Boolean = SQLiteCatalogMetadataProvider.runLegacyImportOnShellCache(
-        shellCacheHandle = shellCache,
-        descriptor = sources,
-        nowMs = nowMs,
-        ffiPackage = ffiPackage,
-    )
+    ): Boolean = try {
+        SQLiteCatalogMetadataProvider.runLegacyImportOnShellCache(
+            shellCacheHandle = shellCache,
+            descriptor = sources,
+            nowMs = nowMs,
+            ffiPackage = ffiPackage,
+        )
+    } catch (err: Throwable) {
+        GoatCoreLog.w("Legacy shell import deferred/failed: ${err.message ?: err::class.java.simpleName}")
+        false
+    }
 
     override fun openManagedSocket(environmentId: String, options: PenOpenSocketRequest, nowMs: Long) {
         val optsClass = requireClass("$PKG.PenOpenOptions")
@@ -828,6 +831,15 @@ class UniFFINativeClientBridge private constructor(
             directHintsPath = directHintsPath,
             ffiPackage = ffiPackage,
         )
+
+        private fun toMachineCounts(envId: String, total: Long, status: StatusCounts): ThreadsShellMachineCounts =
+            ThreadsShellMachineCounts(
+                machineId = envId,
+                totalCards = total.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                archivedCards = status.archived.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                runningCards = status.running.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                needsYouCards = status.needsYou.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+            )
 
         private fun aggregateStatusBuckets(rawBuckets: List<*>?): StatusCounts {
             if (rawBuckets.isNullOrEmpty()) return StatusCounts()
