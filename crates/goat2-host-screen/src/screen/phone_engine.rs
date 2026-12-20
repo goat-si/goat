@@ -107,6 +107,13 @@ impl Goat2PhoneEngine {
         Self::new(Arc::new(Goat2PhoneAdapter::for_daemon_provider(provider)))
     }
 
+    /// Constructs a phone engine attached directly to an existing `agent-iphone` UDS socket.
+    pub fn with_sidecar_socket(socket_path: impl Into<std::path::PathBuf>) -> Self {
+        Self::new(Arc::new(Goat2PhoneAdapter::with_sidecar_socket(
+            socket_path,
+        )))
+    }
+
     /// Constructs a phone engine wrapping an explicit [`Goat2PhoneAdapter`], fail-closed until
     /// a [`PhoneAccessPolicy`] is attached.
     pub fn new(adapter: Arc<Goat2PhoneAdapter>) -> Self {
@@ -306,17 +313,9 @@ impl Goat2PhoneEngine {
                     PhoneAccessDecision::Denied { code, .. } if is_paused_denial_code(code)
                 );
                 let pause_source = (device_stopped || policy_paused).then(|| {
-                    let adapter_src = self.adapter.pause_source(&binding.device_id);
-                    match (adapter_src, policy_paused) {
-                        (Some(a), true)
-                            if a.priority() >= goat2_phone::PauseSource::Operator.priority() =>
-                        {
-                            a
-                        }
-                        (_, true) => goat2_phone::PauseSource::Operator,
-                        (Some(a), false) => a,
-                        (None, false) => goat2_phone::PauseSource::Operator,
-                    }
+                    self.adapter
+                        .pause_source(&binding.device_id)
+                        .unwrap_or(goat2_phone::PauseSource::Operator)
                 });
                 if let Some(obj) = summary.as_object_mut() {
                     obj.insert("collabState".into(), json!(collab.as_str()));

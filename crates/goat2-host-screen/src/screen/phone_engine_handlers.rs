@@ -236,16 +236,10 @@ impl Goat2PhoneEngine {
                 .and_then(Value::as_bool)
                 == Some(true);
         if control_paused && let Some(obj) = reply.value.as_object_mut() {
-            let pause_source = match (self.adapter.pause_source(&binding.device_id), policy_paused)
-            {
-                (Some(a), true)
-                    if a.priority() >= goat2_phone::PauseSource::Operator.priority() =>
-                {
-                    Some(a)
-                }
-                (_, true) => Some(goat2_phone::PauseSource::Operator),
-                (src, false) => src,
-            };
+            let pause_source = self
+                .adapter
+                .pause_source(&binding.device_id)
+                .or(policy_paused.then_some(goat2_phone::PauseSource::Operator));
             match obj.get_mut("control").and_then(Value::as_object_mut) {
                 Some(ctrl) => {
                     ctrl.insert("paused".into(), json!(true));

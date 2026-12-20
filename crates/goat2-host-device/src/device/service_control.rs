@@ -47,11 +47,6 @@ impl DeviceService {
                     return Err(DeviceError::not_found(&host, device_id));
                 }
                 guard.paused_devices.insert(key);
-                if host == LOCAL_DEVICE_HOST_ID
-                    && let Some(bridge) = self.phone_bridge()
-                {
-                    bridge.record_operator_pause(device_id);
-                }
                 for d in &mut guard.state.devices {
                     if d.host_id == host && d.id == device_id {
                         d.paused = Some(true);
@@ -59,7 +54,18 @@ impl DeviceService {
                     }
                 }
                 guard.state.revision += 1;
-                return Ok(self.emit_state(&guard.state));
+                let emitted = self.emit_state(&guard.state);
+                let paused_id = resolved_id.clone();
+                drop(guard);
+                // Notify the phone bridge AFTER releasing `self.inner` so the adapter's
+                // `notify_pause_state_changed()` -> `devices.notify_state_changed()` callback
+                // can never self-deadlock on `self.inner.lock()` (#6793).
+                if host == LOCAL_DEVICE_HOST_ID
+                    && let Some(bridge) = self.phone_bridge()
+                {
+                    bridge.record_operator_pause(&paused_id);
+                }
+                return Ok(emitted);
             }
         };
         let (canonical_ios_udid, phys) = physical_ios_target.expect("physical iOS branch");
