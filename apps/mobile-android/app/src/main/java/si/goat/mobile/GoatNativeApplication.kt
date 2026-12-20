@@ -27,6 +27,7 @@ import si.goat.mobile.core.SharedPreferencesAppPreferencesStore
 import si.goat.mobile.core.ThreadsFilterStore
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.core.UniFFINativeClientBridge
+import si.goat.mobile.crash.CrashCaptureManager
 import si.goat.mobile.cutover.AndroidEncryptedSecretStore
 import si.goat.mobile.cutover.AndroidKeyStoreLookup
 import si.goat.mobile.cutover.CutoverHydrationResult
@@ -89,6 +90,15 @@ class GoatNativeApplication : Application() {
     private val liveClientInitFuture = AtomicReference<CompletableFuture<LiveGoatCoreClient?>?>(null)
     internal val preferencesStore: SharedPreferencesAppPreferencesStore by lazy {
         SharedPreferencesAppPreferencesStore(this)
+    }
+
+    /** Zero-SDK redacted crash capture & opt-in bounded report store (zero main-thread disk I/O). */
+    val crashCaptureManager: CrashCaptureManager by lazy {
+        CrashCaptureManager.forContext(
+            context = this,
+            appVersion = BuildConfig.VERSION_NAME,
+            appBuild = BuildConfig.VERSION_CODE.toString(),
+        )
     }
 
     @Volatile
@@ -155,11 +165,14 @@ class GoatNativeApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Failure-isolated synchronous handler installation (in-memory only, zero main-thread disk I/O).
+        runCatching { crashCaptureManager.install() }
         lifecycleDriver.attach(this)
         lifecycleDriver.registerMemoryParticipant(jvmCacheTrimParticipant)
         lifecycleDriver.registerLifecycleParticipant(jvmCacheTrimParticipant)
         preferencesStore.preloadAsync(appScope)
         appScope.launch(Dispatchers.IO) {
+            runCatching { crashCaptureManager.collectHistoricalProcessExits() }
             PhoneAlertPoster.ensureNotificationChannels(this@GoatNativeApplication)
             UnifiedMediaCache.initCacheDir(this@GoatNativeApplication.cacheDir)
             FleetSelectionStore.preload(this@GoatNativeApplication)
