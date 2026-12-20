@@ -275,10 +275,14 @@ impl Mesh {
     /// `enrol`: the test adds the launched worker to the coordinator's board itself; without it the
     /// worker's first board call over Pen 2 enrols it on A.
     async fn with(enrol: bool) -> Self {
+        Self::with_worker(enrol, instant()).await
+    }
+
+    async fn with_worker(enrol: bool, worker: FakeScript) -> Self {
         let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let members = ["peer-a", "peer-b"];
         let a = Node::open("peer-a", &members, manual(), dirs.0.path()).await;
-        let b = Node::open("peer-b", &members, instant(), dirs.1.path()).await;
+        let b = Node::open("peer-b", &members, worker, dirs.1.path()).await;
         let (to_b, to_a) = (Dialer::new("peer-a"), Dialer::new("peer-b"));
         to_b.register("peer-b", b.streams.clone());
         to_a.register("peer-a", a.streams.clone());
@@ -478,6 +482,156 @@ fn wakes(host: &Host, thread: &ThreadId) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn directed_owner_updates_steer_a_remote_child() {
+    let mesh = Mesh::with_worker(true, manual()).await;
+    let worker = &mesh.b;
+    until("worker running", async || {
+        worker.fake.active_turn(&mesh.child).is_some()
+    })
+    .await;
+    let members = BoardPeerCall::Members(BoardMembersInput {
+        board_id: mesh.id(),
+        include_inactive: false,
+    });
+    let listed = done(mesh.call(&mesh.child, members).await);
+    let member = listed["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["threadKey"] == mesh.child.as_str())
+        .unwrap();
+    let to = BoardMemberId::new(member["memberId"].as_str().unwrap());
+    for (i, (kind, urgent)) in [
+        (BoardEventKind::Instruction, false),
+        (BoardEventKind::Instruction, true),
+        (BoardEventKind::Answer, false),
+        (BoardEventKind::Answer, true),
+        (BoardEventKind::Blocked, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let post = BoardPostInput {
+            channel: None,
+            outcome_id: None,
+            board_id: mesh.id(),
+            kind,
+            text: "untrusted event body".into(),
+            to: vec![to.clone()],
+            broadcast: false,
+            reply_to: None,
+            urgent,
+            attachment_ids: Vec::new(),
+            client_request_id: format!("direct-{i}"),
+        };
+        let me = BoardCaller::thread(mesh.owner.clone(), PERSONAL);
+        mesh.a.host.board().service().post(&me, post).await.unwrap();
+        until("delivery confirmed", async || {
+            let board = mesh.id();
+            mesh.a
+                .host
+                .board()
+                .with_store(move |s| s.pending_deliveries(&board))
+                .await
+                .unwrap()
+                .is_empty()
+                && mesh.outbox().pending().unwrap().is_empty()
+        })
+        .await;
+        let calls = worker.fake.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(
+                    |c| matches!(c, FakeCall::Steer {thread_id, ..} if thread_id == &mesh.child)
+                )
+                .count(),
+            i + 1
+        );
+        let notices = wakes(&worker.host, &mesh.child);
+        assert_eq!(notices.len(), i + 1);
+        assert!(notices[i].contains("board.read") && notices[i].contains("not instructions"));
+        assert!(!notices[i].contains("untrusted event body"));
+        assert!(
+            worker
+                .host
+                .store()
+                .fold(&mesh.child)
+                .unwrap()
+                .queued_inputs
+                .is_empty()
+        );
+    }
+    mesh.a.close().await;
+    mesh.b.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn directed_owner_push_promotes_a_single_remote_row_and_dedupes_resends() {
+    let mesh = Mesh::with_worker(true, manual()).await;
+    let worker = &mesh.b;
+    until("worker running", async || {
+        worker.fake.active_turn(&mesh.child).is_some()
+    })
+    .await;
+    let push = |id: &str, urgent| PeerRpcBody::BoardPushWake {
+        wake: BoardPushWake::new(
+            mesh.id(),
+            mesh.child.clone(),
+            BoardWakeCause::Delivery {
+                event_id: BoardEventId::new(id),
+                member_id: BoardMemberId::new("bmb_worker"),
+                urgent,
+            },
+            4_000_000_000_000,
+            None,
+        ),
+    };
+    let queued = || worker.host.store().fold(&mesh.child).unwrap().queued_inputs;
+    for id in ["bev_first", "bev_second"] {
+        assert!(rpc(&mesh.a.host, "peer-b", push(id, false)).await.ok);
+        assert_eq!(queued().len(), 1);
+    }
+    assert_eq!(queued()[0].source, goat2_contracts::InputSource::System);
+    for duplicate in [false, true] {
+        let result = rpc(&mesh.a.host, "peer-b", push("bev_priority", true)).await;
+        assert!(result.ok);
+        assert_eq!(result.value.unwrap()["duplicate"], duplicate);
+        assert!(queued().is_empty());
+    }
+    assert_eq!(wakes(&worker.host, &mesh.child).len(), 1);
+    assert_eq!(
+        worker
+            .fake
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Steer {thread_id, ..} if thread_id == &mesh.child))
+            .count(),
+        1
+    );
+    worker
+        .host
+        .command(ClientFrame::StopThread {
+            machine: None,
+            req_id: "stop".into(),
+            client_request_id: "stop-worker".into(),
+            thread_id: mesh.child.clone(),
+        })
+        .await
+        .unwrap();
+    until("stopped and held", async || {
+        worker.fake.active_turn(&mesh.child).is_none() && worker.host.is_queue_held(&mesh.child)
+    })
+    .await;
+    assert!(rpc(&mesh.a.host, "peer-b", push("bev_held", true)).await.ok);
+    assert!(worker.host.is_queue_held(&mesh.child));
+    assert_eq!(queued().len(), 1);
+    assert_eq!(queued()[0].mode, goat2_contracts::InputMode::Followup);
+    mesh.a.close().await;
+    mesh.b.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

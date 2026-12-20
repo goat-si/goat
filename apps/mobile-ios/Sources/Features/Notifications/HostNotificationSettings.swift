@@ -48,6 +48,8 @@ public struct HostNotificationSettings: Equatable, Sendable {
     public var awayAfterSecs: Int
     public var heldEscalationSecs: Int
     public var muteExemptNeedsYou: Bool
+    /// Which agents may alert this account (goat2 #6446). Nil: the computer did not send it, which reads as all agents.
+    public var agentScope: AgentNotificationScope?
 
     public init(
         quietHours: HostQuietHours? = nil,
@@ -55,8 +57,10 @@ public struct HostNotificationSettings: Equatable, Sendable {
         phoneOnlyWhenAway: Bool = true,
         awayAfterSecs: Int = 60,
         heldEscalationSecs: Int = 30,
-        muteExemptNeedsYou: Bool = true
+        muteExemptNeedsYou: Bool = true,
+        agentScope: AgentNotificationScope? = nil
     ) {
+        self.agentScope = agentScope
         self.quietHours = quietHours
         self.turnCompleteMode = turnCompleteMode
         self.phoneOnlyWhenAway = phoneOnlyWhenAway
@@ -67,6 +71,12 @@ public struct HostNotificationSettings: Equatable, Sendable {
 
     /// A missing window reads as off, 22:00-08:00 (HostNotificationSettingsSection.tsx:128).
     public var resolvedQuietHours: HostQuietHours { quietHours ?? Self.fallbackQuiet }
+}
+
+/// Host AgentNotificationScope (goat2 #6446, crates/goat2-contracts notifications.rs). Raw values are the wire names.
+public enum AgentNotificationScope: String, Equatable, Sendable, CaseIterable {
+    case allAgents = "all_agents"
+    case ownedAgentsOnly = "owned_agents_only"
 }
 
 public struct HostNotificationSettingsSnapshot: Equatable, Sendable {

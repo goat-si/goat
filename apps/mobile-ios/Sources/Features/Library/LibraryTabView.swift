@@ -12,12 +12,14 @@ public struct LibraryTabView: View {
     private struct CapabilityKey: Equatable {
         let machineID: String?
         let connected: Bool
+        let accessRevision: Int
     }
 
     @Environment(\.goatPalette) private var palette
     @Bindable public var workspace: WorkspaceViewModel
     @State private var model: LibraryTabModel
     @State private var artifactRefreshKey = 0
+    @State private var memoryAccessRevision = 0
     private let notices = ArtifactNoticeCenter.shared
 
     public init(
@@ -93,7 +95,7 @@ public struct LibraryTabView: View {
             )
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(palette.screen.color)
+        .background(ThreadRNFeedStyle.threadCanvas(for: palette).color.ignoresSafeArea())
         .overlay(alignment: .bottom) { noticeToast }
         .onAppear {
             let model = model
@@ -116,13 +118,16 @@ public struct LibraryTabView: View {
             // RN reloads the list when Library regains focus (`LibraryTabScreen.tsx:136-137`).
             if wasOpen, !isOpen { artifactRefreshKey += 1 }
         }
-        .task(id: machine?.id) {
-            guard let machine else { return }
-            await model.loadProjects(machineID: machine.id, client: libraryClient)
+        .onReceive(NotificationCenter.default.publisher(for: .goatLiveMemoryAccessDidChange)) { event in
+            guard let id = event.object as? String, id == machine?.id else { return }
+            memoryAccessRevision &+= 1
         }
-        .task(id: CapabilityKey(machineID: machine?.id, connected: machine.map(LibraryTabModel.isConnected) ?? false)) {
+        .task(id: CapabilityKey(machineID: machine?.id, connected: machine.map(LibraryTabModel.isConnected) ?? false,
+                                accessRevision: memoryAccessRevision)) {
             guard let machine else { return }
             await model.loadCapabilities(machineID: machine.id, connected: LibraryTabModel.isConnected(machine), client: libraryClient)
+            guard !Task.isCancelled else { return }
+            await model.loadProjects(machineID: machine.id, client: libraryClient)
         }
         .task(id: notices.message) {
             guard notices.message != nil else { return }
@@ -135,9 +140,11 @@ public struct LibraryTabView: View {
         withAnimation(.snappy(duration: 0.18)) { workspace.librarySegment = segment }
     }
 
-    /// RN segmented control (`LibraryTabScreen.tsx:376-416`).
+    /// RN segmented control (`LibraryTabScreen.tsx:376-416`): white track on white canvas with a soft tonal active pill.
     private var segmentedControl: some View {
-        HStack(spacing: 4) {
+        let isDark = RNWorkspaceSurfaces.isDark(palette)
+        let activeFill = isDark ? palette.groupedCard.color : GoatHexColor(hex: 0xEFF1F5).color
+        return HStack(spacing: 4) {
             ForEach(LibrarySegment.allCases) { item in
                 let isActive = segment == item
                 Button { select(item) } label: {
@@ -145,8 +152,8 @@ public struct LibraryTabView: View {
                         .font(.subheadline.weight(isActive ? .semibold : .medium))
                         .foregroundStyle(isActive ? palette.foreground.color : palette.foregroundMuted.color)
                         .frame(maxWidth: .infinity, minHeight: 36)
-                        .background(isActive ? palette.card.color : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(isActive ? activeFill : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -155,7 +162,7 @@ public struct LibraryTabView: View {
             }
         }
         .padding(4)
-        .background(palette.groupedCard.color)
+        .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.bottom, 12)
@@ -173,7 +180,7 @@ public struct LibraryTabView: View {
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
             switch chip {
             case .label(let label):

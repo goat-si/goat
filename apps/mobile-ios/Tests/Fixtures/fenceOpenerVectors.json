@@ -1,0 +1,126 @@
+{
+  "_comment": "Fence opener lines shared by packages/goat2-client (fenceOpener.test.ts), apps/web (speech/linearFenceScan.test.ts) and apps/mobile (lib/linearFenceScan.test.ts). A text is a string or a list of strings and [text, times] repeats. \"opener\" is the result of ^ {0,3}(`{3,}|~{3,})([^\\r\\n]*)$ (null when it does not match); \"opens\" adds the CommonMark rule that a backtick fence's info has no backtick.",
+  "vectors": [
+    {
+      "line": "```",
+      "opener": {
+        "fence": "```",
+        "info": ""
+      },
+      "opens": true
+    },
+    {
+      "line": "```ts",
+      "opener": {
+        "fence": "```",
+        "info": "ts"
+      },
+      "opens": true
+    },
+    {
+      "line": "~~~~ genui",
+      "opener": {
+        "fence": "~~~~",
+        "info": " genui"
+      },
+      "opens": true
+    },
+    {
+      "line": "   ```js",
+      "opener": {
+        "fence": "```",
+        "info": "js"
+      },
+      "opens": true
+    },
+    {
+      "line": "    ```js",
+      "opener": null,
+      "opens": false
+    },
+    {
+      "line": "\t```js",
+      "opener": null,
+      "opens": false
+    },
+    {
+      "line": "``",
+      "opener": null,
+      "opens": false
+    },
+    {
+      "line": "``` a`b",
+      "opener": {
+        "fence": "```",
+        "info": " a`b"
+      },
+      "opens": false
+    },
+    {
+      "line": "~~~ a`b~",
+      "opener": {
+        "fence": "~~~",
+        "info": " a`b~"
+      },
+      "opens": true
+    },
+    {
+      "line": "```~~~",
+      "opener": {
+        "fence": "```",
+        "info": "~~~"
+      },
+      "opens": true
+    },
+    {
+      "line": "```genui\rx",
+      "opener": null,
+      "opens": false
+    },
+    {
+      "line": "```genui\r",
+      "opener": null,
+      "opens": false
+    },
+    {
+      "line": [
+        [
+          "`",
+          65000
+        ],
+        "\rgenui"
+      ],
+      "opener": null,
+      "opens": false
+    },
+    {
+      "line": [
+        [
+          "~",
+          65000
+        ],
+        "\rgenui"
+      ],
+      "opener": null,
+      "opens": false
+    },
+    {
+      "line": [
+        [
+          "`",
+          65000
+        ]
+      ],
+      "opener": {
+        "fence": [
+          [
+            "`",
+            65000
+          ]
+        ],
+        "info": ""
+      },
+      "opens": true
+    }
+  ]
+}

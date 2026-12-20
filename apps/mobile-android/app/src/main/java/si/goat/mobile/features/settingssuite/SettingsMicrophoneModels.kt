@@ -97,7 +97,7 @@ object SettingsMicrophoneModel {
             add(if (status != null) "$base · $status" else base)
             model.linkedFrom?.takeIf { it.isNotBlank() }?.let { add("Using $it") }
             model.benchmark?.let { bench ->
-                val showGpu = acceleration?.startsWith("gpu:") == true || bench.gpuSeconds != null
+                val showGpu = acceleration?.startsWith("gpu:", ignoreCase = true) == true
                 val parts = buildList {
                     add("CPU " + (bench.cpuSeconds?.let { "$it s" } ?: "not benchmarked"))
                     if (showGpu) {

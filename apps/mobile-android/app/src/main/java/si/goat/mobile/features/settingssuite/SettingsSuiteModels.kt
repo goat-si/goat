@@ -11,6 +11,7 @@ enum class SettingsRoute(val title: String) {
     PAIRED_HOSTS("Machines"),
     NOTIFICATIONS("Notifications"),
     APPEARANCE("Appearance"),
+    KEYBOARD("Keyboard"),
     LANGUAGE("Language"),
     NAVIGATION_TABS("Navigation tabs"),
     MICROPHONE("Microphone"),
@@ -59,6 +60,11 @@ data class SettingsEnvironment(
     val penTarget: String? = null,
     val platform: String? = null,
     val computerUseToolsAvailable: Boolean? = null,
+    val mobileRoutineCrud: Boolean = false,
+    val settingsWrite: Boolean = false,
+    val canOperateRoutines: Boolean = false,
+    val canToggleRoutines: Boolean = false,
+    val canRunRoutines: Boolean = false,
     val computerUseRunning: Boolean? = null,
 )
 
@@ -122,8 +128,9 @@ object SettingsSurface {
     /**
      * Selected targets are connected environments inside the scope, matching
      * connectedSettingsTargets. serverTargetCount counts selected V1 hosts
-     * (SettingsRouteScreen.tsx:301). goatBotHomeSupported also requires the
-     * selection-level legacyPrimarySelection flag to be false (availability.ts:168).
+     * (SettingsRouteScreen.tsx:301). goatBotHomeSupported looks at every connected computer, whatever the scope,
+     * like RN's home.supported (useMobileGoatBotHomeSettings.ts:27,39), and also requires the selection-level
+     * legacyPrimarySelection flag to be false (availability.ts:168).
      */
     fun resolve(
         environments: List<SettingsEnvironment>,
@@ -160,7 +167,7 @@ object SettingsSurface {
             serverTargetCount = serverTargets.size,
             goat2MemoryTargets = goat2Targets.filter { it.memoryReachable },
             v1MemoryTargets = serverTargets.filter { it.memoryReachable },
-            goatBotHomeSupported = selectedTargets.any { it.supportsHome } && !legacyPrimarySelection,
+            goatBotHomeSupported = environments.any { it.connected && it.supportsHome } && !legacyPrimarySelection,
         )
     }
 }
@@ -182,7 +189,11 @@ data class SettingsHubRow(
     val searchTerms: List<String> = emptyList(),
     val disabled: Boolean = false,
     val externalUrl: String? = null,
+    val valuePosition: SettingsHubValuePosition = SettingsHubValuePosition.TRAILING,
 )
+
+/** Where a hub row draws its value: after the label, or under it (RN SettingsRow valuePosition). */
+enum class SettingsHubValuePosition { TRAILING, BELOW }
 
 data class SettingsHubSectionRows(
     val section: SettingsHubSection,
@@ -227,6 +238,7 @@ object SettingsHub {
                         route = null,
                         value = "Connect with Tailscale for now.",
                         externalUrl = "https://tailscale.com/kb/1017/install",
+                        valuePosition = SettingsHubValuePosition.BELOW, // SettingsRouteScreen.tsx:185-198
                     ),
                 )
             }
@@ -500,5 +512,33 @@ sealed interface SettingsConfirmation {
         override val confirmLabel: String = "Remove checkout"
         override val message: String =
             "Remove checkout " + '"' + path + '"' + " and delete its threads? Files on disk are not touched."
+    }
+
+    /**
+     * Archived thread deletion confirmation (RN useThreadListActions.ts:255-313).
+     * [softDeleteReceipts] mirrors RN's `host_status.softDeleteReceipts`: `null` (unknown) promises no recovery.
+     */
+    data class DeleteArchivedThread(
+        val threadId: String,
+        val environmentId: String = "",
+        val threadTitle: String,
+        val softDeleteReceipts: Boolean? = null,
+        val isRemoteMachine: Boolean = false,
+        val machine: String = "",
+    ) : SettingsConfirmation {
+        override val title: String = "Delete thread?"
+        override val confirmLabel: String = "Delete"
+        override val message: String = when {
+            isRemoteMachine -> {
+                val host = machine.trim().ifEmpty { "its machine" }
+                "\u201c$threadTitle\u201d is deleted on $host. Only $host can restore it, from its Recently deleted list if it keeps one."
+            }
+            softDeleteReceipts == false ->
+                "\u201c$threadTitle\u201d and its conversation history are deleted permanently."
+            softDeleteReceipts == true ->
+                "\u201c$threadTitle\u201d moves to Recently deleted. You can restore it for 7 days from Settings \u203a Memory & Storage \u203a Archived threads on your computer."
+            else ->
+                "\u201c$threadTitle\u201d may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days."
+        }
     }
 }

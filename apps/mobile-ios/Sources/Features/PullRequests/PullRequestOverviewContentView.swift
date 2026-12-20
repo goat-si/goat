@@ -47,42 +47,42 @@ public struct PullRequestOverviewContentView: View {
         return VStack(alignment: .leading, spacing: 0) {
             Button { isStackExpanded.toggle() } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: "square.stack.3d.up").font(.system(size: 15, weight: .medium)).foregroundStyle(palette.icon.color)
+                    Image(systemName: "square.stack.3d.up").font(.system(size: 15, weight: .medium)).foregroundStyle(palette.icon.color).accessibilityHidden(true)
                     Text("Stack").font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
                     Spacer(minLength: 4)
-                    Text("\(pos) of \(total)").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
-                    Image(systemName: isStackExpanded ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
+                    Text(PullRequestNumberFormatting.stackPositionSummary(position: pos, total: total)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
+                    Image(systemName: isStackExpanded ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
                 }
                 .padding(GoatTokens.Layout.cardPadding).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(PullRequestNumberFormatting.stackHeaderAccessibilityLabel(position: pos, total: total, isFresh: viewModel.isStackLoaded && viewModel.stackLoadError == nil && stack.isFresh))
+            .accessibilityValue(PullRequestNumberFormatting.stackHeaderAccessibilityValue(isExpanded: isStackExpanded))
 
             if isStackExpanded {
                 hairline
                 ForEach(Array(stack.layers.enumerated()), id: \.element.id) { index, layer in
                     if index > 0 { hairline }
-                    Button {
-                        guard !layer.isCurrent else { return }
-                        navigator?.navigate(.pullRequest(environmentId: viewModel.target.environmentId, projectId: layer.projectId, repository: layer.repository, number: layer.number, host: viewModel.target.host))
-                    } label: {
-                        HStack(spacing: 10) {
-                            PullRequestStatusGlyphView(state: layer.state, isDraft: layer.isDraft, size: 14)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(PullRequestNumberFormatting.stackLayerPrimaryTitle(title: layer.title, headBranch: layer.headBranch)).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).lineLimit(1)
-                                Text(PullRequestNumberFormatting.stackLayerDetail(number: layer.number, position: index + 1, total: stack.layers.count)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits().lineLimit(1)
-                            }
-                            Spacer(minLength: 4)
-                            if layer.isCurrent {
-                                Text("Current").font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color)
-                                    .padding(.horizontal, 8).padding(.vertical, 3).background(palette.groupedCard.color).clipShape(Capsule())
-                            } else {
-                                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
-                            }
+                    let label = PullRequestNumberFormatting.stackLayerAccessibilityLabel(title: layer.title, headBranch: layer.headBranch, number: layer.number, position: index + 1, total: stack.layers.count, state: layer.state, isDraft: layer.isDraft, isCurrent: layer.isCurrent)
+                    let row = HStack(spacing: 10) {
+                        PullRequestStatusGlyphView(state: layer.state, isDraft: layer.isDraft, size: 14)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(PullRequestNumberFormatting.stackLayerPrimaryTitle(title: layer.title, headBranch: layer.headBranch)).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).lineLimit(1)
+                            Text(PullRequestNumberFormatting.stackLayerDetail(number: layer.number, position: index + 1, total: stack.layers.count)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits().lineLimit(1)
                         }
-                        .padding(.horizontal, GoatTokens.Layout.cardPadding).padding(.vertical, 10)
-                        .background(layer.isCurrent ? palette.rowSelected.color : Color.clear).contentShape(Rectangle())
+                        Spacer(minLength: 4)
+                        if layer.isCurrent {
+                            Text("Current").font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color).padding(.horizontal, 8).padding(.vertical, 3).background(palette.groupedCard.color).clipShape(Capsule())
+                        } else {
+                            Text(PullRequestNumberFormatting.stackLayerStatusLabel(state: layer.state, isDraft: layer.isDraft)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
+                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
+                        }
+                    }.padding(.horizontal, GoatTokens.Layout.cardPadding).padding(.vertical, 10).background(layer.isCurrent ? palette.rowSelected.color : Color.clear).contentShape(Rectangle())
+                    if layer.isCurrent {
+                        row.accessibilityElement(children: .ignore).accessibilityLabel(label)
+                    } else {
+                        Button { navigator?.navigate(.pullRequest(environmentId: viewModel.target.environmentId, projectId: layer.projectId, repository: layer.repository, number: layer.number, host: viewModel.target.host)) } label: { row }.buttonStyle(.plain).accessibilityLabel(label)
                     }
-                    .buttonStyle(.plain).disabled(layer.isCurrent)
                 }
                 hairline
                 Text("Base: \(stack.baseBranch). Open a layer to review it or merge the stack through that layer.")

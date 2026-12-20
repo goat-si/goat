@@ -5,6 +5,7 @@ public struct ThreadAgentsRouteScreen: View {
     @State private var model: ThreadAgentsViewModel
     private let navigator: GoatNavigator
     @Environment(\.goatPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedPhases: [String: String] = [:]
 
     public init(ref: GoatThreadRef, client: any GoatCoreClientProtocol, navigator: GoatNavigator) {
@@ -22,6 +23,8 @@ public struct ThreadAgentsRouteScreen: View {
         // Without stop permission RN hides Stop and says nothing (SubagentStopButton.tsx:23-33).
         content
         .background(palette.sheet.color)
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
         .navigationTitle("Agents")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -132,7 +135,11 @@ public struct ThreadAgentsRouteScreen: View {
                     VStack(alignment: .leading, spacing: 0) {
                         row(member, now: now, allowStop: false)
                         if member.status == .failed, let raw = model.roster?.failureDetailsByAgentID[member.id], let error = subagentCardDetail(raw) {
-                            Text(error).font(.caption).foregroundStyle(palette.danger.color).padding(.leading, 20)
+                            // RN colors a failed member's error with the failed tone's adaptive rose, on one line
+                            // (ThreadWorkflowGroup.tsx:270-274, SUBAGENT_TONE_TEXT_CLASS.failed).
+                            Text(error).font(.caption).lineLimit(1)
+                                .foregroundStyle(agentToneHex(.failed, dark: colorScheme == .dark)?.color ?? palette.danger.color)
+                                .padding(.leading, 20)
                         }
                     }
                 }
@@ -149,11 +156,21 @@ public struct ThreadAgentsRouteScreen: View {
     }
 
     private func open(_ target: AgentOpenTarget) {
+        ThreadAgentsNavigation.open(target, navigator: navigator)
+    }
+}
+
+enum ThreadAgentsNavigation {
+    @MainActor @discardableResult
+    static func open(_ target: AgentOpenTarget, navigator: GoatNavigator) -> Bool {
         // RN ThreadAgentsSheet.tsx:87-103 tries a thread inspector first on wide layouts. Shell hook: use that
         // inspector once native supports thread content; until then replace this leaf on every width.
         let route = GoatRoute.thread(.existing(GoatThreadRef(environmentId: target.environmentID, threadId: target.threadID)))
-        guard navigator.registry.canDraw(route) else { return }
+        guard navigator.registry.canDraw(route) else { return false }
+        // RN plays a selection haptic before opening the child (ThreadAgentsSheet.tsx:87-88).
+        GoatHaptics.shared.trigger(.selectionTick)
         navigator.goBack()
-        navigator.navigate(route)
+        // The linked-thread step (#6721): stay, go back to the thread below, or push (useOpenLinkedThread.ts:20-34).
+        return navigator.openLinkedThread(GoatThreadRef(environmentId: target.environmentID, threadId: target.threadID))
     }
 }

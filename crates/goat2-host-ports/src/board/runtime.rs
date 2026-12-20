@@ -4,24 +4,31 @@
 //! Opening it touches nothing on disk; a board folder appears only when a board is created.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use goat2_board::store::{BoardStore, FileBoardStore};
 use goat2_board::{
-    AuthenticatedPrincipal, BoardEffectiveWakePolicy, BoardError, BoardResult, Clock, SystemClock,
+    AuthenticatedPrincipal, BoardEffectiveWakePolicy, BoardError, BoardResult, BoardStallTracker,
+    Clock, StallDecision, StallMonitorConfig, StallSnapshot, SystemClock, diagnose_stall,
 };
-use goat2_contracts::{BoardId, BoardMembersInput, BoardSummary, BoardTrustPartition, ThreadId};
+use goat2_contracts::{
+    BoardId, BoardMemberStatus, BoardMembersInput, BoardStatusMember, BoardStatusResult,
+    BoardSummary, BoardTrustPartition, ThreadId,
+};
 
 use super::{
     AttachmentBlobIndex, BoardEffectHub, BoardEffects, BoardService, BoardServiceResult,
     StoreBoardService, ThreadBlobAttachments,
 };
 
-/// The host's board store, service, effect hub and attachment admission.
+/// The host's board store, service, effect hub, attachment admission, and 0-token stall tracker.
 pub struct HostBoardRuntime {
     threads_root: PathBuf,
     service: Arc<StoreBoardService<FileBoardStore>>,
     effects: Arc<BoardEffectHub>,
+    stall_tracker: Mutex<BoardStallTracker>,
+    stall_notify: Arc<tokio::sync::Notify>,
 }
 
 impl HostBoardRuntime {
@@ -52,6 +59,8 @@ impl HostBoardRuntime {
             threads_root,
             service,
             effects,
+            stall_tracker: Mutex::new(BoardStallTracker::default()),
+            stall_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -250,5 +259,134 @@ impl HostBoardRuntime {
     /// host that stops without this only replays the journal on the next open.
     pub fn flush(&self) -> BoardResult<()> {
         self.store().flush()
+    }
+
+    /// Updates the 0-token stall monitor thresholds (tests shrink grace/backoff/dormancy).
+    pub fn set_stall_config(&self, config: StallMonitorConfig) {
+        self.stall_tracker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_config(config);
+        self.stall_notify.notify_one();
+    }
+
+    /// Current poll cadence for the host 0-token stall monitor task.
+    pub fn stall_poll_interval(&self) -> Duration {
+        let cfg = self
+            .stall_tracker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .config();
+        let half = (cfg.grace_ms / 2).min(cfg.alert_interval_ms / 2);
+        Duration::from_millis(half.clamp(25, 5_000))
+    }
+
+    /// Records a committed board post so a dormant monitor auto-resumes and wakes.
+    pub fn note_board_post(&self, board_id: &BoardId, high_water: u64, now_ms: u64) {
+        self.stall_tracker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .on_board_post(board_id, high_water, now_ms);
+        self.stall_notify.notify_one();
+    }
+
+    /// Removes a tombstoned board from the stall monitor.
+    pub fn note_board_tombstoned(&self, board_id: &BoardId) {
+        self.stall_tracker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .on_board_tombstoned(board_id);
+    }
+
+    /// Active (non-dormant) boards currently watched by the 0-token stall monitor.
+    pub fn active_stall_boards(&self) -> Vec<BoardId> {
+        self.stall_tracker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .active_boards()
+    }
+
+    /// Notifier that wakes the 0-token stall monitor when a board resumes or config changes.
+    pub fn stall_notify(&self) -> &Arc<tokio::sync::Notify> {
+        &self.stall_notify
+    }
+
+    /// Evaluates one enriched board snapshot against the 0-token stall tracker.
+    pub fn evaluate_stall(&self, snapshot: &StallSnapshot, now_ms: u64) -> StallDecision {
+        self.stall_tracker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .evaluate(snapshot, now_ms)
+    }
+
+    /// Computes live `BoardStatusResult` (roster with `working`/`waiting`/`done`/`muted`,
+    /// `read_seq`, `last_post_seq`, `unread_count`, and deterministic stall diagnosis).
+    pub async fn board_status(
+        &self,
+        host: &dyn crate::api::WsHost,
+        board_id: &BoardId,
+    ) -> BoardServiceResult<BoardStatusResult> {
+        let id = board_id.clone();
+        let (summary, mut snapshot) = self.with_store(move |st| st.stall_snapshot(&id)).await?;
+        let owner = board_id.owner_thread_id();
+        let mut local_host_name = None;
+        let mut roster = Vec::with_capacity(snapshot.members.len());
+        for m in &mut snapshot.members {
+            let card = host.store().card(&m.thread_key);
+            let working =
+                m.active && !m.muted && card.as_ref().is_some_and(|c| c.active_run_id.is_some());
+            m.working = working;
+            m.held = host.board_thread_held(&m.thread_key);
+            m.remote = card.is_none();
+            let state = if working {
+                BoardMemberStatus::Working
+            } else if m.done {
+                BoardMemberStatus::Done
+            } else if m.muted {
+                BoardMemberStatus::Muted
+            } else {
+                BoardMemberStatus::Waiting
+            };
+            let host_name = if card.is_some() {
+                Some(
+                    local_host_name
+                        .get_or_insert_with(|| super::local_board_host(host))
+                        .clone(),
+                )
+            } else {
+                owner
+                    .as_ref()
+                    .and_then(|o| host.board_peer_name(o, &m.thread_key))
+            };
+            let visible_floor = m.joined_at_seq.saturating_sub(1);
+            let unread_count = summary
+                .high_water
+                .saturating_sub(m.last_read_seq.max(visible_floor));
+            roster.push(BoardStatusMember {
+                member_id: m.member_id.clone(),
+                thread_key: m.thread_key.clone(),
+                is_owner: m.is_owner,
+                alias: m.alias.clone(),
+                host_name,
+                state,
+                muted: m.muted,
+                read_seq: m.last_read_seq,
+                last_post_seq: m.last_post_seq,
+                unread_count,
+                active: m.active,
+            });
+        }
+        let diagnosis = diagnose_stall(&snapshot);
+        let (alerts_sent, dormant) = self
+            .stall_tracker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .state_for(board_id);
+        Ok(BoardStatusResult {
+            board_id: board_id.clone(),
+            summary,
+            roster,
+            stall: diagnosis.to_wire(alerts_sent, dormant),
+        })
     }
 }

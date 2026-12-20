@@ -35,11 +35,18 @@ public struct AddEnvironmentView: View {
                     .padding(.bottom, 36)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: viewModel.advancedExpanded) { _, expanded in
-                if expanded { withAnimation { proxy.scrollTo(AddEnvironmentContent.manualAnchor, anchor: .bottom) } }
+            .onChange(of: viewModel.scrollRequest) { _, request in
+                guard let request else { return }
+                switch request.target {
+                case .pairingCard:
+                    dismissKeyboard()
+                    withAnimation { proxy.scrollTo(AddEnvironmentContent.topAnchor, anchor: .top) }
+                case .manualInput:
+                    withAnimation { proxy.scrollTo(AddEnvironmentContent.manualAnchor, anchor: .bottom) }
+                }
             }
         }
-        .background(palette.screen.color.ignoresSafeArea())
+        .background((presentation == .formSheet ? palette.sheet.color : palette.screen.color).ignoresSafeArea())
         .navigationTitle(viewModel.title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -52,7 +59,18 @@ public struct AddEnvironmentView: View {
             viewModel.feedback.event == .success ? .success : .error
         }
         .task {
-            if !viewModel.pairingReady { await viewModel.load() }
+            let pairingModel = viewModel
+            pairingModel.accountCard?.onMachineConnected = { [weak pairingModel] in
+                await pairingModel?.refreshPairedMachines()
+            }
+            if !pairingModel.pairingReady { await pairingModel.load() }
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
+                .debounce(for: .milliseconds(150), scheduler: DispatchQueue.main)
+        ) { _ in
+            guard viewModel.pairingReady else { return }
+            Task { await viewModel.refreshPairedMachines() }
         }
         .onDisappear {
             // 12C's approval sheet covers this screen without ending the pairing attempt.
@@ -96,10 +114,18 @@ public struct AddEnvironmentView: View {
         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
         #endif
     }
+
+    /// RN `Keyboard.dismiss()` at the start of `revealPairingCardAtTop`.
+    private func dismissKeyboard() {
+        #if canImport(UIKit) && !os(macOS)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
 }
 
 /// The screen's sections in RN order. Split from the container so headless renders can draw it without a scroll view.
 struct AddEnvironmentContent: View {
+    static let topAnchor = "pairing-top"
     static let manualAnchor = "pairing-advanced"
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: PairingViewModel
@@ -109,6 +135,9 @@ struct AddEnvironmentContent: View {
         VStack(alignment: .leading, spacing: 26) {
             IncomingPenLinkCard(viewModel: viewModel)
             PairingViewCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
+            if let accountCard = viewModel.accountCard {
+                CloudAccountCardView(viewModel: accountCard, isDisabled: viewModel.accountCardDisabled)
+            }
             VStack(alignment: .leading, spacing: 8) {
                 PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
                 hint(viewModel.scanHint)
@@ -116,7 +145,9 @@ struct AddEnvironmentContent: View {
                     hint(PairingCopy.cameraOnlyOnTap)
                 }
                 hint(PairingCopy.tailscaleNote)
-                hint(PairingCopy.noAccountNote)
+                if viewModel.showsNoAccountNote {
+                    hint(PairingCopy.noAccountNote)
+                }
             }
             PairedMachinesSection(viewModel: viewModel)
             if let diagnosis = viewModel.diagnosis {
@@ -135,6 +166,7 @@ struct AddEnvironmentContent: View {
             PairingManualSection(viewModel: viewModel)
                 .id(Self.manualAnchor)
         }
+        .id(Self.topAnchor)
     }
 
     private func hint(_ text: String) -> some View {

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_route_title">결정</string>
+    <string name="decisions_route_intro">스레드에서 확인이 필요한 질문, 승인, 결정 목록이에요.</string>
+    <string name="decisions_route_history">결정 수신함 및 기록</string>
+    <string name="decisions_route_loading">결정을 불러오는 중…</string>
+    <string name="decisions_route_checking_more">결정 목록을 더 확인하는 중…</string>
+    <string name="decisions_route_empty">대기 중인 스레드 요청이 없어요</string>
+    <string name="decisions_route_empty_detail">연결된 환경에서 들어온 대기 중인 질문과 승인이 여기에 표시돼요.</string>
+    <string name="decisions_route_checking">답변하기 전에 이 결정을 확인하고 있어요.</string>
+    <string name="decisions_route_loaded">%1$d건 불러옴</string>
+    <string name="decisions_route_one_waiting">대기 중인 결정 1건</string>
+    <string name="decisions_route_waiting">대기 중인 결정 %1$d건</string>
+    <string name="decisions_route_asked_by">%1$s의 에이전트가 요청했어요</string>
+    <string name="decisions_route_status">%1$s · %2$s</string>
+    <string name="decisions_route_position">%2$d개 중 %1$d번째</string>
+    <string name="decisions_route_checking_decision">결정 확인 중</string>
+    <string name="decisions_route_parent_handling">%1$s에서 먼저 처리 중이에요. 직접 응답할 수도 있어요.</string>
+    <string name="decisions_route_parent_default">상위 에이전트가 먼저 처리하고 있어요. 직접 답변할 수도 있어요.</string>
+    <string name="decisions_route_handed_by">%1$s님이 넘겨준 요청: %2$s</string>
+    <string name="decisions_route_skip">건너뛰기</string>
+    <string name="decisions_route_thread">스레드로 이동</string>
+    <string name="decisions_route_attachments">첨부 파일과 함께 답변하려면 스레드를 열어 주세요.</string>
+    <string name="decisions_route_error">일부 결정을 불러오지 못했어요.</string>
+    <string name="decisions_route_fill">대기 중인 답변 입력</string>
+</resources>

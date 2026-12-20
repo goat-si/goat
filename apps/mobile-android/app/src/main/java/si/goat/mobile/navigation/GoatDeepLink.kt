@@ -2,6 +2,7 @@ package si.goat.mobile.navigation
 
 import java.net.URLDecoder
 import java.util.concurrent.atomic.AtomicInteger
+import si.goat.mobile.BuildConfig
 import si.goat.mobile.ui.workspace.WorkspaceTab
 
 /**
@@ -27,8 +28,19 @@ sealed interface GoatDeepLink {
     data class Route(val route: GoatRoute) : GoatDeepLink
 
     companion object {
-        /** Every scheme a GOAT build registers (packages/goat2-client/src/shared/mobileAppIdentity.ts:44-49). */
-        val schemes: Set<String> = setOf("goat2", "goat2-dev", "goat2-preview")
+        /**
+         * RN's three schemes, which RN accepts on every build (APP_SCHEMES, packages/goat2-client/src/shared/
+         * mobileAppIdentity.ts:44-49: "links may arrive on any of them"), plus this build's own scheme, the one its
+         * manifest registers (BuildConfig.APP_SCHEME, set beside the appScheme placeholder in app/build.gradle.kts).
+         * Another flavor's native scheme is not this app's and opens nothing.
+         */
+        val schemes: Set<String> = setOf("goat2", "goat2-dev", "goat2-preview", BuildConfig.APP_SCHEME)
+
+        /**
+         * The scheme this build writes into links it shows or shares (pairing helper text, prompt links): its own
+         * manifest scheme, so the link opens this app.
+         */
+        val appScheme: String get() = BuildConfig.APP_SCHEME
 
         /** The routes the pairing form opens from (appLinking.ts:147-206). */
         internal val PAIRING_ROUTES = setOf(GoatRouteName.Pair, GoatRouteName.ConnectionsNew, GoatRouteName.SettingsEnvironmentNew)
@@ -143,6 +155,9 @@ internal fun GoatRoute.withPairingParams(params: GoatRouteParams): GoatRoute = w
  * same here: RN opens a cold link over `Home` (`initialRouteName: "Home"`, App.tsx:234).
  */
 fun GoatNavigator.open(link: GoatDeepLink): Boolean {
+    // A link from outside the app may name any RN route. One whose screen is not registered opens nothing and
+    // leaves the stack as it is, in every build; it is not an in-app call to a missing screen (pass-3 N1-05).
+    if (linkRoutes(link).any { !canDraw(it) }) return false
     pairingFormLinkTarget(link)?.let { linked ->
         // A pairing link while the pairing form is on top refills that form (pairingFormLinkAction, appLinking.ts:186-206).
         val top = stack.last()
@@ -159,22 +174,30 @@ fun GoatNavigator.open(link: GoatDeepLink): Boolean {
             true
         }
         GoatDeepLink.SettingsTab -> {
-            if (!ensureDrawable(GoatRoute.Settings)) return false
             val list = stack.firstOrNull { it.route.name == GoatRouteName.Settings } ?: state.entry(GoatRoute.Settings)
             state.setStack(listOf(list))
             true
         }
-        is GoatDeepLink.SettingsPage -> openSettings(link.page)
+        // Over the Settings list; on its own until the list registers (pass-6 N7-501).
+        is GoatDeepLink.SettingsPage -> if (canDraw(GoatRoute.Settings)) openSettings(link.page) else navigate(link.page)
         is GoatDeepLink.Detail -> selectDetail(link.route)
         is GoatDeepLink.Draft -> {
-            // Check the linked draft screen first, so a link whose screen is missing opens nothing at all.
             val then = link.then
-            if (then != null && !ensureDrawable(then)) return false
             if (!selectDetail(GoatRoute.Thread(GoatThreadTarget.Draft(link.draft)))) return false
             then == null || navigate(then)
         }
         is GoatDeepLink.Route -> navigate(link.route)
     }
+}
+
+/** Every route [link] would put on the stack. */
+private fun linkRoutes(link: GoatDeepLink): List<GoatRoute> = when (link) {
+    is GoatDeepLink.Tab -> emptyList()
+    GoatDeepLink.SettingsTab -> listOf(GoatRoute.Settings)
+    is GoatDeepLink.SettingsPage -> listOf(link.page)
+    is GoatDeepLink.Detail -> listOf(link.route)
+    is GoatDeepLink.Draft -> listOfNotNull(GoatRoute.Thread(GoatThreadTarget.Draft(link.draft)), link.then)
+    is GoatDeepLink.Route -> listOf(link.route)
 }
 
 /** RN `Linking` entry point: parses and opens an app URL. False for links RN does not route. */

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bot_profile_face">表情</string>
+    <string name="bot_profile_generate_ai">AI 生成</string>
+    <string name="bot_profile_upload">上传</string>
+    <string name="bot_profile_color">颜色</string>
+    <string name="bot_profile_neutral">中性</string>
+    <string name="bot_profile_model">模型</string>
+    <string name="bot_profile_inherit_model">与 %1$s 相同</string>
+    <string name="bot_profile_describe">描述机器人头像</string>
+    <string name="bot_profile_describe_hint">描述角色或形象…</string>
+    <string name="bot_profile_style_minimal">极简吉祥物</string>
+    <string name="bot_profile_style_soft">柔和 3D</string>
+    <string name="bot_profile_style_pixel">像素风</string>
+    <string name="bot_profile_style_ink">墨线</string>
+    <string name="bot_profile_style_watercolor">水彩</string>
+    <string name="bot_profile_generate">生成</string>
+    <string name="bot_profile_apply">设为机器人头像</string>
+    <string name="bot_profile_discard">丢弃</string>
+    <string name="bot_profile_regenerate">重新生成</string>
+    <string name="bot_profile_choose_image">选择图片</string>
+    <string name="bot_profile_use_face">使用动态表情</string>
+    <string name="bot_profile_color_zinc">锌色</string>
+    <string name="bot_profile_color_slate">板岩色</string>
+    <string name="bot_profile_color_stone">石色</string>
+    <string name="bot_profile_color_clay">陶土色</string>
+    <string name="bot_profile_color_ember">余烬色</string>
+    <string name="bot_profile_color_wheat">麦色</string>
+    <string name="bot_profile_color_moss">苔色</string>
+    <string name="bot_profile_color_glacier">冰川色</string>
+    <string name="bot_profile_color_goat">山羊色</string>
+    <string name="bot_profile_color_dusk">暮色</string>
+    <string name="bot_profile_color_heather">石南色</string>
+    <string name="bot_profile_image_unavailable">图片不可用</string>
+    <string name="bot_profile_frame">边框</string>
+    <string name="bot_profile_circle">圆形</string>
+    <string name="bot_profile_rounded">圆角</string>
+    <string name="bot_profile_square">方形</string>
+    <string name="bot_profile_generating">正在生成…</string>
+    <string name="bot_profile_uploading">正在上传…</string>
+</resources>

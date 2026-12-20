@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thread_row_approval">Aprobación</string>
+    <string name="thread_row_input">Entrada</string>
+    <string name="thread_row_working">Trabajando</string>
+    <string name="thread_row_waiting">Esperando</string>
+    <string name="thread_row_failed">Fallido</string>
+    <string name="thread_row_limited">Limitado</string>
+    <string name="thread_row_pinned">Fijados</string>
+    <string name="thread_row_dismiss_woke">Descartar notificación de reactivación</string>
+    <string name="thread_row_request">Solicitud</string>
+    <string name="thread_row_woke">Despertó</string>
+    <string name="thread_row_queued_message">Mensaje en cola</string>
+    <string name="thread_pr_open">abierta</string>
+    <string name="thread_pr_draft">borrador</string>
+    <string name="thread_pr_merged">fusionada</string>
+    <string name="thread_pr_closed">cerrada</string>
+    <string name="thread_pr_pending">estado pendiente</string>
+    <string name="thread_pr_single">Solicitud de extracción #%1$d %2$s</string>
+    <string name="thread_pr_stack">%1$d solicitudes de extracción en la pila, %2$s</string>
+    <string name="thread_pr_linked">%1$d solicitudes de extracción vinculadas, en conjunto %2$s</string>
+    <string name="thread_pr_show">Mostrar %1$s</string>
+    <string name="thread_pr_open_action">Abrir %1$s</string>
+    <string name="thread_history_archived">Archivado, se restaura al abrir</string>
+    <string name="thread_history_deleted">Historial de herramientas eliminado</string>
+</resources>

@@ -110,7 +110,7 @@ fun UsageChartCard(
                         labelOf = { it },
                         onSelect = onSelectChartOption,
                         compact = true,
-                        modifier = Modifier.width(if (chartOptions.size >= 3) 204.dp else 116.dp),
+                        modifier = Modifier.width(if (chartOptions.size >= 3) 168.dp else 116.dp),
                     )
                 }
             }

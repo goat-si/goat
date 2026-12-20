@@ -5,9 +5,16 @@ import SwiftUI
 public struct CloudAccountCardView: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: CloudWorkspacesViewModel
+    let isDisabled: Bool
 
-    public init(viewModel: CloudWorkspacesViewModel) {
+    public init(viewModel: CloudWorkspacesViewModel, isDisabled: Bool = false) {
         self.viewModel = viewModel
+        self.isDisabled = isDisabled
+    }
+
+    private var cardSurface: Color { RNWorkspaceSurfaces.cardAlt(for: palette) }
+    private var innerSurface: Color {
+        RNWorkspaceSurfaces.isDark(palette) ? palette.card.color : palette.groupedCard.color
     }
 
     public var body: some View {
@@ -21,7 +28,11 @@ public struct CloudAccountCardView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .goatCardStyle(palette, radius: GoatTokens.Radius.pairingCard)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
         .accessibilityIdentifier("mobile-account-signin-card")
         .task {
             await viewModel.refresh()
@@ -44,7 +55,7 @@ public struct CloudAccountCardView: View {
                 .font(.body)
                 .foregroundStyle(palette.icon.color)
                 .frame(width: 32, height: 32)
-                .background(palette.groupedCard.color, in: Circle())
+                .background(innerSurface, in: Circle())
                 .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -58,11 +69,11 @@ public struct CloudAccountCardView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(cloudRoomPillLabel(viewModel.account.roomState))
-                .font(.caption2.weight(.medium))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .padding(.horizontal, 10)
                 .frame(minHeight: 24)
-                .background(palette.groupedCard.color, in: Capsule())
+                .background(innerSurface, in: Capsule())
                 .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
         }
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
@@ -100,7 +111,7 @@ public struct CloudAccountCardView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.groupedCard.color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(innerSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
@@ -144,7 +155,7 @@ public struct CloudAccountCardView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.groupedCard.color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(innerSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
@@ -204,21 +215,64 @@ public struct CloudAccountCardView: View {
     // Apple is the system SIGN_IN button, shown only when the snapshot says this phone supports it.
     private func signedOutBody(_ account: CloudAccountSnapshot) -> some View {
         let signingIn = account.status == .signingIn
+        let controlsDisabled = isDisabled || signingIn
         let appleBusy = signingIn && account.browserSignIn == .none && account.supportsAppleSignIn
         let googleTitle = signingIn && !appleBusy ? CloudAccountCopy.openingBrowser : CloudAccountCopy.continueWithGoogle
         return VStack(alignment: .leading, spacing: 10) {
-            GoatPrimaryButton(googleTitle, systemImage: appleBusy || signingIn ? nil : "globe", isFullWidth: true, isDisabled: signingIn) {
+            Button {
                 Task { await viewModel.startGoogleSignIn() }
+            } label: {
+                HStack(spacing: 8) {
+                    if signingIn && !appleBusy {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(palette.primaryForeground.color)
+                    } else {
+                        Image(systemName: "globe")
+                            .font(.system(size: 16, weight: .medium))
+                    }
+                    Text(googleTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(palette.primaryForeground.color)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                .background(palette.primary.color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
+            .buttonStyle(GoatPlainChromeButtonStyle())
+            .disabled(controlsDisabled)
+            .opacity(controlsDisabled ? 0.6 : 1)
             .accessibilityIdentifier("mobile-account-google-signin")
             Text(CloudAccountCopy.signedOutHelper)
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
             if account.supportsAppleSignIn {
-                GoatSecondaryButton("Sign in with Apple", systemImage: "apple.logo", isFullWidth: true, isDisabled: signingIn) {
+                Button {
                     Task { await viewModel.startAppleSignIn() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "apple.logo")
+                            .font(.system(size: 16, weight: .medium))
+                        Text("Sign in with Apple")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(palette.foreground.color, lineWidth: GoatTokens.Layout.borderWidth)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
+                .buttonStyle(GoatPlainChromeButtonStyle())
+                .disabled(controlsDisabled)
+                .opacity(controlsDisabled ? 0.6 : 1)
                 .accessibilityLabel("Sign in with Apple")
             }
             if appleBusy {

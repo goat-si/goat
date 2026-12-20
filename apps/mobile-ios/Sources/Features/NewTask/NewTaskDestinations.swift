@@ -53,6 +53,30 @@ final class NewTaskDraftModelCache {
     func evict(_ draftId: String) {
         models.removeValue(forKey: draftId)
     }
+
+    /// Reads the live in-memory send/upload state of an open draft view model (P14C-10).
+    func liveState(for draftId: String) -> NewTaskPendingDraftLiveState {
+        guard let model = models[draftId] else { return .idle }
+        if model.isSubmitting { return .submitting }
+        for state in model.attachmentUploadStates.values {
+            if case .failed(let message) = state {
+                return .uploadFailed(message)
+            }
+        }
+        return .idle
+    }
+
+    /// Retries every failed fleet attachment upload on a cached draft view model.
+    func retryFailedUploads(for draftId: String) -> Bool {
+        guard let model = models[draftId] else { return false }
+        let failedIDs = model.attachmentUploadStates.compactMap { id, state -> String? in
+            if case .failed = state { return id }
+            return nil
+        }
+        guard !failedIDs.isEmpty else { return false }
+        for id in failedIDs { model.retry(attachmentId: id) }
+        return true
+    }
 }
 
 /// Draws a Thread draft route: the view model is made after the view appears, never while SwiftUI is building it.
@@ -113,6 +137,7 @@ public enum NewTaskDestinations {
     ) -> NewTaskFlowStore {
         let navigator = workspace.navigator
         let client = workspace.client
+        SentAttachmentDestination.register(into: registry, workspace: workspace)
         let flow = NewTaskFlowStore(client: client, store: store)
         let models = NewTaskDraftModelCache(flow: flow)
         let open: @MainActor (GoatRoute) -> Void = { [weak navigator] route in
@@ -229,9 +254,37 @@ public enum NewTaskDestinations {
         // A draft typed and left (or left by a restart) stays reachable from the Threads tab, as RN lists it there.
         workspace.pendingNewTaskDrafts = NewTaskPendingDraftList(
             store: store,
+            client: client,
             projectTitle: { [weak flow] environmentId, projectId in
                 flow?.context?.projects.first { $0.environmentId == environmentId && $0.id == projectId }?.title
             },
+            project: { [weak flow] environmentId, projectId in
+                flow?.context?.project(environmentId: environmentId, projectId: projectId)
+                    ?? newTaskStartLocation(environmentId: environmentId, projectId: projectId)
+            },
+            environmentKind: { [weak flow, weak workspace] environmentId in
+                if let env = flow?.context?.environment(environmentId) {
+                    return env.kind
+                }
+                guard let name = workspace?.snapshot?.machines.first(where: { $0.id == environmentId })?.name else {
+                    return nil
+                }
+                switch MachineFormFactor.classify(name: name) {
+                case .laptop: return .laptop
+                case .desktop: return .desktop
+                case .server: return .server
+                case .unknown: return nil
+                }
+            },
+            environmentGate: { [weak flow, weak workspace] environmentId in
+                if let env = flow?.context?.environment(environmentId) {
+                    return (connected: env.isConnected, canOperate: env.canOperate)
+                }
+                let online = workspace?.snapshot?.machines.first { $0.id == environmentId }?.status.countsAsOnline ?? false
+                return (connected: online, canOperate: online)
+            },
+            draftLiveState: { draftId in models.liveState(for: draftId) },
+            retryDraftUpload: { draftId in models.retryFailedUploads(for: draftId) },
             open: open
         )
         workspace.pendingNewTaskDrafts?.onDiscarded = { [weak navigator, weak flow] draftId in
@@ -248,6 +301,8 @@ public enum NewTaskDestinations {
                 navigator.presentations = []
                 navigator.path.removeSubrange(index...)
             }
+            // Shell hook (S1, P16N-01): the iPad Threads tab does not reopen a discarded draft.
+            navigator.forgetRemembered(where: showsDraft)
         }
         navigator.promptLinkHandler = { [weak flow] link in flow?.receivePromptLink(link) }
         // Back, swipe and every other removal of the branch picker wait while its checkout runs (plan R2-5).
@@ -274,6 +329,7 @@ public enum NewTaskDestinations {
                 // older load that started before this change).
                 reloadOnWorkspaceChange(workspace, flow: flow)
                 _ = await flow.refreshContext()
+                await workspace.pendingNewTaskDrafts?.refreshSubmissionStates()
             }
         }
     }

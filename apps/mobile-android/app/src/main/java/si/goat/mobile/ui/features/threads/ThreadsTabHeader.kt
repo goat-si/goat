@@ -1,0 +1,270 @@
+package si.goat.mobile.ui.features.threads
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.WifiOff
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.focus.FocusRequester
+import si.goat.mobile.ui.adaptive.keyboard.HardwareKeyboardCommand
+import si.goat.mobile.ui.adaptive.keyboard.HardwareKeyboardCommandEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
+import si.goat.mobile.core.CoreConnectionState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.components.GoatWorkspaceSearchField
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.workspace.WorkspaceHeaderIconButton
+
+/**
+ * Threads tab header title: GOAT brand lockup plus the quiet connection pill beside it
+ * (RN features/workspace/ThreadsTabHeader.tsx:25-34, components/CompactBrandTitle.tsx:20-70,
+ * features/home/WorkspaceConnectionTitle.tsx:197-256).
+ *
+ * Tap on the connection pill opens RN `SettingsEnvironments` via [LocalGoatNavigator]; when that
+ * destination is not registered (`canOpen` is false), the pill renders without a tap target.
+ */
+@Composable
+fun ThreadsTabHeaderTitle(
+    connectionState: CoreConnectionState,
+    isOffline: Boolean,
+    isLoading: Boolean,
+    hasMachines: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val navigator = LocalGoatNavigator.current
+    val canOpenEnvironments = navigator.canOpen(GoatRouteName.SettingsEnvironments)
+    val brandDescription = stringResource(
+        R.string.threads_brand_a11y,
+        stringResource(R.string.tab_threads),
+    )
+    val pill = resolveThreadsConnectionPill(
+        connectionState = connectionState,
+        isOffline = isOffline,
+        isLoading = isLoading,
+        hasMachines = hasMachines,
+    )
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.semantics(mergeDescendants = true) {
+                heading()
+                contentDescription = brandDescription
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_goat_wordmark),
+                contentDescription = null,
+                tint = colors.foreground,
+                modifier = Modifier.size(width = 26.dp, height = 15.dp),
+            )
+            Text(
+                text = "GOAT",
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.72.sp,
+                ),
+                color = colors.foreground,
+                maxLines = 1,
+            )
+        }
+
+        if (pill != null) {
+            val label = localizedConnectionPillLabel(pill)
+            val pillSurface: @Composable () -> Unit = {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.groupedCard,
+                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (pill.kind == ThreadsConnectionPillKind.DEGRADED) {
+                            Icon(
+                                imageVector = Icons.Outlined.WifiOff,
+                                contentDescription = null,
+                                tint = colors.foregroundMuted,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.foregroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            if (canOpenEnvironments) {
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .semantics(mergeDescendants = true) { contentDescription = label }
+                        .clickable(role = Role.Button) { navigator.openSettingsEnvironments() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    pillSurface()
+                }
+            } else {
+                Box(
+                    modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = label },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    pillSurface()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Threads tab trailing header control: "Search threads" when resting, "Cancel search" when open
+ * (RN features/workspace/ThreadsTabHeader.tsx:83-89).
+ */
+@Composable
+fun ThreadsTabHeaderTrailing(
+    isSearchOpen: Boolean,
+    onOpenSearch: () -> Unit,
+    onCancelSearch: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val label = stringResource(
+        if (isSearchOpen) R.string.threads_cancel_search else R.string.threads_search,
+    )
+    WorkspaceHeaderIconButton(
+        imageVector = if (isSearchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+        contentDescription = label,
+        onClick = if (isSearchOpen) onCancelSearch else onOpenSearch,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Inline search field mounted directly under the Threads header row while search is open
+ * (RN features/workspace/ThreadsTabHeader.tsx:68-117, WorkspaceSearchField.tsx Android).
+ *
+ * Autofocuses on open, clear refocuses the input, IME Search hides the keyboard, and Android
+ * hardware Back hides the keyboard first and cancels search on the next press.
+ */
+@Composable
+fun ThreadsInlineSearchRow(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClear: () -> Unit,
+    onCancelSearch: () -> Unit,
+    modifier: Modifier = Modifier,
+    isKeyboardVisible: (() -> Boolean)? = null,
+) {
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val focus = remember { FocusRequester() }
+    HardwareKeyboardCommandEffect(HardwareKeyboardCommand.FocusSearch) {
+        focus.requestFocus()
+        true
+    }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    BackHandler(enabled = true) {
+        val keyboardOpen = isKeyboardVisible?.invoke() ?: (imeBottomPx > 0)
+        when (threadsSearchBack(searchOpen = true, keyboardVisible = keyboardOpen)) {
+            ThreadsSearchBack.DISMISS_KEYBOARD -> {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+            }
+            ThreadsSearchBack.CANCEL_SEARCH -> {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+                onCancelSearch()
+            }
+            ThreadsSearchBack.IGNORE -> Unit
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = GoatTokens.HeaderEdgePadding)
+            .padding(bottom = 8.dp),
+    ) {
+        GoatWorkspaceSearchField(
+            query = query,
+            placeholder = stringResource(R.string.threads_search),
+            clearContentDescription = stringResource(R.string.threads_clear_search),
+            onQueryChange = onQueryChange,
+            onClear = onClear,
+            autoFocus = true,
+            focusRequester = focus,
+        )
+    }
+}
+
+@Composable
+private fun localizedConnectionPillLabel(pill: ThreadsConnectionPill): String = when {
+    pill.label == "Offline" -> stringResource(R.string.threads_status_offline)
+    pill.label == "Syncing…" -> stringResource(R.string.threads_status_syncing)
+    pill.label == "Reconnecting hub…" -> stringResource(R.string.threads_status_reconnecting_hub)
+    pill.label == "Reconnecting…" -> stringResource(R.string.threads_status_reconnecting)
+    pill.label == "Hub unreachable" -> stringResource(R.string.threads_status_hub_unreachable)
+    pill.label == "Machine unreachable" -> stringResource(R.string.threads_status_machine_unreachable)
+    pill.label == "Not connected" -> stringResource(R.string.threads_status_not_connected)
+    pill.label.startsWith("Reconnecting to ") -> stringResource(
+        R.string.threads_status_reconnecting_to,
+        pill.label.removePrefix("Reconnecting to "),
+    )
+    else -> pill.label
+}
+
+private fun GoatNavigator.openSettingsEnvironments(): Boolean {
+    val page = GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironments) ?: return false
+    return if (canOpen(GoatRouteName.Settings)) openSettings(page) else navigate(page)
+}

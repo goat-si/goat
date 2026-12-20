@@ -23,11 +23,21 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import si.goat.mobile.core.Wave12GCloudCoreCalls
+import si.goat.mobile.features.cloudprojects.signing.AndroidBiometricApprovalSigner
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,8 +53,84 @@ import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 /**
+ * Public QR approval entry for lane A5 (pairing / in-app QR scanner).
+ * Creates a scoped [CloudAndProjectsViewModel] backed by [AndroidBiometricApprovalSigner], parses
+ * [scannedQrRaw], and displays [QrApprovalSheet] while active.
+ *
+ * RN truth: `apps/mobile/src/features/qr-approval/QrApprovalSheet.tsx:276-786`.
+ */
+@Composable
+fun QrApprovalHost(
+    scannedQrRaw: String?,
+    coreClient: Wave12GCloudCoreCalls,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    onApproved: ((ApproveQrPayload) -> Unit)? = null,
+    signerOverride: ApprovalSigner? = null,
+) {
+    val context = LocalContext.current
+    val viewModel = remember(coreClient, context, signerOverride) {
+        CloudAndProjectsViewModel(
+            repository = CoreCloudProjectsRepository(coreClient),
+            signer = signerOverride ?: AndroidBiometricApprovalSigner(context),
+        )
+    }
+    QrApprovalHost(
+        scannedQrRaw = scannedQrRaw,
+        viewModel = viewModel,
+        onDismiss = onDismiss,
+        modifier = modifier,
+        onApproved = onApproved,
+    )
+}
+
+/**
+ * Public QR approval entry for lane A5 using an existing [CloudAndProjectsViewModel].
+ * Calls [CloudAndProjectsViewModel.scanQr] whenever [scannedQrRaw] is non-null.
+ */
+@Composable
+fun QrApprovalHost(
+    scannedQrRaw: String?,
+    viewModel: CloudAndProjectsViewModel,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    onApproved: ((ApproveQrPayload) -> Unit)? = null,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var notifiedPayload by remember { mutableStateOf<ApproveQrPayload?>(null) }
+    LaunchedEffect(viewModel, scannedQrRaw) {
+        if (!scannedQrRaw.isNullOrBlank()) {
+            notifiedPayload = null
+            viewModel.scanQr(scannedQrRaw)
+        }
+    }
+    val payload = state.qr.payload
+    LaunchedEffect(state.qr.phase, payload) {
+        if (state.qr.phase == QrApprovalPhase.SUCCESS && payload != null && notifiedPayload !== payload) {
+            notifiedPayload = payload
+            onApproved?.invoke(payload)
+        }
+    }
+    if (state.qr.phase != QrApprovalPhase.IDLE) {
+        QrApprovalSheet(
+            state = state.qr,
+            onCodeChange = viewModel::updateCode,
+            onApprove = viewModel::approveQr,
+            onClose = {
+                viewModel.closeQr()
+                onDismiss()
+            },
+            onRequestKeyBind = viewModel::requestApprovalKeyBinding,
+            onSelectHost = viewModel::selectHost,
+            modifier = modifier,
+        )
+    }
+}
+
+/**
  * QR approval sheet. QrApprovalSheet.tsx:481-777.
  * Approve stays disabled while loading, submitting, expired, missing a host, or missing a valid code.
+ * Non-dismissible by back or backdrop while [QrApprovalPhase.SIGNING] is in flight.
  */
 @Composable
 fun QrApprovalSheet(
@@ -59,7 +145,8 @@ fun QrApprovalSheet(
     val colors = GoatTheme.colors
     val mesh = state.payload is ApproveQrPayload.MeshJoin
     val title = if (mesh || state.payload == null) "Approve new computer" else "Approve temporary web login"
-    GoatModalSheet(onClose = onClose) {
+    val dismissible = state.phase != QrApprovalPhase.SIGNING
+    GoatModalSheet(dismissible = dismissible, onClose = onClose) {
         Column(
             modifier = modifier
                 .fillMaxWidth()
@@ -319,7 +406,14 @@ private fun CodeField(mesh: Boolean, code: String, onCodeChange: (String) -> Uni
         )
         OutlinedTextField(
             value = code,
-            onValueChange = onCodeChange,
+            onValueChange = { next ->
+                val clamped = if (mesh) {
+                    QrVerification.limitCodeInput(next, isMesh = true)
+                } else {
+                    next.filter { it in '0'..'9' }.take(2)
+                }
+                onCodeChange(clamped)
+            },
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
             textStyle = GoatTokens.MonoStyle.copy(fontSize = 20.sp, textAlign = TextAlign.Center, color = colors.foreground),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -345,22 +439,37 @@ private fun CodeField(mesh: Boolean, code: String, onCodeChange: (String) -> Uni
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GoatModalSheet(
+    dismissible: Boolean,
     onClose: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target -> dismissible || target != SheetValue.Hidden },
+    )
     val scope = rememberCoroutineScope()
+    var closed by remember { mutableStateOf(false) }
+    fun closeOnce() {
+        if (closed) return
+        closed = true
+        onClose()
+    }
     ModalBottomSheet(
-        onDismissRequest = onClose,
+        onDismissRequest = { if (dismissible) closeOnce() },
         sheetState = sheetState,
         containerColor = colors.card,
         shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
         BackHandler(enabled = true) {
-            scope.launch { sheetState.hide() }.invokeOnCompletion {
-                if (!sheetState.isVisible) onClose()
+            if (!dismissible) return@BackHandler
+            scope.launch {
+                try {
+                    sheetState.hide()
+                } finally {
+                    closeOnce()
+                }
             }
         }
         content()

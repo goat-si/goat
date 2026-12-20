@@ -34,17 +34,86 @@ public struct CrashLogSnapshot: Equatable, Sendable {
     }
 }
 
-/// Where crash records come from. Production passes nil until an app hook can receive them.
+/// Where crash records come from.
 @MainActor
 public protocol CrashLogSource: AnyObject {
     func load() async -> CrashLogSnapshot
 }
 
-/// Thread-stream lines. Nil source hides the section (there is no native stream store).
+/// Reads the app's local startup crash log file if present; an absent file means zero crashes recorded (RN parity).
+@MainActor
+public final class LocalCrashLogSource: CrashLogSource {
+    private let fileURL: URL?
+
+    public init(fileURL: URL? = nil) {
+        if let fileURL {
+            self.fileURL = fileURL
+        } else {
+            let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            self.fileURL = base?.appendingPathComponent("goat2-fatal-errors.json")
+        }
+    }
+
+    public func load() async -> CrashLogSnapshot {
+        guard let fileURL else {
+            return CrashLogSnapshot(records: [], startupLog: .kept, recordedLog: true)
+        }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return CrashLogSnapshot(records: [], startupLog: .kept, recordedLog: true)
+        }
+        guard let data = try? Data(contentsOf: fileURL),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return CrashLogSnapshot(records: [], startupLog: .unreadable, recordedLog: true)
+        }
+        let cutoff = Date().addingTimeInterval(-7 * 24 * 60 * 60)
+        let records: [StartupCrashRecord] = raw.compactMap { entry in
+            guard let description = entry["description"] as? String else { return nil }
+            let tsSeconds = (entry["timestampMs"] as? Double).map { $0 / 1000.0 }
+                ?? (entry["timestamp"] as? Double)
+                ?? Date().timeIntervalSince1970
+            let date = Date(timeIntervalSince1970: tsSeconds)
+            // Use `!(date < cutoff)` instead of `>=` to avoid iOS 27 / macOS 27.2 Date.>= thunk crash (TrunkDateComparisonTests).
+            guard !(date < cutoff) else { return nil }
+            let frames = (entry["frames"] as? [String]) ?? []
+            let detail = (entry["detail"] as? String) ?? description
+            return StartupCrashRecord(timestamp: date, description: description, frames: frames, detail: detail)
+        }
+        return CrashLogSnapshot(records: records, startupLog: .kept, recordedLog: true)
+    }
+}
+
+/// Thread-stream lines. Nil source hides the section in isolated unit tests; production wires LiveStreamDiagnosticsStore.
 @MainActor
 public protocol StreamDiagnosticsSource: AnyObject {
     func currentReport() -> String
     func lines() -> [String]
+}
+
+/// Observable live thread-stream diagnostics store (RN threadStreamDiagnostics.ts).
+@Observable
+@MainActor
+public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
+    public static let shared = LiveStreamDiagnosticsStore()
+    public private(set) var entries: [String] = []
+
+    public init(entries: [String] = []) {
+        self.entries = entries
+    }
+
+    public func record(_ formattedBlock: String) {
+        let trimmed = formattedBlock.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        entries.insert(DiagnosticsRedactor.redact(trimmed), at: 0)
+        if entries.count > 20 { entries.removeLast(entries.count - 20) }
+    }
+
+    public func currentReport() -> String {
+        entries.isEmpty ? CrashLogCopy.threadStreamEmpty : entries.joined(separator: "\n\n")
+    }
+
+    public func lines() -> [String] {
+        entries
+    }
 }
 
 @MainActor

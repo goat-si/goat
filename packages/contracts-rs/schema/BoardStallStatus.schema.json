@@ -1,0 +1,111 @@
+{
+  "$defs": {
+    "BoardEventId": {
+      "description": "One board event (`bev_<uuid>`).",
+      "type": "string"
+    },
+    "BoardMemberId": {
+      "description": "One membership of a thread on a board (`bmb_<uuid>`).",
+      "type": "string"
+    },
+    "BoardStallClass": {
+      "description": "Deterministic stall class detected by the host-native 0-token board watchdog.",
+      "oneOf": [
+        {
+          "const": "unaddressed_result",
+          "description": "Unaddressed result (`done`/`blocked`/`ask`) posted after the owner's `lastReadSeq`.",
+          "type": "string"
+        },
+        {
+          "const": "owner_unread_actionable",
+          "description": "Owner went idle with unread actionable posts (`emergency`/`blocked`/`urgent`/addressed).",
+          "type": "string"
+        },
+        {
+          "const": "unanswered_addressed",
+          "description": "Addressed `@member` `instruction` or `ask` where the idle member's `lastPostSeq < event.seq`.",
+          "type": "string"
+        },
+        {
+          "const": "mutual_wait_deadlock",
+          "description": "All active members are idle/waiting with parked waiters or unfinished plan outcomes.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Deterministic stall diagnosis reported by `board status` and the 0-token host stall monitor.",
+  "properties": {
+    "alertsSent": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "class": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BoardStallClass"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dormant": {
+      "type": "boolean"
+    },
+    "eventId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BoardEventId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "eventSeq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stalled": {
+      "type": "boolean"
+    },
+    "targetAlias": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "targetMemberId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BoardMemberId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "stalled",
+    "alertsSent",
+    "dormant"
+  ],
+  "title": "BoardStallStatus",
+  "type": "object"
+}

@@ -2,16 +2,28 @@ import Foundation
 
 /// Demo thread list state for `PreviewGoatCoreClient` (SwiftUI previews and the DEBUG preview demo launch),
 /// so the preview shows the Working, Snoozed and Settled shelves and the full row menus.
-/// Kept beside the client in a side table because an extension cannot add stored properties.
+/// Kept beside the client in a side table because an extension cannot add stored properties. An entry holds its
+/// client weakly, so a new client at a freed client's address never inherits that client's state.
 final class PreviewThreadListState: @unchecked Sendable {
+    private struct Entry {
+        weak var client: PreviewGoatCoreClient?
+        let state: PreviewThreadListState
+    }
+
     private static let registryLock = NSLock()
-    nonisolated(unsafe) private static var registry: [ObjectIdentifier: PreviewThreadListState] = [:]
+    nonisolated(unsafe) private static var registry: [ObjectIdentifier: Entry] = [:]
 
     static func state(for client: PreviewGoatCoreClient) -> PreviewThreadListState {
+        state(forKey: ObjectIdentifier(client), client: client)
+    }
+
+    /// The lookup behind `state(for:)`, with the key apart so a test can present a client under a freed client's key.
+    static func state(forKey key: ObjectIdentifier, client: PreviewGoatCoreClient) -> PreviewThreadListState {
         registryLock.withLock {
-            if let existing = registry[ObjectIdentifier(client)] { return existing }
+            if let entry = registry[key], entry.client === client { return entry.state }
+            registry = registry.filter { $0.value.client != nil }
             let created = PreviewThreadListState()
-            registry[ObjectIdentifier(client)] = created
+            registry[key] = Entry(client: client, state: created)
             return created
         }
     }

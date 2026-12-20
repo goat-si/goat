@@ -138,6 +138,9 @@ public final class GoatNavigator {
         guard ensureDrawable(route) else { return false }
         switch route.presentation {
         case .card:
+            // RN `navigate` (React Navigation 7.5) updates the focused screen of the same name in place; the open file at
+            // another line takes its own place and scrolls (P14B-02). Other files push, as RN's folder screen does.
+            if replacesFocusedFile(with: route) { return true }
             if presentations.isEmpty {
                 path.append(route)
             } else {
@@ -145,6 +148,19 @@ public final class GoatNavigator {
             }
         case .formSheet, .fullScreenModal:
             presentations.append(GoatPresentedLayer(root: route))
+        }
+        return true
+    }
+
+    private func replacesFocusedFile(with route: GoatRoute) -> Bool {
+        guard case .threadFile = route else { return false }
+        if presentations.isEmpty {
+            guard let top = path.last, top.screenIdentity == route.screenIdentity else { return false }
+            path[path.count - 1] = route
+        } else {
+            let layer = presentations.count - 1
+            guard let top = presentations[layer].path.last, top.screenIdentity == route.screenIdentity else { return false }
+            presentations[layer].path[presentations[layer].path.count - 1] = route
         }
         return true
     }
@@ -285,6 +301,8 @@ public final class GoatNavigator {
 
     private func ensureDrawable(_ route: GoatRoute) -> Bool {
         if registry.canDraw(route) { return true }
+        // A previously valid Memory link can lose its host grant between display and selection.
+        if route.name == .settingsMemory && registry.isRegistered(.settingsMemory) { return false }
         onUnregisteredRoute(route)
         return false
     }
@@ -293,6 +311,12 @@ public final class GoatNavigator {
         if !mountedSlots.contains(slot) {
             mountedSlots.append(slot)
         }
+    }
+
+    /// Forgets a remembered workspace page that no longer exists, so its tab does not reopen it. RN reopens a draft only
+    /// while its draft store still holds it (`workspace-tab-navigation.ts:148-161`); a discarded draft is gone (P16N-01).
+    public func forgetRemembered(where matches: (GoatRoute) -> Bool) {
+        if let remembered = rememberedThreadsDetail, matches(remembered) { rememberedThreadsDetail = nil }
     }
 
     private func rememberDetail() {

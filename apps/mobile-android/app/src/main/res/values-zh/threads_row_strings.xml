@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thread_row_approval">审批</string>
+    <string name="thread_row_input">输入</string>
+    <string name="thread_row_working">正在处理</string>
+    <string name="thread_row_waiting">等待中</string>
+    <string name="thread_row_failed">失败</string>
+    <string name="thread_row_limited">受限</string>
+    <string name="thread_row_pinned">已固定</string>
+    <string name="thread_row_dismiss_woke">关闭唤醒通知</string>
+    <string name="thread_row_request">请求</string>
+    <string name="thread_row_woke">已唤醒</string>
+    <string name="thread_row_queued_message">排队的消息</string>
+    <string name="thread_pr_open">打开</string>
+    <string name="thread_pr_draft">草稿</string>
+    <string name="thread_pr_merged">已合并</string>
+    <string name="thread_pr_closed">已关闭</string>
+    <string name="thread_pr_pending">状态待定</string>
+    <string name="thread_pr_single">拉取请求 #%1$d %2$s</string>
+    <string name="thread_pr_stack">堆栈中有 %1$d 个拉取请求，%2$s</string>
+    <string name="thread_pr_linked">关联的 %1$d 个拉取请求，总体状态 %2$s</string>
+    <string name="thread_pr_show">显示 %1$s</string>
+    <string name="thread_pr_open_action">打开 %1$s</string>
+    <string name="thread_history_archived">已归档，打开时恢复</string>
+    <string name="thread_history_deleted">工具历史记录已删除</string>
+</resources>

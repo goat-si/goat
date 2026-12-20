@@ -8,7 +8,7 @@ private final class PullRequestCompletionState {
     var activeToken: PullRequestMentionDetector.ActiveToken?; var items: [PullRequestFilterOptionItem] = []
     var isLoading = false; var errorMessage: String?; private var generation: UInt64 = 0
 
-    func update(text: String, target: GoatPullRequestTarget, capabilities: PullRequestCapabilities?, client: any GoatCoreClientProtocol) {
+    func update(text: String, target: GoatPullRequestTarget, capabilities: PullRequestCapabilities?, client: PullRequestRoutingClient) {
         let allowMentions = capabilities?.mentions ?? true; let sigils = capabilities?.referenceSigils ?? ["#"]
         guard let token = PullRequestMentionDetector.detect(in: text, allowMentions: allowMentions, referenceSigils: sigils) else {
             activeToken = nil; items = []; isLoading = false; errorMessage = nil; return

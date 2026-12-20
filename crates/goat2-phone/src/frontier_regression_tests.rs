@@ -123,6 +123,15 @@ fn secure_overlay_detected_field_triggers_sensitive_surface_refusal() {
         "surfaceAttested": true,
         "surface_attested": false
     })));
+    for conflicting in [
+        json!({ "surfaceAttested": true, "surface_attested": false }),
+        json!({ "surfaceAttested": false, "surface_attested": true }),
+    ] {
+        assert!(
+            crate::guards::detect_sensitive_surface_leak_excluding_unattested(&guard, &conflicting)
+                .is_some_and(|leak| leak.code == "surface_metadata_invalid")
+        );
+    }
     assert!(detail_has_attested_surface_metadata(&json!({
         "visibleWindows": [],
         "recentsActive": false,
@@ -615,4 +624,630 @@ async fn observe_background_refuses_fail_closed_on_malformed_or_false_surface_me
 
         server.abort();
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unattested_false_probe_foreground_falls_back_to_observe_and_confirms_tap() {
+    let probe_calls = Arc::new(AtomicUsize::new(0));
+    let probe_ref = Arc::clone(&probe_calls);
+    let bg_observe_calls = Arc::new(AtomicUsize::new(0));
+    let bg_obs_ref = Arc::clone(&bg_observe_calls);
+    let act_calls = Arc::new(AtomicUsize::new(0));
+    let act_ref = Arc::clone(&act_calls);
+
+    let (_dir, sock_path, server) = spawn_sidecar(move |method, params| match method {
+        "status" => json!({
+            "ok": true,
+            "result": {
+                "capabilities": {
+                    "foregroundBinding": true,
+                    "probeForeground": true,
+                    "tapPoint": true
+                }
+            }
+        }),
+        "probe_foreground" => {
+            probe_ref.fetch_add(1, Ordering::SeqCst);
+            json!({
+                "ok": true,
+                "result": {
+                    "foregroundBundle": "si.goat.goat2.native",
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "surfaceAttested": false
+                }
+            })
+        }
+        "observe" => {
+            if params.get("background").and_then(Value::as_bool) == Some(true) {
+                bg_obs_ref.fetch_add(1, Ordering::SeqCst);
+            }
+            json!({
+                "ok": true,
+                "result": {
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": "snap_ios_1",
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": {
+                        "deviceId": "dev-ios-1",
+                        "platform": "physical_ios",
+                        "foregroundBundle": "si.goat.goat2.native",
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "surfaceAttested": true,
+                        "elements": [
+                            { "refId": "@e1", "role": "button", "label": "Continue" }
+                        ]
+                    }
+                }
+            })
+        }
+        "act" => {
+            act_ref.fetch_add(1, Ordering::SeqCst);
+            json!({
+                "ok": true,
+                "result": {
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": null,
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": { "method": "phone.tap" }
+                }
+            })
+        }
+        _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
+    })
+    .await;
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    let target = CommandTarget::with_epoch("dev-ios-1", 1);
+
+    let obs = adapter.observe(target.clone()).await;
+    assert_eq!(obs.verdict, CommandVerdict::Confirmed, "{obs:?}");
+
+    let tap = adapter
+        .act(
+            target,
+            PhoneCommand::Tap {
+                ref_id: "@e1".to_owned(),
+                snapshot_id: Some(crate::SnapshotId("snap_ios_1".to_owned())),
+            },
+        )
+        .await;
+    assert_eq!(tap.verdict, CommandVerdict::Confirmed, "{tap:?}");
+    assert_eq!(tap.effect, ActionEffect::Done, "{tap:?}");
+    assert_eq!(probe_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        bg_observe_calls.load(Ordering::SeqCst),
+        1,
+        "explicit surfaceAttested:false on probe_foreground must fall back to observe_background"
+    );
+    assert_eq!(act_calls.load(Ordering::SeqCst), 1);
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unattested_false_probe_foreground_still_fails_closed_immediately_on_malformed_or_leak() {
+    let cases = [
+        (
+            "malformed_visible_windows_null",
+            json!({
+                "foregroundBundle": "si.goat.goat2.native",
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "surfaceAttested": false,
+                "visibleWindows": null
+            }),
+            "surface_metadata_invalid",
+        ),
+        (
+            "malformed_secure_overlay_null",
+            json!({
+                "foregroundBundle": "si.goat.goat2.native",
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "surfaceAttested": false,
+                "secureOverlayDetected": null
+            }),
+            "surface_metadata_invalid",
+        ),
+        (
+            "denylisted_foreground_bundle",
+            json!({
+                "foregroundBundle": "com.1password.1password",
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "surfaceAttested": false
+            }),
+            "hard_denied_app",
+        ),
+        (
+            "split_screen_sensitive_bundle",
+            json!({
+                "foregroundBundle": "si.goat.goat2.native",
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "surfaceAttested": false,
+                "visibleWindows": [
+                    { "bundleId": "si.goat.goat2.native", "visible": true },
+                    { "bundleId": "com.apple.Passwords", "visible": true }
+                ]
+            }),
+            "sensitive_window_visible",
+        ),
+        (
+            "null_bundle_locked_unknown",
+            json!({
+                "foregroundBundle": null,
+                "locked": null,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "surfaceAttested": false
+            }),
+            "foreground_app_unknown",
+        ),
+        (
+            "null_bundle_curtain_omitted",
+            json!({
+                "foregroundBundle": null,
+                "locked": false,
+                "secureScreenDetected": false,
+                "surfaceAttested": false
+            }),
+            "foreground_app_unknown",
+        ),
+        (
+            "null_bundle_secure_screen",
+            json!({
+                "foregroundBundle": null,
+                "locked": false,
+                "secureScreenDetected": true,
+                "privacyCurtainActive": false,
+                "surfaceAttested": false
+            }),
+            "secure_screen_detected",
+        ),
+        (
+            "null_bundle_attested_true",
+            json!({
+                "foregroundBundle": null,
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "surfaceAttested": true
+            }),
+            "foreground_app_unknown",
+        ),
+    ];
+
+    for (label, probe_result, expected_code) in cases {
+        let observe_calls = Arc::new(AtomicUsize::new(0));
+        let obs_ref = Arc::clone(&observe_calls);
+        let act_calls = Arc::new(AtomicUsize::new(0));
+        let act_ref = Arc::clone(&act_calls);
+        let probe_body = probe_result.clone();
+
+        let (_dir, sock_path, server) = spawn_sidecar(move |method, _params| match method {
+            "status" => json!({
+                "ok": true,
+                "result": {
+                    "capabilities": {
+                        "foregroundBinding": true,
+                        "probeForeground": true
+                    }
+                }
+            }),
+            "probe_foreground" => json!({ "ok": true, "result": probe_body }),
+            "observe" => {
+                obs_ref.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": "snap_should_not_run",
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "deviceId": "dev-1",
+                            "foregroundBundle": "si.goat.goat2.native",
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "privacyCurtainActive": false,
+                            "surfaceAttested": true,
+                            "elements": []
+                        }
+                    }
+                })
+            }
+            "act" => {
+                act_ref.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": null,
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {}
+                    }
+                })
+            }
+            _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
+        })
+        .await;
+
+        let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+        adapter.guard_toggles().set_block_sensitive_apps(true);
+        let receipt = adapter
+            .act(
+                CommandTarget::with_epoch("dev-1", 1),
+                PhoneCommand::Button {
+                    button: "volume_up".to_owned(),
+                },
+            )
+            .await;
+        assert_eq!(receipt.verdict, CommandVerdict::Refused, "{label}");
+        assert_eq!(receipt.effect, ActionEffect::NotSent, "{label}");
+        assert_eq!(
+            receipt.error_code.as_deref(),
+            Some(expected_code),
+            "{label}: {receipt:?}"
+        );
+        assert_eq!(
+            observe_calls.load(Ordering::SeqCst),
+            0,
+            "{label}: malformed or leaking probe_foreground must fail closed without observe_background"
+        );
+        assert_eq!(act_calls.load(Ordering::SeqCst), 0, "{label}");
+
+        server.abort();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unattested_false_probe_foreground_fails_closed_when_observe_fallback_is_also_unattested_or_unknown()
+ {
+    let cases = [
+        (
+            "observe_also_unattested",
+            json!({
+                "foregroundBundle": "si.goat.goat2.native",
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "surfaceAttested": false
+            }),
+            json!({
+                "deviceId": "dev-1",
+                "foregroundBundle": "si.goat.goat2.native",
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "surfaceAttested": false,
+                "elements": []
+            }),
+            "surface_metadata_invalid",
+        ),
+        (
+            "observe_also_null_foreground",
+            json!({
+                "foregroundBundle": null,
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "surfaceAttested": false
+            }),
+            json!({
+                "deviceId": "dev-1",
+                "foregroundBundle": null,
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "surfaceAttested": true,
+                "elements": []
+            }),
+            "foreground_app_unknown",
+        ),
+    ];
+
+    for (label, probe_result, obs_detail, expected_code) in cases {
+        let observe_calls = Arc::new(AtomicUsize::new(0));
+        let obs_ref = Arc::clone(&observe_calls);
+        let act_calls = Arc::new(AtomicUsize::new(0));
+        let act_ref = Arc::clone(&act_calls);
+        let probe_body = probe_result.clone();
+        let detail_body = obs_detail.clone();
+
+        let (_dir, sock_path, server) = spawn_sidecar(move |method, _params| match method {
+            "status" => json!({
+                "ok": true,
+                "result": {
+                    "capabilities": {
+                        "foregroundBinding": true,
+                        "probeForeground": true
+                    }
+                }
+            }),
+            "probe_foreground" => json!({ "ok": true, "result": probe_body }),
+            "observe" => {
+                obs_ref.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": "snap_fallback",
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": detail_body
+                    }
+                })
+            }
+            "act" => {
+                act_ref.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": null,
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {}
+                    }
+                })
+            }
+            _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
+        })
+        .await;
+
+        let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+        let receipt = adapter
+            .act(
+                CommandTarget::with_epoch("dev-1", 1),
+                PhoneCommand::Button {
+                    button: "volume_up".to_owned(),
+                },
+            )
+            .await;
+        assert_eq!(receipt.verdict, CommandVerdict::Refused, "{label}");
+        assert_eq!(receipt.effect, ActionEffect::NotSent, "{label}");
+        assert_eq!(
+            receipt.error_code.as_deref(),
+            Some(expected_code),
+            "{label}: {receipt:?}"
+        );
+        assert_eq!(observe_calls.load(Ordering::SeqCst), 1, "{label}");
+        assert_eq!(act_calls.load(Ordering::SeqCst), 0, "{label}");
+
+        server.abort();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unattested_false_probe_foreground_rejects_foreground_changed_without_observe_fallback() {
+    let bg_observe_calls = Arc::new(AtomicUsize::new(0));
+    let bg_obs_ref = Arc::clone(&bg_observe_calls);
+    let act_calls = Arc::new(AtomicUsize::new(0));
+    let act_ref = Arc::clone(&act_calls);
+
+    let (_dir, sock_path, server) = spawn_sidecar(move |method, params| match method {
+        "status" => json!({
+            "ok": true,
+            "result": {
+                "capabilities": {
+                    "foregroundBinding": true,
+                    "probeForeground": true
+                }
+            }
+        }),
+        "observe" => {
+            if params.get("background").and_then(Value::as_bool) == Some(true) {
+                bg_obs_ref.fetch_add(1, Ordering::SeqCst);
+            }
+            json!({
+                "ok": true,
+                "result": {
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": "snap_fg_1",
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": {
+                        "deviceId": "dev-1",
+                        "foregroundBundle": "si.goat.goat2.native",
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "surfaceAttested": true,
+                        "elements": [
+                            { "refId": "@e1", "role": "button", "label": "Continue" }
+                        ]
+                    }
+                }
+            })
+        }
+        "probe_foreground" => json!({
+            "ok": true,
+            "result": {
+                "foregroundBundle": "com.apple.mobilesafari",
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "surfaceAttested": false
+            }
+        }),
+        "act" => {
+            act_ref.fetch_add(1, Ordering::SeqCst);
+            json!({
+                "ok": true,
+                "result": {
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": null,
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": {}
+                }
+            })
+        }
+        _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
+    })
+    .await;
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    let target = CommandTarget::with_epoch("dev-1", 1);
+
+    let obs = adapter.observe(target.clone()).await;
+    assert_eq!(obs.verdict, CommandVerdict::Confirmed, "{obs:?}");
+
+    let tap = adapter
+        .act(
+            target,
+            PhoneCommand::Tap {
+                ref_id: "@e1".to_owned(),
+                snapshot_id: Some(crate::SnapshotId("snap_fg_1".to_owned())),
+            },
+        )
+        .await;
+    assert_eq!(tap.verdict, CommandVerdict::Refused, "{tap:?}");
+    assert_eq!(tap.effect, ActionEffect::NotSent, "{tap:?}");
+    assert_eq!(
+        tap.error_code.as_deref(),
+        Some("foreground_changed"),
+        "{tap:?}"
+    );
+    assert_eq!(
+        bg_observe_calls.load(Ordering::SeqCst),
+        0,
+        "foreground_changed on unattested probe_foreground must fail closed immediately"
+    );
+    assert_eq!(act_calls.load(Ordering::SeqCst), 0);
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unattested_false_probe_foreground_with_null_bundle_falls_back_to_observe_and_confirms_tap()
+{
+    let probe_calls = Arc::new(AtomicUsize::new(0));
+    let probe_ref = Arc::clone(&probe_calls);
+    let bg_observe_calls = Arc::new(AtomicUsize::new(0));
+    let bg_obs_ref = Arc::clone(&bg_observe_calls);
+    let act_calls = Arc::new(AtomicUsize::new(0));
+    let act_ref = Arc::clone(&act_calls);
+
+    let (_dir, sock_path, server) = spawn_sidecar(move |method, params| match method {
+        "status" => json!({
+            "ok": true,
+            "result": {
+                "capabilities": {
+                    "foregroundBinding": true,
+                    "probeForeground": true,
+                    "tapPoint": true
+                }
+            }
+        }),
+        // Exact real iOS 27.3 FrontMostApp(4) 2s-timeout payload from agent-iphone.
+        "probe_foreground" => {
+            probe_ref.fetch_add(1, Ordering::SeqCst);
+            json!({
+                "ok": true,
+                "result": {
+                    "foregroundBundle": null,
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "surfaceAttested": false
+                }
+            })
+        }
+        "observe" => {
+            if params.get("background").and_then(Value::as_bool) == Some(true) {
+                bg_obs_ref.fetch_add(1, Ordering::SeqCst);
+            }
+            json!({
+                "ok": true,
+                "result": {
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": "snap_ios_2",
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": {
+                        "deviceId": "dev-ios-2",
+                        "platform": "physical_ios",
+                        "foregroundBundle": "si.goat.goat2.native",
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "surfaceAttested": true,
+                        "elements": [
+                            { "refId": "@e1", "role": "button", "label": "Continue" }
+                        ]
+                    }
+                }
+            })
+        }
+        "act" => {
+            act_ref.fetch_add(1, Ordering::SeqCst);
+            json!({
+                "ok": true,
+                "result": {
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": null,
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": { "method": "phone.tap" }
+                }
+            })
+        }
+        _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
+    })
+    .await;
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    let target = CommandTarget::with_epoch("dev-ios-2", 1);
+
+    let obs = adapter.observe(target.clone()).await;
+    assert_eq!(obs.verdict, CommandVerdict::Confirmed, "{obs:?}");
+
+    let tap = adapter
+        .act(
+            target,
+            PhoneCommand::Tap {
+                ref_id: "@e1".to_owned(),
+                snapshot_id: Some(crate::SnapshotId("snap_ios_2".to_owned())),
+            },
+        )
+        .await;
+    assert_eq!(tap.verdict, CommandVerdict::Confirmed, "{tap:?}");
+    assert_eq!(tap.effect, ActionEffect::Done, "{tap:?}");
+    assert_eq!(probe_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        bg_observe_calls.load(Ordering::SeqCst),
+        1,
+        "unattested probe_foreground with null bundle and unlocked+clear curtain must fall back to observe_background"
+    );
+    assert_eq!(act_calls.load(Ordering::SeqCst), 1);
+
+    server.abort();
 }

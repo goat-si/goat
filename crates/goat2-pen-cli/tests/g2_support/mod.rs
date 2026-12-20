@@ -370,7 +370,14 @@ impl Node {
         // SAFETY: only async-signal-safe calls between fork and exec: the write end becomes fd 3.
         unsafe {
             cmd.pre_exec(move || {
-                if libc::dup2(w, 3) < 0 {
+                // Another test can free fd 3 between the two pipe allocations. If the writer
+                // got 3, dup2(3, 3) would leave FD_CLOEXEC set and exec would lose the signal.
+                let inherited = if w == 3 {
+                    libc::fcntl(w, libc::F_SETFD, 0)
+                } else {
+                    libc::dup2(w, 3)
+                };
+                if inherited < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())

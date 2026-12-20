@@ -18,6 +18,11 @@ public struct SettingsPageContext {
     /// Whether another lane's screen is registered (Add Environment). Without a navigator nothing outside this
     /// lane opens, so controls that lead there stay hidden.
     public let canOpenExternal: @MainActor (SettingsRouteName) -> Bool
+    /// The account service, when the build has one. Production has no account call yet, so Account stays out of the
+    /// pages (and the hub hides its row); the preview demo passes a fixture service for device walks.
+    public let accountService: (any SettingsAccountServing)?
+    /// The Settings scope the hub menu sets; pages that list environments read it (RN settings-environment-filter.tsx).
+    public let scope: SettingsScopeStore
 
     public init(
         client: any GoatCoreClientProtocol,
@@ -26,8 +31,12 @@ public struct SettingsPageContext {
         machines: @escaping @MainActor () -> [SettingsMachineRecord],
         fleetSheet: SettingsFleetSheetBuilder? = nil,
         hostedByNavigator: Bool = false,
-        canOpenExternal: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in false }
+        canOpenExternal: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in false },
+        accountService: (any SettingsAccountServing)? = nil,
+        scope: SettingsScopeStore = .app
     ) {
+        self.accountService = accountService
+        self.scope = scope
         self.hostedByNavigator = hostedByNavigator
         self.canOpenExternal = canOpenExternal
         self.client = client
@@ -67,7 +76,11 @@ extension SettingsPageDestinations {
             .settingsKeyboard: { _, open in AnyView(SettingsStatefulPage(SettingsKeyboardPageModel(preferences: preferences, onOpen: open)) {
                 SettingsKeyboardPage(model: $0, onOpen: open)
             }) },
-            .settingsThreads: { _, open in AnyView(SettingsStatefulPage(SettingsThreadBehaviorPageModel(preferences: preferences, onOpen: open)) {
+            .settingsThreads: { _, open in AnyView(SettingsStatefulPage(SettingsThreadBehaviorPageModel(
+                preferences: preferences,
+                hostSettings: ClientThreadHostSettings(client: context.client, machines: context.machines, scope: { context.scope.selection }),
+                onOpen: open
+            )) {
                 SettingsThreadBehaviorPage(model: $0, onOpen: open)
             }) },
             .settingsFollowUp: { _, open in AnyView(SettingsStatefulPage(SettingsFollowUpsPageModel(preferences: preferences, onOpen: open)) {
@@ -84,7 +97,8 @@ extension SettingsPageDestinations {
                 onOpenURL: { await SettingsSystemLinks.open($0) }
             )) { SettingsAboutPage(model: $0) }) },
             .settingsDiagnostics: { _, _ in AnyView(SettingsStatefulPage(SettingsDiagnosticsViewModel(
-                crashes: nil,
+                crashes: LocalCrashLogSource(),
+                streams: LiveStreamDiagnosticsStore.shared,
                 copier: SystemReportCopier(),
                 version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0",
                 build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev",
@@ -108,19 +122,55 @@ extension SettingsPageDestinations {
         for (name, builder) in botSettingsBuilders(context) where name == .settingsGoatBot || name == .settingsChannels || name == .settingsConnectors {
             builders[name] = builder
         }
+        if let accountService = context.accountService {
+            builders[.settingsAccount] = { _, open in
+                let machine = context.machines().first { $0.status == .online || $0.status == .degraded } ?? context.machines().first
+                return AnyView(SettingsStatefulPage(SettingsAccountViewModel(
+                    machine: machine, service: accountService, copier: SettingsPasteboardCopier(), onOpen: open,
+                    canOpen: { _ in true }
+                )) { SettingsAccountPage(model: $0) })
+            }
+            builders[.settingsAccountDelete] = { _, _ in
+                let machine = context.machines().first { $0.status == .online || $0.status == .degraded }
+                    ?? context.machines().first
+                    ?? SettingsMachineRecord(id: "", label: "Computer", status: .offline)
+                return AnyView(SettingsAccountDeleteLoaderHost(machine: machine, service: accountService))
+            }
+        }
+        for (name, builder) in scheduledTasksBuilders(context) { builders[name] = builder }
+        // Settings > Memory only on a client that serves its calls (P16M-02 rule; RN SettingsMemoryEntryPoints.tsx).
+        if context.client.canLoadMemory {
+            for (name, builder) in memoryBuilders(context) { builders[name] = builder }
+        }
+        for (name, builder) in providerAccountsBuilders(context) { builders[name] = builder }
         builders[.settingsEnvironments] = machinesBuilder(context)
         builders[.settingsEnvironmentDetail] = machineDetailBuilder(context)
+        builders[.settingsHubNodes] = { _, open in
+            AnyView(SettingsStatefulPage(SettingsHubNodesViewModel(
+                service: LiveSettingsHubNodesService(client: context.client, machines: context.machines),
+                canOpen: context.canOpenExternal,
+                onOpen: open
+            )) { SettingsHubNodesPage(model: $0) })
+        }
+        let usageService = ClientUsageService(client: context.client)
+        for (name, builder) in usageBuilders(service: usageService) {
+            builders[name] = builder
+        }
         builders[.settingsProjectGrouping] = { _, open in AnyView(SettingsStatefulPage(SettingsProjectGroupingPageModel(preferences: preferences, onOpen: open)) {
             SettingsProjectGroupingPage(model: $0, onOpen: open)
         }) }
         builders[.settingsOrganization] = builders[.settingsProjectGrouping]
         #if os(iOS)
         builders[.settingsMicrophone] = { _, open in AnyView(SettingsStatefulPage(SettingsMicrophonePageModel(
-            preferences: preferences, permissionSource: AVAudioSessionMicrophonePermission(),
-            onOpenSystemSettings: { SystemNotificationSettingsOpener.open() }, onOpen: open
+            preferences: preferences,
+            permissionSource: AVAudioSessionMicrophonePermission(),
+            voiceEnvironments: context.machines().filter(\.isOnline).map { SettingsVoiceEnvironmentOption(id: $0.id, label: $0.label) },
+            onOpenSystemSettings: { SystemNotificationSettingsOpener.open() },
+            onOpen: open
         )) { SettingsMicrophonePage(model: $0, onOpen: open) }) }
         builders[.settingsNotifications] = { _, _ in AnyView(SettingsStatefulPage(SettingsNotificationsViewModel(
             preferences: preferences, notifications: SystemLocalNotificationCenter(),
+            hostSettings: ClientHostNotificationSettings(client: context.client, machines: context.machines, preferences: preferences),
             onOpenSystemSettings: { SystemNotificationSettingsOpener.open() }
         )) { SettingsNotificationsPage(model: $0) }) }
         #endif
@@ -138,7 +188,13 @@ extension SettingsPageDestinations {
                     openFleet = { fleet.open() }
                 }
                 let model = SettingsMachinesViewModel(
-                    client: GoatCoreMachinesClient(client: context.client), canOpen: context.canOpenExternal,
+                    client: GoatCoreMachinesClient(client: context.client),
+                    // The routing choice is a device preference shared with the Environments sheet (lane S1b); mounted
+                    // once a pull request feature reads it (`PullRequestRoutingSwitch`).
+                    pullRequestRouting: PullRequestRoutingSwitch.showsSection(for: context.client)
+                        ? DevicePullRequestRoutingStore { try await context.client.loadWorkspaceSnapshot().machines }
+                        : nil,
+                    canOpen: context.canOpenExternal,
                     onOpen: open, onOpenFleet: openFleet
                 )
                 return SettingsMachinesPageState(model: model, fleet: fleet)
@@ -151,12 +207,67 @@ extension SettingsPageDestinations {
 
     /// One machine's detail; Add route opens Add Environment once it is registered.
     @MainActor
+    static func machineDetailModel(_ context: SettingsPageContext, environmentID: String,
+                                   open: @escaping @MainActor (SettingsRouteRequest) -> Void) -> SettingsMachineDetailViewModel {
+        SettingsMachineDetailViewModel(
+            environmentID: environmentID, client: GoatCoreMachinesClient(client: context.client),
+            canOpen: { name in
+                if name == .settingsProviderAccounts && !context.hostedByNavigator {
+                    return context.client.canLoadProviderAccounts
+                }
+                return context.canOpenExternal(name)
+            }, onOpen: open,
+            onRemoved: { DevicePullRequestRoutingStore.forget(environmentID: $0) },
+            providerClient: context.client, scope: context.scope, scopeMachines: context.machines
+        )
+    }
+
+    @MainActor
     private static func machineDetailBuilder(_ context: SettingsPageContext) -> Builder {
         { (request: SettingsRouteRequest, open: @escaping @MainActor (SettingsRouteRequest) -> Void) -> AnyView in
-            AnyView(SettingsStatefulPage(SettingsMachineDetailViewModel(
-                environmentID: request.params["environmentId"] ?? "", client: GoatCoreMachinesClient(client: context.client),
-                canOpen: context.canOpenExternal, onOpen: open
-            )) { SettingsMachineDetailPage(model: $0) })
+            AnyView(SettingsStatefulPage(machineDetailModel(context, environmentID: request.params["environmentId"] ?? "", open: open)) {
+                SettingsMachineDetailPage(model: $0)
+            })
+        }
+    }
+}
+
+/// Loads current account status before displaying Delete account when navigated directly.
+private struct SettingsAccountDeleteLoaderHost: View {
+    @Environment(\.goatPalette) private var palette
+    let machine: SettingsMachineRecord
+    let service: any SettingsAccountServing
+    @State private var model: SettingsAccountDeleteViewModel?
+    @State private var error: String?
+
+    var body: some View {
+        Group {
+            if let model {
+                SettingsAccountDeletePage(model: model)
+            } else if let error {
+                ScrollView {
+                    Text(error)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.danger.color)
+                        .padding(20)
+                }
+                .background(palette.screen.color)
+                .navigationTitle(SettingsRouteName.settingsAccountDelete.title)
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(palette.screen.color)
+                    .navigationTitle(SettingsRouteName.settingsAccountDelete.title)
+            }
+        }
+        .task {
+            guard model == nil else { return }
+            do {
+                let status = try await service.loadStatus(machineID: machine.id)
+                model = SettingsAccountDeleteViewModel(machine: machine, status: status, service: service)
+            } catch {
+                self.error = SettingsHostErrorText.message(error, fallback: SettingsAccountCopy.loadError)
+            }
         }
     }
 }
@@ -214,7 +325,9 @@ public final class SystemReportCopier: SettingsReportCopying {
     public func copy(_ text: String) -> Bool {
         #if canImport(UIKit)
         UIPasteboard.general.string = text
-        return UIPasteboard.general.string == text
+        let ok = UIPasteboard.general.string == text
+        if ok { GoatHaptics.shared.selectionTick() }
+        return ok
         #else
         return false
         #endif

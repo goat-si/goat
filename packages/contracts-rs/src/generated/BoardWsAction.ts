@@ -9,6 +9,7 @@ import type { BoardPlanReadInput } from "./BoardPlanReadInput.ts";
 import type { BoardPlanUpdateInput } from "./BoardPlanUpdateInput.ts";
 import type { BoardPostInput } from "./BoardPostInput.ts";
 import type { BoardReadInput } from "./BoardReadInput.ts";
+import type { BoardWakeInput } from "./BoardWakeInput.ts";
 import type { ThreadId } from "./ThreadId.ts";
 
 /**
@@ -19,4 +20,4 @@ import type { ThreadId } from "./ThreadId.ts";
  * an item that needs the person (`state: resolved` only, [crate::BOARD_RESOLVE_CAPABILITY]).
  * `join_thread` is the person's explicit hand-off of one thread onto a board.
  */
-export type BoardWsAction = { "action": "channel", input: BoardChannelInput, } | { "action": "post", input: BoardPostInput, } | { "action": "ack", input: BoardAckInput, } | { "action": "join", input: BoardJoinInput, } | { "action": "leave", input: BoardLeaveInput, } | { "action": "plan_update", input: BoardPlanUpdateInput, } | { "action": "read", input: BoardReadInput, } | { "action": "members", input: BoardMembersInput, } | { "action": "plan_read", input: BoardPlanReadInput, } | { "action": "summary", boardId: BoardId, } | { "action": "list_for_thread", threadId: ThreadId, } | { "action": "join_thread", boardId: BoardId, alias?: string, threadId: ThreadId, };
+export type BoardWsAction = { "action": "channel", input: BoardChannelInput, } | { "action": "post", input: BoardPostInput, } | { "action": "ack", input: BoardAckInput, } | { "action": "join", input: BoardJoinInput, } | { "action": "leave", input: BoardLeaveInput, } | { "action": "plan_update", input: BoardPlanUpdateInput, } | { "action": "read", input: BoardReadInput, } | { "action": "members", input: BoardMembersInput, } | { "action": "plan_read", input: BoardPlanReadInput, } | { "action": "summary", boardId: BoardId, } | { "action": "list_for_thread", threadId: ThreadId, } | { "action": "join_thread", boardId: BoardId, alias?: string, threadId: ThreadId, } | { "action": "status", boardId: BoardId, } | { "action": "wake", input: BoardWakeInput, };

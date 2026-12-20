@@ -855,10 +855,10 @@ mod tests {
                 .is_none()
         );
         let value = CommandValue {
-            directory_created: Some(goat2_contracts::browse::DirectoryBrowseEntry {
+            directory_created: Some(Box::new(goat2_contracts::browse::DirectoryBrowseEntry {
                 name: "app".into(),
                 full_path: "/srv/app".into(),
-            }),
+            })),
             ..Default::default()
         };
         finish_pr_write(&keys, "browsed", &browsed, Ok(&value))

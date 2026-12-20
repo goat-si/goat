@@ -24,6 +24,7 @@ public struct LiveHtmlWebView: View {
     public let fragment: String
     public let sourceURL: URL?
     public let mode: LiveHtmlRenderMode
+    public let displayMode: RichBlockDisplayMode
     public let isFinal: Bool
     public let chromeStyle: LiveHtmlChromeStyle
     public let title: String?
@@ -41,6 +42,8 @@ public struct LiveHtmlWebView: View {
 
     @ObservedObject private var pool: LiveHtmlWebViewPoolCoordinator
     @State private var generatedSlotID: String = UUID().uuidString
+    /// This view copy's claim on its pool slot.
+    @State private var poolHolder = UUID()
     @State private var measuredHeight: CGFloat
     @State private var isReady: Bool = false
     @State private var crashRecovery = LiveHtmlCrashRecovery()
@@ -53,6 +56,7 @@ public struct LiveHtmlWebView: View {
         fragment: String = "",
         sourceURL: URL? = nil,
         mode: LiveHtmlRenderMode = .liveHtml,
+        displayMode: RichBlockDisplayMode = .inline,
         isFinal: Bool = true,
         chromeStyle: LiveHtmlChromeStyle = .card,
         title: String? = nil,
@@ -71,6 +75,7 @@ public struct LiveHtmlWebView: View {
         self.fragment = fragment
         self.sourceURL = sourceURL
         self.mode = mode
+        self.displayMode = displayMode
         self.isFinal = isFinal
         self.chromeStyle = chromeStyle
         self.title = title
@@ -105,101 +110,99 @@ public struct LiveHtmlWebView: View {
             : mode.displayTitle
         let showCardChrome = !fullscreen && chromeStyle == .card
 
-        let content = VStack(alignment: .leading, spacing: 0) {
-            if showCardChrome {
-                headerBar(displayTitle: displayTitle)
-                Rectangle()
-                    .fill(palette.hairlineColor)
-                    .frame(height: GoatTokens.Layout.hairlineWidth)
-            }
-
-            ZStack {
-                if !isSlotActive {
-                    evictedPlaceholderView(displayTitle: displayTitle, slotKey: slotKey)
-                } else {
-                    #if canImport(WebKit)
-                    HardenedWebViewRepresentable(
-                        fragment: fragment,
-                        sourceURL: sourceURL,
-                        palette: palette,
-                        colorScheme: colorScheme,
-                        mode: mode,
-                        isFinal: isFinal,
-                        fullscreen: fullscreen,
-                        bridgeSecret: bridgeSecret,
-                        reloadGeneration: reloadGeneration,
-                        allowedFrameDomains: allowedFrameDomains,
-                        mcpChannel: mcpChannel,
-                        onHeightChange: { rawHeight in
-                            let clamped = LiveHtmlSecurityPolicy.clampContentHeight(
-                                rawHeight,
-                                minHeight: minHeight,
-                                maxHeight: maxHeight
-                            )
+        let frameBody = ZStack {
+            if !isSlotActive {
+                evictedPlaceholderView(displayTitle: displayTitle, slotKey: slotKey)
+            } else {
+                #if canImport(WebKit)
+                HardenedWebViewRepresentable(
+                    fragment: fragment,
+                    sourceURL: sourceURL,
+                    palette: palette,
+                    colorScheme: colorScheme,
+                    mode: mode,
+                    isFinal: isFinal,
+                    fullscreen: fullscreen,
+                    bridgeSecret: bridgeSecret,
+                    reloadGeneration: reloadGeneration,
+                    allowedFrameDomains: allowedFrameDomains,
+                    mcpChannel: mcpChannel,
+                    onHeightChange: { rawHeight in
+                        let clamped = LiveHtmlSecurityPolicy.clampContentHeight(
+                            rawHeight,
+                            minHeight: minHeight,
+                            maxHeight: maxHeight
+                        )
+                        if abs(clamped - measuredHeight) >= 1 {
+                            measuredHeight = clamped
+                            pool.recordHeight(clamped, for: slotKey)
+                        }
+                    },
+                    onReady: {
+                        isReady = true
+                    },
+                    onOpenExternalURL: onOpenExternalURL,
+                    onMcpAppMessage: { msg in
+                        if case .sizeChanged(let h) = msg {
+                            let clamped = LiveHtmlSecurityPolicy.clampContentHeight(h, minHeight: minHeight, maxHeight: maxHeight)
                             if abs(clamped - measuredHeight) >= 1 {
                                 measuredHeight = clamped
                                 pool.recordHeight(clamped, for: slotKey)
                             }
-                        },
-                        onReady: {
-                            isReady = true
-                        },
-                        onOpenExternalURL: onOpenExternalURL,
-                        onMcpAppMessage: { msg in
-                            if case .sizeChanged(let h) = msg {
-                                let clamped = LiveHtmlSecurityPolicy.clampContentHeight(h, minHeight: minHeight, maxHeight: maxHeight)
-                                if abs(clamped - measuredHeight) >= 1 {
-                                    measuredHeight = clamped
-                                    pool.recordHeight(clamped, for: slotKey)
-                                }
-                            } else if case .openLink(let url) = msg {
-                                onOpenExternalURL?(url)
-                            }
-                            onMcpAppMessage?(msg)
-                        },
-                        onProcessTerminated: {
-                            // RN reloads a crashed visual up to three times, then shows the banner (LiveVisualWebView.tsx:1491-1510).
-                            switch crashRecovery.processTerminated() {
-                            case .reload:
-                                isReady = false
-                                bridgeSecret = LiveHtmlSecurityPolicy.generateBridgeSecret()
-                                reloadGeneration += 1
-                            case .showError(let message):
-                                runtimeError = message
-                            }
-                        },
-                        onRuntimeError: { runtimeError = $0 }
-                    )
-                    // Recreate WKWebView + WKWebViewConfiguration whenever mode/sourceURL/reloadGeneration changes
-                    // so construction-only rules (static SVG vs interactive vs asset URI vs MCP relay) always match.
-                    .id("\(mode.rawValue):\(sourceURL?.absoluteString ?? "inline"):\(reloadGeneration)")
-                    .opacity(isReady ? 1.0 : 0.0)
-                    .animation(.easeOut(duration: 0.14), value: isReady)
+                        } else if case .openLink(let url) = msg {
+                            onOpenExternalURL?(url)
+                        }
+                        onMcpAppMessage?(msg)
+                    },
+                    onProcessTerminated: {
+                        // RN reloads a crashed visual up to three times, then shows the banner (LiveVisualWebView.tsx:1491-1510).
+                        switch crashRecovery.processTerminated() {
+                        case .reload:
+                            isReady = false
+                            bridgeSecret = LiveHtmlSecurityPolicy.generateBridgeSecret()
+                            reloadGeneration += 1
+                        case .showError(let message):
+                            runtimeError = message
+                        }
+                    },
+                    onRuntimeError: { runtimeError = $0 }
+                )
+                // Recreate WKWebView + WKWebViewConfiguration whenever mode/sourceURL/reloadGeneration changes
+                // so construction-only rules (static SVG vs interactive vs asset URI vs MCP relay) always match.
+                .id("\(mode.rawValue):\(sourceURL?.absoluteString ?? "inline"):\(reloadGeneration)")
+                .opacity(isReady ? 1.0 : 0.0)
+                .animation(.easeOut(duration: 0.14), value: isReady)
 
-                    if !isReady {
-                        ProgressView()
-                            .tint(palette.primary.color)
-                    }
-                    #else
-                    Text("WebKit rendering is unavailable on this platform.")
-                        .font(.system(size: 13, weight: .regular))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .padding(14)
-                    #endif
+                if !isReady {
+                    ProgressView()
+                        .tint(palette.primary.color)
                 }
+                #else
+                Text("WebKit rendering is unavailable on this platform.")
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .padding(14)
+                #endif
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: fullscreen ? nil : measuredHeight)
-            .frame(maxHeight: fullscreen ? .infinity : nil)
         }
+        .frame(maxWidth: .infinity)
+        .frame(height: fullscreen ? nil : measuredHeight)
+        .frame(maxHeight: fullscreen ? .infinity : nil)
 
         VStack(alignment: .leading, spacing: 6) {
-            Group {
-                if showCardChrome {
-                    content.goatCardStyle(palette, radius: GoatTokens.Radius.card)
-                } else {
-                    content
+            if showCardChrome {
+                // RN `LiveVisualWebView.tsx:1770-1800`: title + circular bordered expand button above the framed visual.
+                VStack(alignment: .leading, spacing: 4) {
+                    headerBar(displayTitle: displayTitle)
+                    frameBody
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                        )
                 }
+            } else {
+                frameBody
             }
             if let runtimeError {
                 LiveHtmlErrorBanner(message: runtimeError, onFix: onRequestFix) { self.runtimeError = nil }
@@ -210,13 +213,32 @@ public struct LiveHtmlWebView: View {
         }
         .onAppear {
             if !fullscreen {
-                pool.acquire(slotID: slotKey)
+                pool.acquire(slotID: slotKey, holder: poolHolder)
             }
         }
-        .onChange(of: slotKey) { _, newSlot in
+        // A visual that leaves the screen frees its pool place, as RN unregisters an unmounted slot (#6703 review P2-3).
+        .onDisappear {
+            if !fullscreen {
+                pool.release(slotID: slotKey, holder: poolHolder)
+            }
+        }
+        // P17C-11: report viewport visibility so a paused visual re-acquires after a 120 ms debounce when scrolled back
+        // on screen, and cancels if scrolled away again (RN `widgetWebViewLru.ts:13,156-175`).
+        .onScrollVisibilityChange(threshold: 0.01) { isVisible in
+            if !fullscreen {
+                pool.reportVisibility(slotID: slotKey, holder: poolHolder, isVisible: isVisible)
+            }
+        }
+        .onChange(of: isSlotActive) { _, active in
+            if !active {
+                isReady = false
+            }
+        }
+        .onChange(of: slotKey) { oldSlot, newSlot in
             if !fullscreen {
                 isReady = false
-                pool.acquire(slotID: newSlot)
+                pool.release(slotID: oldSlot, holder: poolHolder)
+                pool.acquire(slotID: newSlot, holder: poolHolder)
                 if let cached = pool.cachedHeight(for: newSlot) {
                     measuredHeight = LiveHtmlSecurityPolicy.clampContentHeight(cached, minHeight: minHeight, maxHeight: maxHeight)
                 }
@@ -227,14 +249,14 @@ public struct LiveHtmlWebView: View {
     }
 
     private func headerBar(displayTitle: String) -> some View {
-        HStack(spacing: 8) {
-            Text(displayTitle)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.foreground.color)
+        let headerLabel = displayMode == .wide ? "\(displayTitle) (Wide)" : displayTitle
+        return HStack(spacing: 8) {
+            Text(headerLabel)
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            // RN always offers Expand and opens a page sheet with Done (LiveVisualWebView.tsx:1779-1794, :1862-1882);
-            // a caller's onExpand still takes over.
+            // RN always offers Expand as a circular bordered button and opens a page sheet with Done (LiveVisualWebView.tsx:1779-1794, :1862-1882).
             Button {
                 if let onExpand {
                     onExpand(LiveHtmlExpandPayload(title: displayTitle, mode: mode, fragment: fragment, sourceURL: sourceURL))
@@ -243,33 +265,33 @@ public struct LiveHtmlWebView: View {
                 }
             } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(palette.icon.color)
-                    .goatMinTouchTarget()
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                    .background(palette.card.color, in: Circle())
+                    .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Expand \(displayTitle)")
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 4)
-        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
     }
 
     private func evictedPlaceholderView(displayTitle: String, slotKey: String) -> some View {
         Button {
             isReady = false
-            pool.acquire(slotID: slotKey)
+            pool.acquire(slotID: slotKey, holder: poolHolder)
         } label: {
             VStack(spacing: 4) {
                 Text(displayTitle)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
-                Text("Tap to restore visual")
+                Text("Tap or scroll to restore visual")
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(palette.card.color)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

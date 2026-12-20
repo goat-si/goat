@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Workspace shell: dock and account menu (RN WorkspaceMuseDock.tsx, AccountMenuPopover.tsx; RN catalog translations) -->
+    <string name="muse_message_goat">GOAT에게 메시지 보내기</string>
+    <string name="muse_new_terminal">새 터미널</string>
+    <string name="muse_tab_waiting">%1$s, %2$d건 대기 중</string>
+    <string name="account_menu">계정 메뉴</string>
+    <string name="account_menu_close">계정 메뉴 닫기</string>
+    <string name="account_menu_display_name">GOAT</string>
+    <string name="account_menu_no_hosts">연결된 호스트 없음</string>
+    <string name="account_menu_account">계정</string>
+    <string name="account_menu_paired_hosts">연결된 호스트</string>
+    <string name="account_menu_pull_requests">풀 리퀘스트</string>
+    <string name="account_menu_media_studio">미디어 스튜디오</string>
+    <string name="account_menu_usage">사용량</string>
+    <string name="account_menu_settings">설정</string>
+    <string name="account_menu_pair_machine">새 기기 연결</string>
+    <plurals name="account_menu_hosts_online">
+        <item quantity="other">연결된 호스트 %2$d대 중 %1$d대 온라인</item>
+    </plurals>
+</resources>

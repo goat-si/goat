@@ -3,9 +3,10 @@
 //! Classifies mid-turn JSON-RPC and stderr failures into three actionable recovery categories:
 //! - [`AntigravityMidTurnFailure::TransientTransportDrop`]: gRPC / HTTP2 / transport stream drop
 //!   mid-turn; restarts the wedged `agy` process so the next turn starts cleanly.
-//! - [`AntigravityMidTurnFailure::QuotaExhausted`]: HTTP 429 / `RESOURCE_EXHAUSTED` with optional
-//!   `quotaResetTimeStamp` extracted from nested `error.data` or inline text; surfaces structured
-//!   reset metadata without thrashing process restarts.
+//! - [`AntigravityMidTurnFailure::QuotaExhausted`]: HTTP 429 / `RESOURCE_EXHAUSTED`, or a plain
+//!   "quota reached" message that carries neither, with optional `quotaResetTimeStamp` extracted
+//!   from nested `error.data` or inline text; surfaces structured reset metadata without thrashing
+//!   process restarts.
 //! - [`AntigravityMidTurnFailure::CorruptedThinkingSignature`]: Gemini thinking/thought signature
 //!   mismatch on resume or continuation; retires the poisoned session id so the next turn opens a
 //!   fresh session (`session/new`) instead of looping on `session/resume`.
@@ -354,6 +355,9 @@ fn is_quota_exhausted(lower: &str) -> bool {
         "quota_exhausted",
         "quota exhausted",
         "quota exceeded",
+        // Some quota stops (for example a third-party model's quota) arrive as a bare -32603 whose
+        // text says only "quota reached", with no 429 or RESOURCE_EXHAUSTED.
+        "quota reached",
         "model quota",
         "too many requests",
         "rate_limit_exceeded",
@@ -886,5 +890,58 @@ mod tests {
             "oldest retired session must be evicted once capacity is exceeded"
         );
         assert!(retired.is_retired(&format!("sess-fill-{}", MAX_RETIRED_SESSIONS + 4)));
+    }
+
+    #[test]
+    fn quota_reached_without_429_or_resource_exhausted_classifies_as_quota_without_restart() {
+        for message in [
+            "third-party quota reached",
+            "Internal error: Individual quota reached, resets in about 128 h",
+        ] {
+            let err = prompt_err(-32603, message, None);
+            let plan = classify_prompt_error(&err)
+                .unwrap_or_else(|| panic!("{message:?} must classify as quota exhausted"));
+            assert_eq!(
+                plan.failure,
+                AntigravityMidTurnFailure::QuotaExhausted {
+                    reset_timestamp: None,
+                    message: message.into(),
+                },
+                "{message:?}"
+            );
+            assert!(
+                !plan.restart_process,
+                "{message:?}: a quota stop must not restart the agent process on -32603"
+            );
+            assert!(!plan.retire_session, "{message:?}");
+            assert_eq!(plan.usage_limit_reset_at, None, "{message:?}");
+        }
+
+        // The marker may also arrive only in error.data.
+        let data_only = prompt_err(
+            -32603,
+            "Internal error",
+            Some(json!({ "reason": "third-party quota reached" })),
+        );
+        assert!(matches!(
+            classify_prompt_error(&data_only).map(|plan| plan.failure),
+            Some(AntigravityMidTurnFailure::QuotaExhausted { .. })
+        ));
+    }
+
+    #[test]
+    fn unrelated_internal_errors_stay_unclassified() {
+        for message in [
+            "Internal error",
+            "Internal error: unexpected nil pointer in tool dispatcher",
+            "Internal error: failed to read quota settings file",
+            "Internal error: target reached end of input",
+        ] {
+            let err = prompt_err(-32603, message, None);
+            assert!(
+                classify_prompt_error(&err).is_none(),
+                "{message:?} must keep the default -32603 restart path"
+            );
+        }
     }
 }

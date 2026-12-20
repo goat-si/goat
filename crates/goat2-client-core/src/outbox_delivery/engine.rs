@@ -10,7 +10,7 @@ use crate::contracts::{CoreContractError, DEFAULT_DRAIN_BATCH_BYTES};
 use crate::outbox_delivery::backoff::RetryPolicy;
 use crate::outbox_delivery::types::{
     OutboxChange, OutboxChangeBatch, OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxEntry,
-    estimate_change_bytes, validate_enqueue_request,
+    OutboxWaitReason, estimate_change_bytes, validate_enqueue_request,
 };
 use crate::outbox_delivery::{
     MAX_ACKED_REQUEST_LEDGER, MAX_OUTBOX_ENTRIES, OutboxDeliveryError, OutboxEntryKind,
@@ -18,7 +18,7 @@ use crate::outbox_delivery::{
 };
 
 /// Pure deterministic outbox delivery state machine.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct OutboxDeliveryEngine {
     pub(crate) policy: RetryPolicy,
     pub(crate) migration_cleanup_complete: bool,
@@ -30,8 +30,9 @@ pub struct OutboxDeliveryEngine {
     pub(crate) acked_request_ids: BTreeMap<String, (String, Option<u64>)>,
     pub(crate) retired_order: VecDeque<String>,
     pub(crate) retired_attempted_request_ids: BTreeSet<String>,
-    next_sequence: u64,
+    pub(crate) next_sequence: u64,
     revision: u64,
+    durable_version: u64,
     pub(crate) changes: VecDeque<OutboxChange>,
 }
 
@@ -56,6 +57,7 @@ impl OutboxDeliveryEngine {
             retired_attempted_request_ids: BTreeSet::new(),
             next_sequence: 0,
             revision: 0,
+            durable_version: 0,
             changes: VecDeque::new(),
         }
     }
@@ -63,6 +65,59 @@ impl OutboxDeliveryEngine {
     pub fn with_validated_policy(policy: RetryPolicy) -> Result<Self, OutboxDeliveryError> {
         policy.validate()?;
         Ok(Self::new(policy))
+    }
+
+    #[allow(clippy::too_many_arguments)] // reason: internal constructor for validated snapshot restoration
+    pub(crate) fn from_restored_parts(
+        policy: RetryPolicy,
+        migration_cleanup_complete: bool,
+        tombstone_floors: BTreeMap<String, u64>,
+        entries: BTreeMap<String, OutboxEntry>,
+        request_id_to_entry_id: BTreeMap<String, String>,
+        acked_order: VecDeque<(String, String)>,
+        acked_request_ids: BTreeMap<String, (String, Option<u64>)>,
+        retired_order: VecDeque<String>,
+        retired_attempted_request_ids: BTreeSet<String>,
+        next_sequence: u64,
+    ) -> Self {
+        Self {
+            policy,
+            migration_cleanup_complete,
+            tombstone_floors,
+            socket_generations: BTreeMap::new(),
+            entries,
+            request_id_to_entry_id,
+            acked_order,
+            acked_request_ids,
+            retired_order,
+            retired_attempted_request_ids,
+            next_sequence,
+            revision: 0,
+            durable_version: 0,
+            changes: VecDeque::new(),
+        }
+    }
+
+    /// Monotonic counter incremented on every durable state mutation (including ledger evictions
+    /// at capacity), used by persistence wrappers to detect dirty snapshots reliably.
+    pub fn durable_version(&self) -> u64 {
+        self.durable_version
+    }
+
+    pub(crate) fn bump_durable_version(&mut self) {
+        self.durable_version = self.durable_version.saturating_add(1);
+    }
+
+    pub fn acked_count(&self) -> usize {
+        self.acked_request_ids.len()
+    }
+
+    pub fn retired_count(&self) -> usize {
+        self.retired_attempted_request_ids.len()
+    }
+
+    pub fn tombstone_floor(&self, environment_id: &str) -> Option<u64> {
+        self.tombstone_floors.get(environment_id).copied()
     }
 
     pub fn policy(&self) -> RetryPolicy {
@@ -80,7 +135,10 @@ impl OutboxDeliveryEngine {
     }
 
     pub fn set_migration_cleanup_complete(&mut self, complete: bool) {
-        self.migration_cleanup_complete = complete;
+        if self.migration_cleanup_complete != complete {
+            self.migration_cleanup_complete = complete;
+            self.bump_durable_version();
+        }
     }
 
     /// Set the offline approval tombstone floor for `environment_id` and fail any active
@@ -92,13 +150,13 @@ impl OutboxDeliveryEngine {
         now_ms: u64,
     ) -> u32 {
         let environment_id = environment_id.into();
-        let effective = self
-            .tombstone_floors
-            .get(&environment_id)
-            .copied()
-            .map_or(floor_epoch, |prev| prev.max(floor_epoch));
-        self.tombstone_floors
-            .insert(environment_id.clone(), effective);
+        let prev_floor = self.tombstone_floors.get(&environment_id).copied();
+        let effective = prev_floor.map_or(floor_epoch, |prev| prev.max(floor_epoch));
+        if prev_floor != Some(effective) {
+            self.tombstone_floors
+                .insert(environment_id.clone(), effective);
+            self.bump_durable_version();
+        }
 
         let rejected_ids: Vec<String> = self
             .entries
@@ -121,8 +179,9 @@ impl OutboxDeliveryEngine {
                 entry.in_flight_socket_generation = None;
                 entry.next_retry_at_ms = None;
                 entry.updated_at_ms = now_ms;
-                entry.last_error =
-                    Some("offline approval rejected by updated tombstone floor".into());
+                let msg = "offline approval rejected by updated tombstone floor".to_owned();
+                entry.last_error = Some(msg.clone());
+                entry.wait_reason = Some(OutboxWaitReason::Conflict { message: msg });
                 let cloned = entry.clone();
                 self.push_updated(cloned);
                 rejected_count = rejected_count.saturating_add(1);
@@ -281,6 +340,11 @@ impl OutboxDeliveryEngine {
             next_retry_at_ms: None,
             in_flight_socket_generation: None,
             last_error: None,
+            wait_reason: None,
+            failed_attachment_paths: Vec::new(),
+            uploaded_attachments: Vec::new(),
+            upload_attempt_count: 0,
+            lifetime_upload_attempts: 0,
             sequence_order: self.next_sequence,
             tombstone_epoch: request.tombstone_epoch,
         };
@@ -355,6 +419,7 @@ impl OutboxDeliveryEngine {
             .push_back((client_request_id.clone(), entry_id.clone()));
         self.acked_request_ids
             .insert(client_request_id, (entry_id, sequence_order));
+        self.bump_durable_version();
     }
 
     pub(crate) fn record_retired_attempted_id(&mut self, client_request_id: String) {
@@ -370,10 +435,12 @@ impl OutboxDeliveryEngine {
             }
         }
         self.retired_order.push_back(client_request_id);
+        self.bump_durable_version();
     }
 
     pub(crate) fn next_rev(&mut self) -> u64 {
         self.revision = self.revision.saturating_add(1);
+        self.bump_durable_version();
         self.revision
     }
 

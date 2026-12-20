@@ -180,7 +180,7 @@ pub(super) enum InputDispatch {
 /// as a non-fatal `RefusedResult` (`Effect::NotSent`). Any error with `effect_started`,
 /// `possible_commit`, or transport/generic failure codes (`downstream_failure`, `unknown_outcome`,
 /// `unavailable`) MUST return `Err(AppError)`.
-pub(super) fn can_pass_through_refusal(
+pub(crate) fn can_pass_through_refusal(
     tool: &str,
     envelope: &Value,
     forwarded: &Value,

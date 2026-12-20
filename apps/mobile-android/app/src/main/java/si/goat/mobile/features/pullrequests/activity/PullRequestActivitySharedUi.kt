@@ -276,69 +276,6 @@ internal fun PullRequestMarkdownText(
     }
 }
 
-private sealed interface MarkdownBlock {
-    data class Paragraph(val text: String) : MarkdownBlock
-    data class Heading(val text: String) : MarkdownBlock
-    data class Bullet(val text: String) : MarkdownBlock
-    data class Quote(val text: String) : MarkdownBlock
-    data class CodeBlock(val code: String) : MarkdownBlock
-}
-
-private fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
-    val lines = markdown.replace("\r\n", "\n").lines()
-    val blocks = mutableListOf<MarkdownBlock>()
-    val paragraph = mutableListOf<String>()
-    var inFence = false
-    val fenceLines = mutableListOf<String>()
-
-    fun flushParagraph() {
-        if (paragraph.isNotEmpty()) {
-            blocks.add(MarkdownBlock.Paragraph(paragraph.joinToString("\n")))
-            paragraph.clear()
-        }
-    }
-
-    for (line in lines) {
-        val trimmed = line.trimStart()
-        if (trimmed.startsWith("```")) {
-            if (inFence) {
-                blocks.add(MarkdownBlock.CodeBlock(fenceLines.joinToString("\n")))
-                fenceLines.clear()
-                inFence = false
-            } else {
-                flushParagraph()
-                inFence = true
-            }
-            continue
-        }
-        if (inFence) {
-            fenceLines.add(line)
-            continue
-        }
-        when {
-            trimmed.isEmpty() -> flushParagraph()
-            trimmed.startsWith("#") && trimmed.dropWhile { it == '#' }.startsWith(" ") -> {
-                flushParagraph()
-                blocks.add(MarkdownBlock.Heading(trimmed.dropWhile { it == '#' }.trim()))
-            }
-            trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
-                flushParagraph()
-                blocks.add(MarkdownBlock.Bullet(trimmed.substring(2).trim()))
-            }
-            trimmed.startsWith("> ") -> {
-                flushParagraph()
-                blocks.add(MarkdownBlock.Quote(trimmed.substring(2).trim()))
-            }
-            else -> paragraph.add(line)
-        }
-    }
-    if (inFence && fenceLines.isNotEmpty()) {
-        blocks.add(MarkdownBlock.CodeBlock(fenceLines.joinToString("\n")))
-    }
-    flushParagraph()
-    return blocks
-}
-
 private fun styleInlineMarkdown(text: String, colors: GoatColorTokens): AnnotatedString =
     buildAnnotatedString {
         var i = 0

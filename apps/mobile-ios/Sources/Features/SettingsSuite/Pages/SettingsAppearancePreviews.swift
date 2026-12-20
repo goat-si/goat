@@ -8,9 +8,12 @@ struct SettingsSchemePreview: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            RoundedRectangle(cornerRadius: 12)
-                .fill(palette.groupedCard.color)
-                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.border.color, lineWidth: 1) }
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(palette.screen.color)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: 1)
+                }
             HStack(spacing: 0) {
                 if mode != .dark {
                     pane(light.previewSwatch(for: .light), compact: mode == .system)
@@ -19,20 +22,34 @@ struct SettingsSchemePreview: View {
                     pane(dark.previewSwatch(for: .dark), compact: mode == .system)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             .padding(3)
-            Capsule().fill(palette.foregroundMuted.color).frame(width: 16, height: 3).padding(.bottom, 5)
+            Capsule()
+                .fill(palette.foregroundMuted.color)
+                .frame(width: 16, height: 3)
+                .padding(.bottom, 5)
         }
-        .frame(width: 56, height: 88)
+        .frame(width: 56, height: 96)
         .accessibilityHidden(true)
     }
 
     private func pane(_ swatch: GoatThemePreviewSwatch, compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Capsule().fill(swatch.accent.color).frame(width: compact ? 8 : 14, height: 3)
-            Capsule().fill(swatch.primaryInk.color.opacity(0.35)).frame(height: 3)
+        VStack(alignment: .leading, spacing: 5) {
+            // Top header bar (18pt band with primary dot + muted title bar, ThemeAppearanceSection.tsx)
+            HStack(spacing: 3) {
+                Circle().fill(swatch.accent.color).frame(width: 5, height: 5)
+                Capsule().fill(swatch.primaryInk.color.opacity(0.35)).frame(height: 3)
+            }
+            .frame(height: 14)
+
+            Capsule().fill(swatch.primaryInk.color.opacity(0.28)).frame(width: compact ? 14 : 30, height: 3)
+            Capsule().fill(swatch.primaryInk.color.opacity(0.18)).frame(width: compact ? 10 : 22, height: 3)
             Spacer(minLength: 0)
-            Capsule().fill(swatch.surface.color).frame(width: compact ? 16 : 28, height: 8).frame(maxWidth: .infinity, alignment: .trailing)
+            Capsule()
+                .fill(swatch.surface.color)
+                .frame(width: compact ? 16 : 30, height: 10)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.bottom, 6)
         }
         .padding(4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -54,7 +71,8 @@ struct SettingsTextPreview: View {
                 .foregroundStyle(palette.foregroundMuted.color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .listRowBackground(palette.groupedCard.color)
+        .padding(.vertical, 4)
+        .listRowBackground(palette.card.color)
     }
 }
 
@@ -63,17 +81,32 @@ struct SettingsTerminalPreview: View {
     let fontSize: Double
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 3) {
             line(Text("→ ").foregroundStyle(palette.statusOnline.color) + Text("goat ").foregroundStyle(palette.focus.color) + Text("git:(").foregroundStyle(palette.attention.color) + Text("main").foregroundStyle(palette.danger.color) + Text(")").foregroundStyle(palette.attention.color) + Text(" ✗").foregroundStyle(palette.warning.color) + Text(" vpr dev").foregroundStyle(palette.terminalForeground.color))
             line(Text("VITE v7.1.1").foregroundStyle(palette.statusOnline.color) + Text(" ready in").foregroundStyle(palette.terminalMuted.color) + Text(" 1.24s").foregroundStyle(palette.terminalForeground.color))
             line(Text("→ ").foregroundStyle(palette.statusOnline.color) + Text("Local: ").foregroundStyle(palette.terminalMuted.color) + Text("http://127.0.0.1:5173/").underline().foregroundStyle(palette.focus.color))
             line(Text("✓ 85 passed").foregroundStyle(palette.statusOnline.color) + Text(" △ 2 warnings").foregroundStyle(palette.warning.color) + Text(" ✗ 0 failed").foregroundStyle(palette.danger.color))
-            line(Text(" READY ").foregroundStyle(palette.terminalCanvas.color) + Text(" watching for changes").foregroundStyle(palette.terminalMuted.color))
+            // Fix invisible " READY " pill: green badge fill with dark terminal canvas ink + trailing cursor ▏.
+            HStack(spacing: 0) {
+                Text(" READY ")
+                    .font(.system(size: CGFloat(fontSize), weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.terminalCanvas.color)
+                    .background(palette.statusOnline.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                Text(" watching for changes")
+                    .font(.system(size: CGFloat(fontSize), design: .monospaced))
+                    .foregroundStyle(palette.terminalMuted.color)
+                Text(" ▏")
+                    .font(.system(size: CGFloat(fontSize), design: .monospaced))
+                    .foregroundStyle(palette.terminalForeground.color)
+            }
+            .lineLimit(1)
         }
-        .padding(8)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.terminalCanvas.color)
-        .listRowBackground(palette.terminalCanvas.color)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .listRowBackground(palette.card.color)
     }
 
     private func line(_ text: Text) -> some View {
@@ -85,29 +118,40 @@ struct SettingsCodePreview: View {
     @Environment(\.goatPalette) private var palette
     let fontSize: Int
     let wordBreak: Bool
-    private let lines = [
-        "function formatUser(user) {",
-        "  return `${user.name} <${user.email}>` // demonstrates how long lines behave",
-        "}",
-    ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                HStack(alignment: .top, spacing: 8) {
-                    Text(String(index + 1))
-                        .foregroundStyle(palette.iconMuted.color)
-                        .frame(width: 16, alignment: .trailing)
-                    Text(line)
-                        .foregroundStyle(palette.foreground.color)
-                        .lineLimit(wordBreak ? nil : 1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if wordBreak {
+                codeLines
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    codeLines
                 }
-                .font(.system(size: CGFloat(fontSize), design: .monospaced))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .listRowBackground(palette.groupedCard.color)
+        .padding(.vertical, 4)
+        .listRowBackground(palette.card.color)
+    }
+
+    private var codeLines: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            codeRow(1, Text("function").foregroundStyle(palette.focus.color) + Text(" formatUser(user) {").foregroundStyle(palette.foreground.color))
+            codeRow(2, Text("  ") + Text("return").foregroundStyle(palette.focus.color) + Text(" `${user.name} <${user.email}>` ").foregroundStyle(palette.foreground.color) + Text("// demonstrates how long lines behave").foregroundStyle(palette.foregroundMuted.color))
+            codeRow(3, Text("}").foregroundStyle(palette.foreground.color))
+        }
+    }
+
+    private func codeRow(_ number: Int, _ content: Text) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(String(number))
+                .foregroundStyle(palette.iconMuted.color)
+                .frame(width: 22, alignment: .trailing)
+                .monospacedDigit()
+            content
+                .lineLimit(wordBreak ? nil : 1)
+                .fixedSize(horizontal: !wordBreak, vertical: true)
+        }
+        .font(.system(size: CGFloat(fontSize), design: .monospaced))
     }
 }
-

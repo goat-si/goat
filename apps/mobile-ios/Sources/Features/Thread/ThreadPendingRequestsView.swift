@@ -23,6 +23,7 @@ public struct ThreadPendingRequestsView: View {
                         ThreadPendingApprovalCard(
                             approval: approval,
                             isResponding: viewModel.isDecisionBusy(approval.decisionID),
+                            isClosed: viewModel.closedApprovalDecisionIDs.contains(approval.decisionID),
                             onRespond: { action in
                                 Task { await viewModel.resolveInlineApproval(decisionID: approval.decisionID, action: action) }
                             }
@@ -37,6 +38,7 @@ public struct ThreadPendingRequestsView: View {
                             request: question,
                             isCollapsed: $questionCollapsed,
                             isResponding: viewModel.isDecisionBusy(question.decisionID),
+                            isStopping: viewModel.isStoppingRun,
                             // Drafts live on the view model by request, so paging away and back keeps them (RN parent drafts).
                             drafts: Binding(
                                 get: {
@@ -45,12 +47,16 @@ public struct ThreadPendingRequestsView: View {
                                 set: { viewModel.pendingQuestionDrafts[question.decisionID] = $0 }
                             ),
                             dismissRequests: viewModel.keyboardDismissRequests,
+                            feedTapRequests: viewModel.composerBlurRequests,
                             onSubmit: { answers in
                                 Task { await viewModel.answerPendingQuestion(decisionID: question.decisionID, answers: answers) }
                             },
                             onDismiss: {
                                 Task { await viewModel.dismissPendingQuestion(decisionID: question.decisionID) }
                             },
+                            onStopThread: (viewModel.runState.canStop || viewModel.isStreamingActive)
+                                ? { Task { await viewModel.stopActiveRun() } }
+                                : nil,
                             onCloseKeyboard: { viewModel.requestKeyboardDismissal() }
                         )
                     }
@@ -154,34 +160,40 @@ struct ThreadPendingPagerBar: View {
 }
 
 /// RN `PendingApprovalCard` (`PendingApprovalCard.tsx:48-319`): badge, title, the request (scrolling inside a 160pt box),
-/// the provider's choices or RN's fallback for the kind of request, and "Waiting for thread update…" while answering.
+/// the provider's choices or RN's fallback for the kind of request, closed notice when settled elsewhere, and
+/// "Waiting for thread update…" while answering.
 struct ThreadPendingApprovalCard: View {
     @Environment(\.goatPalette) private var palette
     let approval: ThreadInlineApprovalCard
     let isResponding: Bool
+    var isClosed: Bool = false
     let onRespond: (InboxDecisionAction) -> Void
 
     var body: some View {
         let presentation = ThreadApprovalPresentation.resolve(approval)
         let options = approval.options.isEmpty ? presentation.fallbackOptions : approval.options
         let warning = options.compactMap(\.warning).first
-        let disabled = isResponding || !approval.canRespond
+        let disabled = isResponding || !approval.canRespond || isClosed
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 12) {
-                Label {
-                    Text(presentation.badge).font(.caption.weight(.medium))
-                } icon: {
-                    Image(systemName: presentation.symbol).font(.system(size: 13))
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: presentation.symbol)
+                        .font(.system(size: 13, weight: .medium))
+                    Text(presentation.badge)
+                        .font(.system(size: 13, weight: .medium))
                 }
                 .foregroundStyle(palette.warning.color)
                 .accessibilityAddTraits(.isHeader)
-                Text(presentation.title).font(.title3.weight(.bold)).foregroundStyle(palette.foreground.color)
+                Text(presentation.title)
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(palette.foreground.color)
             }
             if !approval.summary.isEmpty {
                 ThreadFeedScrollBox(maxHeight: 160) {
                     Text(approval.summary)
-                        .font(.subheadline)
-                        .foregroundStyle(palette.foregroundMuted.color)
+                        .font(.system(size: 15))
+                        .lineSpacing(3)
+                        .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -194,14 +206,25 @@ struct ThreadPendingApprovalCard: View {
             if let warning {
                 Text(warning).font(.caption).foregroundStyle(palette.warning.color)
             }
-            VStack(alignment: .leading, spacing: 12) {
-                ThreadWrappingButtons {
-                    ForEach(options, id: \.decision) { option in
-                        decision(option, disabled: disabled)
-                    }
+            if isClosed {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("This request is no longer open")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                    Text("Another device may have answered it, or the agent closed it. Nothing more to do here.")
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
                 }
-                if isResponding {
-                    Text("Waiting for thread update…").font(.caption).foregroundStyle(palette.foregroundMuted.color)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    ThreadWrappingButtons {
+                        ForEach(options, id: \.decision) { option in
+                            decision(option, disabled: disabled)
+                        }
+                    }
+                    if isResponding {
+                        Text("Waiting for thread update…").font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                    }
                 }
             }
         }
@@ -218,10 +241,11 @@ struct ThreadPendingApprovalCard: View {
             : ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
         return Button { onRespond(option.decision.action) } label: {
             Text(option.label)
-                .font(.subheadline.weight(.semibold))
+                .font(.system(size: 15, weight: primary ? .semibold : .medium))
                 .foregroundStyle(colors.foreground.color)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 36)
+                .lineLimit(1)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 42)
                 .background(Capsule().fill(colors.background.color))
         }
         .buttonStyle(.plain)
@@ -231,6 +255,11 @@ struct ThreadPendingApprovalCard: View {
 
 /// RN `resolveApprovalPresentation` (`PendingApprovalCard.tsx:48-146`): badge, title, symbol and fallback choices.
 enum ThreadApprovalPresentation {
+    /// Text that names a missing computer-use permission. The screen-recording alternative's two \s* around the optional
+    /// '&' or 'and' are possessive: the old greedy pair tried every split of a long run of spaces (quadratic, regex
+    /// sweep), and giving back spaces never helps because neither '&' nor 'and' nor what follows starts with one.
+    static let permissionPattern = #"accessibility|screen\s*+(?:&|and)?\s*+(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|wayland[_\s-]*portal|desktop\s+portal|at[\s_-]*spi|toolkit-accessibility|uac[_\s-]*secure[_\s-]*desktop|secure\s+desktop|session[\s_-]*0|uia[_\s-]*helper|ui\s+automation"#
+
     struct Resolved: Equatable {
         let badge: String
         let title: String
@@ -256,7 +285,7 @@ enum ThreadApprovalPresentation {
             combined.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
         }
         let humanPause = #"paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard"#
-        let permission = #"accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|wayland[_\s-]*portal|desktop\s+portal|at[\s_-]*spi|toolkit-accessibility|uac[_\s-]*secure[_\s-]*desktop|secure\s+desktop|session[\s_-]*0|uia[_\s-]*helper|ui\s+automation"#
+        let permission = permissionPattern
         let singleCall = #"this\s+exact\s+single\s+call\s+only|code[\s_-]*cell"#
         if appName == "Sign in" {
             return Resolved(badge: "Sign-in required", title: "Sign in", symbol: "person.crop.circle", fallbackOptions: [
@@ -285,14 +314,61 @@ enum ThreadApprovalPresentation {
     }
 }
 
-/// Buttons that wrap to a new line when they do not fit (RN `flex-row flex-wrap gap-2`).
+/// True flow-wrapping button layout matching RN `flex-row flex-wrap gap-2`.
 struct ThreadWrappingButtons<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { content() }
-            VStack(alignment: .leading, spacing: 8) { content() }
+        ThreadFlowWrapLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+            content()
+        }
+    }
+}
+
+/// Horizontal flow layout that wraps only overflowing items to subsequent lines.
+struct ThreadFlowWrapLayout: Layout {
+    var horizontalSpacing: CGFloat = 8
+    var verticalSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var lineWidth: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var totalHeight: CGFloat = 0
+        var maxLineWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if lineWidth > 0 && lineWidth + horizontalSpacing + size.width > maxWidth {
+                totalHeight += lineHeight + verticalSpacing
+                maxLineWidth = max(maxLineWidth, lineWidth)
+                lineWidth = size.width
+                lineHeight = size.height
+            } else {
+                lineWidth = lineWidth == 0 ? size.width : lineWidth + horizontalSpacing + size.width
+                lineHeight = max(lineHeight, size.height)
+            }
+        }
+        totalHeight += lineHeight
+        maxLineWidth = max(maxLineWidth, lineWidth)
+        return CGSize(width: min(maxLineWidth, maxWidth), height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += lineHeight + verticalSpacing
+                lineHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + horizontalSpacing
+            lineHeight = max(lineHeight, size.height)
         }
     }
 }

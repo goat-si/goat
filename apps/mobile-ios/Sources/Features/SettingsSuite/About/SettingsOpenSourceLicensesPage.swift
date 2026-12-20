@@ -8,37 +8,71 @@ public struct SettingsOpenSourceLicensesPage: View {
     public init(model: SettingsLicensesViewModel) { self.model = model }
 
     public var body: some View {
-        List {
+        Group {
             if model.isUnavailable {
-                notice(model.unavailableText)
-            } else if model.filteredEntries.isEmpty {
-                notice(model.noMatchText)
-            } else {
-                ForEach(model.filteredEntries) { entry in
-                    Button { model.open(entry) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(entry.name).font(.body).foregroundStyle(palette.foreground.color)
-                            Text(rowDetail(entry)).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(palette.groupedCard.color)
+                // RN renders unavailable notice vertically centered on screen without a List container.
+                VStack {
+                    Spacer()
+                    Text(model.unavailableText)
+                        .font(.body)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                    Spacer()
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(palette.screen.color)
+                .navigationTitle(SettingsRouteName.settingsOpenSourceLicenses.title)
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+            } else {
+                List {
+                    if model.filteredEntries.isEmpty {
+                        Text(model.noMatchText)
+                            .font(.body)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 32)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(model.filteredEntries) { entry in
+                            Button { model.open(entry) } label: {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.name)
+                                            .font(.body)
+                                            .foregroundStyle(palette.foreground.color)
+                                        Text(rowDetail(entry))
+                                            .font(.subheadline)
+                                            .foregroundStyle(palette.foregroundMuted.color)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "chevron.right")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(palette.iconMuted.color)
+                                        .accessibilityHidden(true)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(palette.card.color)
+                            .listRowSeparatorTint(palette.hairlineColor)
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background(palette.screen.color)
+                .navigationTitle(SettingsRouteName.settingsOpenSourceLicenses.title)
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .modifier(LicenseSearch(model: model))
             }
         }
-        .settingsDeviceChrome(title: SettingsRouteName.settingsOpenSourceLicenses.title)
-        .modifier(LicenseSearch(model: model))
-    }
-
-    private func notice(_ text: String) -> some View {
-        Text(text)
-            .font(.body)
-            .foregroundStyle(palette.foregroundMuted.color)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 24)
-            .listRowBackground(Color.clear)
     }
 
     private func rowDetail(_ entry: OpenSourceLicenseEntry) -> String {
@@ -54,7 +88,6 @@ private struct LicenseSearch: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        // RN shows no search when the build has no license manifest (SettingsOpenSourceLicensesRouteScreen.tsx:113-122).
         if model.isUnavailable {
             content
         } else {

@@ -1,35 +1,33 @@
 package si.goat.mobile.features.pullrequests.data
 
+import si.goat.mobile.core.HostConnectionSummary
+import si.goat.mobile.core.PreviewFixtures
+
 /**
  * Demo data for Preview builds and tests only (PreviewGoatCoreClient). Never used by the live or unbound clients.
  */
 internal object PreviewPullRequestFixtures {
-    const val OFFICE = "env-office"
-    const val LAPTOP = "env-laptop"
+    /** The Preview workspace's Mac Studio (PreviewFixtures.initialHosts), home of the standalone demo PRs. */
+    const val OFFICE = "host-mac-lan"
+
     const val VIEWER = "jun"
 
-    val environments = listOf(
+    /**
+     * The PR view of the Preview workspace's machines: same ids, online exactly when the workspace says so, so a
+     * thread's machine (ThreadSummary.environmentId) is the machine its PR calls go to.
+     */
+    fun environmentsFor(hosts: List<HostConnectionSummary>): List<PullRequestEnvironment> = hosts.map { host ->
         PullRequestEnvironment(
-            id = OFFICE,
-            name = "Mac Studio (Office)",
-            connected = true,
+            id = host.id,
+            name = host.name,
+            connected = host.isOnline && !host.authExpired,
             canWriteSourceControl = true,
             canOperate = true,
             canWatch = true,
             linksThreads = true,
             reviewGuidesEnabled = true,
-        ),
-        PullRequestEnvironment(
-            id = LAPTOP,
-            name = "MacBook Pro",
-            connected = false,
-            canWriteSourceControl = true,
-            canOperate = true,
-            canWatch = true,
-            linksThreads = true,
-            reviewGuidesEnabled = false,
-        ),
-    )
+        )
+    }
 
     private val jun = PullRequestActor("jun", "Jun Park")
     private val mina = PullRequestActor("mina", "Mina Choi")
@@ -92,6 +90,27 @@ internal object PreviewPullRequestFixtures {
             labels = listOf(android, review), decision = PullRequestReviewDecision.REVIEW_REQUIRED,
             checks = PullRequestChecksState.PASSING,
         ),
+        // The demo threads' own pull requests: each is the PR badge on its thread's row (PreviewFixtures) and one of
+        // that thread's links below, so the row and Linked pull requests agree.
+        entry(
+            "proj-goat", "goat-si/goat", 6423, "M3-B Android 4-screen interactive MVP", jun, "android/m3b-mvp",
+            PullRequestState.OPEN, "2026-12-18T23:30:00Z", additions = 2310, deletions = 140, labels = listOf(android),
+            decision = PullRequestReviewDecision.REVIEW_REQUIRED, checks = PullRequestChecksState.PENDING,
+        ),
+        entry(
+            "proj-goat", "goat-si/goat", 6396, "Pen relay reconnect jitter investigation", leo, "pen/reconnect-jitter",
+            PullRequestState.MERGED, "2026-12-15T16:00:00Z", additions = 58, deletions = 21, labels = listOf(pen),
+            decision = PullRequestReviewDecision.APPROVED, checks = PullRequestChecksState.PASSING,
+        ),
+        entry(
+            "proj-goat", "goat-si/goat", 6350, "Legacy SecureStore AES-GCM key verification", mina,
+            "android/securestore-verify", PullRequestState.MERGED, "2026-12-14T10:00:00Z", additions = 164, deletions = 37,
+            labels = listOf(android), decision = PullRequestReviewDecision.APPROVED, checks = PullRequestChecksState.PASSING,
+        ),
+        entry(
+            "proj-goat", "goat-si/goat", 6312, "Foldable hinge & split-pane width audit", jun, "android/fold-audit",
+            PullRequestState.CLOSED, "2026-12-13T12:00:00Z", additions = 96, deletions = 12, labels = listOf(android),
+        ),
         entry(
             "proj-goat", "goat-si/goat", 6550, "Settings: notification privacy copy", jun, "settings/privacy-copy",
             PullRequestState.OPEN, "2026-12-18T22:15:00Z", additions = 42, deletions = 18, labels = listOf(android),
@@ -117,6 +136,31 @@ internal object PreviewPullRequestFixtures {
             PullRequestState.CLOSED, "2026-12-16T14:20:00Z", additions = 12, deletions = 140,
         ),
     )
+
+    // Use the same thread rows as the demo list, including its second page. A badge URL identifies
+    // both the PR to seed in the sheet and the machine where its detail can be opened.
+    private val threads = (PreviewFixtures.initialThreadsPageOne + PreviewFixtures.extraThreadsPageTwo)
+        .associateBy { it.id }
+
+    fun homeOf(entry: PullRequestListEntry): String =
+        threads.values.firstOrNull { it.pullRequestUrl == entry.url }?.environmentId ?: OFFICE
+
+    fun initialLinks(
+        environmentId: String,
+        threadId: String,
+        entries: Collection<PullRequestListEntry>,
+    ): List<ThreadPullRequestLink> {
+        val thread = threads[threadId]
+        if (thread != null && thread.environmentId != environmentId) return emptyList()
+        val badge = entries.firstOrNull { it.url == thread?.pullRequestUrl }
+        val includeReviewPair = environmentId == OFFICE && (thread == null || threadId == "thread-m3b")
+        return buildList {
+            if (includeReviewPair) addAll(PreviewPullRequestActivity.threadLinks(entries.toList()))
+            if (badge != null && none { it.url == badge.url }) {
+                add(PreviewPullRequestActivity.link(badge, ThreadPullRequestLinkSource.DETECTED))
+            }
+        }
+    }
 
     val githubCapabilities = PullRequestCapabilities(
         diff = true,

@@ -91,22 +91,27 @@ extension GoatBotFullViewModel {
 
     // MARK: - Home: routines and channels
 
-    public func reloadHome() {
+    /// Reads the bot's Home again. In place, it keeps the list on screen while it reads and keeps it on a failed read, the
+    /// way RN's routine list follows its subscription after a save (MobileBotCheckInForm.tsx:96-106).
+    public func reloadHome(inPlace: Bool = false) {
         guard let bot else { return }
         homeTask?.cancel()
         let captured = homeGeneration
-        homePhase = .loading
+        if !inPlace { homePhase = .loading }
+        routineEdit.deletedSinceLoad = []
         homeTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let home = try await self.service.loadHome(botID: bot.id)
                 guard captured == self.homeGeneration, !Task.isCancelled else { return }
                 self.machineLabel = home.machineLabel
-                self.routines = goatBotSortedRoutines(home.routines)
+                let deleted = self.routineEdit.deletedSinceLoad
+                self.routines = goatBotSortedRoutines(home.routines.filter { !deleted.contains($0.id) })
                 self.channels = home.channels
+                self.routineEdit.access = home.routineAccess
                 self.homePhase = .loaded
             } catch {
-                guard captured == self.homeGeneration, !(error is CancellationError), !Task.isCancelled else { return }
+                guard captured == self.homeGeneration, !(error is CancellationError), !Task.isCancelled, !inPlace else { return }
                 self.homePhase = .failed
             }
         }
@@ -161,7 +166,13 @@ extension GoatBotFullViewModel {
     public func cancelRunNow() { pendingRunConfirmation = nil }
 
     public func confirmRunNow() async {
-        guard let confirmation = pendingRunConfirmation, let bot else { return }
+        guard let confirmation = pendingRunConfirmation else { return }
+        await confirmRunNow(confirmation)
+    }
+
+    /// The alert's Run action, for the routine it confirms; the alert closes before or after its action runs.
+    public func confirmRunNow(_ confirmation: GoatBotRunConfirmation) async {
+        guard let bot else { return }
         pendingRunConfirmation = nil
         let routineID = confirmation.routineID
         guard let routine = routines.first(where: { $0.id == routineID }), routine.showsRunNow,

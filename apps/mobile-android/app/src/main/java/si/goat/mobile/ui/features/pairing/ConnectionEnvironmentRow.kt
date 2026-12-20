@@ -262,7 +262,7 @@ fun ConnectionEnvironmentRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.groupedCard),
+            .background(colors.card),
     ) {
         Row(
             modifier = Modifier
@@ -544,8 +544,8 @@ private fun ConnectionFormField(
             keyboardOptions = keyboardOptions,
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = colors.card,
-                unfocusedContainerColor = colors.card,
+                focusedContainerColor = colors.groupedCard,
+                unfocusedContainerColor = colors.groupedCard,
                 focusedBorderColor = colors.focus,
                 unfocusedBorderColor = colors.border,
                 focusedTextColor = colors.foreground,

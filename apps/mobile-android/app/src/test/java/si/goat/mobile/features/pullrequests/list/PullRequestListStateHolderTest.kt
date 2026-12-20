@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.list
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -13,7 +14,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.pullrequests.data.PullRequestAction
 import si.goat.mobile.features.pullrequests.data.PullRequestChecksFilter
 import si.goat.mobile.features.pullrequests.data.PullRequestDiffStat
@@ -41,7 +41,7 @@ class PullRequestListStateHolderTest {
     @Test
     fun loadsPreviewPullRequestsAppliesFiltersAndRestoresSavedViews() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val store = InMemoryPullRequestListPreferencesStore()
         val holder = PullRequestListStateHolder(
             coreClient = client,
@@ -55,7 +55,7 @@ class PullRequestListStateHolderTest {
         val initial = holder.uiState.value
         assertFalse(initial.isPending)
         assertNull(initial.emptyState)
-        assertEquals(listOf(6537, 6550, 6541, 812), initial.entries.map { it.entry.number })
+        assertEquals(listOf(6537, 6423, 6550, 6541, 812), initial.entries.map { it.entry.number })
 
         // U5-18: row quick actions never expose a watch toggle.
         val rowActions = holder.quickActionsFor(initial.entries.first(), canOpenDetail = true, canOpenReviewers = true)
@@ -72,10 +72,10 @@ class PullRequestListStateHolderTest {
         val savedView = holder.uiState.value.savedViews.single()
         assertEquals("Needs my review", savedView.name)
 
-        // Reset filters -> back to all 4 open PRs.
+        // Reset filters -> back to all 5 open PRs.
         holder.resetFilters(includeEnvironment = true)
         runCurrent()
-        assertEquals(4, holder.uiState.value.entries.size)
+        assertEquals(5, holder.uiState.value.entries.size)
 
         // Restore saved view -> back to involvement = reviewing (#6537).
         assertTrue(holder.applySavedView(savedView))
@@ -87,12 +87,12 @@ class PullRequestListStateHolderTest {
     @Test
     fun distinguishesEveryRnEmptyOfflineAndErrorState() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val base = PreviewGoatCoreClient()
+        val base = previewClientWithOfflineMachine()
 
         // 1. Offline selected environment -> "Environment offline" (U5-21)
         run {
             val store = InMemoryPullRequestListPreferencesStore(
-                initialPreferences = PullRequestListPreferences(environmentId = "env-laptop"),
+                initialPreferences = PullRequestListPreferences(environmentId = "host-cc03-ts"),
             )
             val holder = PullRequestListStateHolder(base, store, backgroundScope, dispatcher)
             holder.start()
@@ -132,7 +132,7 @@ class PullRequestListStateHolderTest {
             assertEquals("No repositories found", holder.uiState.value.emptyState?.title)
 
             // Scoped to a project with no repository -> "Pull requests are unavailable for this project."
-            holder.updateControls(DEFAULT_PR_LIST_CONTROLS.copy(projectId = "proj-notes", projectEnvironmentId = "env-office"))
+            holder.updateControls(DEFAULT_PR_LIST_CONTROLS.copy(projectId = "proj-notes", projectEnvironmentId = "host-mac-lan"))
             runCurrent()
             assertEquals("Pull requests are unavailable for this project.", holder.uiState.value.emptyState?.title)
         }
@@ -194,7 +194,7 @@ class PullRequestListStateHolderTest {
     @Test
     fun pullToRefreshCallsInvalidateThenReloadsAndQuickActionUpdatesEntry() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val base = PreviewGoatCoreClient()
+        val base = previewClientWithOfflineMachine()
         val invalidatedEnvs = mutableListOf<String>()
         val spyClient = object : GoatCoreClient by base {
             override suspend fun invalidatePullRequests(
@@ -211,7 +211,7 @@ class PullRequestListStateHolderTest {
 
         holder.refresh()
         runCurrent()
-        assertEquals(listOf("env-office"), invalidatedEnvs)
+        assertEquals(listOf("host-mac-lan"), invalidatedEnvs)
         assertFalse(holder.uiState.value.refreshing)
 
         val target = holder.uiState.value.entries.first { it.entry.number == 6550 }
@@ -225,8 +225,8 @@ class PullRequestListStateHolderTest {
     @Test
     fun paginatesWithCursorsDetectsStuckCursorAndHydratesZeroDiffStats() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val base = PreviewGoatCoreClient()
-        val page1 = (base.listPullRequests("env-office", PullRequestListInput(PullRequestListState.OPEN)) as CoreValueResult.Success).value
+        val base = previewClientWithOfflineMachine()
+        val page1 = (base.listPullRequests("host-mac-lan", PullRequestListInput(PullRequestListState.OPEN)) as CoreValueResult.Success).value
         val zeroStatEntry = page1.entries.first().copy(additions = 0, deletions = 0)
         var stuckCursor = true
         val pagedClient = object : GoatCoreClient by base {
@@ -281,18 +281,18 @@ class PullRequestListStateHolderTest {
         runCurrent()
         assertNull(holder.uiState.value.loadMoreError)
         assertFalse(holder.uiState.value.hasMore)
-        assertEquals(4, holder.uiState.value.entries.size)
+        assertEquals(5, holder.uiState.value.entries.size)
     }
 
     @Test
     fun filterSearchDebouncesHostQueriesAndUpdatesSharedPreferencesStore() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val store = InMemoryPullRequestListPreferencesStore()
         val searchHolder = PullRequestFilterSearchStateHolder(
             kind = PullRequestFilterOptionKind.LABELS,
             environmentId = null,
-            environmentIds = listOf("env-office"),
+            environmentIds = listOf("host-mac-lan"),
             suggestions = listOf("android"),
             initialLabelColors = mapOf("android" to "#3DDC84"),
             coreClient = client,
@@ -329,9 +329,9 @@ class PullRequestListStateHolderTest {
         var resetWithEnv: Boolean? = null
 
         val envs = listOf(
-            PullRequestEnvironment("env-office", "Mac Studio (Office)", true, true, true, true, true, true),
+            PullRequestEnvironment("host-mac-lan", "Mac Studio (Office)", true, true, true, true, true, true),
         )
-        val projects = listOf(PullRequestProjectOption("proj-goat", "goat", "env-office"))
+        val projects = listOf(PullRequestProjectOption("proj-goat", "goat", "host-mac-lan"))
 
         fun buildMenu() = buildPullRequestHeaderFilterMenu(
             environments = envs,
@@ -360,7 +360,7 @@ class PullRequestListStateHolderTest {
         assertTrue(currentControls.includeUpstream)
         buildMenu().onSelect("sort\u001Eoldest")
         assertEquals(PullRequestListSort.OLDEST, currentControls.sort)
-        buildMenu().onSelect("project\u001Eenv-office\u001Fproj-goat")
+        buildMenu().onSelect("project\u001Ehost-mac-lan\u001Fproj-goat")
         assertEquals("proj-goat", currentControls.projectId)
         buildMenu().onSelect("search\u001Elabels")
         assertEquals(PullRequestFilterOptionKind.LABELS, searchedKind)
@@ -371,7 +371,7 @@ class PullRequestListStateHolderTest {
         assertEquals(true, resetWithEnv)
 
         val registry = GoatDestinationRegistry()
-        registry.registerPullRequestListDestinations(PreviewGoatCoreClient())
+        registry.registerPullRequestListDestinations(previewClientWithOfflineMachine())
         assertTrue(registry.isRegistered(GoatRouteName.PullRequests))
         assertTrue(registry.isRegistered(GoatRouteName.PullRequestFilterSearch))
     }

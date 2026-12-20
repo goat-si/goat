@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "cardId": "deploy_summary",
+  "title": "Deployment Summary",
+  "subtitle": "Ready to ship",
+  "initialState": {
+    "env": "staging"
+  },
+  "bindings": [
+    {
+      "kind": "value",
+      "nodeId": "env_select",
+      "stateKey": "env"
+    }
+  ],
+  "intents": {
+    "deploy": {
+      "kind": "send_prompt",
+      "promptTemplate": "Deploy to {{env}}"
+    }
+  },
+  "root": {
+    "type": "stack",
+    "id": "root",
+    "children": [
+      {
+        "type": "select",
+        "id": "env_select",
+        "label": "Environment",
+        "stateKey": "env",
+        "options": [
+          {
+            "value": "staging",
+            "label": "Staging"
+          }
+        ]
+      },
+      {
+        "type": "button",
+        "id": "deploy_btn",
+        "label": "Deploy",
+        "intentId": "deploy",
+        "variant": "primary"
+      }
+    ]
+  }
+}

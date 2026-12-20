@@ -18,9 +18,14 @@ enum SettingsConnectorBrand: String, CaseIterable, Sendable {
         }
         return .generic
     }
+
     var channel: GoatChannelKind? {
-        switch self { case .slack: .slack; case .discord: .discord; case .telegram: .telegram; default: nil }
+        switch self {
+        case .discord: .discord
+        default: nil
+        }
     }
+
     var path: String {
         switch self {
         case .gmail: "M5 5h14a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 19 19H5a2.5 2.5 0 0 1-2.5-2.5v-9A2.5 2.5 0 0 1 5 5ZM3.5 7.2 12 13.4l8.5-6.2M6.5 18.5v-8.4M17.5 18.5v-8.4"
@@ -37,7 +42,10 @@ enum SettingsConnectorBrand: String, CaseIterable, Sendable {
         case .cloudflare: "M6.8 17.5h11a3.2 3.2 0 0 0 .4-6.38 4.8 4.8 0 0 0-9.12-1.45A3.6 3.6 0 0 0 6.8 17.5ZM4 14.5h2M3.5 11.5l1.8.6"
         case .apple: "M5.6 4h3.3a1.6 1.6 0 0 1 1.6 1.6v3.3a1.6 1.6 0 0 1-1.6 1.6H5.6A1.6 1.6 0 0 1 4 8.9V5.6A1.6 1.6 0 0 1 5.6 4ZM15.1 4h3.3A1.6 1.6 0 0 1 20 5.6v3.3a1.6 1.6 0 0 1-1.6 1.6h-3.3a1.6 1.6 0 0 1-1.6-1.6V5.6A1.6 1.6 0 0 1 15.1 4ZM5.6 13.5h3.3a1.6 1.6 0 0 1 1.6 1.6v3.3A1.6 1.6 0 0 1 8.9 20H5.6A1.6 1.6 0 0 1 4 18.4v-3.3a1.6 1.6 0 0 1 1.6-1.6ZM16.75 13.75v6M13.75 16.75h6"
         case .github: "M12 2.25a9.75 9.75 0 0 0-3.08 19c.49.09.67-.21.67-.47v-1.7c-2.72.59-3.3-1.15-3.3-1.15-.44-1.13-1.09-1.43-1.09-1.43-.89-.61.07-.6.07-.6.98.07 1.5 1.01 1.5 1.01.87 1.5 2.29 1.07 2.85.82.09-.63.34-1.07.62-1.31-2.17-.25-4.46-1.09-4.46-4.84 0-1.07.38-1.94 1.01-2.63-.1-.25-.44-1.24.1-2.59 0 0 .82-.26 2.68 1a9.33 9.33 0 0 1 4.88 0c1.86-1.26 2.68-1 2.68-1 .54 1.35.2 2.34.1 2.59.63.69 1.01 1.56 1.01 2.63 0 3.76-2.29 4.59-4.47 4.83.35.3.66.9.66 1.81v2.68c0 .26.18.57.68.47A9.75 9.75 0 0 0 12 2.25Z"
-        case .slack, .discord, .telegram, .generic: "M12 22v-5M9 8V3M15 8V3M18 8v5a6 6 0 0 1-12 0V8h12Z"
+        // RN MobileConnectorBrandChip monochrome stroked Slack & Telegram silhouettes
+        case .slack: "M6.5 14a1.75 1.75 0 1 1-1.75-1.75H6.5V14Zm.9 0a1.75 1.75 0 0 1 3.5 0v4.5a1.75 1.75 0 1 1-3.5 0V14ZM10 6.5a1.75 1.75 0 1 1 1.75-1.75V6.5H10Zm0 .9a1.75 1.75 0 0 1 0 3.5H5.5a1.75 1.75 0 1 1 0-3.5H10ZM17.5 10a1.75 1.75 0 1 1 1.75 1.75H17.5V10Zm-.9 0a1.75 1.75 0 0 1-3.5 0V5.5a1.75 1.75 0 1 1 3.5 0V10ZM14 17.5a1.75 1.75 0 1 1-1.75 1.75V17.5H14Zm0-.9a1.75 1.75 0 0 1 0-3.5h4.5a1.75 1.75 0 1 1 0 3.5H14Z"
+        case .telegram: "M20.5 4.5 3.5 11.2l6.1 2.1 2.4 6.2 2.8-3.8 4.4 3.1 1.3-14.3ZM9.6 13.3l7.2-5.4"
+        case .discord, .generic: "M12 22v-5M9 8V3M15 8V3M18 8v5a6 6 0 0 1-12 0V8h12Z"
         }
     }
 }
@@ -47,20 +55,39 @@ private struct SettingsConnectorBrandShape: Shape {
     func path(in rect: CGRect) -> Path { GoatSVGPathParser.parse(brand.path).makePath(viewBox: CGRect(x: 0, y: 0, width: 24, height: 24), in: rect) }
 }
 
+/// RN MobileConnectorBrandChip: rounded-square bordered tile (`32×32 rounded-lg` or `24×24 rounded-md` on `bg-screen`).
 struct SettingsConnectorBrandChip: View {
+    @Environment(\.goatPalette) private var palette
     let id: String
     var preset: String? = nil
     var small = false
     private var brand: SettingsConnectorBrand { .resolve(id: id, preset: preset) }
+
     var body: some View {
+        let boxSize: CGFloat = small ? 24 : 32
+        let glyphSize: CGFloat = small ? 13 : 16
+        let radius: CGFloat = small ? 6 : 8
         Group {
             if let channel = brand.channel {
-                GoatChannelGlyph(channel: channel, size: small ? 13 : 16)
+                GoatChannelGlyph(channel: channel, size: glyphSize, renderingMode: .monochrome)
             } else if brand == .github {
-                SettingsConnectorBrandShape(brand: brand).fill(style: FillStyle(eoFill: true)).frame(width: small ? 13 : 16, height: small ? 13 : 16)
+                SettingsConnectorBrandShape(brand: brand)
+                    .fill(style: FillStyle(eoFill: true))
+                    .frame(width: glyphSize, height: glyphSize)
             } else {
-                SettingsConnectorBrandShape(brand: brand).stroke(style: StrokeStyle(lineWidth: (small ? 13 : 16) * 1.75 / 24, lineCap: .round, lineJoin: .round)).frame(width: small ? 13 : 16, height: small ? 13 : 16)
+                SettingsConnectorBrandShape(brand: brand)
+                    .stroke(style: StrokeStyle(lineWidth: glyphSize * 1.65 / 24, lineCap: .round, lineJoin: .round))
+                    .frame(width: glyphSize, height: glyphSize)
             }
-        }.frame(width: small ? 24 : 32, height: small ? 24 : 32).accessibilityHidden(true)
+        }
+        .foregroundStyle(palette.foreground.color)
+        .frame(width: boxSize, height: boxSize)
+        .background(palette.screen.color)
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+        .accessibilityHidden(true)
     }
 }

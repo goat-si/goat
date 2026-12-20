@@ -162,7 +162,7 @@ fun PairingManualSection(
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
                 .clip(PairingCardShape)
-                .background(colors.groupedCard)
+                .background(colors.card)
                 .clickable(
                     role = Role.Button,
                     onClick = onToggleExpanded,

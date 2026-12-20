@@ -1,10 +1,12 @@
 package si.goat.mobile.navigation
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
+import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.ui.workspace.WorkspaceTab
 
 /** One route on the root stack above Home. The key stays while the route is on the stack. */
@@ -26,6 +28,18 @@ class GoatNavigationState {
 
     private var nextKey = 1L
     private val viewModelStores = HashMap<Long, ViewModelStore>()
+    private val pendingLinks = mutableStateListOf<String>()
+
+    /** Links the activity received and the shell has not opened yet; read it to observe new arrivals. */
+    val pendingLinkCount: Int get() = pendingLinks.size
+
+    /** Queues an app link (RN `Linking`); the shell opens it with `GoatNavigator.open` once it is composed. */
+    fun deliverLink(url: String) {
+        pendingLinks += url
+    }
+
+    /** Hands over the queued links, oldest first, and empties the queue. */
+    fun takePendingLinks(): List<String> = pendingLinks.toList().also { pendingLinks.clear() }
 
     internal fun entry(route: GoatRoute): GoatStackEntry = GoatStackEntry(nextKey++, route)
 
@@ -48,6 +62,13 @@ class GoatNavigationState {
 /** Holds [GoatNavigationState] above activity recreation. */
 class GoatShellViewModel : ViewModel() {
     val navigation = GoatNavigationState()
+
+    /**
+     * Whether this process already took the launch intent's link. RN reads the launch link once per JS runtime
+     * (`getInitialURL`), so a recreation must not open it again while a new process (after process death)
+     * does (pass-2 U1-38).
+     */
+    var launchLinkTaken: Boolean = false
 
     override fun onCleared() {
         navigation.clear()

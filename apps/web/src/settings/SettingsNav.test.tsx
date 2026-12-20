@@ -213,6 +213,12 @@ describe("SettingsNav 4-group · 13-page navigation & unified keyword search", (
     expect(onOpen).toHaveBeenCalledWith(SETTINGS_DEVICES_PATH);
   });
 
+  it.each(["Labs", "experimental features", "Rust Pen", "실험실", "실험 기능", "러스트 펜"])("finds the local Labs switch for %s", (query) => {
+    expect(searchSettingsNav(query)).toContainEqual(expect.objectContaining({
+      path: SETTINGS_MACHINES_PATH, targetId: "machines-labs",
+    }));
+  });
+
   it("includes live Account nav section in App and indexes account and sign-in search keywords", () => {
     const onOpen = vi.fn();
     const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));

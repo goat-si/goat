@@ -42,10 +42,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -58,9 +60,10 @@ fun SettingsScheduledTaskNewScreen(
     coreClient: GoatCoreClient,
     actions: SettingsActions,
     modifier: Modifier = Modifier,
+    environmentId: String? = null,
 ) {
     val viewModel = rememberScheduledTaskEditorViewModel(coreClient)
-    LaunchedEffect(viewModel) { viewModel.openNew() }
+    LaunchedEffect(viewModel, environmentId) { viewModel.openNew(environmentId) }
     SettingsScheduledTaskEditorContent(
         title = "New scheduled task",
         isEdit = false,
@@ -117,7 +120,10 @@ internal fun SettingsScheduledTaskEditorContent(
         if (state.deleteCompletions > initialDeletes) actions.back()
     }
 
-    val preventRemove = state.hasChanges || state.saving
+    androidx.compose.runtime.DisposableEffect(viewModel) {
+        onDispose { viewModel.leaveWebhook() }
+    }
+    val preventRemove = true
     BackHandler(enabled = preventRemove) {
         viewModel.requestBack(actions.back)
     }
@@ -157,7 +163,7 @@ internal fun SettingsScheduledTaskEditorContent(
                         }
                         DropdownMenuItem(
                             text = { Text("Delete", color = colors.danger) },
-                            enabled = canOperate,
+                            enabled = state.canManage && !state.busy,
                             onClick = {
                                 editMenuOpen = false
                                 viewModel.requestDelete()
@@ -219,7 +225,7 @@ internal fun SettingsScheduledTaskEditorContent(
                                 label = "Runs on",
                                 value = state.environmentLabel,
                                 enabled = draft.task == null && !state.saving,
-                                choices = if (draft.task != null) emptyList() else state.catalog.environments.map { env ->
+                                choices = if (draft.task != null) emptyList() else state.catalog.environments.filter { it.manageable }.map { env ->
                                     TaskMenuChoice(env.environmentId, env.label, env.environmentId == state.environmentId)
                                 },
                                 onSelect = viewModel::changeEnvironment,
@@ -232,7 +238,7 @@ internal fun SettingsScheduledTaskEditorContent(
                                 label = "Name",
                                 value = draft.title,
                                 placeholder = "Check for issues",
-                                enabled = !state.saving,
+                                enabled = state.canSave,
                                 onValueChange = { name -> viewModel.updateDraft { it.copy(title = name) } },
                             )
                             HorizontalDivider(color = colors.divider)
@@ -240,7 +246,7 @@ internal fun SettingsScheduledTaskEditorContent(
                                 label = "Prompt",
                                 value = draft.prompt,
                                 placeholder = "What should GOAT do on each run?",
-                                enabled = !state.saving,
+                                enabled = state.canSave && draft.task?.prompt != TEAM_REDACTION,
                                 singleLine = false,
                                 minLines = 3,
                                 onValueChange = { prompt -> viewModel.updateDraft { it.copy(prompt = prompt) } },
@@ -259,9 +265,19 @@ internal fun SettingsScheduledTaskEditorContent(
                             )
                         }
                     }
+                    if (state.webhookReadOnly) {
+                        // RN SettingsScheduledTasksRouteScreen.tsx:1026-1030 (R14-B11).
+                        item {
+                            Text(
+                                stringResource(R.string.scheduled_tasks_webhook_schedule_read_only),
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foregroundMuted,
+                            )
+                        }
+                    }
                     item {
-                        val canSave = state.activeEnvironment?.canOperate == true &&
-                            !state.taskMissing && !state.environmentUnavailable && !state.saving
+                        val canSave = state.canSave
                         Button(
                             onClick = viewModel::save,
                             enabled = canSave,
@@ -285,7 +301,7 @@ internal fun SettingsScheduledTaskEditorContent(
     state.alertDialog?.let { dialog ->
         AlertDialog(
             onDismissRequest = viewModel::dismissAlert,
-            title = { Text(dialog.title) },
+            title = { Text(dialog.titleRes?.let { stringResource(it) } ?: dialog.title) },
             text = { Text(dialog.message) },
             confirmButton = { TextButton(onClick = viewModel::dismissAlert) { Text("OK") } },
             containerColor = colors.card,
@@ -306,10 +322,22 @@ internal fun SettingsScheduledTaskEditorContent(
     }
 
     if (state.pendingRotateConfirm) {
+        // RN WebhookScheduleDetails: a GOAT 2 host rotates the signing secret, other hosts the URL (R14-B12).
+        val signingSecret = state.fixedRunContext
         AlertDialog(
             onDismissRequest = viewModel::dismissRotateWebhook,
-            title = { Text("Rotate URL?") },
-            text = { Text("The current URL stops working immediately.") },
+            title = {
+                Text(if (signingSecret) stringResource(R.string.scheduled_tasks_rotate_signing_secret_title) else "Rotate URL?")
+            },
+            text = {
+                Text(
+                    if (signingSecret) {
+                        stringResource(R.string.scheduled_tasks_rotate_signing_secret_detail)
+                    } else {
+                        "The current URL stops working immediately."
+                    },
+                )
+            },
             confirmButton = {
                 TextButton(onClick = viewModel::confirmRotateWebhook) { Text("Rotate", color = colors.danger) }
             },
@@ -317,6 +345,8 @@ internal fun SettingsScheduledTaskEditorContent(
             containerColor = colors.card,
         )
     }
+
+    state.webhookSecretOnce?.let { secret -> WebhookSecretOnceSheet(secret, viewModel::dismissWebhookSecret) }
 
     if (state.pendingDiscardConfirm) {
         AlertDialog(
@@ -345,8 +375,9 @@ private fun ScheduledTaskScheduleSection(
     val timeZone = state.activeEnvironment?.timeZone
     TaskSectionCard("Schedule") {
         ScheduleModeSegmentedRow(
+            modes = state.scheduleModes,
             selected = schedule.mode,
-            enabled = !state.saving,
+            enabled = state.canSave,
             onSelect = { mode ->
                 viewModel.updateDraft { cur ->
                     cur.copy(
@@ -364,12 +395,11 @@ private fun ScheduledTaskScheduleSection(
             ScheduleMode.FIXED_TIME -> {
                 HorizontalDivider(color = colors.divider)
                 val timeValid = scheduleFromDraft(schedule.copy(weekdays = listOf(1))) != null
-                TaskFormField(
-                    label = if (timeZone.isNullOrBlank()) "Time (HH:MM)" else "Time (HH:MM \u00b7 $timeZone)",
-                    value = schedule.timeOfDay,
-                    placeholder = "09:00",
-                    enabled = !state.saving,
-                    onValueChange = { t ->
+                ScheduledTaskTimeRow(
+                    timeOfDay = schedule.timeOfDay,
+                    timeZone = timeZone,
+                    enabled = state.canSave,
+                    onTimeChange = { t ->
                         viewModel.updateDraft { it.copy(schedule = it.schedule.copy(timeOfDay = t)) }
                     },
                 )
@@ -399,7 +429,7 @@ private fun ScheduledTaskScheduleSection(
                 TaskSelectRow(
                     label = "Repeat",
                     value = repeatLabel(schedule.weekdays),
-                    enabled = !state.saving,
+                    enabled = state.canSave,
                     choices = choices,
                     onSelect = { id ->
                         val nextDays = when (id) {
@@ -420,7 +450,7 @@ private fun ScheduledTaskScheduleSection(
                     label = "Minutes between runs",
                     value = schedule.intervalMinutes,
                     placeholder = "15",
-                    enabled = !state.saving,
+                    enabled = state.canSave,
                     keyboardType = KeyboardType.Decimal,
                     onValueChange = { mins ->
                         viewModel.updateDraft { it.copy(schedule = it.schedule.copy(intervalMinutes = mins)) }
@@ -448,7 +478,7 @@ private fun ScheduledTaskScheduleSection(
         ScheduledTaskNotificationAndEnabledRows(
             draft = draft,
             threadModes = state.activeEnvironment?.supportsThreadModes == true,
-            saving = state.saving,
+            saving = !state.canSave,
             viewModel = viewModel,
         )
     }
@@ -456,6 +486,7 @@ private fun ScheduledTaskScheduleSection(
 
 @Composable
 private fun ScheduleModeSegmentedRow(
+    modes: List<ScheduleMode>,
     selected: ScheduleMode,
     enabled: Boolean,
     onSelect: (ScheduleMode) -> Unit,
@@ -467,7 +498,7 @@ private fun ScheduleModeSegmentedRow(
         shape = RoundedCornerShape(999.dp),
     ) {
         Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            ScheduleMode.entries.forEach { mode ->
+            modes.forEach { mode ->
                 val isSelected = mode == selected
                 Surface(
                     modifier = Modifier

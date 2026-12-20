@@ -26,20 +26,103 @@ val hasReleaseSigning = releaseKeystorePath != null &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
 
+val includeSharedNativeLibs = providers
+    .gradleProperty("goatIncludeSharedNativeLibs")
+    .map(String::toBoolean)
+    .orElse(false)
+    .get()
+
+// Native UniFFI Kotlin bindings & .so locations (used directly when standalone, or via
+// `:goat-pen-core` when `-PgoatIncludeSharedNativeLibs=true` to avoid duplicate classes).
+val repoRootDir = rootDir.parentFile?.parentFile
+val goatPenRsModuleDir = repoRootDir?.let { File(it, "apps/mobile/modules/goat-pen-rs") }
+val configuredBindingsDir = readConfigValue("goatPenRsBindingsDir", "GOAT_PEN_RS_BINDINGS_DIR")
+    ?.let { File(it) }
+    ?: listOfNotNull(
+        goatPenRsModuleDir?.let { File(it, "android/bindings") },
+        goatPenRsModuleDir?.let { File(it, "generated") },
+    ).firstOrNull { File(it, "expo/modules/goatpenrs/core/goat_client_core.kt").isFile }
+val configuredJniLibsDir = readConfigValue("goatPenRsJniLibsDir", "GOAT_PEN_RS_JNILIBS_DIR")
+    ?.let { File(it) }
+    ?: goatPenRsModuleDir?.let { File(it, "android/src/main/jniLibs") }
+val hasStandaloneUniFfiBindings = configuredBindingsDir != null &&
+    File(configuredBindingsDir, "expo/modules/goatpenrs/core/goat_client_core.kt").isFile
+
+// Emulator + physical device ABI matrix: `x86_64` is required for the `goat-dev` Android
+// emulator alongside `arm64-v8a` for physical devices.
+val configuredNativeAbis = readConfigValue("goatPenRsAbis", "GOAT_PEN_RS_ANDROID_ABIS")
+    ?.split(",")
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+val defaultRequiredNativeAbis = listOf("arm64-v8a", "x86_64")
+val requiredNativeAbis = configuredNativeAbis?.takeIf { it.isNotEmpty() }
+    ?: defaultRequiredNativeAbis
+
+// RN Dev client (`apps/mobile`, expo-template-bare-minimum@58.0.40) signs debug APKs with its own
+// `android/app/debug.keystore` (alias `androiddebugkey`, SHA-1 5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25`),
+// NOT the machine-local `~/.android/debug.keystore` used by AGP's default debug signingConfig.
+// Installing `devCutoverDebug` over RN Dev (`si.goat.goat2.mobile.dev`) via `adb install -r` requires
+// matching that keystore, otherwise Android refuses the upgrade with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+val explicitDevCutoverKeystorePath = readConfigValue(
+    "goatAndroidDevCutoverKeystoreFile",
+    "GOAT_ANDROID_DEV_CUTOVER_KEYSTORE_FILE",
+)
+val rnPrebuildDebugKeystore = rootProject.file("../mobile/android/app/debug.keystore")
+val devCutoverDebugKeystoreFile: File? = when {
+    explicitDevCutoverKeystorePath != null -> File(explicitDevCutoverKeystorePath)
+    rnPrebuildDebugKeystore.isFile -> rnPrebuildDebugKeystore
+    else -> null
+}
+val devCutoverDebugKeystorePassword = readConfigValue(
+    "goatAndroidDevCutoverKeystorePassword",
+    "GOAT_ANDROID_DEV_CUTOVER_KEYSTORE_PASSWORD",
+) ?: "android"
+val devCutoverDebugKeyAlias = readConfigValue(
+    "goatAndroidDevCutoverKeyAlias",
+    "GOAT_ANDROID_DEV_CUTOVER_KEY_ALIAS",
+) ?: "androiddebugkey"
+val devCutoverDebugKeyPassword = readConfigValue(
+    "goatAndroidDevCutoverKeyPassword",
+    "GOAT_ANDROID_DEV_CUTOVER_KEY_PASSWORD",
+) ?: "android"
+
 android {
     namespace = "si.goat.mobile"
-    compileSdk = 35
+    compileSdk = 36
+    ndkVersion = rootProject.extra["ndkVersion"] as String
 
     defaultConfig {
         applicationId = "si.goat.goat2.native"
         minSdk = 24
-        targetSdk = 35
+        targetSdk = 36
         versionCode = configuredVersionCode
         versionName = configuredVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+        if (!configuredNativeAbis.isNullOrEmpty()) {
+            ndk {
+                abiFilters += configuredNativeAbis
+            }
+        }
+    }
+
+    val hasSharedPenCoreModule = rootProject.findProject(":goat-pen-core") != null
+
+    sourceSets {
+        getByName("main") {
+            // Gate standalone UniFFI sources on `:goat-pen-core` absence so `:app` and
+            // `:goat-pen-core` never compile duplicate `expo.modules.goatpenrs.core.*` classes.
+            if (!hasSharedPenCoreModule) {
+                if (hasStandaloneUniFfiBindings) {
+                    java.srcDir(configuredBindingsDir!!)
+                }
+                if (configuredJniLibsDir != null && configuredJniLibsDir.isDirectory) {
+                    jniLibs.srcDir(configuredJniLibsDir)
+                }
+            }
         }
     }
 
@@ -55,6 +138,14 @@ android {
                 keyPassword = releaseKeyPassword
             }
         }
+        if (devCutoverDebugKeystoreFile != null) {
+            create("devCutoverDebug") {
+                storeFile = devCutoverDebugKeystoreFile
+                storePassword = devCutoverDebugKeystorePassword
+                keyAlias = devCutoverDebugKeyAlias
+                keyPassword = devCutoverDebugKeyPassword
+            }
+        }
     }
 
     flavorDimensions += "channel"
@@ -67,6 +158,10 @@ android {
             applicationId = "si.goat.goat2.native"
             manifestPlaceholders["appName"] = "GOAT 2 Native"
             manifestPlaceholders["appScheme"] = "goat2-native"
+            manifestPlaceholders["rnAppScheme"] = "goat2-preview"
+            // The same schemes for code: link parsing and the pairing helper text read them.
+            buildConfigField("String", "APP_SCHEME", "\"goat2-native\"")
+            buildConfigField("String", "RN_APP_SCHEME", "\"goat2-preview\"")
             buildConfigField("String", "GOAT_PEN_CHANNEL", "\"release\"")
             buildConfigField("String", "GOAT_APP_CHANNEL", "\"preview\"")
         }
@@ -77,8 +172,28 @@ android {
             applicationId = "si.goat.goat2.native.dev"
             manifestPlaceholders["appName"] = "GOAT 2 Native Dev"
             manifestPlaceholders["appScheme"] = "goat2-native-dev"
+            manifestPlaceholders["rnAppScheme"] = "goat2-dev"
+            // The same schemes for code: link parsing and the pairing helper text read them.
+            buildConfigField("String", "APP_SCHEME", "\"goat2-native-dev\"")
+            buildConfigField("String", "RN_APP_SCHEME", "\"goat2-dev\"")
             buildConfigField("String", "GOAT_PEN_CHANNEL", "\"dev\"")
             buildConfigField("String", "GOAT_APP_CHANNEL", "\"dev\"")
+        }
+
+        // Dev cutover flavor: matches RN apps/mobile development identity (`si.goat.goat2.mobile.dev`,
+        // scheme `goat2-dev`, PenChannel.DEV) so installing over RN Dev preserves SharedPreferences
+        // (`SecureStore.xml`) and `noBackupFilesDir/goat-conversation-cache`.
+        create("devCutover") {
+            dimension = "channel"
+            applicationId = "si.goat.goat2.mobile.dev"
+            manifestPlaceholders["appName"] = "GOAT 2 Dev"
+            manifestPlaceholders["appScheme"] = "goat2-dev"
+            manifestPlaceholders["rnAppScheme"] = "goat2-dev"
+            // The same schemes for code (RN development identity, mobileAppIdentity.ts:21-27).
+            buildConfigField("String", "APP_SCHEME", "\"goat2-dev\"")
+            buildConfigField("String", "RN_APP_SCHEME", "\"goat2-dev\"")
+            buildConfigField("String", "GOAT_PEN_CHANNEL", "\"dev\"")
+            buildConfigField("String", "GOAT_APP_CHANNEL", "\"devCutover\"")
         }
 
         // M5 cutover flavor: assumes si.goat.goat2.mobile in place with Play App Signing continuity.
@@ -87,6 +202,10 @@ android {
             applicationId = "si.goat.goat2.mobile"
             manifestPlaceholders["appName"] = "GOAT 2"
             manifestPlaceholders["appScheme"] = "goat2"
+            manifestPlaceholders["rnAppScheme"] = "goat2"
+            // The same schemes for code: link parsing and the pairing helper text read them.
+            buildConfigField("String", "APP_SCHEME", "\"goat2\"")
+            buildConfigField("String", "RN_APP_SCHEME", "\"goat2\"")
             buildConfigField("String", "GOAT_PEN_CHANNEL", "\"release\"")
             buildConfigField("String", "GOAT_APP_CHANNEL", "\"production\"")
         }
@@ -151,12 +270,25 @@ dependencies {
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.security.crypto)
+    implementation(libs.androidx.biometric)
     // Fold and hinge posture for the adaptive workspace (ui/adaptive/WindowFoldObserver.kt only).
     implementation(libs.androidx.window)
     implementation(libs.kotlinx.coroutines.android)
 
     // Pinned 16 KB page-aligned JNA runtime required for UniFFI Rust bindings (M1-INT).
     implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
+
+    if (includeSharedNativeLibs) {
+        if (findProject(":goat-platform-core") != null) {
+            implementation(project(":goat-platform-core"))
+        }
+        if (findProject(":goat-thread-feed-core") != null) {
+            implementation(project(":goat-thread-feed-core"))
+        }
+        if (findProject(":goat-pen-core") != null) {
+            implementation(project(":goat-pen-core"))
+        }
+    }
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
@@ -174,13 +306,80 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
 }
 
+// Verifies standalone or shared UniFFI bindings + .so libraries (including `x86_64` for the
+// `goat-dev` emulator and `arm64-v8a` for physical devices) when `-PgoatRequireNativeFfi=true`.
+val requireNativeFfi = providers
+    .gradleProperty("goatRequireNativeFfi")
+    .map(String::toBoolean)
+    .orElse(false)
+    .get()
+
+val verifyGoatNativeFfiArtifacts = tasks.register("verifyGoatNativeFfiArtifacts") {
+    group = "verification"
+    description = "Verifies UniFFI Kotlin bindings and libgoat2_client_ffi.so exist for all required ABIs (default: arm64-v8a, x86_64)."
+    inputs.property("requiredNativeAbis", requiredNativeAbis)
+    doLast {
+        val missing = mutableListOf<String>()
+        if (!hasStandaloneUniFfiBindings) {
+            missing += "Kotlin UniFFI bindings (expo/modules/goatpenrs/core/goat_client_core.kt)"
+        }
+        val jniDir = configuredJniLibsDir
+        for (abi in requiredNativeAbis) {
+            val soFile = jniDir?.let { File(it, "$abi/libgoat2_client_ffi.so") }
+            if (soFile == null || !soFile.isFile) {
+                missing += "$abi/libgoat2_client_ffi.so (${soFile?.path ?: "unconfigured jniLibs dir"})"
+            }
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "app: missing native FFI artifacts: ${missing.joinToString(", ")}. " +
+                    "Build them with GOAT_PEN_RS_ANDROID_ABIS=${requiredNativeAbis.joinToString(",")} " +
+                    "apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh android.",
+            )
+        }
+    }
+}
+
+if (requireNativeFfi && rootProject.findProject(":goat-pen-core") == null) {
+    tasks.matching { it.name.startsWith("assemble") || it.name.startsWith("bundle") }
+        .configureEach { dependsOn(verifyGoatNativeFfiArtifacts) }
+}
+
+// Attach the RN Dev debug keystore ONLY to the `devCutoverDebug` variant (never release, never preview/dev/production).
+androidComponents {
+    onVariants(selector().withFlavor("channel" to "devCutover").withBuildType("debug")) { variant ->
+        if (devCutoverDebugKeystoreFile != null) {
+            variant.signingConfig.setConfig(android.signingConfigs.getByName("devCutoverDebug"))
+        }
+    }
+}
+
+tasks.matching { it.name == "assembleDevCutoverDebug" }.configureEach {
+    doFirst {
+        if (explicitDevCutoverKeystorePath != null) {
+            require(File(explicitDevCutoverKeystorePath).isFile) {
+                "Configured devCutover keystore does not exist: $explicitDevCutoverKeystorePath"
+            }
+        } else if (devCutoverDebugKeystoreFile == null) {
+            logger.warn(
+                "devCutoverDebug is falling back to machine-local ~/.android/debug.keystore because " +
+                    "apps/mobile/android/app/debug.keystore was not found and goatAndroidDevCutoverKeystoreFile is unset. " +
+                    "Upgrading in-place over RN Dev (si.goat.goat2.mobile.dev) requires matching RN's debug.keystore " +
+                    "(SHA-1 5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25) or adb install -r will fail " +
+                    "with INSTALL_FAILED_UPDATE_INCOMPATIBLE.",
+            )
+        }
+    }
+}
+
 // Aggregate alias so `./gradlew :app:testDebugUnitTest` runs unit tests across every channel flavor.
 tasks.register("testDebugUnitTest") {
     group = "verification"
-    description = "Runs debug unit tests across preview, dev, and production flavors."
+    description = "Runs debug unit tests across preview, dev, devCutover, and production flavors."
     dependsOn(
         "testPreviewDebugUnitTest",
         "testDevDebugUnitTest",
+        "testDevCutoverDebugUnitTest",
         "testProductionDebugUnitTest",
         "contactSheetPreviewDebug",
     )
@@ -193,10 +392,47 @@ tasks.register("testDebugUnitTest") {
 // one fresh JVM per test class, and the regular preview debug unit-test task skips them.
 // The shared component gallery and its semantics test (src/testPreviewDebug/.../gallery) host Compose
 // the same way, so they run in that task too.
-val contactSheetTestPatterns = listOf("si.goat.mobile.contactsheet.*", "si.goat.mobile.gallery.*")
+val contactSheetTestPatterns = listOf(
+    "si.goat.mobile.contactsheet.*",
+    "si.goat.mobile.gallery.*",
+)
+// Robolectric tests that drive Compose without the Compose test rule or a per-test Recomposer depend
+// on Compose's process-wide AndroidUiDispatcher/Choreographer. Across 2,200+ tests spanning SDK
+// 30/32/33/34/35 sandboxes in one JVM, a dropped frame or sandbox transition leaves that dispatcher
+// wedged so later Compose tests never recompose. Run these classes with one JVM per class automatically
+// as part of test<Variant>UnitTest (unless a CLI --tests filter targets specific tests directly).
+val isolatedComposeRobolectricPatterns = listOf(
+    "si.goat.mobile.Wave12FHeadlessEvidenceRenderTest",
+    "si.goat.mobile.Wave12GDecisionHistoryTest",
+    "si.goat.mobile.Wave12GFinalReviewUiTest",
+    "si.goat.mobile.Wave12GQrApprovalLauncherUiTest",
+    "si.goat.mobile.Wave12GRoundTwoCardTest",
+    "si.goat.mobile.features.richcontent.genui.card.GenUiCardInteractionsRobolectricTest",
+    "si.goat.mobile.features.richcontent.genui.card.GenUiCardSurfaceRobolectricTest",
+    "si.goat.mobile.features.usage.UsageAccountScreenTest",
+    "si.goat.mobile.features.usage.UsageFleetControlsTest",
+    "si.goat.mobile.parity4.Wave11FParity4N5203Test",
+    "si.goat.mobile.parity4.Wave11FParity4N5205Test",
+    "si.goat.mobile.parity6.Wave11FParity6N7403Test",
+    "si.goat.mobile.parity6.Wave11FParity6N7404Test",
+    "si.goat.mobile.ui.features.Wave2BSheetsComposeTest",
+    "si.goat.mobile.ui.features.inbox.InboxCardInteractionTest",
+    "si.goat.mobile.ui.features.threads.ThreadsKeyboardSelectionTest",
+    "si.goat.mobile.wave11fmount.Wave11FMountRobolectricTest",
+)
+val hasCliTestFilter = gradle.startParameter.taskRequests.any { req ->
+    req.args.any { it == "--tests" || it.startsWith("--tests=") }
+}
+val isolatedComposeUnitTestVariants = listOf("PreviewDebug", "DevDebug", "DevCutoverDebug", "ProductionDebug")
+
 tasks.withType<Test>().configureEach {
+    // 2,200+ Robolectric tests across SDK 34/35 exceed Gradle's default 512 MB test worker heap.
+    maxHeapSize = "2g"
     if (name == "testPreviewDebugUnitTest") {
         contactSheetTestPatterns.forEach { filter.excludeTestsMatching(it) }
+    }
+    if (!hasCliTestFilter && name in isolatedComposeUnitTestVariants.map { "test${it}UnitTest" }) {
+        isolatedComposeRobolectricPatterns.forEach { filter.excludeTestsMatching(it) }
     }
 }
 afterEvaluate {
@@ -209,6 +445,29 @@ afterEvaluate {
         contactSheetTestPatterns.forEach { filter.includeTestsMatching(it) }
         forkEvery = 1
         outputs.upToDateWhen { false }
+    }
+
+    isolatedComposeUnitTestVariants.forEach { variant ->
+        val baseTaskName = "test${variant}UnitTest"
+        val baseTask = tasks.findByName(baseTaskName) as? Test ?: return@forEach
+        val baseDeps = baseTask.taskDependencies.getDependencies(baseTask).toSet()
+        val isolatedTaskName = "test${variant}ComposeUnitTest"
+        val isolatedTask = tasks.register<Test>(isolatedTaskName) {
+            group = "verification"
+            description = "Runs Robolectric Compose tests for $variant with one fresh JVM per test class."
+            dependsOn(baseDeps)
+            testClassesDirs = baseTask.testClassesDirs
+            classpath = baseTask.classpath
+            systemProperties(baseTask.systemProperties)
+            maxHeapSize = "1g"
+            maxParallelForks = 2
+            forkEvery = 1
+            filter.isFailOnNoMatchingTests = false
+            isolatedComposeRobolectricPatterns.forEach { filter.includeTestsMatching(it) }
+        }
+        if (!hasCliTestFilter) {
+            baseTask.dependsOn(isolatedTask)
+        }
     }
 }
 

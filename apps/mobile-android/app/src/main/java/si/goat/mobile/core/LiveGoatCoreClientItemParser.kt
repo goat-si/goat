@@ -1,0 +1,506 @@
+package si.goat.mobile.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Turn-item and flat-line parsers extracted from [LiveGoatCoreClientFeedParser] to keep every
+ * Kotlin file well under 600 lines while preserving `N13-303` (`runId`, raw epoch timestamps,
+ * `reasoning`, and non-shell tool items) and `N13-205` (`dismissible` on asks).
+ */
+internal object LiveGoatCoreClientItemParser {
+
+    fun parseCompletedTurnItem(
+        item: JSONObject,
+        seq: Long,
+        index: Int,
+        timestampLabel: String,
+        runId: String?,
+        tsMs: Long?,
+        hostRequestIdByItemId: Map<String, String>,
+        runStartMsById: Map<String, Long>,
+    ): ThreadFeedItem? {
+        val id = item.optNonNullString("id").ifBlank { if (seq > 0L) "seq-$seq" else "item-$index" }
+        val bodyType = item.optNonNullString("type").lowercase()
+        val durationLabel = resolveDurationLabel(item, runId, tsMs, runStartMsById)
+        return when (bodyType) {
+            "user_message" -> {
+                val text = item.optNonNullString("text")
+                val msgId = item.optNonNullString("messageId").trim().ifEmpty { id }
+                val files = item.messageAttachments()
+                if (text.isBlank() && files.isEmpty()) null else ThreadFeedItem(
+                    attachments = files, id = msgId, kind = ThreadMessageKind.USER, authorLabel = "You",
+                    body = text, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs,
+                )
+            }
+            "assistant_message" -> {
+                val text = item.optNonNullString("text")
+                val files = item.messageAttachments()
+                val phase = when (item.optNonNullString("phase").trim().lowercase()) {
+                    "commentary", "partial_answer" -> ThreadFeedAnswerPhase.COMMENTARY
+                    "final_answer" -> ThreadFeedAnswerPhase.FINAL_ANSWER
+                    else -> null
+                }
+                if (text.isBlank() && files.isEmpty()) null else ThreadFeedItem(
+                    attachments = files, id = id, kind = ThreadMessageKind.ASSISTANT, authorLabel = "Assistant",
+                    body = text, timestampLabel = timestampLabel, isStreaming = item.optBoolean("streaming", false),
+                    runId = runId, createdAtEpochMs = tsMs, phase = phase,
+                )
+            }
+            "proposed_plan" -> {
+                val md = item.optNonNullString("markdown")
+                if (md.isBlank()) null else ThreadFeedItem(
+                    id = id, kind = ThreadMessageKind.ASSISTANT, authorLabel = "Plan",
+                    body = md, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs,
+                )
+            }
+            "reasoning" -> {
+                val text = item.optNonNullString("text").trim()
+                if (text.isEmpty()) null else ThreadFeedItem(
+                    id = id,
+                    kind = ThreadMessageKind.TOOL,
+                    authorLabel = "Reasoning",
+                    body = "",
+                    timestampLabel = timestampLabel,
+                    toolCall = ToolCallPayload(
+                        toolName = "reasoning",
+                        commandOrPath = "",
+                        summary = LiveGoatCoreClientFeedParser.plainLine(text).take(120).ifEmpty { "Reasoning" },
+                        outputPreview = text,
+                        status = if (item.optBoolean("streaming", false)) ToolCallStatus.RUNNING else ToolCallStatus.SUCCEEDED,
+                        durationLabel = durationLabel,
+                        itemType = "reasoning",
+                    ),
+                    runId = runId,
+                    createdAtEpochMs = tsMs,
+                    isReasoning = true,
+                )
+            }
+            "command_execution" -> {
+                val cmd = item.optNonNullString("input")
+                val out = item.optNonNullString("output")
+                val exitCode = if (item.has("exitCode") && !item.isNull("exitCode")) {
+                    item.optInt("exitCode", 0)
+                } else {
+                    null
+                }
+                val failed = item.optBoolean("outputIndicatesFailure", false) ||
+                    (exitCode != null && exitCode != 0) ||
+                    item.optNonNullString("status").lowercase() in setOf("failed", "error")
+                ThreadFeedItem(
+                    id = id,
+                    kind = ThreadMessageKind.TOOL,
+                    authorLabel = "Command",
+                    body = "",
+                    timestampLabel = timestampLabel,
+                    toolCall = ToolCallPayload(
+                        toolName = "shell",
+                        commandOrPath = cmd,
+                        summary = cmd.ifBlank { "Command execution" },
+                        outputPreview = out,
+                        status = if (failed) ToolCallStatus.FAILED else ToolCallStatus.SUCCEEDED,
+                        durationLabel = durationLabel,
+                        exitCode = exitCode,
+                        itemType = "command_execution",
+                    ),
+                    runId = runId,
+                    createdAtEpochMs = tsMs,
+                )
+            }
+            "subagent" -> parseSubagentItem(item, id, timestampLabel, durationLabel, runId, tsMs)
+            "error" -> parseErrorItem(item, id, timestampLabel, durationLabel, runId, tsMs)
+            "file_change" -> {
+                val fileName = item.optNonNullString("fileName").ifBlank { "file" }
+                val diff = item.optNonNullString("diffStr")
+                ThreadFeedItem(
+                    id = id, kind = ThreadMessageKind.DIFF, authorLabel = fileName,
+                    body = diff.ifBlank { fileName }, timestampLabel = timestampLabel,
+                    runId = runId, createdAtEpochMs = tsMs,
+                )
+            }
+            "web_search", "file_search", "dynamic_tool", "todo_list", "checkpoint", "thread_created" -> {
+                parseOtherToolItem(item, bodyType, id, timestampLabel, durationLabel, runId, tsMs)
+            }
+            "approval_request" -> {
+                val reqId = hostRequestIdByItemId[id] ?: item.optNonNullString("requestId").ifBlank { id }
+                val prompt = item.optNonNullString("prompt")
+                    .ifBlank { item.optNonNullString("reason").ifBlank { "Approval requested" } }
+                ThreadFeedItem(
+                    id = reqId,
+                    kind = ThreadMessageKind.APPROVAL,
+                    authorLabel = "Approval",
+                    body = prompt,
+                    timestampLabel = timestampLabel,
+                    approval = InlineApprovalPayload(
+                        approvalId = reqId,
+                        title = "Approval requested",
+                        command = prompt,
+                        riskLabel = item.optNonNullString("requestKind").ifBlank { "Review required" },
+                        decisionState = InlineDecisionState.PENDING,
+                        request = item.approvalDetails(reqId, prompt),
+                    ),
+                    runId = runId,
+                    createdAtEpochMs = tsMs,
+                )
+            }
+            "user_input_request" -> {
+                val reqId = hostRequestIdByItemId[id] ?: item.optNonNullString("requestId").ifBlank { id }
+                val q0 = item.optJSONArray("questions")?.optJSONObject(0)
+                val questionId = q0?.optNonNullString("id")?.trim()?.ifEmpty { null } ?: reqId
+                val question = q0?.optNonNullString("question")?.ifBlank { "Input requested" } ?: "Input requested"
+                val allowCustom = q0?.optBoolean("allowCustomAnswer", true) ?: true
+                val dismissible = item.optBoolean("dismissible", false)
+                val opts = extractAskOptions(q0?.optJSONArray("options"))
+                ThreadFeedItem(
+                    id = reqId,
+                    kind = ThreadMessageKind.ASK,
+                    authorLabel = "Question",
+                    body = question,
+                    timestampLabel = timestampLabel,
+                    ask = InlineAskPayload(
+                        askId = reqId,
+                        question = question,
+                        options = opts,
+                        selectedAnswer = null,
+                        questionId = questionId,
+                        allowCustomAnswer = allowCustom,
+                        dismissible = dismissible,
+                        questions = item.questionDetails(),
+                        capability = item.responseCapability(),
+                    ),
+                    runId = runId,
+                    createdAtEpochMs = tsMs,
+                )
+            }
+            else -> null
+        }
+    }
+
+    private fun parseOtherToolItem(
+        item: JSONObject,
+        bodyType: String,
+        id: String,
+        timestampLabel: String,
+        durationLabel: String,
+        runId: String?,
+        tsMs: Long?,
+    ): ThreadFeedItem {
+        val toolName = when (bodyType) {
+            "dynamic_tool" -> item.optNonNullString("toolName").ifBlank { "tool" }
+            else -> bodyType
+        }
+        val summary = when (bodyType) {
+            "web_search" -> item.optJSONArray("patterns")?.optString(0, "").orEmpty().ifBlank { "Web search" }
+            "file_search" -> item.optNonNullString("pattern").ifBlank { "File search" }
+            "dynamic_tool" -> item.optNonNullString("toolSummary").ifBlank { toolName }
+            "todo_list" -> item.optNonNullString("explanation").ifBlank { "Updated plan" }
+            "checkpoint" -> "Checkpoint"
+            "thread_created" -> "Started thread ${item.optNonNullString("targetThreadId")}".trim()
+            else -> toolName
+        }
+        val outputPreview = when (bodyType) {
+            "dynamic_tool" -> if (item.has("output") && !item.isNull("output")) {
+                item.opt("output")?.toString().orEmpty().take(400)
+            } else {
+                ""
+            }
+            else -> ""
+        }
+        val status = when (item.optNonNullString("status").lowercase()) {
+            "running", "pending" -> ToolCallStatus.RUNNING
+            "failed", "error" -> ToolCallStatus.FAILED
+            else -> ToolCallStatus.SUCCEEDED
+        }
+        val result = if (bodyType == "dynamic_tool" && item.optString("status") == "completed") {
+            toolResult(item.opt("output"))
+        } else null
+        return ThreadFeedItem(
+            id = id,
+            artifacts = listOfNotNull(result.turnArtifact(toolName, item.optJSONObject("input"))),
+            hasInlineApp = result?.matchesInlineApp(toolName) == true,
+            revision = item.optNonNullString("revision").takeIf { it.isNotEmpty() },
+            kind = ThreadMessageKind.TOOL,
+            authorLabel = toolName,
+            body = "",
+            timestampLabel = timestampLabel,
+            toolCall = ToolCallPayload(
+                toolName = toolName,
+                commandOrPath = item.optNonNullString("pattern"),
+                summary = summary,
+                outputPreview = outputPreview,
+                status = status,
+                durationLabel = durationLabel,
+                itemType = bodyType,
+            ),
+            runId = runId,
+            createdAtEpochMs = tsMs,
+        )
+    }
+
+    private fun parseSubagentItem(
+        item: JSONObject,
+        id: String,
+        timestampLabel: String,
+        durationLabel: String,
+        runId: String?,
+        tsMs: Long?,
+    ): ThreadFeedItem {
+        val subagentId = item.optNonNullString("subagentId").ifBlank { id }
+        val title = item.optNonNullString("title").trim()
+            .ifEmpty { item.optNonNullString("prompt").trim().lineSequence().firstOrNull().orEmpty().take(80) }
+            .ifEmpty { "Subagent" }
+        val rawStatus = item.optNonNullString("status").lowercase()
+        val status = when (rawStatus) {
+            "pending" -> SubagentRunStatus.PENDING
+            "running", "in_progress", "working" -> SubagentRunStatus.RUNNING
+            "waiting" -> SubagentRunStatus.WAITING
+            "idle" -> SubagentRunStatus.IDLE
+            "failed", "error" -> SubagentRunStatus.FAILED
+            "cancelled", "canceled" -> SubagentRunStatus.CANCELLED
+            "interrupted" -> SubagentRunStatus.INTERRUPTED
+            else -> SubagentRunStatus.COMPLETED
+        }
+        val startedMs = LiveGoatCoreClientProjections.parseRfc3339Ms(item.optNonNullString("startedAt"))
+            ?: item.optLong("startedAtMs", 0L).takeIf { it > 0L }
+        val completedMs = LiveGoatCoreClientProjections.parseRfc3339Ms(item.optNonNullString("completedAt"))
+            ?: item.optLong("completedAtMs", 0L).takeIf { it > 0L }
+        val computedDuration = when {
+            startedMs != null && completedMs != null && completedMs > startedMs ->
+                LiveGoatCoreClientFeedParser.formatWorkLogDurationMs(completedMs - startedMs)
+            durationLabel.isNotEmpty() -> durationLabel
+            else -> ""
+        }
+        val provider = item.optNonNullString("driver").ifBlank {
+            item.optNonNullString("providerInstanceId").ifBlank { null }
+        }
+        val modelLabel = item.optNonNullString("model").ifBlank {
+            item.optJSONObject("modelSelection")?.optNonNullString("model").orEmpty().ifBlank { null }
+        }
+        val detail = item.optNonNullString("result").trim()
+            .ifEmpty { item.optNonNullString("progress").trim() }
+            .ifEmpty { null }
+        val childThreadId = item.optNonNullString("childThreadId").trim().ifEmpty { null }
+        return ThreadFeedItem(
+            id = id,
+            kind = ThreadMessageKind.SUBAGENT,
+            authorLabel = title,
+            body = "",
+            timestampLabel = timestampLabel,
+            subagent = SubagentCallPayload(
+                subagentId = subagentId,
+                title = title,
+                status = status,
+                providerId = provider,
+                modelLabel = modelLabel,
+                detail = detail,
+                durationLabel = computedDuration,
+                startedAtEpochMs = startedMs,
+                completedAtEpochMs = completedMs,
+                childThreadId = childThreadId,
+            ),
+            runId = runId,
+            createdAtEpochMs = tsMs,
+        )
+    }
+
+    private fun parseErrorItem(
+        item: JSONObject,
+        id: String,
+        timestampLabel: String,
+        durationLabel: String,
+        runId: String?,
+        tsMs: Long?,
+    ): ThreadFeedItem? {
+        val failure = item.optJSONObject("failure")
+        val failureClass = failure?.optNonNullString("class").orEmpty().lowercase()
+        val message = failure?.optNonNullString("message").orEmpty().trim()
+            .ifEmpty { item.optNonNullString("message").trim() }
+            .ifEmpty { item.optNonNullString("text").trim() }
+        val log = failure?.optNonNullString("log").orEmpty().trim().ifEmpty { null }
+        val isUsageLimit = failureClass == "usage_limit"
+        val isFailed = item.optNonNullString("status").lowercase() in setOf("", "failed", "error")
+        if (message.isEmpty() && log == null && !isUsageLimit) return null
+        val summary = if (isUsageLimit) "Usage limit reached." else message.lineSequence().firstOrNull().orEmpty().ifEmpty { "Error" }
+        return ThreadFeedItem(
+            id = id,
+            kind = ThreadMessageKind.TOOL,
+            authorLabel = "Error",
+            body = "",
+            timestampLabel = timestampLabel,
+            toolCall = ToolCallPayload(
+                toolName = "error",
+                commandOrPath = "",
+                summary = summary,
+                outputPreview = message,
+                status = ToolCallStatus.FAILED,
+                durationLabel = durationLabel,
+                itemType = "error",
+                isSevereError = isFailed,
+                isUsageLimit = isUsageLimit,
+                errorLog = log,
+            ),
+            runId = runId,
+            createdAtEpochMs = tsMs,
+        )
+    }
+
+    fun parseFlatFeedItem(
+        obj: JSONObject,
+        index: Int,
+        timestampLabel: String,
+        runId: String?,
+        tsMs: Long?,
+    ): ThreadFeedItem? {
+        val seq = obj.optLong("seq", 0L)
+        val id = obj.optNonNullString("id").ifBlank {
+            obj.optNonNullString("itemId").ifBlank {
+                obj.optNonNullString("inputId").ifBlank {
+                    obj.optNonNullString("requestId").ifBlank {
+                        if (seq > 0L) "seq-$seq" else "item-$index"
+                    }
+                }
+            }
+        }
+        val rawKind = (obj.optNonNullString("type").ifBlank { obj.optNonNullString("kind") })
+            .ifBlank { obj.optNonNullString("role").ifBlank { "assistant" } }
+            .lowercase()
+        val kind = when {
+            rawKind.contains("input") || rawKind.contains("user") -> ThreadMessageKind.USER
+            rawKind.contains("tool") -> ThreadMessageKind.TOOL
+            rawKind.contains("approval") || rawKind.contains("permission") || rawKind == "request.opened" -> ThreadMessageKind.APPROVAL
+            rawKind.contains("ask") || rawKind.contains("question") -> ThreadMessageKind.ASK
+            rawKind.contains("diff") -> ThreadMessageKind.DIFF
+            rawKind.contains("system") -> ThreadMessageKind.SYSTEM
+            else -> ThreadMessageKind.ASSISTANT
+        }
+        val author = obj.optNonNullString("author").ifBlank {
+            when (kind) {
+                ThreadMessageKind.USER -> "You"
+                ThreadMessageKind.SYSTEM -> "System"
+                ThreadMessageKind.TOOL -> obj.optNonNullString("toolName").ifBlank { "Tool" }
+                else -> obj.optNonNullString("model").ifBlank { "Assistant" }
+            }
+        }
+        val body = obj.optNonNullString("text").ifBlank {
+            obj.optNonNullString("body").ifBlank {
+                obj.optNonNullString("content").ifBlank { obj.optNonNullString("summary") }
+            }
+        }
+        if (body.isBlank() && kind != ThreadMessageKind.TOOL && kind != ThreadMessageKind.APPROVAL && kind != ThreadMessageKind.ASK) {
+            return null
+        }
+        val toolCall = if (kind == ThreadMessageKind.TOOL) {
+            val statusStr = obj.optNonNullString("status").ifBlank { "succeeded" }.lowercase()
+            ToolCallPayload(
+                toolName = obj.optNonNullString("toolName").ifBlank { "tool" },
+                commandOrPath = obj.optNonNullString("command").ifBlank { obj.optNonNullString("path") },
+                summary = obj.optNonNullString("summary").ifBlank { body },
+                outputPreview = obj.optNonNullString("output"),
+                status = when (statusStr) {
+                    "running", "in_progress" -> ToolCallStatus.RUNNING
+                    "failed", "error" -> ToolCallStatus.FAILED
+                    else -> ToolCallStatus.SUCCEEDED
+                },
+                durationLabel = obj.optNonNullString("durationLabel"),
+            )
+        } else null
+        val approval = if (kind == ThreadMessageKind.APPROVAL) {
+            val decision = when (obj.optNonNullString("outcome").ifBlank { obj.optNonNullString("decision") }.lowercase()) {
+                "accept", "approve", "approved" -> InlineDecisionState.APPROVED
+                "decline", "deny", "denied", "reject" -> InlineDecisionState.DENIED
+                else -> InlineDecisionState.PENDING
+            }
+            InlineApprovalPayload(
+                approvalId = obj.optNonNullString("requestId").ifBlank { id },
+                title = obj.optNonNullString("title").ifBlank { "Approval requested" },
+                command = obj.optNonNullString("command").ifBlank { body },
+                riskLabel = obj.optNonNullString("risk").ifBlank { "Review required" },
+                decisionState = decision,
+            )
+        } else null
+        val ask = if (kind == ThreadMessageKind.ASK) {
+            val reqId = obj.optNonNullString("requestId").ifBlank { id }
+            InlineAskPayload(
+                askId = reqId,
+                question = obj.optNonNullString("question").ifBlank { body },
+                options = LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("options")),
+                selectedAnswer = obj.optNonNullString("answer").ifBlank { null },
+                questionId = obj.optNonNullString("questionId").ifBlank { reqId },
+                allowCustomAnswer = obj.optBoolean("allowCustomAnswer", true),
+                dismissible = obj.optBoolean("dismissible", false),
+            )
+        } else null
+        return ThreadFeedItem(
+            id = id, kind = kind, authorLabel = author, body = body, timestampLabel = timestampLabel,
+            isStreaming = obj.optBoolean("isStreaming", false), toolCall = toolCall, approval = approval,
+            ask = ask, runId = runId, createdAtEpochMs = tsMs,
+        )
+    }
+
+    fun extractAskOptions(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i)
+                val label = o?.optNonNullString("label")?.trim()
+                    ?.ifEmpty { o.optNonNullString("value").trim() }
+                    ?.ifEmpty { o.optNonNullString("id").trim() }
+                    ?: arr.optString(i, "").trim()
+                if (label.isNotEmpty()) add(label)
+            }
+        }
+    }
+
+    private fun resolveDurationLabel(
+        item: JSONObject,
+        runId: String?,
+        tsMs: Long?,
+        runStartMsById: Map<String, Long>,
+    ): String {
+        val explicitMs = item.optLong("durationMs", -1L)
+        val deltaMs = when {
+            explicitMs >= 0L -> explicitMs
+            runId != null && tsMs != null && runStartMsById.containsKey(runId) ->
+                (tsMs - runStartMsById[runId]!!).takeIf { it > 0L }
+            else -> null
+        } ?: return ""
+        return LiveGoatCoreClientFeedParser.formatDurationMs(deltaMs)
+    }
+
+    private fun JSONObject.optNonNullString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
+}
+
+private fun JSONObject.messageAttachments(): List<ComposerAttachment> {
+    val files = optJSONArray("attachments") ?: return emptyList()
+    return buildList {
+        for (i in 0 until files.length()) {
+            val file = files.optJSONObject(i) ?: continue
+            val id = file.optString("id").takeIf { it.isNotBlank() && !file.isNull("id") } ?: continue
+            val name = file.optString("name", id).ifBlank { id }
+            val rawMime = file.optString("mimeType").takeUnless { file.isNull("mimeType") }?.trim()
+            val ext = name.substringAfterLast('.', "").lowercase()
+            val isImageExt = ext in setOf("png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "avif")
+            val image = file.optString("type").equals("image", ignoreCase = true) ||
+                rawMime?.startsWith("image/", ignoreCase = true) == true ||
+                (rawMime.isNullOrBlank() && isImageExt)
+            val resolvedMime = rawMime?.takeIf { it.isNotEmpty() } ?: if (image) {
+                when (ext) {
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "gif" -> "image/gif"
+                    "webp" -> "image/webp"
+                    "heic" -> "image/heic"
+                    "heif" -> "image/heif"
+                    else -> "image/png"
+                }
+            } else {
+                null
+            }
+            add(ComposerAttachment(
+                id = id, name = name,
+                kind = if (image) AttachmentKind.IMAGE else AttachmentKind.FILE,
+                sizeLabel = "", mimeType = resolvedMime, sizeBytes = file.optLong("sizeBytes", -1).takeIf { it >= 0 },
+            ))
+        }
+    }
+}

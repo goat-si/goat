@@ -206,12 +206,13 @@ fun ConnectionsRouteScreen(
         PairingPageHeader(
             title = "Environments",
             onBack = onBack,
-            // RN `AndroidScreenHeader` without `hideBottomBorder` (ConnectionsRouteScreen.tsx:36-48).
-            bottomBorder = true,
+            bottomBorder = false,
+            centered = true,
             actions = listOf(
                 PairingHeaderAction(
                     contentDescription = connectHubEntryLabel(snapshot.environments),
                     icon = Icons.Rounded.Add,
+                    circled = true,
                     onClick = onAddConnection,
                 ),
             ),
@@ -232,6 +233,7 @@ fun ConnectionsRouteScreen(
             LocalEnvironmentList(
                 environments = snapshot.environments,
                 expandedId = expandedEnvironmentId,
+                hubEnvironmentId = snapshot.storedHubId,
                 onToggle = { environmentId ->
                     expandedEnvironmentId =
                         if (expandedEnvironmentId == environmentId) null else environmentId
@@ -361,7 +363,7 @@ fun LocalEnvironmentList(
             modifier = modifier
                 .fillMaxWidth()
                 .clip(PairingListShape)
-                .background(colors.groupedCard)
+                .background(colors.card)
                 .padding(horizontal = 24.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -394,7 +396,7 @@ fun LocalEnvironmentList(
         modifier = modifier
             .fillMaxWidth()
             .clip(PairingListShape)
-            .background(colors.groupedCard),
+            .background(colors.card),
     ) {
         environments.forEachIndexed { index, environment ->
             if (index > 0) {

@@ -447,7 +447,7 @@ pub(super) async fn execute_7(
                 .await
                 .map_err(provider_refusal_passing)?;
             Ok(CommandValue {
-                auth_state: Some(state),
+                auth_state: Some(Box::new(state)),
                 ..Default::default()
             })
         }
@@ -467,7 +467,7 @@ pub(super) async fn execute_7(
                 .await
                 .map_err(registry_refusal)?;
             Ok(CommandValue {
-                registry_prepare: Some(prepared),
+                registry_prepare: Some(Box::new(prepared)),
                 ..Default::default()
             })
         }
@@ -485,9 +485,9 @@ pub(super) async fn execute_7(
             cursor,
             ..
         } => Ok(CommandValue {
-            acp_sessions: Some(
+            acp_sessions: Some(Box::new(
                 list_acp_sessions(host, &instance_id, &project_id, cursor.as_deref()).await?,
-            ),
+            )),
             ..Default::default()
         }),
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),

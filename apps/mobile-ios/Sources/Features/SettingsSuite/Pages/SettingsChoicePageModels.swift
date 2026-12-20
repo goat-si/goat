@@ -39,6 +39,7 @@ public final class SettingsKeyboardPageModel {
     private let onOpen: (SettingsRouteRequest) -> Void
     private let promptSuggestionsServing: (any SettingsPromptSuggestionsServing)?
     public private(set) var promptSuggestions: SettingsPromptSuggestionsState?
+    public private(set) var savingPromptSuggestions = false
     public let footer = "Applies to the composer when a hardware keyboard is connected."
 
     public init(
@@ -85,7 +86,10 @@ public final class SettingsKeyboardPageModel {
     }
 
     public func setPromptSuggestions(_ enabled: Bool) async {
+        guard !savingPromptSuggestions else { return }
         if let promptSuggestionsServing {
+            savingPromptSuggestions = true
+            defer { savingPromptSuggestions = false }
             promptSuggestions = await promptSuggestionsServing.setEnabled(enabled)
         } else {
             promptSuggestions?.enabled = enabled

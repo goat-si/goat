@@ -221,6 +221,9 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
     public let diffPreview: ThreadDiffPreview?
     public let inlineApproval: ThreadInlineApprovalCard?
     public let askRequest: ThreadAskRequestCard?
+    /// Sent attachments on the message (RN `ChatAttachment[]`, `packages/contracts/src/chatAttachment.ts:148-206`).
+    public let attachments: [ThreadMessageAttachment]
+    public let inlineAttachmentIDs: Set<String>
     /// When the host created the message (live client: the item's `created_at_ms`). RN's user footer shows it.
     public let createdAt: Date?
     /// When the host last updated the message (live client: `updated_at_ms`). RN's assistant footer shows it.
@@ -241,7 +244,9 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         toolCalls: [ThreadToolCallCard] = [],
         diffPreview: ThreadDiffPreview? = nil,
         inlineApproval: ThreadInlineApprovalCard? = nil,
-        askRequest: ThreadAskRequestCard? = nil
+        askRequest: ThreadAskRequestCard? = nil,
+        attachments: [ThreadMessageAttachment] = [],
+        inlineAttachmentIDs: Set<String> = []
     ) {
         self.id = id
         self.role = role
@@ -253,6 +258,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         self.diffPreview = diffPreview
         self.inlineApproval = inlineApproval
         self.askRequest = askRequest
+        self.attachments = attachments
+        self.inlineAttachmentIDs = inlineAttachmentIDs
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.localTime = localTime
@@ -269,7 +276,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
             id: id, role: role, authorLabel: authorLabel, body: body ?? self.body, timestampLabel: timestampLabel,
             isStreaming: isStreaming ?? self.isStreaming, createdAt: createdAt, updatedAt: updatedAt, localTime: localTime,
             toolCalls: toolCalls, diffPreview: diffPreview,
-            inlineApproval: inlineApproval ?? self.inlineApproval, askRequest: askRequest ?? self.askRequest
+            inlineApproval: inlineApproval ?? self.inlineApproval, askRequest: askRequest ?? self.askRequest,
+            attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs
         )
     }
 }
@@ -289,283 +297,6 @@ public enum ThreadMessageLocalTime: Sendable, Equatable, Hashable {
         case .now: "Now"
         case .queued(let entry): QueuedMessagePresentation.statusLabel(for: entry, acknowledged: false)
         }
-    }
-}
-
-public enum ReasoningEffortLevel: String, CaseIterable, Identifiable, Sendable, Equatable, Codable {
-    case low = "Low"
-    case medium = "Medium"
-    case high = "High"
-    case max = "Max"
-
-    public var id: String { rawValue }
-}
-
-public enum ComposerRuntimeMode: String, CaseIterable, Identifiable, Sendable, Equatable, Hashable, Codable {
-    /// RN `apps/mobile/src/features/threads/thread-settings-options.ts:8-12` (65516bca12).
-    case approvalRequired = "approval-required"
-    /// RN `thread-settings-options.ts:13-17`.
-    case autoAcceptEdits = "auto-accept-edits"
-    /// RN `thread-settings-options.ts:18-22`.
-    case auto = "auto"
-    /// RN `thread-settings-options.ts:23-27`.
-    case fullAccess = "full-access"
-
-    public var id: String { rawValue }
-
-    /// RN `packages/contracts/src/providerPolicy.ts:31` `DEFAULT_RUNTIME_MODE`.
-    public static let defaultMode: ComposerRuntimeMode = .fullAccess
-
-    /// Row title. Order is `ComposerRuntimeMode.allCases`, matching `RUNTIME_MODE_CHOICES`.
-    public var label: String {
-        switch self {
-        case .approvalRequired: return "Supervised"
-        case .autoAcceptEdits: return "Auto-accept edits"
-        case .auto: return "Auto"
-        case .fullAccess: return "Full access"
-        }
-    }
-
-    /// Row description (`thread-settings-options.ts:11-26`).
-    public var detail: String {
-        switch self {
-        case .approvalRequired: return "Ask before commands and file changes."
-        case .autoAcceptEdits: return "Auto-approve edits, ask before other actions."
-        case .auto: return "Supported providers approve routine actions; others still ask."
-        case .fullAccess: return "Allow commands and edits without prompts."
-        }
-    }
-}
-
-/// RN `packages/contracts/src/providerPolicy.ts:34` `ProviderInteractionMode` (`default` / `plan`).
-public enum ComposerInteractionMode: String, CaseIterable, Identifiable, Sendable, Equatable, Hashable, Codable {
-    /// RN `ThreadSettingsControls.tsx:230` Build row. Wire id is `default` (`providerPolicy.ts:35`).
-    case build = "default"
-    /// RN `ThreadSettingsControls.tsx:231` Plan row. Wire id is `plan`.
-    case plan = "plan"
-
-    public var id: String { rawValue }
-
-    public var label: String {
-        switch self {
-        case .build: return "Build"
-        case .plan: return "Plan"
-        }
-    }
-}
-
-/// RN `packages/goat2-client/src/planMode.ts:7` `PLAN_MODE_ENABLED`.
-public enum ComposerPlanMode {
-    public static let isEnabled = false
-}
-
-/// RN `packages/contracts/src/model.ts:16-20` `ProviderOptionChoice`.
-public struct ProviderOptionChoice: Identifiable, Sendable, Equatable, Hashable {
-    public let id: String
-    public let label: String
-    public let description: String?
-    public let isDefault: Bool
-
-    public init(id: String, label: String, description: String? = nil, isDefault: Bool = false) {
-        self.id = id
-        self.label = label
-        self.description = description
-        self.isDefault = isDefault
-    }
-}
-
-/// RN `packages/contracts/src/model.ts:33` select `role: "reasoning"`.
-public enum ProviderOptionRole: String, Sendable, Equatable, Hashable, Codable {
-    case reasoning
-}
-
-/// RN `packages/contracts/src/model.ts:27-42` select or boolean descriptor body.
-public enum ProviderOptionKind: Sendable, Equatable, Hashable {
-    case select(options: [ProviderOptionChoice], currentValue: String?, promptInjectedValues: [String])
-    case boolean(currentValue: Bool?)
-}
-
-/// RN `packages/contracts/src/model.ts:10-44` `ProviderOptionDescriptor`, including select `role`.
-public struct ProviderOptionDescriptor: Identifiable, Sendable, Equatable, Hashable {
-    public let id: String
-    public let label: String
-    public let description: String?
-    public let kind: ProviderOptionKind
-    public let role: ProviderOptionRole?
-
-    public init(
-        id: String,
-        label: String,
-        description: String? = nil,
-        kind: ProviderOptionKind,
-        role: ProviderOptionRole? = nil
-    ) {
-        self.id = id
-        self.label = label
-        self.description = description
-        self.kind = kind
-        self.role = role
-    }
-
-    public static func select(
-        id: String,
-        label: String,
-        description: String? = nil,
-        options: [ProviderOptionChoice],
-        currentValue: String? = nil,
-        promptInjectedValues: [String] = [],
-        role: ProviderOptionRole? = nil
-    ) -> ProviderOptionDescriptor {
-        ProviderOptionDescriptor(
-            id: id,
-            label: label,
-            description: description,
-            kind: .select(options: options, currentValue: currentValue, promptInjectedValues: promptInjectedValues),
-            role: role
-        )
-    }
-
-    public static func boolean(
-        id: String,
-        label: String,
-        description: String? = nil,
-        currentValue: Bool? = nil
-    ) -> ProviderOptionDescriptor {
-        ProviderOptionDescriptor(
-            id: id,
-            label: label,
-            description: description,
-            kind: .boolean(currentValue: currentValue)
-        )
-    }
-}
-
-/// RN `packages/contracts/src/model.ts:45-52` `ProviderOptionSelection` value.
-public enum ProviderOptionValue: Sendable, Equatable, Hashable {
-    case string(String)
-    case bool(Bool)
-}
-
-/// RN `packages/contracts/src/model.ts:54-57` `ProviderOptionSelection`.
-public struct ProviderOptionSelection: Identifiable, Sendable, Equatable, Hashable {
-    public let id: String
-    public let value: ProviderOptionValue
-
-    public init(id: String, value: ProviderOptionValue) {
-        self.id = id
-        self.value = value
-    }
-}
-
-public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
-    public let id: String
-    public let displayName: String
-    public let providerLabel: String
-    public let supportsReasoningEffort: Bool
-    /// RN `packages/contracts/src/model.ts:130` `optionDescriptors`. Empty until the host reports them.
-    public let optionDescriptors: [ProviderOptionDescriptor]
-    /// RN `apps/mobile/src/lib/modelOptions.ts:44`. Empty means every runtime row (`thread-settings-options.ts:32-35`).
-    public let supportedRuntimeModes: [ComposerRuntimeMode]
-    /// RN `ServerProviderEntry.showInteractionModeToggle`, projected onto the model the picker is showing.
-    public let showsInteractionModeToggle: Bool
-    /// RN `ModelOption.isDefault` (`ThreadSettingsModelStage.tsx:190`).
-    public let isDefault: Bool
-
-    public init(
-        id: String,
-        displayName: String,
-        providerLabel: String,
-        supportsReasoningEffort: Bool = true,
-        optionDescriptors: [ProviderOptionDescriptor] = [],
-        supportedRuntimeModes: [ComposerRuntimeMode] = [],
-        showsInteractionModeToggle: Bool = false,
-        isDefault: Bool = false
-    ) {
-        self.id = id
-        self.displayName = displayName
-        self.providerLabel = providerLabel
-        self.supportsReasoningEffort = supportsReasoningEffort
-        self.optionDescriptors = optionDescriptors
-        self.supportedRuntimeModes = supportedRuntimeModes
-        self.showsInteractionModeToggle = showsInteractionModeToggle
-        self.isDefault = isDefault
-    }
-}
-
-public struct ComposerConfiguration: Sendable, Equatable, Hashable {
-    public var modelID: String
-    public var modelLabel: String
-    public var effort: ReasoningEffortLevel
-    public var runtimeMode: ComposerRuntimeMode
-    public var interactionMode: ComposerInteractionMode
-    public var optionSelections: [ProviderOptionSelection]
-
-    public init(
-        modelID: String = "default",
-        modelLabel: String = "Default",
-        effort: ReasoningEffortLevel = .high,
-        runtimeMode: ComposerRuntimeMode = .fullAccess,
-        interactionMode: ComposerInteractionMode = .build,
-        optionSelections: [ProviderOptionSelection] = []
-    ) {
-        self.modelID = modelID
-        self.modelLabel = modelLabel
-        self.effort = effort
-        self.runtimeMode = runtimeMode
-        self.interactionMode = interactionMode
-        self.optionSelections = optionSelections
-    }
-}
-
-public struct ComposerAttachmentItem: Identifiable, Sendable, Equatable, Hashable {
-    public let id: String
-    public let fileName: String
-    public let mimeType: String
-    public let sizeLabel: String
-    public let localURI: String
-
-    public init(
-        id: String,
-        fileName: String,
-        mimeType: String,
-        sizeLabel: String,
-        localURI: String
-    ) {
-        self.id = id
-        self.fileName = fileName
-        self.mimeType = mimeType
-        self.sizeLabel = sizeLabel
-        self.localURI = localURI
-    }
-}
-
-public enum ComposerAutocompleteTrigger: String, Sendable, Equatable, Hashable {
-    case mention = "@"
-    case slash = "/"
-}
-
-public struct ComposerAutocompleteItem: Identifiable, Sendable, Equatable, Hashable {
-    public let id: String
-    public let trigger: ComposerAutocompleteTrigger
-    public let insertText: String
-    public let title: String
-    public let subtitle: String
-    public let sfSymbol: String
-
-    public init(
-        id: String,
-        trigger: ComposerAutocompleteTrigger,
-        insertText: String,
-        title: String,
-        subtitle: String,
-        sfSymbol: String
-    ) {
-        self.id = id
-        self.trigger = trigger
-        self.insertText = insertText
-        self.title = title
-        self.subtitle = subtitle
-        self.sfSymbol = sfSymbol
     }
 }
 
@@ -644,6 +375,10 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
     /// it for Copy full path and Copy relative path (RN `workspaceRoot`, `features/threads/fileChipMenu.ts:28-47`); nil
     /// when the client does not know it.
     public let workspaceRoot: String?
+    /// True when the host reported earlier log lines (`HostFrame::Page.hasMore`) before `oldestHistorySeq`.
+    public let hasMoreHistory: Bool
+    /// Lowest `seq` currently loaded into this snapshot; passed as `before` to `read_page` when scrolling up.
+    public let oldestHistorySeq: UInt64?
 
     public init(
         summary: ThreadSummary,
@@ -662,7 +397,9 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
         providerSlashCommands: [ComposerProviderSlashCommand] = [],
         sideChatAllowed: Bool = false,
         feed: ThreadFeedSource? = nil,
-        workspaceRoot: String? = nil
+        workspaceRoot: String? = nil,
+        hasMoreHistory: Bool = false,
+        oldestHistorySeq: UInt64? = nil
     ) {
         self.summary = summary
         self.messages = messages
@@ -681,5 +418,7 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
         self.sideChatAllowed = sideChatAllowed
         self.feed = feed
         self.workspaceRoot = workspaceRoot
+        self.hasMoreHistory = hasMoreHistory
+        self.oldestHistorySeq = oldestHistorySeq
     }
 }

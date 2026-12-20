@@ -19,6 +19,7 @@ struct NewTaskDraftComposer: View {
     @State private var cameraRefusal: ComposerCameraRefusal?
     @State private var measuredEditorHeight: CGFloat = 0
     @State private var wrappedCompactLatchLength: Int?
+    @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
 
     private var capsuleStyle: ComposerCapsuleStyle {
         ComposerCapsuleStyle.resolved(for: palette)
@@ -49,30 +50,34 @@ struct NewTaskDraftComposer: View {
         let material = ComposerCapsuleMaterial.current(reduceTransparency: reduceTransparency)
 
         ComposerGlassContainer(material: material) {
-            VStack(alignment: .leading, spacing: 0) {
-                if !viewModel.draftAttachments.isEmpty {
-                    NewTaskDraftAttachmentChips(
-                        attachments: viewModel.draftAttachments,
-                        isLocked: viewModel.isInteractionLocked,
-                        onOpen: { openAttachment(id: $0) },
-                        onRetry: { viewModel.retry(attachmentId: $0) },
-                        onRemove: { viewModel.removeAttachment(id: $0) }
-                    )
-                }
+            VStack(alignment: .leading, spacing: 6) {
+                ComposerDictationStatusRow(voice: voice)
 
-                ComposerCapsuleLayout(
-                    isExpanded: isExpanded,
-                    hasStagedAttachments: !viewModel.draftAttachments.isEmpty
-                ) {
-                    leadingAttachmentSlot
-                    draftTextEditor
-                    modelRailButton(iconOnly: !isExpanded)
-                    sendButton
+                VStack(alignment: .leading, spacing: 0) {
+                    if !viewModel.draftAttachments.isEmpty {
+                        NewTaskDraftAttachmentChips(
+                            attachments: viewModel.draftAttachments,
+                            isLocked: viewModel.isInteractionLocked,
+                            onOpen: { openAttachment(id: $0) },
+                            onRetry: { viewModel.retry(attachmentId: $0) },
+                            onRemove: { viewModel.removeAttachment(id: $0) }
+                        )
+                    }
+
+                    ComposerCapsuleLayout(
+                        isExpanded: isExpanded,
+                        hasStagedAttachments: !viewModel.draftAttachments.isEmpty
+                    ) {
+                        leadingAttachmentSlot
+                        draftTextEditor
+                        modelRailButton(iconOnly: !isExpanded)
+                        trailingControlsSlot
+                    }
                 }
+                .padding(.vertical, ComposerCapsuleStyle.verticalPadding)
+                .modifier(ComposerCapsuleGlassBackground(style: style, material: material))
+                .animation(.snappy(duration: 0.18), value: layoutMode)
             }
-            .padding(.vertical, ComposerCapsuleStyle.verticalPadding)
-            .modifier(ComposerCapsuleGlassBackground(style: style, material: material))
-            .animation(.snappy(duration: 0.18), value: layoutMode)
         }
         .onChange(of: viewModel.text) { _, nextText in
             updateWrapLatch(draftLength: nextText.count, editorHeight: measuredEditorHeight)
@@ -163,6 +168,84 @@ struct NewTaskDraftComposer: View {
         .opacity(viewModel.isInteractionLocked ? 0.5 : 1)
         .accessibilityLabel(railPhrase.accessibilityLabel)
         .accessibilityHint("Opens model, effort and runtime settings")
+    }
+
+    private var trailingControlsSlot: some View {
+        let dictationButtons = ComposerDictationButtons.resolve(state: voice.state, isAvailable: voice.isAvailable)
+        return HStack(spacing: 0) {
+            ComposerDictationControl(
+                voice: voice,
+                onStart: startDictation,
+                onConfirm: finishDictation,
+                onCancel: { Task { await voice.cancel() } }
+            )
+            .disabled(viewModel.isInteractionLocked)
+            .opacity(viewModel.isInteractionLocked ? 0.5 : 1)
+
+            if dictationButtons.showsSend {
+                sendButton
+            } else if dictationButtons.showsStopAndSend {
+                stopAndSendButton
+            }
+        }
+    }
+
+    private var draftVoiceSnapshot: VoiceDraftSnapshot {
+        let count = viewModel.text.count
+        return VoiceDraftSnapshot(
+            ownerKey: viewModel.draftId,
+            text: viewModel.text,
+            selectionStart: count,
+            selectionEnd: count,
+            revision: 0
+        )
+    }
+
+    private func commitTranscript(_ text: String, _ cursor: Int) {
+        viewModel.text = text
+    }
+
+    private func startDictation() {
+        Task {
+            await voice.start(draftSnapshot: draftVoiceSnapshot, readDraft: { draftVoiceSnapshot }, onCommit: commitTranscript)
+        }
+    }
+
+    private func finishDictation() {
+        Task {
+            _ = await voice.stopAndTranscribe(readCurrentDraft: { draftVoiceSnapshot }, onCommit: commitTranscript)
+        }
+    }
+
+    private var stopAndSendButton: some View {
+        let style = capsuleStyle
+        return Button {
+            Task {
+                let transcript = await voice.stopAndTranscribe(readCurrentDraft: { draftVoiceSnapshot }, onCommit: commitTranscript)
+                guard ComposerDictationButtons.shouldSendAfterStop(
+                    transcript: transcript,
+                    phaseAfter: voice.state.phase,
+                    canSend: viewModel.canSend
+                ) else { return }
+                await viewModel.send()
+            }
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(style.sendEnabledBackground.color)
+                    .frame(
+                        width: ComposerCapsuleStyle.actionCircleSize,
+                        height: ComposerCapsuleStyle.actionCircleSize
+                    )
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(style.sendEnabledForeground.color)
+            }
+            .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(OpaqueComposerActionButtonStyle())
+        .accessibilityLabel("Stop and send")
     }
 
     private var sendButton: some View {

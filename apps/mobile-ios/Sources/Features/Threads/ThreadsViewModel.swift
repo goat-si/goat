@@ -187,12 +187,17 @@ public final class ThreadsViewModel {
     }
 
     /// Distinct projects of the listed threads, most recent first (RN `homeProjectFilterOptions`), keyed by project
-    /// id and shown by folder label; a project with no label (an id only) is not offered.
+    /// id and shown by folder label; a project with no label (an id only) is not offered. Scratch / no-project
+    /// threads surface RN's `"No project"` option at the end (`ThreadListFilters.tsx:321-322`).
     public func projectOptions(from threads: [ThreadSummary]) -> [ThreadProjectOption] {
         var seen = Set<String>()
-        return threads.filter { !$0.isArchived && !$0.projectKey.isEmpty }
+        var options = threads.filter { !$0.isArchived && !$0.isScratchProject && !$0.projectKey.isEmpty }
             .compactMap { thread in thread.projectLabel.map { ThreadProjectOption(key: thread.projectKey, label: $0) } }
             .filter { seen.insert($0.key).inserted }
+        if threads.contains(where: { !$0.isArchived && $0.isScratchProject }) {
+            options.append(ThreadProjectOption(key: ThreadProjectOption.noProjectKey, label: "No project"))
+        }
+        return options
     }
 
     /// RN `findHomeProjectScope` (`HomeScreen.tsx:421-426,506`): the chosen project when a listed project carries its
@@ -294,7 +299,7 @@ public final class ThreadsViewModel {
     /// Clear read threads: release the plan's rows, then mark its rows read.
     public func clearReadThreads(threads: [ThreadSummary], client: any GoatCoreClientProtocol,
                                  refresh: @escaping @MainActor () async -> Void) async {
-        await runPriorityRead(priorityClearPlan(threads: threads), client: client, refresh: refresh)
+        await runPriorityRead(priorityClearPlan(threads: threads), threads: threads, client: client, refresh: refresh)
     }
 
     /// RN `selectPriorityMarkReadTargets` (`threadListPriority.ts:228-248`): every Priority row, whatever its rank, with an
@@ -317,19 +322,21 @@ public final class ThreadsViewModel {
     /// Mark all as read: release the plan's rows, then mark its rows read.
     public func markAllRead(threads: [ThreadSummary], client: any GoatCoreClientProtocol,
                             refresh: @escaping @MainActor () async -> Void) async {
-        await runPriorityRead(priorityMarkAllPlan(threads: threads), client: client, refresh: refresh)
+        await runPriorityRead(priorityMarkAllPlan(threads: threads), threads: threads, client: client, refresh: refresh)
     }
 
     /// RN `markPriorityRead` with the visit time RN's header picks (`thread-list-v2-priority-header.tsx:49-73`,
     /// `threadListPriority.ts:294-310`): rows leave Priority at once, each is visited at the latest wake still ahead of
-    /// now (else now), and a row whose visit fails comes back.
-    private func runPriorityRead(_ plan: ThreadsPriorityClearPlan, client: any GoatCoreClientProtocol,
+    /// now among every row the header shows (else now), and a row whose visit fails comes back.
+    private func runPriorityRead(_ plan: ThreadsPriorityClearPlan, threads: [ThreadSummary],
+                                 client: any GoatCoreClientProtocol,
                                  refresh: @escaping @MainActor () async -> Void) async {
+        let shown = layout(threads: threads, selectedThreadID: nil).priorityThreadIDs
         let released = Dictionary(uniqueKeysWithValues: plan.releaseIDs.compactMap { id in priorityHolds[id].map { (id, $0) } })
         for id in plan.releaseIDs { priorityHolds[id] = nil }
         guard !plan.markReadIDs.isEmpty, let list = ThreadListClientResolver.resolve(client) else { return }
         let start = now()
-        let visitedAt = plan.markReadIDs.compactMap { lifecycle.lifecycle(for: $0).wokeAt }.filter { $0 > start }.max()
+        let visitedAt = shown.compactMap { lifecycle.lifecycle(for: $0).wokeAt }.filter { $0 > start }.max()
         for id in plan.markReadIDs {
             let visited = await run("Mark thread as read", refresh) {
                 try await list.markThreadRead(threadID: id, visitedAt: visitedAt)

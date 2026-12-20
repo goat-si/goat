@@ -332,6 +332,19 @@
     <string name="notifications_bypass_quiet_hours">Les demandes urgentes ignorent les heures calmes</string>
     <string name="notifications_delivery_quiet_hours">Livraison et heures calmes</string>
     <string name="notifications_empty">Aucune notification</string>
+    <string name="notifications_lock_screen_hide_title">Masquer le contenu sur l’écran verrouillé</string>
+    <string name="notifications_lock_screen_hide_detail">Les alertes de cet appareil n’affichent que GOAT et le type de mise à jour. Désactivez pour voir les noms des fils et les aperçus des messages.</string>
+    <string name="notifications_agent_alerts_title">Alertes des agents</string>
+    <string name="notifications_agent_scope_all">Tous les agents</string>
+    <string name="notifications_agent_scope_all_detail">Vos fils, vos bots et les agents que d’autres partagent avec vous.</string>
+    <string name="notifications_agent_scope_owned">Seulement mes agents</string>
+    <string name="notifications_agent_scope_owned_detail">Uniquement vos propres fils et vos propres bots.</string>
+    <string name="notifications_agent_scope_update_host">Mettez à jour cet ordinateur pour choisir quels agents vous alertent.</string>
+    <string name="notifications_generic_bot_reply">Nouvelle réponse du bot</string>
+    <string name="notifications_generic_needs_attention">Requiert votre attention</string>
+    <string name="notifications_generic_turn_finished">Tour terminé</string>
+    <string name="notifications_generic_turn_failed">Le tour a échoué</string>
+    <string name="settings_host_setting_not_saved">L’ordinateur n’a pas enregistré le paramètre.</string>
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">Diagnostics</string>
@@ -389,4 +402,29 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">Secret de signature du webhook</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">Ce secret ne sera plus affiché. Copiez-le maintenant.</string>
+    <string name="scheduled_tasks_copy_secret">Copier le secret</string>
+    <string name="scheduled_tasks_rotate_signing_secret">Renouveler le secret de signature</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">Renouveler le secret de signature ?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">Les expéditeurs qui utilisent le secret actuel sont refusés immédiatement.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">Impossible de renouveler le secret de signature</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">Ce renouvellement a déjà eu lieu. Renouvelez à nouveau pour obtenir un nouveau secret.</string>
+    <string name="scheduled_tasks_fixed_context_note">S\'exécute avec le modèle et le dossier du fil associé, ou avec le modèle par défaut de cet ordinateur dans le dossier du projet.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">Cet hôte permet de renouveler l\'URL de ce webhook, mais pas de modifier sa planification.</string>
+    <string name="goat_bot_routine_delete_title">Supprimer la routine ?</string>
+    <string name="goat_bot_routine_delete_failed">Impossible de supprimer cette routine : %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Renouvelez son secret de signature depuis Modifier.</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">Préparation</string>
+    <string name="genui_dismissed">Ignorée</string>
+    <string name="genui_restore">Restaurer</string>
+    <string name="genui_dismiss">Masquer</string>
+    <string name="genui_copied">Copié</string>
+    <string name="genui_copy">Copier</string>
+    <string name="genui_reset">Réinitialiser</string>
+    <string name="genui_show">Afficher</string>
+    <string name="genui_hide">Masquer</string>
 </resources>

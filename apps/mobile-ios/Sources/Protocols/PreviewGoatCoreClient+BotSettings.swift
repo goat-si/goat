@@ -1,6 +1,21 @@
 import Foundation
 
 extension PreviewGoatCoreClient {
+    /// One pending owner approval in the demo launch only (keeper device walks: Deny and Approve on Settings >
+    /// Connectors). Tests and previews run without the launch argument and start with none.
+    static func demoConnectorApprovals(arguments: [String] = ProcessInfo.processInfo.arguments) -> [SettingsConnectorApproval] {
+        #if DEBUG
+        guard arguments.contains("-goat-preview-demo") else { return [] } // GoatPreviewDemoLaunch.argument
+        return [SettingsConnectorApproval(
+            id: "demo-approval", hash: "demo", connectorID: "mail",
+            origin: .init(threadID: "thr-ios-scaffold", botName: "GOAT Bot", role: "main", depth: 0),
+            details: .draft(from: "you@example.invalid", to: ["team@example.invalid"], cc: [], bcc: [],
+                            subject: "Weekly update", body: "Here is this week's summary.", attachmentNames: [])
+        )]
+        #else
+        return []
+        #endif
+    }
     public func loadBotAlertSettings() async throws -> [SettingsBotAlertComputer] {
         try checkForcedError()
         return lock.withLock { botAlertComputers }

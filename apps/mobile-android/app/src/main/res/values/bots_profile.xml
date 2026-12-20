@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bot_profile_color_zinc">Zinc</string>
+    <string name="bot_profile_color_slate">Slate</string>
+    <string name="bot_profile_color_stone">Stone</string>
+    <string name="bot_profile_color_clay">Clay</string>
+    <string name="bot_profile_color_ember">Ember</string>
+    <string name="bot_profile_color_wheat">Wheat</string>
+    <string name="bot_profile_color_moss">Moss</string>
+    <string name="bot_profile_color_glacier">Glacier</string>
+    <string name="bot_profile_color_goat">Goat</string>
+    <string name="bot_profile_color_dusk">Dusk</string>
+    <string name="bot_profile_color_heather">Heather</string>
+    <string name="bot_profile_frame">Frame</string>
+    <string name="bot_profile_circle">Circle</string>
+    <string name="bot_profile_rounded">Rounded</string>
+    <string name="bot_profile_square">Square</string>
+    <string name="bot_profile_generating">Generating…</string>
+    <string name="bot_profile_uploading">Uploading…</string>
+</resources>

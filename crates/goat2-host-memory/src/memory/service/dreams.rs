@@ -131,6 +131,10 @@ impl MemoryService {
         if !opts.dry_run
             && !outcome.cancelled
             && self.is_enabled()
+            && !matches!(
+                outcome.note.as_deref(),
+                Some("project_only" | "no_clean_episodic_signal")
+            )
             && outcome.report.status == goat2_contracts::MemoryDreamStatus::Completed
         {
             // Memory v3: resolved tasks move to History, and external folders catch up once per
@@ -142,7 +146,7 @@ impl MemoryService {
         }
         if !opts.dry_run
             && !outcome.cancelled
-            && outcome.report.status != goat2_contracts::MemoryDreamStatus::Skipped
+            && outcome.report.status == goat2_contracts::MemoryDreamStatus::Completed
         {
             let summary = crate::memory::dream::format_dream_history_summary(&outcome);
             let files: Vec<MemoryHistoryRunFileDiff> = outcome

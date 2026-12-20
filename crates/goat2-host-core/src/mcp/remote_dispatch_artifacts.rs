@@ -108,7 +108,7 @@ pub(crate) async fn artifact_render_remote(
         .open_verified(owner, &shell, verified)
         .map_err(crate::artifacts::render_error)?;
     Ok(goat2_contracts::CommandValue {
-        artifact_render: Some(render),
+        artifact_render: Some(Box::new(render)),
         ..Default::default()
     })
 }
