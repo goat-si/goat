@@ -115,6 +115,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         boardEvents.clearEnvironment(environmentID)
         gitProgress.clearEnvironment(environmentID)
         runtimeStore.clearEnvironment(environmentID)
+        sessionStore.setHostState(environmentID: environmentID, machineLabel: environmentID, isOnline: false)
         LiveLoopbackAssetServer.shared.clearEnvironment(environmentID)
         LiveReviewCommentDraftStore.shared.clearEnvironment(environmentID)
         for task in tasks { task.cancel() }
@@ -147,6 +148,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             boardEvents.clearEnvironment(envID)
             gitProgress.clearEnvironment(envID)
             runtimeStore.clearEnvironment(envID)
+            sessionStore.setHostState(environmentID: envID, machineLabel: envID, isOnline: false)
             LiveLoopbackAssetServer.shared.clearEnvironment(envID)
             LiveReviewCommentDraftStore.shared.clearEnvironment(envID)
         }

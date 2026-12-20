@@ -128,6 +128,8 @@ public final class RustLiveVoiceSessionBridge: @unchecked Sendable {
             )
         } catch let liveErr as LiveVoiceV2Error {
             throw liveErr
+        } catch let ffiError as GoatClientCore.FfiLiveVoiceError {
+            throw Self.mapFfiError(ffiError)
         } catch {
             throw LiveVoiceV2Error.invalidPayload("Invalid API key for \(provider.displayName).")
         }
@@ -158,6 +160,8 @@ public final class RustLiveVoiceSessionBridge: @unchecked Sendable {
                 return normalized
             }
             return url
+        } catch let ffiError as GoatClientCore.FfiLiveVoiceError {
+            throw Self.mapFfiError(ffiError)
         } catch {
             throw LiveVoiceV2Error.invalidPayload("URL must target the official \(provider.displayName) host.")
         }
@@ -175,13 +179,17 @@ public final class RustLiveVoiceSessionBridge: @unchecked Sendable {
 
     public func normalizeLiveV2RoutePath(_ path: String) throws -> String {
         #if canImport(GoatClientCore)
-        let req = LiveGoatCoreClientProjections.encodeJSON(["kind": "normalize_route", "path": path])
-        let env = try handle.buildVoiceHttpRequestJson(requestJson: req)
-        if let root = LiveGoatCoreClientProjections.parseJSONObject(env.payloadJson),
-           let normalized = root["path"] as? String {
-            return normalized
+        do {
+            let req = LiveGoatCoreClientProjections.encodeJSON(["kind": "normalize_route", "path": path])
+            let env = try handle.buildVoiceHttpRequestJson(requestJson: req)
+            if let root = LiveGoatCoreClientProjections.parseJSONObject(env.payloadJson),
+               let normalized = root["path"] as? String {
+                return normalized
+            }
+            return path
+        } catch let ffiError as GoatClientCore.FfiLiveVoiceError {
+            throw Self.mapFfiError(ffiError)
         }
-        return path
         #else
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/") else { throw LiveVoiceV2Error.invalidPayload("Route path must start with '/'.") }
@@ -191,12 +199,16 @@ public final class RustLiveVoiceSessionBridge: @unchecked Sendable {
 
     public func parseVoiceHttpResponseJSON(kind: String, statusCode: Int, bodyJSON: String) throws -> [String: Any]? {
         #if canImport(GoatClientCore)
-        let env = try handle.parseVoiceHttpResponseJson(
-            kind: kind,
-            statusCode: Int32(clamping: statusCode),
-            bodyJson: bodyJSON
-        )
-        return LiveGoatCoreClientProjections.parseJSONObject(env.payloadJson)
+        do {
+            let env = try handle.parseVoiceHttpResponseJson(
+                kind: kind,
+                statusCode: Int32(clamping: statusCode),
+                bodyJson: bodyJSON
+            )
+            return LiveGoatCoreClientProjections.parseJSONObject(env.payloadJson)
+        } catch let ffiError as GoatClientCore.FfiLiveVoiceError {
+            throw Self.mapFfiError(ffiError)
+        }
         #else
         return LiveGoatCoreClientProjections.parseJSONObject(bodyJSON)
         #endif
@@ -204,8 +216,12 @@ public final class RustLiveVoiceSessionBridge: @unchecked Sendable {
 
     public func buildByokRequestJSON(command: [String: Any]) throws -> [String: Any]? {
         #if canImport(GoatClientCore)
-        let env = try handle.buildByokRequestJson(requestJson: LiveGoatCoreClientProjections.encodeJSON(command))
-        return LiveGoatCoreClientProjections.parseJSONObject(env.payloadJson)
+        do {
+            let env = try handle.buildByokRequestJson(requestJson: LiveGoatCoreClientProjections.encodeJSON(command))
+            return LiveGoatCoreClientProjections.parseJSONObject(env.payloadJson)
+        } catch let ffiError as GoatClientCore.FfiLiveVoiceError {
+            throw Self.mapFfiError(ffiError)
+        }
         #else
         return command
         #endif
@@ -213,8 +229,12 @@ public final class RustLiveVoiceSessionBridge: @unchecked Sendable {
 
     public func buildVoiceHttpRequestJSON(command: [String: Any]) throws -> [String: Any]? {
         #if canImport(GoatClientCore)
-        let env = try handle.buildVoiceHttpRequestJson(requestJson: LiveGoatCoreClientProjections.encodeJSON(command))
-        return LiveGoatCoreClientProjections.parseJSONObject(env.payloadJson)
+        do {
+            let env = try handle.buildVoiceHttpRequestJson(requestJson: LiveGoatCoreClientProjections.encodeJSON(command))
+            return LiveGoatCoreClientProjections.parseJSONObject(env.payloadJson)
+        } catch let ffiError as GoatClientCore.FfiLiveVoiceError {
+            throw Self.mapFfiError(ffiError)
+        }
         #else
         return command
         #endif
@@ -228,7 +248,11 @@ public final class RustLiveVoiceSessionBridge: @unchecked Sendable {
         if let provider { event["provider"] = provider.rawValue }
         if let voice, !voice.isEmpty { event["voice"] = voice }
         if let model, !model.isEmpty { event["model"] = model }
-        _ = try handle.dispatchEventJson(eventJson: LiveGoatCoreClientProjections.encodeJSON(event))
+        do {
+            _ = try handle.dispatchEventJson(eventJson: LiveGoatCoreClientProjections.encodeJSON(event))
+        } catch let ffiError as GoatClientCore.FfiLiveVoiceError {
+            throw Self.mapFfiError(ffiError)
+        }
         #else
         lock.withLock { stateValue = .connecting; rev &+= 1 }
         #endif
@@ -253,7 +277,11 @@ public final class RustLiveVoiceSessionBridge: @unchecked Sendable {
                 "expiresAt": Int64(min(started.expiresAt, UInt64(Int64.max))),
             ] as [String: Any],
         ]
-        _ = try handle.dispatchEventJson(eventJson: LiveGoatCoreClientProjections.encodeJSON(event))
+        do {
+            _ = try handle.dispatchEventJson(eventJson: LiveGoatCoreClientProjections.encodeJSON(event))
+        } catch let ffiError as GoatClientCore.FfiLiveVoiceError {
+            throw Self.mapFfiError(ffiError)
+        }
         #else
         lock.withLock { rev &+= 1 }
         #endif
@@ -261,7 +289,11 @@ public final class RustLiveVoiceSessionBridge: @unchecked Sendable {
 
     public func markMediaConnected() throws {
         #if canImport(GoatClientCore)
-        _ = try handle.dispatchEventJson(eventJson: #"{"type":"media_connected"}"#)
+        do {
+            _ = try handle.dispatchEventJson(eventJson: #"{"type":"media_connected"}"#)
+        } catch let ffiError as GoatClientCore.FfiLiveVoiceError {
+            throw Self.mapFfiError(ffiError)
+        }
         #else
         lock.withLock { stateValue = .listening; rev &+= 1 }
         #endif
@@ -342,6 +374,23 @@ public final class RustLiveVoiceSessionBridge: @unchecked Sendable {
     }
 
     #if canImport(GoatClientCore)
+    private static func mapFfiError(_ error: GoatClientCore.FfiLiveVoiceError) -> LiveVoiceV2Error {
+        switch error {
+        case .AuthRejected(let code, let reason):
+            return code == "consumer_oauth_forbidden" ? .unsafeAuthPolicy : .invalidPayload(reason)
+        case .InvalidInput(_, let reason):
+            return .invalidPayload(reason)
+        case .InvalidTransition(_, _, let reason):
+            return .invalidPayload(reason)
+        case .ProtocolError(_, let reason):
+            return .invalidPayload(reason)
+        case .Serialization(let reason):
+            return .invalidPayload(reason)
+        case .Poisoned:
+            return .invalidPayload("Live Voice session state unavailable.")
+        }
+    }
+
     private static func fromFfiState(_ s: GoatClientCore.FfiLiveVoiceState) -> RustLiveVoiceState {
         switch s {
         case .idle: return .idle; case .connecting: return .connecting; case .listening: return .listening

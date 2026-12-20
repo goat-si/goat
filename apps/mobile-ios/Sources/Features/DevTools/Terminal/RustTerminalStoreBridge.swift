@@ -162,7 +162,7 @@ public final class RustTerminalStoreBridge: @unchecked Sendable {
 
     public func markExited(sessionID: String, generation: UInt64, exitCode: Int?) {
         #if canImport(GoatClientCore)
-        try? handle.markExited(sessionId: sessionID, generation: generation, exitCode: exitCode.map(Int32.init))
+        try? handle.markExited(sessionId: sessionID, generation: generation, exitCode: exitCode.map(Int32.init(clamping:)))
         #else
         lock.withLock {
             guard let current = sessionsByID[sessionID] else { return }

@@ -155,7 +155,14 @@ final class WaveArchIOSMig0708Tests: XCTestCase {
                     needsYou: false,
                     unreadCount: 0,
                     activeThreadID: "thr-goat",
-                    isOwnedAgent: true
+                    isOwnedAgent: true,
+                    face: BotFaceDescriptor(
+                        shape: "circle",
+                        color: "#ff5500",
+                        isGoat: true,
+                        imageURL: "/api/bots/avatars/1",
+                        imageCrop: "0,0,1,1"
+                    )
                 ),
             ],
             nowMs: 1_700_000_000_000
@@ -266,5 +273,41 @@ final class WaveArchIOSMig0708Tests: XCTestCase {
         let bgOutcome = bridge.onAppBackgrounded()
         XCTAssertEqual(bgOutcome.state, .ended)
         XCTAssertTrue(bgOutcome.teardownMicrophone)
+    }
+
+    // MARK: - 6. C-Gate Round 1 Regression Proofs
+
+    func testFrameStoreClearEnvironmentMarksBotSessionStoreOffline() {
+        let frameStore = LiveGoatCoreClientBotSettingsStore()
+        frameStore.sessionStore.setHostState(
+            environmentID: "env-drop",
+            machineLabel: "MacBook",
+            isOnline: true,
+            canOperate: true,
+            canManageRoutines: true
+        )
+        XCTAssertTrue(frameStore.sessionStore.isBotsSyncing(scopeKey: "env-drop"))
+
+        frameStore.clearEnvironment("env-drop")
+        XCTAssertFalse(frameStore.sessionStore.isBotsSyncing(scopeKey: "env-drop"))
+    }
+
+    @MainActor
+    func testTerminalViewModelDisconnectAdvancesReconnectGenerationMonotonically() async {
+        let client = PreviewGoatCoreClient()
+        let vm = TerminalViewModel(threadID: "thr-ios-scaffold", client: client)
+        await vm.loadRoute()
+
+        let initialGeneration = vm.activeSession?.reconnectGeneration ?? 0
+        XCTAssertGreaterThan(initialGeneration, 0)
+
+        vm.applyLiveLifecycleEvent(.transportDisconnected)
+        XCTAssertEqual(vm.activeSession?.status, TerminalStatus.reconnecting)
+        XCTAssertEqual(vm.activeSession?.reconnectGeneration, initialGeneration + 1)
+
+        vm.applyLiveLifecycleEvent(.resumed(cursor: TerminalCursor(epoch: 2, byteOffset: 42), resumed: true))
+        XCTAssertEqual(vm.activeSession?.status, TerminalStatus.running)
+        XCTAssertEqual(vm.activeSession?.reconnectGeneration, initialGeneration + 1)
+        XCTAssertEqual(vm.activeSession?.cursor, TerminalCursor(epoch: 2, byteOffset: 42))
     }
 }

@@ -364,7 +364,9 @@ public final class TerminalViewModel {
         status: TerminalStatus? = nil,
         exitCode: Int?? = nil,
         dimensions: TerminalDimensions? = nil,
-        cursor: TerminalCursor? = nil
+        reconnectGeneration: UInt64? = nil,
+        cursor: TerminalCursor? = nil,
+        syncStore: Bool = true
     ) -> TerminalSessionItem {
         let updated = TerminalSessionItem(
             sessionID: session.sessionID,
@@ -375,11 +377,11 @@ public final class TerminalViewModel {
             exitCode: exitCode ?? session.exitCode,
             dimensions: dimensions ?? session.dimensions,
             metadata: session.metadata,
-            reconnectGeneration: session.reconnectGeneration,
+            reconnectGeneration: reconnectGeneration ?? session.reconnectGeneration,
             cursor: cursor ?? session.cursor,
             outputLines: session.outputLines
         )
-        terminalStore.upsertSession(updated)
+        if syncStore { terminalStore.upsertSession(updated) }
         return updated
     }
 
@@ -410,29 +412,41 @@ public final class TerminalViewModel {
             isTransportReconnecting = false
             let exitedID = session.sessionID
             terminalStore.markExited(sessionID: exitedID, generation: session.reconnectGeneration, exitCode: exitCode ?? session.exitCode)
-            replaceSession(updatingSession(session, status: .exited, exitCode: .some(exitCode ?? session.exitCode)))
+            replaceSession(updatingSession(session, status: .exited, exitCode: .some(exitCode ?? session.exitCode), syncStore: false))
             Task { @MainActor [weak self] in await self?.sessionExited(id: exitedID) }
 
         case .resumed(let cursor, _):
             let nextStatus: TerminalStatus = session.status == .reconnecting ? .running : session.status
+            let syncToStore: Bool
             if nextStatus == .running {
                 isTransportReconnecting = false
                 terminalStore.completeReconnect(sessionID: session.sessionID, generation: session.reconnectGeneration, cursor: cursor)
+                syncToStore = false
+            } else {
+                syncToStore = true
             }
-            let updated = updatingSession(session, status: nextStatus, cursor: cursor)
+            let updated = updatingSession(session, status: nextStatus, cursor: cursor, syncStore: syncToStore)
             replaceSession(updated)
             if nextStatus == .running { flushQueuedReconnectInputs(for: updated.sessionID) }
 
         case .transportDisconnected:
             guard session.status != .exited && session.status != .closed else { return }
             isTransportReconnecting = true
-            terminalStore.beginReconnect(sessionID: session.sessionID, newGeneration: session.reconnectGeneration &+ 1)
-            replaceSession(updatingSession(session, status: .reconnecting, exitCode: .some(nil)))
+            let nextGeneration = session.reconnectGeneration &+ 1
+            terminalStore.beginReconnect(sessionID: session.sessionID, newGeneration: nextGeneration)
+            replaceSession(updatingSession(
+                session,
+                status: .reconnecting,
+                exitCode: .some(nil),
+                reconnectGeneration: nextGeneration,
+                syncStore: false
+            ))
 
         case .transportReconnected:
             isTransportReconnecting = false
             guard session.status == .reconnecting else { return }
-            let updated = updatingSession(session, status: .running, exitCode: .some(nil))
+            terminalStore.completeReconnect(sessionID: session.sessionID, generation: session.reconnectGeneration, cursor: session.cursor)
+            let updated = updatingSession(session, status: .running, exitCode: .some(nil), syncStore: false)
             replaceSession(updated)
             flushQueuedReconnectInputs(for: updated.sessionID)
         }

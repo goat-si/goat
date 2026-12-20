@@ -77,9 +77,10 @@ public final class RustBotSessionStoreBridge: @unchecked Sendable {
                 "sessionThreadId": bot.activeThreadID ?? "",
             ]
             if let face = bot.face {
-                var f: [String: Any] = ["shape": face.shape.rawValue, "goat": face.isGoat]
-                if let color = face.color { f["color"] = color }
+                var f: [String: Any] = ["shape": face.shape, "goat": face.isGoat]
+                if !face.color.isEmpty { f["color"] = face.color }
                 if let img = face.imageURL { f["imageUrl"] = img }
+                if let crop = face.imageCrop { f["imageCrop"] = crop }
                 obj["face"] = f
             }
             return obj
@@ -316,12 +317,37 @@ public final class RustBotSessionStoreBridge: @unchecked Sendable {
         fallbackParams: () -> [String: Any]
     ) throws -> String {
         #if canImport(GoatClientCore)
-        let env = try handle.buildClientFrameJson(requestJson: LiveGoatCoreClientProjections.encodeJSON(request))
-        if let root = LiveGoatCoreClientProjections.parseJSONObject(env.payloadJson),
-           let paramsJSON = root["paramsJson"] as? String {
-            return paramsJSON
+        do {
+            let env = try handle.buildClientFrameJson(requestJson: LiveGoatCoreClientProjections.encodeJSON(request))
+            if let root = LiveGoatCoreClientProjections.parseJSONObject(env.payloadJson),
+               let paramsJSON = root["paramsJson"] as? String {
+                return paramsJSON
+            }
+        } catch let ffiError as GoatClientCore.FfiBotSessionError {
+            throw Self.mapFfiError(ffiError)
         }
         #endif
         return LiveGoatCoreClientProjections.encodeJSON(fallbackParams())
     }
+
+    #if canImport(GoatClientCore)
+    private static func mapFfiError(_ error: GoatClientCore.FfiBotSessionError) -> GoatCoreError {
+        switch error {
+        case .InvalidInput(_, let reason):
+            return .rpcFailure(message: reason)
+        case .InvalidJson(let reason):
+            return .rpcFailure(message: "Invalid bot session payload: \(reason)")
+        case .UnsupportedSchemaVersion(let version):
+            return .rpcFailure(message: "Unsupported bot session schema version (\(version)).")
+        case .BotNotFound(_, let botId):
+            return .rpcFailure(message: "Bot \(botId) was not found on this host.")
+        case .CannotCloseSessionThread(_):
+            return .rpcFailure(message: "Primary bot session thread cannot be closed.")
+        case .ContractViolation(let reason):
+            return .rpcFailure(message: reason)
+        case .Poisoned:
+            return .rpcFailure(message: "Bot session state unavailable. Reconnecting now.")
+        }
+    }
+    #endif
 }
