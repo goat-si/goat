@@ -275,8 +275,14 @@ final class Build11CorePerfFixesTests: XCTestCase {
             "20 hosts × 14 frame types must coalesce instead of firing synchronous storm (got \(immediateCount))"
         )
 
-        // Wait past the 60ms coalescing window and verify bounded delivery (>=1 and <=4).
-        try await Task.sleep(nanoseconds: 140_000_000)
+        // Await the 60ms coalescing timer deterministically without fixed sleeps.
+        if notifCounter.value == 0 {
+            let flushExpectation = XCTNSNotificationExpectation(name: .goatLiveWorkspaceDidChange)
+            await fulfillment(of: [flushExpectation], timeout: 2.0)
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            client.workspaceNotifyQueue.async { cont.resume() }
+        }
         XCTAssertGreaterThanOrEqual(notifCounter.value, 1, "Coalescer must flush at least 1 workspace notification")
         XCTAssertLessThanOrEqual(notifCounter.value, 4, "Coalescer must keep 280 frames within <=4 notifications (got \(notifCounter.value))")
     }
@@ -407,7 +413,8 @@ final class Build11CorePerfFixesTests: XCTestCase {
                 rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "phone_hello", "environmentId": envID, "label": "Mac \(idx + 1)"])
             )
         }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        await client.waitForDrainIdle()
+        await Task.yield()
 
         // ZERO local `list_bots {}` RPCs without `machine` may ever be sent.
         let localListBots = spy.inner.recordedRPCs.filter { rpc in
@@ -496,7 +503,9 @@ final class Build11CorePerfFixesTests: XCTestCase {
             ],
         ])
         spy.inner.emitInboundFrame(environmentID: envID, socketID: "sock-b11-1", rawJSON: summaryFrame)
-        try await Task.sleep(nanoseconds: 40_000_000)
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            client.workspaceNotifyQueue.async { cont.resume() }
+        }
 
         let notifCounter = AtomicCounter()
         let obs = NotificationCenter.default.addObserver(forName: .goatLiveWorkspaceDidChange, object: nil, queue: nil) { _ in
@@ -514,7 +523,9 @@ final class Build11CorePerfFixesTests: XCTestCase {
             ])
             spy.inner.emitInboundFrame(environmentID: envID, socketID: "sock-b11-1", rawJSON: duplicateDelta)
         }
-        try await Task.sleep(nanoseconds: 40_000_000)
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            client.workspaceNotifyQueue.async { cont.resume() }
+        }
         XCTAssertEqual(
             notifCounter.value,
             0,
