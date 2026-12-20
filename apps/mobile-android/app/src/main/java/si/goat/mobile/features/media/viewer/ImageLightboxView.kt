@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -25,31 +24,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BrokenImage
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -76,265 +65,21 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import java.io.File
+import java.io.InputStream
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import si.goat.mobile.designsystem.theme.GoatTokens
-import java.io.File
-import java.io.InputStream
-import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
+import si.goat.mobile.features.media.studio.applyMediaExifOrientation
 
-/**
- * Pure zoom, pan, drag-to-dismiss, and multi-image pager math for [ImageLightboxView].
- *
- * Keeps all gesture bounds deterministic and JVM-unit-testable without requiring an emulator.
- */
-object LightboxMath {
-    const val MIN_ZOOM: Float = 1f
-    const val MAX_ZOOM: Float = 4f
-    const val DOUBLE_TAP_ZOOM: Float = 2.5f
-    const val ZOOM_EPSILON: Float = 0.01f
-    const val DEFAULT_DISMISS_THRESHOLD_PX: Float = 160f
-    const val MIN_SCRIM_ALPHA: Float = 0.35f
-    const val DEFAULT_DECODE_MAX_DIMENSION_PX: Int = 2048
-
-    fun clampZoom(scale: Float): Float {
-        if (!scale.isFinite()) return MIN_ZOOM
-        return scale.coerceIn(MIN_ZOOM, MAX_ZOOM)
-    }
-
-    fun isZoomed(scale: Float): Boolean =
-        scale.isFinite() && scale > MIN_ZOOM + ZOOM_EPSILON
-
-    fun toggleDoubleTapZoom(currentScale: Float): Float =
-        if (isZoomed(currentScale)) MIN_ZOOM else DOUBLE_TAP_ZOOM
-
-    /**
-     * Clamps pan offsets against the zoomed rendered image bounds inside the viewport.
-     * When [imageWidth]/[imageHeight] are omitted (<= 0), falls back to the viewport dimensions.
-     */
-    fun clampPanOffset(
-        offsetX: Float,
-        offsetY: Float,
-        scale: Float,
-        viewportWidth: Float,
-        viewportHeight: Float,
-        imageWidth: Float = 0f,
-        imageHeight: Float = 0f,
-    ): Pair<Float, Float> {
-        val safeScale = clampZoom(scale)
-        if (!isZoomed(safeScale) || viewportWidth <= 0f || viewportHeight <= 0f) {
-            return 0f to 0f
-        }
-        val safeX = if (offsetX.isFinite()) offsetX else 0f
-        val safeY = if (offsetY.isFinite()) offsetY else 0f
-
-        val (fittedW, fittedH) = if (imageWidth > 0f && imageHeight > 0f) {
-            val fitScale = min(viewportWidth / imageWidth, viewportHeight / imageHeight)
-            (imageWidth * fitScale) to (imageHeight * fitScale)
-        } else {
-            viewportWidth to viewportHeight
-        }
-
-        val maxOffsetX = max(0f, ((fittedW * safeScale) - viewportWidth) / 2f)
-        val maxOffsetY = max(0f, ((fittedH * safeScale) - viewportHeight) / 2f)
-        return safeX.coerceIn(-maxOffsetX, maxOffsetX) to safeY.coerceIn(-maxOffsetY, maxOffsetY)
-    }
-
-    fun shouldDismissOnVerticalDrag(
-        dragOffsetY: Float,
-        thresholdPx: Float = DEFAULT_DISMISS_THRESHOLD_PX,
-        scale: Float = MIN_ZOOM,
-    ): Boolean {
-        if (isZoomed(scale)) return false
-        if (!dragOffsetY.isFinite() || !thresholdPx.isFinite() || thresholdPx <= 0f) return false
-        return abs(dragOffsetY) >= thresholdPx
-    }
-
-    fun dismissScrimAlpha(
-        dragOffsetY: Float,
-        thresholdPx: Float = DEFAULT_DISMISS_THRESHOLD_PX,
-        scale: Float = MIN_ZOOM,
-    ): Float {
-        if (isZoomed(scale) || !dragOffsetY.isFinite() || !thresholdPx.isFinite() || thresholdPx <= 0f) {
-            return 1f
-        }
-        val progress = (abs(dragOffsetY) / (thresholdPx * 1.5f)).coerceIn(0f, 1f)
-        return (1f - progress * (1f - MIN_SCRIM_ALPHA)).coerceIn(MIN_SCRIM_ALPHA, 1f)
-    }
-
-    fun clampPageIndex(index: Int, count: Int): Int {
-        if (count <= 0) return 0
-        return index.coerceIn(0, count - 1)
-    }
-}
-
-/** Source backing a single image displayed inside [ImageLightboxView]. */
-sealed interface LightboxImageSource {
-    data class BitmapSource(val bitmap: ImageBitmap) : LightboxImageSource
-    data class LocalFilePath(val path: String) : LightboxImageSource
-    data class ContentUri(val uriString: String) : LightboxImageSource
-}
-
-/** One image entry rendered in [ImageLightboxView]. */
-data class LightboxImageItem(
-    val id: String,
-    val title: String? = null,
-    val contentDescription: String? = null,
-    val mimeType: String = "image/*",
-    val source: LightboxImageSource,
-)
-
-/** Immutable state snapshot for [ImageLightboxView]. */
-data class ImageLightboxState(
-    val images: List<LightboxImageItem>,
-    val currentIndex: Int = 0,
-    val scale: Float = LightboxMath.MIN_ZOOM,
-    val offsetX: Float = 0f,
-    val offsetY: Float = 0f,
-    val verticalDragOffsetY: Float = 0f,
-    val chromeVisible: Boolean = true,
-) {
-    val isZoomed: Boolean
-        get() = LightboxMath.isZoomed(scale)
-
-    val currentItem: LightboxImageItem?
-        get() = images.getOrNull(LightboxMath.clampPageIndex(currentIndex, images.size))
-
-    fun applyPinchZoom(
-        zoomFactor: Float,
-        panDeltaX: Float,
-        panDeltaY: Float,
-        viewportWidth: Float,
-        viewportHeight: Float,
-        imageWidth: Float = 0f,
-        imageHeight: Float = 0f,
-    ): ImageLightboxState {
-        val safeZoom = if (zoomFactor.isFinite() && zoomFactor > 0f) zoomFactor else 1f
-        val nextScale = LightboxMath.clampZoom(scale * safeZoom)
-        val rawX = offsetX + (if (panDeltaX.isFinite()) panDeltaX else 0f)
-        val rawY = offsetY + (if (panDeltaY.isFinite()) panDeltaY else 0f)
-        val (clampedX, clampedY) = LightboxMath.clampPanOffset(
-            offsetX = rawX,
-            offsetY = rawY,
-            scale = nextScale,
-            viewportWidth = viewportWidth,
-            viewportHeight = viewportHeight,
-            imageWidth = imageWidth,
-            imageHeight = imageHeight,
-        )
-        return copy(
-            scale = nextScale,
-            offsetX = clampedX,
-            offsetY = clampedY,
-            verticalDragOffsetY = 0f,
-        )
-    }
-
-    fun toggleDoubleTap(): ImageLightboxState {
-        val nextScale = LightboxMath.toggleDoubleTapZoom(scale)
-        return copy(
-            scale = nextScale,
-            offsetX = 0f,
-            offsetY = 0f,
-            verticalDragOffsetY = 0f,
-        )
-    }
-
-    fun updateVerticalDrag(deltaY: Float): ImageLightboxState {
-        if (isZoomed || !deltaY.isFinite()) return copy(verticalDragOffsetY = 0f)
-        return copy(verticalDragOffsetY = verticalDragOffsetY + deltaY)
-    }
-
-    fun releaseVerticalDrag(
-        thresholdPx: Float = LightboxMath.DEFAULT_DISMISS_THRESHOLD_PX,
-    ): Pair<ImageLightboxState, Boolean> {
-        val shouldDismiss = LightboxMath.shouldDismissOnVerticalDrag(
-            dragOffsetY = verticalDragOffsetY,
-            thresholdPx = thresholdPx,
-            scale = scale,
-        )
-        return copy(verticalDragOffsetY = 0f) to shouldDismiss
-    }
-
-    fun selectPage(index: Int): ImageLightboxState {
-        val clamped = LightboxMath.clampPageIndex(index, images.size)
-        return copy(
-            currentIndex = clamped,
-            scale = LightboxMath.MIN_ZOOM,
-            offsetX = 0f,
-            offsetY = 0f,
-            verticalDragOffsetY = 0f,
-        )
-    }
-
-    fun toggleChrome(): ImageLightboxState = copy(chromeVisible = !chromeVisible)
-
-    /**
-     * Refreshes the backing [images] list without resetting page, zoom, pan, or chrome when the
-     * entry IDs are unchanged (e.g., sibling images finishing decode in a gallery). When entry IDs
-     * change, resets cleanly to [startIndex].
-     */
-    fun withUpdatedImages(
-        nextImages: List<LightboxImageItem>,
-        startIndex: Int = 0,
-    ): ImageLightboxState {
-        val sameEntryIds = images.size == nextImages.size &&
-            images.indices.all { images[it].id == nextImages[it].id }
-        return if (sameEntryIds) {
-            copy(images = nextImages)
-        } else {
-            initial(nextImages, startIndex)
-        }
-    }
-
-    companion object {
-        fun initial(
-            images: List<LightboxImageItem>,
-            startIndex: Int = 0,
-        ): ImageLightboxState = ImageLightboxState(
-            images = images,
-            currentIndex = LightboxMath.clampPageIndex(startIndex, images.size),
-        )
-    }
-}
-
-internal fun lightboxEntryIds(images: List<LightboxImageItem>): List<String> = images.map { it.id }
-
-/**
- * Returns true when the Share button can execute a real share action (never a silent no-op).
- * Without a custom [onShare] handler, Android API 24+ only allows direct sharing of `content://` URIs.
- */
-internal fun canShareLightboxItem(
-    item: LightboxImageItem?,
-    hasCustomShareHandler: Boolean,
-): Boolean {
-    if (item == null) return false
-    if (hasCustomShareHandler) return true
-    val contentUri = item.source as? LightboxImageSource.ContentUri ?: return false
-    val parsed = runCatching { Uri.parse(contentUri.uriString) }.getOrNull() ?: return false
-    return parsed.scheme.equals("content", ignoreCase = true) && !parsed.authority.isNullOrBlank()
-}
-
-/**
- * Fullscreen matte obsidian (`#0B0B0D`, Recessed Precision — never pure `#000000`) image lightbox.
- *
- * Parity mirror of iOS Wave 8E ImageLightboxView:
- * - Pinch-to-zoom (`1f..4f`) with bounded panning against fitted image bounds while zoomed.
- * - Double-tap zoom toggle (`1f` <-> `2.5f`).
- * - Vertical drag-to-dismiss with threshold and dynamic scrim opacity attenuation (only at `1f`).
- * - Multi-image `HorizontalPager` with quiet tabular `1 / N` indicator (silent for single image, PHIL-02).
- * - Single-bar top chrome with Close + Share (`>= 48dp` targets, TalkBack labels, `BackHandler`).
- */
+/** Fullscreen matte obsidian (`#0B0B0D`) image lightbox with pinch zoom, double-tap, drag-to-dismiss, and pager. */
 @Composable
 fun ImageLightboxView(
     images: List<LightboxImageItem>,
@@ -352,47 +97,31 @@ fun ImageLightboxView(
     val clampedInitial = LightboxMath.clampPageIndex(initialIndex, images.size)
     val entryIds = remember(images) { lightboxEntryIds(images) }
 
-    // Use a stable MutableState holder so pointerInput loops always read live state within a frame.
     val stateHolder = remember { mutableStateOf(ImageLightboxState.initial(images, clampedInitial)) }
     val state = stateHolder.value
     var shareErrorMessage by remember { mutableStateOf<String?>(null) }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
-    BackHandler(enabled = true) {
-        currentOnDismiss()
-    }
+    BackHandler(enabled = true) { currentOnDismiss() }
 
-    val safePageCount = images.size.coerceAtLeast(1)
-    val pagerState = rememberPagerState(
-        initialPage = clampedInitial,
-        pageCount = { safePageCount },
-    )
+    val pagerState = rememberPagerState(initialPage = clampedInitial, pageCount = { images.size.coerceAtLeast(1) })
 
-    // Keep stateHolder.images fresh when sibling items update (e.g. decode completion) without
-    // resetting page, zoom, pan, or chrome visibility.
     LaunchedEffect(images) {
         val current = stateHolder.value
-        val sameEntryIds = current.images.size == images.size &&
-            current.images.indices.all { current.images[it].id == images[it].id }
-        if (sameEntryIds && current.images != images) {
-            stateHolder.value = current.copy(images = images)
-        }
+        val sameIds = current.images.size == images.size && current.images.indices.all { current.images[it].id == images[it].id }
+        if (sameIds && current.images != images) stateHolder.value = current.copy(images = images)
     }
 
-    // Only reset pager + gesture state when the gallery's entry IDs or initialIndex change.
     var lastResetKey by remember { mutableStateOf(entryIds to clampedInitial) }
     LaunchedEffect(entryIds, clampedInitial) {
         val nextKey = entryIds to clampedInitial
         if (nextKey != lastResetKey) {
             lastResetKey = nextKey
             stateHolder.value = ImageLightboxState.initial(images, clampedInitial)
-            if (images.isNotEmpty() && pagerState.currentPage != clampedInitial) {
-                pagerState.scrollToPage(clampedInitial)
-            }
+            if (images.isNotEmpty() && pagerState.currentPage != clampedInitial) pagerState.scrollToPage(clampedInitial)
         }
     }
 
-    // Derive displayed page canonically from the pager so top chrome and Share never drift.
     val displayedIndex = LightboxMath.clampPageIndex(pagerState.currentPage, images.size)
     val displayedItem = images.getOrNull(displayedIndex)
 
@@ -402,18 +131,12 @@ fun ImageLightboxView(
         }
     }
 
-    val targetScrimAlpha = LightboxMath.dismissScrimAlpha(
-        dragOffsetY = state.verticalDragOffsetY,
-        thresholdPx = dismissThresholdPx,
-        scale = state.scale,
-    )
     val animatedScrimAlpha by animateFloatAsState(
-        targetValue = targetScrimAlpha,
+        targetValue = LightboxMath.dismissScrimAlpha(state.verticalDragOffsetY, dismissThresholdPx, state.scale),
         animationSpec = tween(durationMillis = 90),
         label = "lightbox-scrim-alpha",
     )
 
-    // Matte obsidian Recessed Precision backdrop (never pure #000000).
     val obsidianScrim = GoatTokens.DarkScreen.copy(alpha = animatedScrimAlpha)
     val chromeInk = GoatTokens.DarkPrimaryInk
     val chromeSurface = GoatTokens.DarkCard.copy(alpha = 0.92f)
@@ -424,31 +147,22 @@ fun ImageLightboxView(
             .fillMaxSize()
             .background(obsidianScrim)
             .semantics {
-                contentDescription = if (images.size > 1) {
-                    "Image viewer, image ${displayedIndex + 1} of ${images.size}"
-                } else {
-                    "Image viewer"
-                }
+                contentDescription = if (images.size > 1) "Image viewer, image ${displayedIndex + 1} of ${images.size}" else "Image viewer"
             },
     ) {
         if (images.isEmpty()) {
-            LightboxEmptyState(
-                ink = chromeInk,
-                modifier = Modifier.align(Alignment.Center),
-            )
+            LightboxEmptyState(ink = chromeInk, modifier = Modifier.align(Alignment.Center))
         } else {
             HorizontalPager(
                 state = pagerState,
                 userScrollEnabled = !state.isZoomed,
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
-                val item = images[page]
-                val isCurrentPage = page == displayedIndex
                 LightboxZoomablePage(
-                    item = item,
+                    item = images[page],
                     pageIndex = page,
                     totalCount = images.size,
-                    isCurrentPage = isCurrentPage,
+                    isCurrentPage = page == displayedIndex,
                     stateHolder = stateHolder,
                     dismissThresholdPx = dismissThresholdPx,
                     onDismiss = { currentOnDismiss() },
@@ -457,14 +171,12 @@ fun ImageLightboxView(
             }
         }
 
-        // Single-bar top chrome (Close + optional title / multi-image counter + Actions or Share).
         AnimatedVisibility(
             visible = state.chromeVisible,
             enter = fadeIn(tween(durationMillis = 120)),
             exit = fadeOut(tween(durationMillis = 100)),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            val canShare = canShareLightboxItem(displayedItem, hasCustomShareHandler = onShare != null)
             LightboxTopChrome(
                 title = displayedItem?.title,
                 caption = displayedItem?.let { headerCaption?.invoke(it) },
@@ -472,26 +184,22 @@ fun ImageLightboxView(
                 totalCount = images.size,
                 scale = state.scale,
                 ink = chromeInk,
-                canShare = canShare,
+                canShare = canShareLightboxItem(displayedItem, hasCustomShareHandler = onShare != null),
                 onClose = onDismiss,
                 onShare = {
                     val active = displayedItem ?: return@LightboxTopChrome
                     shareErrorMessage = null
-                    if (onShare != null) {
-                        onShare(active)
-                    } else if (!shareLightboxItemFallback(context, active)) {
+                    if (onShare != null) onShare(active)
+                    else if (!shareLightboxItemFallback(context, active)) {
                         shareErrorMessage = "Unable to open share sheet for this image."
                     }
                 },
                 trailingActions = if (headerActions != null && displayedItem != null) {
                     { headerActions(displayedItem) }
-                } else {
-                    null
-                },
+                } else null,
             )
         }
 
-        // Quiet multi-image pager dot strip at the bottom only when images.size > 1 (PHIL-02).
         if (images.size > 1 && state.chromeVisible) {
             LightboxPagerIndicator(
                 currentIndex = displayedIndex,
@@ -523,11 +231,7 @@ fun ImageLightboxView(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = GoatTokens.DarkColors.danger,
-                    )
+                    Text(text = message, style = MaterialTheme.typography.bodySmall, color = GoatTokens.DarkColors.danger)
                 }
             }
         }
@@ -547,9 +251,7 @@ private fun LightboxPagerIndicator(
         shape = RoundedCornerShape(16.dp),
         color = container,
         border = BorderStroke(GoatTokens.BorderWidth, border),
-        modifier = modifier.semantics {
-            contentDescription = "Image ${currentIndex + 1} of $totalCount"
-        },
+        modifier = modifier.semantics { contentDescription = "Image ${currentIndex + 1} of $totalCount" },
     ) {
         if (totalCount <= 7) {
             Row(
@@ -562,10 +264,7 @@ private fun LightboxPagerIndicator(
                     Box(
                         modifier = Modifier
                             .size(if (active) 7.dp else 6.dp)
-                            .background(
-                                color = if (active) ink else GoatTokens.DarkTertiaryInk,
-                                shape = CircleShape,
-                            ),
+                            .background(if (active) ink else GoatTokens.DarkTertiaryInk, CircleShape),
                     )
                 }
             }
@@ -599,21 +298,13 @@ private fun LightboxZoomablePage(
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var imageIntrinsicSize by remember(item.id, item.source) {
-        val initial = (item.source as? LightboxImageSource.BitmapSource)?.bitmap?.let {
-            IntSize(it.width, it.height)
-        } ?: IntSize.Zero
+        val initial = (item.source as? LightboxImageSource.BitmapSource)?.bitmap?.let { IntSize(it.width, it.height) } ?: IntSize.Zero
         mutableStateOf(initial)
     }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
-    val accessibilityLabel = item.contentDescription
-        ?: item.title?.let { "Image: $it" }
-        ?: "Image ${pageIndex + 1} of $totalCount"
-    val zoomStateLabel = if (LightboxMath.isZoomed(scale)) {
-        "Zoomed ${(scale * 100).roundToInt()} percent"
-    } else {
-        "Default zoom"
-    }
+    val accessibilityLabel = item.contentDescription ?: item.title?.let { "Image: $it" } ?: "Image ${pageIndex + 1} of $totalCount"
+    val zoomStateLabel = if (LightboxMath.isZoomed(scale)) "Zoomed ${(scale * 100).roundToInt()} percent" else "Default zoom"
 
     Box(
         contentAlignment = Alignment.Center,
@@ -624,15 +315,11 @@ private fun LightboxZoomablePage(
                 contentDescription = accessibilityLabel
                 stateDescription = zoomStateLabel
                 customActions = listOf(
-                    CustomAccessibilityAction(
-                        label = if (LightboxMath.isZoomed(scale)) "Reset zoom" else "Zoom in",
-                    ) {
+                    CustomAccessibilityAction(if (LightboxMath.isZoomed(scale)) "Reset zoom" else "Zoom in") {
                         stateHolder.value = stateHolder.value.toggleDoubleTap()
                         true
                     },
-                    CustomAccessibilityAction(
-                        label = if (state.chromeVisible) "Hide controls" else "Show controls",
-                    ) {
+                    CustomAccessibilityAction(if (state.chromeVisible) "Hide controls" else "Show controls") {
                         stateHolder.value = stateHolder.value.toggleChrome()
                         true
                     },
@@ -657,7 +344,6 @@ private fun LightboxZoomablePage(
                         val event = awaitPointerEvent()
                         val pressedCount = event.changes.count { it.pressed }
                         if (pressedCount == 0) break
-
                         val zoomChange = event.calculateZoom()
                         val panChange = event.calculatePan()
                         val liveState = stateHolder.value
@@ -666,17 +352,11 @@ private fun LightboxZoomablePage(
                             verticalDragActive = false
                             if (zoomChange != 1f || panChange.x != 0f || panChange.y != 0f) {
                                 stateHolder.value = liveState.applyPinchZoom(
-                                    zoomFactor = zoomChange,
-                                    panDeltaX = panChange.x,
-                                    panDeltaY = panChange.y,
-                                    viewportWidth = viewportSize.width.toFloat(),
-                                    viewportHeight = viewportSize.height.toFloat(),
-                                    imageWidth = imageIntrinsicSize.width.toFloat(),
-                                    imageHeight = imageIntrinsicSize.height.toFloat(),
+                                    zoomChange, panChange.x, panChange.y,
+                                    viewportSize.width.toFloat(), viewportSize.height.toFloat(),
+                                    imageIntrinsicSize.width.toFloat(), imageIntrinsicSize.height.toFloat(),
                                 )
-                                event.changes.forEach { change ->
-                                    if (change.positionChanged()) change.consume()
-                                }
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
                             }
                         } else if (!lockedHorizontalForPager) {
                             accumX += panChange.x
@@ -689,7 +369,6 @@ private fun LightboxZoomablePage(
                                     stateHolder.value = stateHolder.value.updateVerticalDrag(accumY)
                                     event.changes.forEach { if (it.positionChanged()) it.consume() }
                                 } else if (absX > touchSlop && absX >= absY) {
-                                    // Yield horizontal gestures to HorizontalPager.
                                     lockedHorizontalForPager = true
                                 }
                             } else if (panChange.y != 0f) {
@@ -702,9 +381,7 @@ private fun LightboxZoomablePage(
                     if (verticalDragActive) {
                         val (nextState, shouldDismiss) = stateHolder.value.releaseVerticalDrag(dismissThresholdPx)
                         stateHolder.value = nextState
-                        if (shouldDismiss) {
-                            currentOnDismiss()
-                        }
+                        if (shouldDismiss) currentOnDismiss()
                     }
                 }
             },
@@ -723,20 +400,14 @@ private fun LightboxZoomablePage(
             if (imageContent != null) {
                 imageContent(item)
             } else {
-                LightboxDecodedImage(
-                    item = item,
-                    onBitmapSizeResolved = { w, h -> imageIntrinsicSize = IntSize(w, h) },
-                )
+                LightboxDecodedImage(item = item, onBitmapSizeResolved = { w, h -> imageIntrinsicSize = IntSize(w, h) })
             }
         }
     }
 }
 
 @Composable
-private fun LightboxDecodedImage(
-    item: LightboxImageItem,
-    onBitmapSizeResolved: (Int, Int) -> Unit,
-) {
+private fun LightboxDecodedImage(item: LightboxImageItem, onBitmapSizeResolved: (Int, Int) -> Unit) {
     val context = LocalContext.current
     var decodedBitmap by remember(item.id, item.source) {
         mutableStateOf((item.source as? LightboxImageSource.BitmapSource)?.bitmap)
@@ -750,108 +421,58 @@ private fun LightboxDecodedImage(
                 onBitmapSizeResolved(src.bitmap.width, src.bitmap.height)
                 failed = false
             }
-
             is LightboxImageSource.LocalFilePath -> {
                 failed = false
-                val loaded = decodeBoundedBitmapOffMain(
-                    openStream = { File(src.path).takeIf { it.isFile }?.inputStream() },
-                )
+                val loaded = decodeBoundedBitmapOffMain(openStream = { File(src.path).takeIf { it.isFile }?.inputStream() })
                 decodedBitmap = loaded
-                if (loaded != null) {
-                    onBitmapSizeResolved(loaded.width, loaded.height)
-                }
+                loaded?.let { onBitmapSizeResolved(it.width, it.height) }
                 failed = loaded == null
             }
-
             is LightboxImageSource.ContentUri -> {
                 failed = false
                 val uri = runCatching { Uri.parse(src.uriString) }.getOrNull()
-                val loaded = if (uri != null) {
-                    decodeBoundedBitmapOffMain(
-                        openStream = { runCatching { context.contentResolver.openInputStream(uri) }.getOrNull() },
-                    )
-                } else {
-                    null
+                val loaded = uri?.let {
+                    decodeBoundedBitmapOffMain(openStream = { runCatching { context.contentResolver.openInputStream(it) }.getOrNull() })
                 }
                 decodedBitmap = loaded
-                if (loaded != null) {
-                    onBitmapSizeResolved(loaded.width, loaded.height)
-                }
+                loaded?.let { onBitmapSizeResolved(it.width, it.height) }
                 failed = loaded == null
             }
         }
     }
 
     when {
-        decodedBitmap != null -> {
-            Image(
-                bitmap = decodedBitmap!!,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
+        decodedBitmap != null -> Image(
+            bitmap = decodedBitmap!!,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(),
+        )
+        failed -> Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(24.dp),
+        ) {
+            Icon(Icons.Outlined.BrokenImage, null, tint = GoatTokens.DarkColors.foregroundMuted, modifier = Modifier.size(32.dp))
+            Text("Unable to load image", style = MaterialTheme.typography.bodyMedium, color = GoatTokens.DarkColors.foregroundMuted)
         }
-
-        failed -> {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(24.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.BrokenImage,
-                    contentDescription = null,
-                    tint = GoatTokens.DarkColors.foregroundMuted,
-                    modifier = Modifier.size(32.dp),
-                )
-                Text(
-                    text = "Unable to load image",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = GoatTokens.DarkColors.foregroundMuted,
-                )
-            }
-        }
-
-        else -> {
-            CircularProgressIndicator(
-                color = GoatTokens.DarkPrimaryInk,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(28.dp),
-            )
-        }
+        else -> CircularProgressIndicator(color = GoatTokens.DarkPrimaryInk, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
     }
 }
 
 @Composable
-private fun LightboxEmptyState(
-    ink: Color,
-    modifier: Modifier = Modifier,
-) {
+private fun LightboxEmptyState(ink: Color, modifier: Modifier = Modifier) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier.padding(24.dp),
     ) {
-        Icon(
-            imageVector = Icons.Outlined.BrokenImage,
-            contentDescription = null,
-            tint = GoatTokens.DarkColors.foregroundMuted,
-            modifier = Modifier.size(32.dp),
-        )
-        Text(
-            text = "No image to display",
-            style = MaterialTheme.typography.bodyMedium,
-            color = ink,
-        )
+        Icon(Icons.Outlined.BrokenImage, null, tint = GoatTokens.DarkColors.foregroundMuted, modifier = Modifier.size(32.dp))
+        Text("No image to display", style = MaterialTheme.typography.bodyMedium, color = ink)
     }
 }
 
-/**
- * Two-pass off-main-thread bitmap decoder with bounded `inSampleSize` and EXIF orientation fix.
- *
- * Note: `BitmapFactory.decodeStream` with `inJustDecodeBounds = true` returns `null` on success,
- * so bounds validity is checked via `bounds.outWidth` / `bounds.outHeight`.
- */
+/** Two-pass off-main-thread bitmap decoder with bounded `inSampleSize` and EXIF orientation fix. */
 internal suspend fun decodeBoundedBitmapOffMain(
     openStream: () -> InputStream?,
     maxDimensionPx: Int = LightboxMath.DEFAULT_DECODE_MAX_DIMENSION_PX,
@@ -864,71 +485,33 @@ internal suspend fun decodeBoundedBitmapOffMain(
         val srcW = bounds.outWidth
         val srcH = bounds.outHeight
         if (srcW <= 0 || srcH <= 0) return@withContext null
-
         val orientation = openStream()?.use { exifStream ->
-            runCatching {
-                ExifInterface(exifStream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL,
-                )
-            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            runCatching { ExifInterface(exifStream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+                .getOrDefault(ExifInterface.ORIENTATION_NORMAL)
         } ?: ExifInterface.ORIENTATION_NORMAL
-
         var sampleSize = 1
-        while ((srcW / sampleSize) > maxDimensionPx || (srcH / sampleSize) > maxDimensionPx) {
-            sampleSize *= 2
-        }
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        while ((srcW / sampleSize) > maxDimensionPx || (srcH / sampleSize) > maxDimensionPx) sampleSize *= 2
         val decodeStream = openStream() ?: return@withContext null
-        val decoded = decodeStream.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: return@withContext null
-
+        val decoded = decodeStream.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sampleSize }) }
+            ?: return@withContext null
         applyExifOrientation(decoded, orientation).asImageBitmap()
     }.getOrNull()
 }
 
-internal fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
-    val matrix = Matrix()
-    when (orientation) {
-        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
-        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
-        ExifInterface.ORIENTATION_TRANSPOSE -> {
-            matrix.postRotate(90f)
-            matrix.postScale(-1f, 1f)
-        }
-        ExifInterface.ORIENTATION_TRANSVERSE -> {
-            matrix.postRotate(270f)
-            matrix.postScale(-1f, 1f)
-        }
-        else -> return bitmap
-    }
-    return runCatching {
-        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        if (transformed !== bitmap) bitmap.recycle()
-        transformed
-    }.getOrDefault(bitmap)
-}
+internal fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap =
+    applyMediaExifOrientation(bitmap, orientation)
 
 private fun shareLightboxItemFallback(context: Context, item: LightboxImageItem): Boolean {
     if (!canShareLightboxItem(item, hasCustomShareHandler = false)) return false
-    val contentUri = (item.source as? LightboxImageSource.ContentUri)
-        ?.let { runCatching { Uri.parse(it.uriString) }.getOrNull() }
+    val contentUri = (item.source as? LightboxImageSource.ContentUri)?.let { runCatching { Uri.parse(it.uriString) }.getOrNull() }
         ?: return false
-
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
         type = item.mimeType.ifBlank { "image/*" }
         putExtra(Intent.EXTRA_STREAM, contentUri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    val chooser = Intent.createChooser(sendIntent, item.title ?: "Share image").apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
     return runCatching {
-        context.startActivity(chooser)
+        context.startActivity(Intent.createChooser(sendIntent, item.title ?: "Share image").apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
         true
     }.getOrDefault(false)
 }
