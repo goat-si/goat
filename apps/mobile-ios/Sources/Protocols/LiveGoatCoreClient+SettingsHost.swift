@@ -105,7 +105,8 @@ extension LiveGoatCoreClient {
         let snap = frames.botSettings.snapshot(for: envID)
         let localRecord = lock.withLock { pairedMachines[envID] }
         let localName = localRecord?.displayName ?? envID
-        let localNodeID = localRecord?.nodeID ?? envID
+        // `defaultExecutionMachine` uses host `thisMachine.nodeId` (`envID`), never Pen QR `record.nodeID` (`P1-14`).
+        let localNodeID = envID
 
         var choices: [SettingsHostExecutionChoice] = [
             SettingsHostExecutionChoice(id: SettingsMachineCopy.lastUsedID, label: "Last used"),
@@ -146,7 +147,13 @@ extension LiveGoatCoreClient {
         guard snap.canWriteSettings(connected: true) else { return false }
         let trimmed = machineID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let params = LiveGoatCoreClientProjections.encodeJSON(["defaultExecutionMachine": trimmed])
+        let wireMachineID: String = lock.withLock {
+            if let matched = pairedMachines.values.first(where: { $0.nodeID == trimmed }) {
+                return matched.environmentID
+            }
+            return trimmed
+        }
+        let params = LiveGoatCoreClientProjections.encodeJSON(["defaultExecutionMachine": wireMachineID])
         _ = try await performCanonicalRPC(
             environmentID: envID,
             method: "update_settings",

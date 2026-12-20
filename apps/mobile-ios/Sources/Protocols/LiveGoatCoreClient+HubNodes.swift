@@ -93,69 +93,33 @@ public final class LiveSettingsHubNodesService: SettingsHubNodesServing {
     }
 
     public func refreshDisposableMachines(hubID: String) async throws {
-        let live = try await mobileLiveClient(client)
-        _ = try await live.performCanonicalRPC(
-            environmentID: hubID,
-            method: "opencodex_sync",
-            paramsJSON: "{}",
-            clientRequestID: UUID().uuidString
-        )
+        _ = hubID
+        // `opencodex_sync` is `LocalUiOnly` on paired phone sockets (`phone_policy.rs:831`).
+        throw GoatCoreError.rpcFailure(message: "Refreshing disposable machines is only available from GOAT on desktop or web.")
     }
 
     public func setConnectProxy(hubID: String, enabled: Bool) async throws {
-        let live = try await mobileLiveClient(client)
-        // `ClientFrame::FleetRouting` (`crates/goat2-contracts/src/fleet_routing.rs:57-67`).
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "request": [
-                "kind": "routingSettings",
-                "cliProxyEnabled": enabled,
-            ],
-        ])
-        _ = try await live.performCanonicalRPC(
-            environmentID: hubID,
-            method: "fleet_routing",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
-        )
+        _ = (hubID, enabled)
+        // `fleet_routing` is `LocalUiOnly` on paired phone sockets (`phone_policy.rs:94`).
+        throw GoatCoreError.rpcFailure(message: "Hub proxy routing settings can only be changed from GOAT on desktop or web.")
     }
 
     public func checkAll(hubID: String) async throws {
-        let live = try await mobileLiveClient(client)
-        let peers = live.frames.botSettings.snapshot(for: hubID).fleetPeers
-        for peer in peers where !peer.isHub {
-            _ = try? await live.performCanonicalRPC(
-                environmentID: hubID,
-                method: "retry_machine",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
-                    "machine": Self.closedMachineRef(nodeID: peer.nodeID, name: peer.name),
-                ]),
-                clientRequestID: UUID().uuidString
-            )
-        }
+        _ = hubID
+        // `retry_machine` is `LocalUiOnly` on paired phone sockets (`phone_policy.rs:704`).
+        throw GoatCoreError.rpcFailure(message: "Checking hub devices is only available from GOAT on desktop or web.")
     }
 
     public func checkNode(hubID: String, nodeID: String) async throws {
-        let live = try await mobileLiveClient(client)
-        let name = Self.resolvePeerName(live: live, hubID: hubID, nodeID: nodeID)
-        _ = try await live.performCanonicalRPC(
-            environmentID: hubID,
-            method: "retry_machine",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
-                "machine": Self.closedMachineRef(nodeID: nodeID, name: name),
-            ]),
-            clientRequestID: UUID().uuidString
-        )
+        _ = (hubID, nodeID)
+        // `retry_machine` is `LocalUiOnly` on paired phone sockets (`phone_policy.rs:704`).
+        throw GoatCoreError.rpcFailure(message: "Checking hub devices is only available from GOAT on desktop or web.")
     }
 
     public func removeNode(hubID: String, nodeID: String) async throws {
-        let live = try await mobileLiveClient(client)
-        // `ClientFrame::ForgetMachine` takes top-level `nodeId` (`deny_unknown_fields`).
-        _ = try await live.performCanonicalRPC(
-            environmentID: hubID,
-            method: "forget_machine",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["nodeId": nodeID]),
-            clientRequestID: UUID().uuidString
-        )
+        _ = (hubID, nodeID)
+        // `forget_machine` is `LocalUiOnly` on paired phone sockets (`phone_policy.rs:758`).
+        throw GoatCoreError.rpcFailure(message: "Removing hub devices is only available from GOAT on desktop or web.")
     }
 
     public func dismissNotice(hubID: String, noticeID: String) async throws {
@@ -171,35 +135,12 @@ public final class LiveSettingsHubNodesService: SettingsHubNodesServing {
     }
 
     public func setChildOptIn(hubID: String, nodeID: String, enabled: Bool) async throws {
-        let live = try await mobileLiveClient(client)
-        let name = Self.resolvePeerName(live: live, hubID: hubID, nodeID: nodeID)
-        _ = try await live.performCanonicalRPC(
-            environmentID: hubID,
-            method: "set_machine_enabled",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
-                "machine": Self.closedMachineRef(nodeID: nodeID, name: name),
-                "enabled": enabled,
-            ]),
-            clientRequestID: UUID().uuidString
-        )
+        _ = (hubID, nodeID, enabled)
+        // `set_machine_enabled` is `LocalUiOnly` on paired phone sockets (`phone_policy.rs:703`).
+        throw GoatCoreError.rpcFailure(message: "Enabling or disabling hub devices is only available from GOAT on desktop or web.")
     }
 
     public func triggerChildSetup(hubID: String, nodeID: String) async throws {
         try await checkNode(hubID: hubID, nodeID: nodeID)
-    }
-
-    private static func resolvePeerName(live: LiveGoatCoreClient, hubID: String, nodeID: String) -> String {
-        if let peer = live.frames.botSettings.snapshot(for: hubID).fleetPeers.first(where: { $0.nodeID == nodeID }),
-           !peer.name.isEmpty {
-            return peer.name
-        }
-        return nodeID
-    }
-
-    private static func closedMachineRef(nodeID: String, name: String) -> [String: Any] {
-        [
-            "nodeId": nodeID,
-            "name": name.isEmpty ? nodeID : name,
-        ]
     }
 }
