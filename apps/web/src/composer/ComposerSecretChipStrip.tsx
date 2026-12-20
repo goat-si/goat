@@ -2,10 +2,10 @@
 // Supports 1-click single & batch saving into ManagedSecretsVault, intentional unmask, and dismiss.
 // Security invariant: raw secret bytes are never rendered in text or DOM attributes.
 import { useState } from "react";
+import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
-import { createHostSecretsStore } from "../settings/secrets/hostAdapter.ts";
 import type { SecretsStorePort } from "../settings/secrets/types.ts";
 import {
   CheckIcon,
@@ -25,6 +25,12 @@ import {
 } from "./composerSecretStore.ts";
 
 const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+
+function loadHostSecretsStore(client: HostClient | null): Promise<SecretsStorePort> {
+  return import("../settings/secrets/hostAdapter.ts").then(({ createHostSecretsStore }) =>
+    createHostSecretsStore(client),
+  );
+}
 
 export interface ComposerSecretChipStripProps {
   readonly scopeKey: string;
@@ -51,31 +57,37 @@ export function ComposerSecretChipStrip({
 
   const pendingChips = chips.filter((chip) => chip.status === "isolated" || chip.status === "error");
   const anyVaulting = batchVaulting || chips.some((chip) => chip.status === "vaulting");
-  const resolveStore = (): SecretsStorePort =>
-    secretsStoreOverride ?? createHostSecretsStore(hostClient);
+  const resolveStore = (): Promise<SecretsStorePort> =>
+    secretsStoreOverride ? Promise.resolve(secretsStoreOverride) : loadHostSecretsStore(hostClient);
   const latestReplacePlaceholder: PlaceholderReplacer = (placeholder, replacement) => {
     onReplacePlaceholderRef.current(placeholder, replacement);
   };
 
   const handleVaultOne = (chipId: string) => {
     if (disabled) return;
-    void vaultIsolatedSecret(scopeKey, chipId, resolveStore(), {
-      description: t("composer.secretVaultDescription"),
-      onReplacePlaceholder: latestReplacePlaceholder,
-      isScopeStillActive: () => activeScopeRef.current === scopeKey,
-    });
+    void resolveStore().then((store) =>
+      vaultIsolatedSecret(scopeKey, chipId, store, {
+        description: t("composer.secretVaultDescription"),
+        onReplacePlaceholder: latestReplacePlaceholder,
+        isScopeStillActive: () => activeScopeRef.current === scopeKey,
+      }),
+    );
   };
 
   const handleVaultAll = () => {
     if (disabled || batchVaulting || pendingChips.length === 0) return;
     setBatchVaulting(true);
-    void vaultAllIsolatedSecrets(scopeKey, resolveStore(), {
-      description: t("composer.secretVaultDescription"),
-      onReplacePlaceholder: latestReplacePlaceholder,
-      isScopeStillActive: () => activeScopeRef.current === scopeKey,
-    }).finally(() => {
-      setBatchVaulting(false);
-    });
+    void resolveStore()
+      .then((store) =>
+        vaultAllIsolatedSecrets(scopeKey, store, {
+          description: t("composer.secretVaultDescription"),
+          onReplacePlaceholder: latestReplacePlaceholder,
+          isScopeStillActive: () => activeScopeRef.current === scopeKey,
+        }),
+      )
+      .finally(() => {
+        setBatchVaulting(false);
+      });
   };
 
   const handleInsertRaw = (chipId: string) => {

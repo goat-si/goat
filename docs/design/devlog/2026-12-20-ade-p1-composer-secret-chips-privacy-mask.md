@@ -36,7 +36,7 @@ Implemented two P1 web UX and privacy features strictly following Recessed Preci
 - `node scripts/react-compiler-bailouts.ts` on touched components — 0 bailouts
 - `pnpm check:regex-linear` — 0 regressions, 0 new allow comments
 - `pnpm check:i18n` — 9 locales, 12,241 keys, 0 missing, 0 hard-coded UI text
-- `pnpm --filter @goat2/web check:entry-bundle` — PASS (entry 4,698,429 B raw / 1,402,215 B gzip; 0 lazy English keys in entry; all first-frame and feature budgets green)
+- `pnpm --filter @goat2/web check:entry-bundle` — PASS (entry 4,698,476 B raw / 1,402,241 B gzip; `threads with a terminal drawer` 2,953,806 B gzip vs 2,960,000 B budget, 6,194 B headroom after lazy-loading `composerSecretIsolation.ts` behind a synchronous literal-prefix fast-path prefilter and `settings/secrets/hostAdapter.ts` on vault click; 0 lazy English keys in entry; all feature budgets green)
 - `pnpm check:ratchets` — exit 0 (`recessed-precision-web-invariants` 0/0, `react-compiler-bailouts` 0/0, `react-effect-hooks` 139/139, `file-lines-over-1000` 0/0, `frontend-layer-violations` 0/0, `ts-orphan-exports-and-stubs` PASS)
 - `node scripts/check-discipline.ts origin/goat2 HEAD` — 0 findings
 

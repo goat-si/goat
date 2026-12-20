@@ -53,7 +53,7 @@ function makeClipboardPasteEvent(plainText: string): ClipboardEvent {
 }
 
 describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
-  it("isolates pasted secrets (including zero-width hidden-char bypass attempts) out of persisted draft text and DOM attributes", () => {
+  it("isolates pasted secrets (including zero-width hidden-char bypass attempts) out of persisted draft text and DOM attributes", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -95,8 +95,9 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
 
     // Inject hidden bidi override inside sk- prefix to verify sanitizePastedText runs before secret detection.
     const obfuscatedPaste = `Deploy with sk-\u202Eproj-99887766554433221100abcd right now`;
-    act(() => {
+    await act(async () => {
       proseMirror!.dispatchEvent(makeClipboardPasteEvent(obfuscatedPaste));
+      await Promise.resolve();
     });
     flushComposerDraftPersistence();
 
@@ -224,7 +225,7 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     expect(draftText).toBe("Drop ");
   });
 
-  it("isolates secrets out of large-paste .env attachments and rewrites placeholders inside LargePasteChip on dismiss", () => {
+  it("isolates secrets out of large-paste .env attachments and rewrites placeholders inside LargePasteChip on dismiss", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -271,8 +272,9 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     envLines[5] = `OPENAI_API_KEY=${SECRET_A}`;
     const proseMirror = container.querySelector<HTMLElement>(".ProseMirror");
 
-    act(() => {
+    await act(async () => {
       proseMirror!.dispatchEvent(makeClipboardPasteEvent(envLines.join("\n")));
+      await Promise.resolve();
     });
 
     // LargePasteChip was created WITHOUT the raw secret!
@@ -383,8 +385,9 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     envLines[9] = `GITHUB_TOKEN=${SECRET_B}`;
     const proseMirror = container.querySelector<HTMLElement>(".ProseMirror");
 
-    act(() => {
+    await act(async () => {
       proseMirror!.dispatchEvent(makeClipboardPasteEvent(envLines.join("\n")));
+      await Promise.resolve();
     });
 
     expect(currentPastes).toHaveLength(1);
@@ -398,13 +401,15 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
       batchButton!.click();
     });
 
-    expect(vaultedCalls).toEqual([
-      { name: "API_KEY_ABCD", value: SECRET_A },
-      { name: "GITHUB_TOKEN_MNOP", value: SECRET_B },
-    ]);
+    await vi.waitFor(() => {
+      expect(vaultedCalls).toEqual([
+        { name: "API_KEY_ABCD", value: SECRET_A },
+        { name: "GITHUB_TOKEN_MNOP", value: SECRET_B },
+      ]);
+      expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=vault:API_KEY_ABCD");
+      expect(currentPastes[0]?.text).toContain("GITHUB_TOKEN=vault:GITHUB_TOKEN_MNOP");
+    });
     expect(currentPastes).toHaveLength(1);
-    expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=vault:API_KEY_ABCD");
-    expect(currentPastes[0]?.text).toContain("GITHUB_TOKEN=vault:GITHUB_TOKEN_MNOP");
     expect(currentPastes[0]?.text).not.toContain("[secret:");
   });
 });

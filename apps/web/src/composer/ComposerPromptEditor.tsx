@@ -454,7 +454,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             return handleComposerEditorPaste(
               view,
               event,
-              callbacksRef.current,
+              () => callbacksRef.current,
               pasteAsTextArmRef.current.consume(),
             );
           },
