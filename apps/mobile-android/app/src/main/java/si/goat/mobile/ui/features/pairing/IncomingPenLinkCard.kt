@@ -1,17 +1,11 @@
 package si.goat.mobile.ui.features.pairing
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -39,13 +33,9 @@ fun IncomingPenLinkCard(
     val invalid = !valid || (!inspecting && resolvedMachine == null)
     val canConfirm = !invalid && !inspecting && resolvedMachine != null
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.card)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    PairingCard(
+        modifier = modifier,
+        verticalSpacing = 12.dp,
     ) {
         Text(
             text = if (invalid) {
@@ -84,7 +74,7 @@ fun IncomingPenLinkCard(
             PairingPill(
                 label = "Cancel",
                 onClick = onCancel,
-                tone = PairingPillTone.Secondary,
+                tone = PairingPillTone.Text,
             )
         }
     }

@@ -161,13 +161,18 @@ fun MediaStudioDestination(
 @Composable
 private fun MediaConnectHostEmpty(onBack: () -> Unit) {
     val colors = GoatTheme.colors
+    val canvasColor = if (colors.isDark) colors.screen else colors.card
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.screen)
+            .background(canvasColor)
             .statusBarsPadding(),
     ) {
-        DomainHeader(title = stringResource(R.string.a8_media_title), onBack = onBack)
+        DomainHeader(
+            title = stringResource(R.string.a8_media_title),
+            onBack = onBack,
+            showBottomBorder = true,
+        )
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -280,10 +285,11 @@ private fun MediaStudioContent(
         with(density) { (screenWidthDp.coerceAtLeast(360).dp * 2).roundToPx() }.coerceAtMost(2048)
     }
 
+    val canvasColor = if (colors.isDark) colors.screen else colors.card
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.screen),
+            .background(canvasColor),
     ) {
         Column(
             modifier = Modifier
@@ -293,6 +299,7 @@ private fun MediaStudioContent(
             DomainHeader(
                 title = stringResource(if (picking) R.string.a8_media_choose_image else R.string.a8_media_title),
                 onBack = { if (picking) picking = false else onBack() },
+                showBottomBorder = true,
                 trailing = {
                     if (picking) {
                         DomainHeaderIconButton(
@@ -314,15 +321,22 @@ private fun MediaStudioContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 MediaLibraryFilter.entries.forEach { filter ->
                     val isSelected = state.filter == filter
                     Surface(
                         shape = CircleShape,
-                        color = if (isSelected) colors.groupedCard else colors.screen.copy(alpha = 0f),
-                        border = BorderStroke(1.dp, if (isSelected) colors.foreground else colors.screen.copy(alpha = 0f)),
+                        color = if (isSelected) {
+                            if (colors.isDark) colors.groupedCard else colors.card
+                        } else {
+                            canvasColor.copy(alpha = 0f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) colors.foreground else canvasColor.copy(alpha = 0f),
+                        ),
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable(role = Role.Button) { controller.setFilter(filter) }
@@ -334,7 +348,7 @@ private fun MediaStudioContent(
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             ),
                             color = if (isSelected) colors.foreground else colors.foregroundMuted,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                         )
                     }
                 }

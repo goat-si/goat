@@ -15,7 +15,9 @@ import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -30,6 +32,7 @@ import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatStateCard
+import si.goat.mobile.ui.features.snooze.CustomSnoozeSheet
 import si.goat.mobile.ui.theme.GoatTheme
 
 @Composable
@@ -43,6 +46,14 @@ fun InboxScreen(
     val activeViewModel = viewModel ?: rememberLocalInboxViewModel(coreClient)
     val state by activeViewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
+    var snoozingItemId by remember { mutableStateOf<String?>(null) }
+
+    snoozingItemId?.let { targetItemId ->
+        CustomSnoozeSheet(
+            onClose = { snoozingItemId = null },
+            onSnooze = { snoozedUntil -> activeViewModel.snooze(targetItemId, snoozedUntil) },
+        )
+    }
 
     if (state.allItems.isEmpty()) {
         InboxEmptyState(
@@ -125,7 +136,7 @@ fun InboxScreen(
                         onRespond = { approve -> activeViewModel.respondApproval(item, approve) },
                         onDraftAnswerChange = { value -> activeViewModel.updateDraftAnswer(item.id, value) },
                         onSubmitAnswer = { explicit -> activeViewModel.submitAnswer(item.id, explicit) },
-                        onSnooze = { activeViewModel.snooze(item.id, "1h") },
+                        onSnooze = { snoozingItemId = item.id },
                         onUnsnooze = { activeViewModel.unsnooze(item.id) },
                         onMarkRead = { activeViewModel.markRead(item.id) },
                     )
