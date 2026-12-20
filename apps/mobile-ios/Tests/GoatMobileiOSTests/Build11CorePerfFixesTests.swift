@@ -665,31 +665,42 @@ final class Build11CorePerfFixesTests: XCTestCase {
         let retryAttachments = try XCTUnwrap(retryObj["attachments"] as? [[String: Any]])
         XCTAssertEqual(retryAttachments.first?["id"] as? String, "att-wire-2", "Post-restart retry must send send_input with preserved attachments")
 
-        // Part C: Unrecoverable attachments (`attachmentPathCount > 0`, no payload attachments, no local path cache)
-        // must NEVER silently send text-only.
+        // Part C: Unrecoverable or partial attachments must NEVER silently send text-only or a subset.
         let strippedPayload = LiveGoatCoreClientProjections.encodeJSON([
             "threadId": "thr-missing-att",
             "text": "Should not send without attachment",
             "mode": "followup",
         ])
+        LiveGoatCoreClient.recordLocalOutboxAttachmentPaths([fileURL.absoluteString], for: "outbox-missing-att")
+        defer { LiveGoatCoreClient.removeLocalOutboxAttachmentPaths(for: "outbox-missing-att") }
         spy.inner.outboxEntries = [
             NativeOutboxEntryRecord(
-                entryID: "outbox-missing-att",
-                clientRequestID: "creq-missing-att",
-                environmentID: envID,
-                scopeID: "thr-missing-att",
-                kind: .threadMessage,
-                payloadJSON: strippedPayload,
-                status: "queued",
-                createdAtMs: 3_000,
-                attachmentPathCount: 1
+                entryID: "outbox-missing-att", clientRequestID: "creq-missing-att",
+                environmentID: envID, scopeID: "thr-missing-att", kind: .threadMessage,
+                payloadJSON: strippedPayload, status: "queued", createdAtMs: 3_000, attachmentPathCount: 2
+            ),
+            NativeOutboxEntryRecord(
+                entryID: "outbox-cold-ondemand", clientRequestID: "creq-cold-ondemand",
+                environmentID: envID, scopeID: "thr-cold", kind: .threadMessage,
+                payloadJSON: failedRestartPayload, status: "failed", createdAtMs: 4_000, attachmentPathCount: 1
             ),
         ]
         await client.drainPendingOutbox(environmentID: envID)
         XCTAssertNil(
             spy.inner.recordedRPCs.first(where: { $0.clientRequestID == "creq-missing-att" }),
-            "drainPendingOutbox must never silently send text-only when attachmentPathCount > 0 cannot be recovered"
+            "drainPendingOutbox must never send a subset when localPaths.count < attachmentPathCount"
         )
+        // On-demand cold-restart scope hydration works even on a fresh client before drainPendingOutbox runs.
+        let (coldClient, coldSpy, coldEnvs) = makeFleet(machineCount: 1)
+        coldSpy.inner.outboxEntries = [
+            NativeOutboxEntryRecord(
+                entryID: "outbox-cold-ondemand", clientRequestID: "creq-cold-ondemand",
+                environmentID: coldEnvs[0], scopeID: "thr-cold", kind: .threadMessage,
+                payloadJSON: failedRestartPayload, status: "failed", createdAtMs: 4_000, attachmentPathCount: 1
+            ),
+        ]
+        let hydrated = coldClient.hydrateOutboxScopeFromStoreIfNeeded(entryID: "outbox-cold-ondemand")
+        XCTAssertEqual(hydrated?.clientRequestID, "creq-cold-ondemand")
     }
 
     // MARK: - P1-6: `NSNull` Handling in `+CardParsing.swift`
@@ -758,5 +769,13 @@ final class Build11CorePerfFixesTests: XCTestCase {
             expectedActivityMs,
             "JSON null for both latestUserAuthoredMessageAt and latestUserMessageAt must fall through to lastActivityAt"
         )
+
+        // Empty string "" for latestUserAuthoredMessageAt must also fall through to latestUserMessageAt.
+        let emptyAuthoredJSON = """
+        {"type":"card_changed","card":{"id":"thr-nsnull-3","title":"Empty","status":"idle","createdAt":"2026-12-20T10:00:00Z","latestUserAuthoredMessageAt":"","latestUserMessageAt":"2026-12-20T12:34:56Z","lastActivityAt":"2026-12-20T13:00:00Z","appliedSeq":7}}
+        """
+        frames.handleInboundFrame(environmentID: "env-1", socketID: "sock-1", rawJSON: emptyAuthoredJSON, machineNameLookup: { $0 })
+        let card3 = try XCTUnwrap(frames.liveThreads().first(where: { $0.id == "env-1::thr-nsnull-3" }))
+        XCTAssertEqual(Int64(((card3.lastPromptAt?.timeIntervalSince1970 ?? 0) * 1000.0).rounded()), expectedPromptMs)
     }
 }

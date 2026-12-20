@@ -48,6 +48,29 @@ extension LiveGoatCoreClient {
         return result
     }
 
+    /// On-demand SQLite lookup populating `outboxScopeByEntryID` for `entryID` if a cold restart
+    /// cleared in-memory tracking before `drainPendingOutbox` or `pendingNewThreadCreations` ran.
+    func hydrateOutboxScopeFromStoreIfNeeded(
+        entryID: String
+    ) -> (environmentID: String, threadID: String, clientRequestID: String, payloadJSON: String)? {
+        if let existing = lock.withLock({ outboxScopeByEntryID[entryID] }) {
+            return existing
+        }
+        let environments = lock.withLock { machineOrder }
+        for envID in environments {
+            do {
+                let records = try bridge.listOutbox(environmentID: envID, scopeID: "")
+                hydrateOutboxScopesFromRecords(records)
+                if let matched = lock.withLock({ outboxScopeByEntryID[entryID] }) {
+                    return matched
+                }
+            } catch {
+                GoatCoreLog.warning("hydrateOutboxScopeFromStoreIfNeeded listOutbox failed env=\(envID): \(error)")
+            }
+        }
+        return nil
+    }
+
     /// Re-populates `outboxScopeByEntryID` from persisted SQLite outbox entries so
     /// `retryOutboxMessage(entryID:)` works seamlessly after an app cold restart.
     func hydrateOutboxScopesFromRecords(_ records: [NativeOutboxEntryRecord]) {
@@ -127,6 +150,7 @@ extension LiveGoatCoreClient {
             }
             lastDrainedSocketIDByEnv[envID] = resolvedSocket
             outboxEmptyConfirmedEnvs.remove(envID)
+            outboxGenerationByEnv[envID] = (outboxGenerationByEnv[envID] ?? 0) &+ 1
             return true
         }
         guard shouldLaunch else { return }
@@ -261,7 +285,8 @@ extension LiveGoatCoreClient {
         if anyDelivered {
             notifyWorkspaceChanged()
         }
-        if let remaining = try? bridge.listOutbox(environmentID: envID, scopeID: "") {
+        do {
+            let remaining = try bridge.listOutbox(environmentID: envID, scopeID: "")
             hydrateOutboxScopesFromRecords(remaining)
             let hasAnyPending = remaining.contains { rec in
                 let lower = rec.status.lowercased()
@@ -274,13 +299,15 @@ extension LiveGoatCoreClient {
                     }
                 }
             }
+        } catch {
+            GoatCoreLog.warning("drainPendingOutbox post-drain listOutbox failed env=\(envID): \(error)")
         }
     }
 
     /// Preserves already-uploaded wire attachments and uploads any unstaged local attachments
     /// (`localURI` entries or cached `attachmentPaths`) before dispatching an outbox entry.
     /// Never silently drops attachments when `attachmentPathCount > 0`.
-    private func prepareOutboxPayloadForDispatch(
+    func prepareOutboxPayloadForDispatch(
         record: NativeOutboxEntryRecord,
         environmentID envID: String,
         method: String
@@ -335,7 +362,7 @@ extension LiveGoatCoreClient {
             let localPaths = Self.localOutboxAttachmentPaths(for: record.entryID)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
-            guard !localPaths.isEmpty else {
+            guard localPaths.count >= record.attachmentPathCount else {
                 throw GoatCoreError.rpcFailure(
                     message: "Queued message attachments could not be recovered after restart."
                 )

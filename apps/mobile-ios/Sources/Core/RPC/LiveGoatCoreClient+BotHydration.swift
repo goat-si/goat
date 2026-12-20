@@ -82,7 +82,6 @@ extension LiveGoatCoreClient {
     /// over `subscribe_cards` (`bot_changed` / `bot_removed` / `cards_caught_up`). This scheduler
     /// therefore never dispatches local `list_bots {}` RPCs and only hydrates valid remote Pool Hub
     /// bots (`list_bots { "machine": ... }`, exempted in `phone.rs:964-969`).
-    @discardableResult
     func enqueueBotHydration(
         envIDs: [String],
         fromConnect: Bool,
@@ -95,9 +94,12 @@ extension LiveGoatCoreClient {
         return scheduleRemotePoolHubBotHydrationInBackground(completionSignal: completionSignal)
     }
 
-    @discardableResult
-    func scheduleRemotePoolHubBotHydrationInBackground(
-        completionSignal: SingleShotSignal? = nil
+    func scheduleRemotePoolHubBotHydrationInBackground() {
+        _ = scheduleRemotePoolHubBotHydrationInBackground(completionSignal: nil)
+    }
+
+    private func scheduleRemotePoolHubBotHydrationInBackground(
+        completionSignal: SingleShotSignal?
     ) -> Bool {
         let shouldFetchPoolHub: Bool = lock.withLock {
             guard !remotePoolBotsRefreshInFlight else { return false }

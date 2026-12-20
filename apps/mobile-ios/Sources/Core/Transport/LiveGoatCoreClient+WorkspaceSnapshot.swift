@@ -89,6 +89,7 @@ extension LiveGoatCoreClient {
             : [:]
         return buildWorkspaceSnapshot(
             shellCards: resolvedShellCards,
+            allowSyncShellCardsFFI: false,
             allowSyncShellSummaryFFI: false,
             prefetchedOfflineShellSummary: prefetchedSummary
         )
@@ -132,6 +133,7 @@ extension LiveGoatCoreClient {
 
     func buildWorkspaceSnapshot(
         shellCards: [NativeShellCardRecord]? = nil,
+        allowSyncShellCardsFFI: Bool = true,
         allowSyncShellSummaryFFI: Bool = true,
         prefetchedOfflineShellSummary: [String: NativeShellMachineCountRecord]? = nil
     ) -> WorkspaceSnapshot {
@@ -153,9 +155,11 @@ extension LiveGoatCoreClient {
             let fallbackCards: [NativeShellCardRecord]
             if let provided = shellCards {
                 fallbackCards = provided
-            } else {
+            } else if allowSyncShellCardsFFI {
                 lock.withLock { perfShellCardsQueryCount &+= 1 }
                 fallbackCards = (try? bridge.queryShellCards(environmentID: nil, limit: 200)) ?? []
+            } else {
+                fallbackCards = []
             }
             let sqliteThreads = fallbackCards.map { card in
                 LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))

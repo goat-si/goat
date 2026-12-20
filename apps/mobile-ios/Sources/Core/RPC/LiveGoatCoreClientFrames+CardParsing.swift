@@ -47,15 +47,9 @@ extension LiveGoatCoreClientFrames {
         let createdAtMs = Self.parseRFC3339Ms(obj["createdAt"] as? String)
             ?? Self.parseRFC3339Ms(obj["updatedAt"] as? String)
             ?? parsedUpdatedMs
-        let promptedMs: Int64? = {
-            if let value = obj["latestUserAuthoredMessageAt"], !(value is NSNull) {
-                return Self.parseRFC3339Ms(value as? String)
-            }
-            if let value = obj["latestUserMessageAt"], !(value is NSNull) {
-                return Self.parseRFC3339Ms(value as? String)
-            }
-            return Self.parseRFC3339Ms(obj["lastActivityAt"] as? String)
-        }()
+        let promptedMs: Int64? = Self.parseRFC3339Ms(obj["latestUserAuthoredMessageAt"] as? String)
+            ?? Self.parseRFC3339Ms(obj["latestUserMessageAt"] as? String)
+            ?? Self.parseRFC3339Ms(obj["lastActivityAt"] as? String)
         let lastPromptAtMs = max(createdAtMs ?? 0, promptedMs ?? 0)
         let lastPromptAt: Date? = lastPromptAtMs > 0
             ? Date(timeIntervalSince1970: Double(lastPromptAtMs) / 1000.0)
