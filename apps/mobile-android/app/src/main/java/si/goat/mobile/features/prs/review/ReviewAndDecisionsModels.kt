@@ -42,13 +42,52 @@ sealed interface ReviewFilePreview {
 
 object ReviewDiffParser {
     fun parseFilePatch(fileId: String, path: String, patch: String): ReviewFile {
-        val hasHeader = patch.lineSequence().any { it.trimEnd('\r').let { l -> l.startsWith("diff --git ") || l.startsWith("--- ") } }
-        val normalized = if (hasHeader) patch else "diff --git a/$path b/$path\n--- a/$path\n+++ b/$path\n$patch"
+        val normalized = if (hasLeadingDiffHeader(patch)) {
+            patch
+        } else {
+            val aPath = quoteGitPathIfNeeded("a/$path")
+            val bPath = quoteGitPathIfNeeded("b/$path")
+            "diff --git $aPath $bPath\n--- $aPath\n+++ $bPath\n$patch"
+        }
         val store = RustWave2DiffReadStoreAdapter.create()
         val summaries = store.loadUnifiedDiff(FfiDiffScope.BRANCH_BASE, normalized).getOrNull().orEmpty()
         val first = summaries.firstOrNull()?.let { store.fileDiff(FfiDiffScope.BRANCH_BASE, it.path).getOrNull() }
             ?: return ReviewFile(fileId, path, emptyList())
         return fromHunks(fileId, path, RustWave2DiffReadStoreAdapter.toUiDetail(first).hunks)
+    }
+
+    private fun hasLeadingDiffHeader(patch: String): Boolean {
+        var sawMinus = false
+        var sawPlus = false
+        for (raw in patch.lineSequence()) {
+            val line = raw.trimEnd('\r')
+            if (line.startsWith("@@ ")) break
+            if (line.startsWith("diff --git ")) return true
+            if (line.startsWith("--- ")) sawMinus = true
+            if (line.startsWith("+++ ")) sawPlus = true
+        }
+        return sawMinus && sawPlus
+    }
+
+    private fun quoteGitPathIfNeeded(raw: String): String {
+        val needsQuote = raw.any { it == ' ' || it == '"' || it == '\\' || it.code < 0x20 || it.code >= 0x7f }
+        if (!needsQuote) return raw
+        return buildString(raw.length + 4) {
+            append('"')
+            for (b in raw.toByteArray(Charsets.UTF_8)) {
+                val u = b.toInt() and 0xff
+                when (u) {
+                    '"'.code -> append("\\\"")
+                    '\\'.code -> append("\\\\")
+                    '\n'.code -> append("\\n")
+                    '\r'.code -> append("\\r")
+                    '\t'.code -> append("\\t")
+                    in 0x20..0x7e -> append(u.toChar())
+                    else -> append('\\').append(u.toString(8).padStart(3, '0'))
+                }
+            }
+            append('"')
+        }
     }
 
     fun fromHunks(fileId: String, path: String, hunks: List<DiffHunkItem>): ReviewFile {

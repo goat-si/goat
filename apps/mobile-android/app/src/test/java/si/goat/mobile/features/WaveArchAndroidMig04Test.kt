@@ -41,6 +41,8 @@ import si.goat.mobile.features.prs.data.FfiPrState
 import si.goat.mobile.features.prs.data.RustWave2PrStoreAdapter
 import si.goat.mobile.features.prs.files.PullRequestParsedDiff
 import si.goat.mobile.features.prs.files.parsePullRequestUnifiedPatch
+import si.goat.mobile.features.prs.review.ReviewChange
+import si.goat.mobile.features.prs.review.ReviewDiffParser
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
@@ -117,7 +119,6 @@ class WaveArchAndroidMig04Test {
         )
         assertTrue(staleSeq.isFailure)
 
-        // Stale head SHA check update must fail; matching SHA succeeds and flips rollup to FAILING.
         assertTrue(store.upsertChecks("goat-si/goat#6888", "wrong-sha", emptyList()).isFailure)
         val rollup = store.upsertChecks(
             "goat-si/goat#6888",
@@ -142,7 +143,7 @@ class WaveArchAndroidMig04Test {
     }
 
     @Test
-    fun diffReadStoreAdapter_parsesUnifiedDiff_preservesReviewedFlags_andPowersPrDiffParser() {
+    fun diffReadStoreAdapter_parsesUnifiedDiff_spacesOctalQuotes_deletedDashes_andBudgets() {
         val store = RustWave2DiffReadStoreAdapter.create(
             FfiDiffParseConfig(maxTotalBytes = 1_048_576L, maxFileBytes = 262_144L, maxLinesPerFile = 500),
         )
@@ -157,22 +158,31 @@ class WaveArchAndroidMig04Test {
             +    println("new")
             +    println("extra")
              }
-            diff --git a/assets/icon.png b/assets/icon.png
-            Binary files a/assets/icon.png and b/assets/icon.png differ
+            diff --git a/assets/my icon.png b/assets/my icon.png
+            Binary files a/assets/my icon.png and b/assets/my icon.png differ
+            diff --git "a/docs/caf\303\251 \"v1\".md" "b/docs/caf\303\251 \"v1\".md"
+            --- "a/docs/caf\303\251 \"v1\".md"
+            +++ "b/docs/caf\303\251 \"v1\".md"
+            @@ -1,1 +1,1 @@
+            ----
+            +***
         """.trimIndent()
 
         val summaries = store.loadUnifiedDiff(FfiDiffScope.WORKING_TREE, sampleDiff).getOrThrow()
-        assertEquals(2, summaries.size)
+        assertEquals(3, summaries.size)
         val ktSummary = summaries.first { it.path == "src/Main.kt" }
         assertEquals("kotlin", ktSummary.syntaxHint)
         assertEquals(2, ktSummary.additions)
         assertEquals(1, ktSummary.deletions)
-        val binSummary = summaries.first { it.path == "assets/icon.png" }
+        val binSummary = summaries.first { it.path == "assets/my icon.png" }
         assertTrue(binSummary.isBinary)
         assertEquals(FfiDiffFileStatus.BINARY, binSummary.status)
+        val utf8Summary = summaries.first { it.path == "docs/café \"v1\".md" }
+        assertEquals("markdown", utf8Summary.syntaxHint)
+        assertEquals(1, utf8Summary.additions)
+        assertEquals(1, utf8Summary.deletions)
 
         assertTrue(store.toggleReviewed(FfiDiffScope.WORKING_TREE, "src/Main.kt").getOrThrow())
-        // Reloading same scope preserves reviewed flag for surviving paths.
         val reloaded = store.loadUnifiedDiff(FfiDiffScope.WORKING_TREE, sampleDiff).getOrThrow()
         assertTrue(reloaded.first { it.path == "src/Main.kt" }.reviewed)
 
@@ -182,9 +192,43 @@ class WaveArchAndroidMig04Test {
 
         // PR unified patch parser routes cleanly through RustWave2DiffReadStoreAdapter.
         val parsedPr = parsePullRequestUnifiedPatch(sampleDiff, scope = "mig04") as PullRequestParsedDiff.Files
-        assertEquals(2, parsedPr.fileCount)
-        assertEquals(2, parsedPr.additions)
-        assertEquals(1, parsedPr.deletions)
+        assertEquals(3, parsedPr.fileCount)
+        assertEquals(3, parsedPr.additions)
+        assertEquals(2, parsedPr.deletions)
+
+        // Hunk-only patch deleting SQL `-- ` comment and YAML `---` must NOT be blanked.
+        val hunkOnlySql = """
+            @@ -1,3 +1,2 @@
+            --- old sql comment
+            ---
+             SELECT 1;
+        """.trimIndent()
+        val parsedHunkOnly = ReviewDiffParser.parseFilePatch("sql1", "db/my query.sql", hunkOnlySql)
+        assertEquals(3, parsedHunkOnly.lines.size)
+        assertEquals(ReviewChange.DELETE, parsedHunkOnly.lines[0].change)
+        assertEquals("-- old sql comment", parsedHunkOnly.lines[0].content)
+        assertEquals(ReviewChange.DELETE, parsedHunkOnly.lines[1].change)
+        assertEquals("--", parsedHunkOnly.lines[1].content)
+
+        // Plain unified diff without `diff --git` containing deleted `-- ` line inside hunk must not split.
+        val rawPlain = """
+            --- a/query.sql
+            +++ b/query.sql
+            @@ -1,2 +1,1 @@
+            --- dropped comment
+             SELECT 1;
+        """.trimIndent()
+        val plainFiles = store.loadUnifiedDiff(FfiDiffScope.STAGED, rawPlain).getOrThrow()
+        assertEquals(1, plainFiles.size)
+        assertEquals("query.sql", plainFiles.first().path)
+        assertEquals(1, plainFiles.first().deletions)
+
+        // Per-file byte budget truncation is enforced while retaining full line counts.
+        val tinyBudgetStore = RustWave2DiffReadStoreAdapter.create(
+            FfiDiffParseConfig(maxTotalBytes = 10_000L, maxFileBytes = 40L, maxLinesPerFile = 100),
+        )
+        val tinySummary = tinyBudgetStore.loadUnifiedDiff(FfiDiffScope.BRANCH_BASE, sampleDiff).getOrThrow()
+        assertTrue(tinySummary.first { it.path == "src/Main.kt" }.isTruncated)
     }
 
     @Test
@@ -206,8 +250,75 @@ class WaveArchAndroidMig04Test {
     }
 
     @Test
-    fun gitWriteStoreAdapter_validatesPathsBranchesWorktrees_andEnforcesSingleUseConfirmation() {
+    fun gitWriteStoreAdapter_matchesExactRustContractAndEnforcesSafetyGuards() {
         val store = RustWave2GitWriteStoreAdapter.create("env-1", "/repo/goat")
+
+        // Foreign environment rejected
+        assertTrue(
+            store.applySnapshot(
+                FfiGitRepoSnapshot("other-env", "/repo/goat", "goat2", false, emptyList(), listOf("goat2"), emptyList()),
+            ).isFailure,
+        )
+
+        store.applySnapshot(
+            FfiGitRepoSnapshot(
+                environmentId = "env-1",
+                repoPath = "/repo/goat",
+                currentBranch = "goat2",
+                hasMergeConflicts = false,
+                files = listOf(
+                    FfiGitWorkingFile("src/App.kt", FfiGitFileStatus.MODIFIED, staged = false, unstaged = true, untracked = false, conflicted = false),
+                    FfiGitWorkingFile("src/Ready.kt", FfiGitFileStatus.MODIFIED, staged = true, unstaged = false, untracked = false, conflicted = false),
+                ),
+                branches = listOf("goat2"),
+                worktrees = emptyList(),
+            ),
+        ).getOrThrow()
+
+        // Validation guards matching crates/goat2-client-core/src/domains/git_write/{validation,store}.rs
+        assertTrue(store.selectForStage(listOf("../escape.kt")).isFailure)
+        assertTrue(store.selectForStage(listOf("/abs/path.kt")).isFailure)
+        assertTrue(store.selectForStage(listOf("src/Missing.kt")).isFailure)
+        assertTrue(store.selectForStage(listOf("src/Ready.kt")).isFailure) // already staged only, no unstaged changes
+        assertTrue(store.buildCreateBranchRequest("-bad-start", null, true).isFailure)
+        assertTrue(store.buildCreateBranchRequest("bad..ref", null, true).isFailure)
+        assertTrue(store.buildCreateBranchRequest("goat2", null, true).isFailure) // BranchAlreadyExists
+        assertTrue(store.buildCreateWorktreeRequest("feat/ok", "../outside", null).isFailure)
+
+        // Exact Rust RPC methods, payload keys, and FfiRpcRequestSpec.timeoutMs
+        store.selectForStage(listOf("src/App.kt")).getOrThrow()
+        val stageReq = store.buildStageRequest().getOrThrow()
+        assertEquals("git.stage", stageReq.method)
+        assertTrue("\"repoPath\":\"/repo/goat\"" in stageReq.paramsJson)
+        assertNull(stageReq.timeoutMs)
+
+        store.setCommitDraft("feat: wire git store", "details", amend = false).getOrThrow()
+        assertEquals("feat: wire git store", store.commitDraft().getOrThrow().subject)
+        val commitReq = store.buildCommitRequest().getOrThrow()
+        assertEquals("git.commit", commitReq.method)
+        assertTrue("\"message\":\"feat: wire git store\\n\\ndetails\"" in commitReq.paramsJson)
+
+        val branchReq = store.buildCreateBranchRequest("feat/new", "goat2", checkout = true).getOrThrow()
+        assertEquals("git.branch.create", branchReq.method)
+        val checkoutReq = store.buildCheckoutBranchRequest("goat2").getOrThrow()
+        assertEquals("git.branch.checkout", checkoutReq.method)
+
+        // Single-use confirmation challenge fence with TTL
+        assertTrue(store.buildDiscardRequest(listOf("src/App.kt"), null, 1_000L).isFailure)
+        val challenge = store.requestConfirmation(FfiGitWriteAction.DISCARD_CHANGES, listOf("src/App.kt"), 1_000L).getOrThrow()
+        assertTrue(challenge.token.startsWith("gitc_"))
+        assertTrue(store.buildDiscardRequest(listOf("src/App.kt"), challenge.token, 100_000L).isFailure)
+        val fresh = store.requestConfirmation(FfiGitWriteAction.DISCARD_CHANGES, listOf("src/App.kt"), 2_000L).getOrThrow()
+        val discardReq = store.buildDiscardRequest(listOf("src/App.kt"), fresh.token, 2_500L).getOrThrow()
+        assertEquals("git.discard", discardReq.method)
+        assertTrue("\"literalPathspec\":true" in discardReq.paramsJson)
+        assertTrue(store.buildDiscardRequest(listOf("src/App.kt"), fresh.token, 2_600L).isFailure)
+
+        val stashChallenge = store.requestConfirmation(FfiGitWriteAction.STASH, listOf("include_untracked"), 3_000L).getOrThrow()
+        val stashReq = store.buildStashRequest("wip", includeUntracked = true, stashChallenge.token, 3_500L).getOrThrow()
+        assertEquals("git.stash.push", stashReq.method)
+
+        // NoStagedFiles rejected when amend=false and no staged files exist
         store.applySnapshot(
             FfiGitRepoSnapshot(
                 environmentId = "env-1",
@@ -221,34 +332,7 @@ class WaveArchAndroidMig04Test {
                 worktrees = emptyList(),
             ),
         ).getOrThrow()
-
-        // Validation guards matching crates/goat2-client-core/src/domains/git_write/validation.rs
-        assertTrue(store.selectForStage(listOf("../escape.kt")).isFailure)
-        assertTrue(store.selectForStage(listOf("/abs/path.kt")).isFailure)
-        assertTrue(store.buildCreateBranchRequest("-bad-start", null, true).isFailure)
-        assertTrue(store.buildCreateBranchRequest("bad..ref", null, true).isFailure)
-        assertTrue(store.buildCreateWorktreeRequest("feat/ok", "../outside", null).isFailure)
-
-        // Valid stage + commit flow
-        store.selectForStage(listOf("src/App.kt")).getOrThrow()
-        val stageReq = store.buildStageRequest().getOrThrow()
-        assertEquals("git_stage", stageReq.method)
-        store.setCommitDraft("feat: wire git store", "details", amend = false).getOrThrow()
-        assertEquals("feat: wire git store", store.commitDraft().getOrThrow().subject)
-        val commitReq = store.buildCommitRequest().getOrThrow()
-        assertEquals("git_commit", commitReq.method)
-
-        // Single-use confirmation challenge fence with TTL
-        assertTrue(store.buildDiscardRequest(listOf("src/App.kt"), null, 1_000L).isFailure)
-        val challenge = store.requestConfirmation(FfiGitWriteAction.DISCARD_CHANGES, listOf("src/App.kt"), 1_000L).getOrThrow()
-        assertTrue(challenge.token.startsWith("gitc_"))
-        // Expired token rejected
-        assertTrue(store.buildDiscardRequest(listOf("src/App.kt"), challenge.token, 100_000L).isFailure)
-        // Fresh token succeeds once, replay rejected
-        val fresh = store.requestConfirmation(FfiGitWriteAction.DISCARD_CHANGES, listOf("src/App.kt"), 2_000L).getOrThrow()
-        val discardReq = store.buildDiscardRequest(listOf("src/App.kt"), fresh.token, 2_500L).getOrThrow()
-        assertEquals("git_discard_changes", discardReq.method)
-        assertTrue(store.buildDiscardRequest(listOf("src/App.kt"), fresh.token, 2_600L).isFailure)
+        assertTrue(store.buildCommitRequest().isFailure)
 
         // GitActionStateStore hydrates per-thread GitWriteStoreAdapter on recordLatestStatus
         val ref = GoatThreadRef("env-1", "thr-1")

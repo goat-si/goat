@@ -3,7 +3,7 @@ package si.goat.mobile.features.git
 import java.util.TreeMap
 import java.util.TreeSet
 
-/** Exact UniFFI mirrors for `crates/goat2-client-ffi/src/domains_parity_ffi/git_write.rs`. */
+/** Exact UniFFI mirrors for `crates/goat2-client-ffi/src/domains_parity_ffi/git_write.rs` + `rpc_ffi/types.rs`. */
 enum class FfiGitWriteAction {
     STAGE, UNSTAGE, COMMIT, CHECKOUT_BRANCH, CREATE_BRANCH, DISCARD_CHANGES, STASH, CREATE_WORKTREE, SWITCH_WORKTREE;
     fun requiresConfirmation(): Boolean = this == DISCARD_CHANGES || this == STASH
@@ -19,7 +19,7 @@ data class FfiGitRepoSnapshot(
 )
 data class FfiGitCommitDraft(val subject: String = "", val body: String = "", val amend: Boolean = false)
 data class FfiGitConfirmationChallenge(val token: String, val action: FfiGitWriteAction, val targetSummary: String, val issuedAtMs: Long, val expiresAtMs: Long)
-data class FfiGitRpcRequestSpec(val environmentId: String, val method: String, val paramsJson: String)
+data class FfiGitRpcRequestSpec(val environmentId: String, val method: String, val paramsJson: String, val timeoutMs: Long? = null)
 data class FfiGitWriteChangeBatch(val fromRevision: Long, val revision: Long, val changes: List<FfiGitWriteChange>, val hasMore: Boolean)
 
 sealed interface FfiGitWriteChange {
@@ -63,6 +63,8 @@ class RustWave2GitWriteStoreAdapter private constructor(
 
     companion object {
         const val CONFIRMATION_TTL_MS: Long = 60_000L
+        const val MAX_COMMIT_SUBJECT_CHARS: Int = 200
+        const val MAX_COMMIT_BODY_BYTES: Int = 65_536
 
         // BETA7_DIRECT_UNIFFI_BIND: swap default lambda to direct `GitWriteStoreHandle` wrapper in Beta .7.
         @Volatile
@@ -104,6 +106,8 @@ private class LocalGitWriteStoreBinding(private val environmentId: String, priva
     private data class PendingConf(val envId: String, val repo: String, val action: FfiGitWriteAction, val fp: String, val issuedAt: Long, val expiresAt: Long)
 
     private val lock = Any()
+    private val files = TreeMap<String, FfiGitWorkingFile>()
+    private val branches = TreeSet<String>()
     private val stageSel = TreeSet<String>()
     private val unstageSel = TreeSet<String>()
     private val confirmations = TreeMap<String, PendingConf>()
@@ -114,32 +118,40 @@ private class LocalGitWriteStoreBinding(private val environmentId: String, priva
 
     override fun applySnapshot(snapshot: FfiGitRepoSnapshot) = synchronized(lock) {
         runCatching {
-            if (snapshot.repoPath.isNotBlank() && snapshot.repoPath != repoPath) { repoPath = snapshot.repoPath; confirmations.clear() }
-            hasMergeConflicts = snapshot.hasMergeConflicts
-            pushChange(FfiGitWriteChange.SnapshotHydrated(snapshot.currentBranch, snapshot.files.size.toLong(), snapshot.hasMergeConflicts))
+            require(snapshot.environmentId == environmentId) { "EnvironmentMismatch: expected $environmentId, got ${snapshot.environmentId}" }
+            if (snapshot.repoPath != repoPath) {
+                confirmations.clear(); stageSel.clear(); unstageSel.clear(); draft = FfiGitCommitDraft(); repoPath = snapshot.repoPath
+            }
+            hasMergeConflicts = snapshot.hasMergeConflicts || snapshot.files.any { it.conflicted || it.status == FfiGitFileStatus.CONFLICTED }
+            files.clear(); snapshot.files.forEach { files[it.path] = it }
+            branches.clear(); branches.addAll(snapshot.branches)
+            stageSel.retainAll { p -> files[p]?.let { it.unstaged || it.untracked } == true }
+            unstageSel.retainAll { p -> files[p]?.staged == true }
+            pushChange(FfiGitWriteChange.SnapshotHydrated(snapshot.currentBranch, files.size.toLong(), hasMergeConflicts))
         }
     }
 
     override fun selectForStage(paths: List<String>) = synchronized(lock) {
         runCatching {
-            paths.forEach { RustWave2GitWriteStoreAdapter.validateRepoRelativePath(it).getOrThrow() }
-            stageSel.addAll(paths); pushChange(FfiGitWriteChange.SelectionUpdated(stageSel.size.toLong(), unstageSel.size.toLong()))
+            val validated = validatePathsFor(paths, forStage = true)
+            stageSel.addAll(validated); pushChange(FfiGitWriteChange.SelectionUpdated(stageSel.size.toLong(), unstageSel.size.toLong()))
         }
     }
 
     override fun selectForUnstage(paths: List<String>) = synchronized(lock) {
         runCatching {
-            paths.forEach { RustWave2GitWriteStoreAdapter.validateRepoRelativePath(it).getOrThrow() }
-            unstageSel.addAll(paths); pushChange(FfiGitWriteChange.SelectionUpdated(stageSel.size.toLong(), unstageSel.size.toLong()))
+            val validated = validatePathsFor(paths, forStage = false)
+            unstageSel.addAll(validated); pushChange(FfiGitWriteChange.SelectionUpdated(stageSel.size.toLong(), unstageSel.size.toLong()))
         }
     }
 
     override fun toggleStageSelection(path: String) = synchronized(lock) {
         runCatching {
             RustWave2GitWriteStoreAdapter.validateRepoRelativePath(path).getOrThrow()
-            val added = if (stageSel.remove(path)) false else stageSel.add(path)
-            pushChange(FfiGitWriteChange.SelectionUpdated(stageSel.size.toLong(), unstageSel.size.toLong()))
-            added
+            if (stageSel.remove(path)) { pushChange(FfiGitWriteChange.SelectionUpdated(stageSel.size.toLong(), unstageSel.size.toLong())); return@runCatching false }
+            val file = files[path] ?: error("path is not in working tree: $path")
+            require(file.unstaged || file.untracked) { "path has no unstaged changes: $path" }
+            stageSel.add(path); pushChange(FfiGitWriteChange.SelectionUpdated(stageSel.size.toLong(), unstageSel.size.toLong())); true
         }
     }
 
@@ -154,37 +166,42 @@ private class LocalGitWriteStoreBinding(private val environmentId: String, priva
     override fun commitDraft() = synchronized(lock) { Result.success(draft) }
 
     override fun buildStageRequest() = synchronized(lock) {
-        runCatching { require(stageSel.isNotEmpty()) { "No files selected to stage" }; buildSpec(FfiGitWriteAction.STAGE, "git_stage", jsonObj("cwd" to jStr(repoPath), "paths" to jArr(stageSel))) }
+        runCatching { require(stageSel.isNotEmpty()) { "EmptySelection: Stage" }; buildSpec(FfiGitWriteAction.STAGE, "git.stage", jsonObj("repoPath" to jStr(repoPath), "paths" to jArr(stageSel))) }
     }
 
     override fun buildUnstageRequest() = synchronized(lock) {
-        runCatching { require(unstageSel.isNotEmpty()) { "No files selected to unstage" }; buildSpec(FfiGitWriteAction.UNSTAGE, "git_unstage", jsonObj("cwd" to jStr(repoPath), "paths" to jArr(unstageSel))) }
+        runCatching { require(unstageSel.isNotEmpty()) { "EmptySelection: Unstage" }; buildSpec(FfiGitWriteAction.UNSTAGE, "git.unstage", jsonObj("repoPath" to jStr(repoPath), "paths" to jArr(unstageSel))) }
     }
 
     override fun buildCommitRequest() = synchronized(lock) {
         runCatching {
-            require(!hasMergeConflicts) { "Cannot commit with unresolved merge conflicts" }
-            val subject = draft.subject.trim(); require(subject.isNotEmpty()) { "Commit subject cannot be empty" }
-            val fields = mutableListOf("cwd" to jStr(repoPath), "subject" to jStr(subject), "amend" to draft.amend.toString())
-            draft.body.trim().takeIf { it.isNotEmpty() }?.let { fields += "body" to jStr(it) }
-            buildSpec(FfiGitWriteAction.COMMIT, "git_commit", jsonObj(*fields.toTypedArray()))
+            require(!hasMergeConflicts) { "MergeConflict" }
+            val subject = draft.subject.trim()
+            require(subject.isNotEmpty()) { "EmptyCommitMessage" }
+            require(subject.codePointCount(0, subject.length) <= RustWave2GitWriteStoreAdapter.MAX_COMMIT_SUBJECT_CHARS) { "CommitMessageTooLong" }
+            require(draft.body.toByteArray(Charsets.UTF_8).size <= RustWave2GitWriteStoreAdapter.MAX_COMMIT_BODY_BYTES) { "CommitMessageTooLong" }
+            require(files.values.any { it.staged } || draft.amend) { "NoStagedFiles" }
+            val body = draft.body.trimEnd()
+            val fullMsg = if (body.isEmpty()) subject else "$subject\n\n$body"
+            buildSpec(FfiGitWriteAction.COMMIT, "git.commit", jsonObj("repoPath" to jStr(repoPath), "message" to jStr(fullMsg), "amend" to draft.amend.toString()))
         }
     }
 
     override fun buildCreateBranchRequest(branch: String, baseRef: String?, checkout: Boolean) = synchronized(lock) {
         runCatching {
             RustWave2GitWriteStoreAdapter.validateGitBranchName(branch).getOrThrow()
-            baseRef?.takeIf { it.isNotBlank() }?.let { RustWave2GitWriteStoreAdapter.validateGitBranchName(it).getOrThrow() }
-            val fields = mutableListOf("cwd" to jStr(repoPath), "branch" to jStr(branch), "checkout" to checkout.toString())
-            baseRef?.takeIf { it.isNotBlank() }?.let { fields += "baseRef" to jStr(it) }
-            buildSpec(FfiGitWriteAction.CREATE_BRANCH, "git_create_branch", jsonObj(*fields.toTypedArray()))
+            require(branch !in branches) { "BranchAlreadyExists: $branch" }
+            baseRef?.let { RustWave2GitWriteStoreAdapter.validateGitBranchName(it).getOrThrow() }
+            require(!(checkout && hasMergeConflicts)) { "MergeConflict" }
+            buildSpec(FfiGitWriteAction.CREATE_BRANCH, "git.branch.create", jsonObj("repoPath" to jStr(repoPath), "branch" to jStr(branch), "baseRef" to jOptStr(baseRef), "checkout" to checkout.toString()))
         }
     }
 
     override fun buildCheckoutBranchRequest(branch: String) = synchronized(lock) {
         runCatching {
+            require(!hasMergeConflicts) { "MergeConflict" }
             RustWave2GitWriteStoreAdapter.validateGitBranchName(branch).getOrThrow()
-            buildSpec(FfiGitWriteAction.CHECKOUT_BRANCH, "git_checkout_branch", jsonObj("cwd" to jStr(repoPath), "branch" to jStr(branch)))
+            buildSpec(FfiGitWriteAction.CHECKOUT_BRANCH, "git.branch.checkout", jsonObj("repoPath" to jStr(repoPath), "branch" to jStr(branch)))
         }
     }
 
@@ -192,25 +209,24 @@ private class LocalGitWriteStoreBinding(private val environmentId: String, priva
         runCatching {
             RustWave2GitWriteStoreAdapter.validateGitBranchName(branch).getOrThrow()
             RustWave2GitWriteStoreAdapter.validateWorktreePath(worktreePath).getOrThrow()
-            val fields = mutableListOf("cwd" to jStr(repoPath), "branch" to jStr(branch), "worktreePath" to jStr(worktreePath.trim()))
-            baseRef?.takeIf { it.isNotBlank() }?.let { fields += "baseRef" to jStr(it) }
-            buildSpec(FfiGitWriteAction.CREATE_WORKTREE, "git_create_worktree", jsonObj(*fields.toTypedArray()))
+            baseRef?.let { RustWave2GitWriteStoreAdapter.validateGitBranchName(it).getOrThrow() }
+            buildSpec(FfiGitWriteAction.CREATE_WORKTREE, "git.worktree.create", jsonObj("repoPath" to jStr(repoPath), "branch" to jStr(branch), "worktreePath" to jStr(worktreePath), "baseRef" to jOptStr(baseRef)))
         }
     }
 
     override fun buildSwitchWorktreeRequest(worktreePath: String) = synchronized(lock) {
         runCatching {
             RustWave2GitWriteStoreAdapter.validateWorktreePath(worktreePath).getOrThrow()
-            buildSpec(FfiGitWriteAction.SWITCH_WORKTREE, "git_switch_worktree", jsonObj("cwd" to jStr(repoPath), "worktreePath" to jStr(worktreePath.trim())))
+            buildSpec(FfiGitWriteAction.SWITCH_WORKTREE, "git.worktree.switch", jsonObj("repoPath" to jStr(repoPath), "worktreePath" to jStr(worktreePath)))
         }
     }
 
     override fun requestConfirmation(action: FfiGitWriteAction, targets: List<String>, nowMs: Long) = synchronized(lock) {
         runCatching {
-            require(action.requiresConfirmation()) { "Action $action does not require confirmation" }
+            require(action.requiresConfirmation()) { "InvalidConfirmationToken" }
             val (fp, summary) = when (action) {
                 FfiGitWriteAction.DISCARD_CHANGES -> {
-                    require(targets.isNotEmpty()) { "Discard requires at least one path" }
+                    require(targets.isNotEmpty()) { "EmptySelection: DiscardChanges" }
                     val sorted = TreeSet<String>().apply { targets.forEach { RustWave2GitWriteStoreAdapter.validateRepoRelativePath(it).getOrThrow(); add(it) } }
                     "discard:${sorted.joinToString("\u0000")}" to "discard ${sorted.size} file(s)"
                 }
@@ -218,7 +234,7 @@ private class LocalGitWriteStoreBinding(private val environmentId: String, priva
                     val u = "include_untracked" in targets
                     "stash:untracked=$u" to if (u) "stash working tree + untracked files" else "stash working tree changes"
                 }
-                else -> error("Invalid confirmation action")
+                else -> error("InvalidConfirmationToken")
             }
             confirmations.entries.removeIf { (_, p) -> nowMs < p.issuedAt || nowMs > p.expiresAt }
             if (confirmations.size >= 32) confirmations.pollFirstEntry()
@@ -233,42 +249,51 @@ private class LocalGitWriteStoreBinding(private val environmentId: String, priva
 
     override fun buildDiscardRequest(paths: List<String>, confirmationToken: String?, nowMs: Long) = synchronized(lock) {
         runCatching {
-            require(paths.isNotEmpty()) { "Discard requires at least one path" }
+            require(paths.isNotEmpty()) { "EmptySelection: DiscardChanges" }
             val sorted = TreeSet<String>().apply { paths.forEach { RustWave2GitWriteStoreAdapter.validateRepoRelativePath(it).getOrThrow(); add(it) } }
             consumeConf(FfiGitWriteAction.DISCARD_CHANGES, "discard:${sorted.joinToString("\u0000")}", confirmationToken, nowMs)
-            buildSpec(FfiGitWriteAction.DISCARD_CHANGES, "git_discard_changes", jsonObj("cwd" to jStr(repoPath), "paths" to jArr(sorted)))
+            buildSpec(FfiGitWriteAction.DISCARD_CHANGES, "git.discard", jsonObj("repoPath" to jStr(repoPath), "paths" to jArr(sorted), "literalPathspec" to "true"))
         }
     }
 
     override fun buildStashRequest(message: String?, includeUntracked: Boolean, confirmationToken: String?, nowMs: Long) = synchronized(lock) {
         runCatching {
+            require(!hasMergeConflicts) { "MergeConflict" }
             consumeConf(FfiGitWriteAction.STASH, "stash:untracked=$includeUntracked", confirmationToken, nowMs)
-            val fields = mutableListOf("cwd" to jStr(repoPath), "includeUntracked" to includeUntracked.toString())
-            message?.trim()?.takeIf { it.isNotEmpty() }?.let { fields += "message" to jStr(it) }
-            buildSpec(FfiGitWriteAction.STASH, "git_stash", jsonObj(*fields.toTypedArray()))
+            val trimmed = message?.trim()?.takeIf { it.isNotEmpty() }
+            buildSpec(FfiGitWriteAction.STASH, "git.stash.push", jsonObj("repoPath" to jStr(repoPath), "message" to jOptStr(trimmed), "includeUntracked" to includeUntracked.toString()))
         }
     }
 
     override fun drainChanges(byteBudget: Long) = synchronized(lock) {
         val from = deliveredRev; val out = mutableListOf<FfiGitWriteChange>(); var used = 0L; var last = from
-        while (pendingChanges.isNotEmpty() && (out.isEmpty() || used + 64L <= byteBudget)) {
+        val budget = if (byteBudget == 0L) 65_536L else byteBudget
+        while (pendingChanges.isNotEmpty() && (out.isEmpty() || used + 64L <= budget)) {
             val (r, c) = pendingChanges.removeFirst(); used += 64L; last = r; out += c
         }
         deliveredRev = if (pendingChanges.isEmpty()) rev else last
         Result.success(FfiGitWriteChangeBatch(from, deliveredRev, out, pendingChanges.isNotEmpty()))
     }
 
+    private fun validatePathsFor(paths: List<String>, forStage: Boolean): List<String> = paths.map { p ->
+        RustWave2GitWriteStoreAdapter.validateRepoRelativePath(p).getOrThrow()
+        val f = files[p] ?: error("path is not in working tree: $p")
+        if (forStage) require(f.unstaged || f.untracked) { "path has no unstaged changes: $p" }
+        else require(f.staged) { "path is not staged: $p" }
+        p
+    }
+
     private fun consumeConf(action: FfiGitWriteAction, expectedFp: String, token: String?, nowMs: Long) {
-        val tok = token?.trim()?.takeIf { it.isNotEmpty() } ?: error("Confirmation required for $action")
-        val p = confirmations[tok] ?: error("Invalid confirmation token")
-        if (nowMs < p.issuedAt || nowMs > p.expiresAt) { confirmations.remove(tok); error("Confirmation token expired") }
-        require(p.envId == environmentId && p.repo == repoPath && p.action == action && p.fp == expectedFp) { "Confirmation token mismatch" }
+        val tok = token?.trim()?.takeIf { it.isNotEmpty() } ?: error("ConfirmationRequired: $action")
+        val p = confirmations[tok] ?: error("InvalidConfirmationToken")
+        if (nowMs < p.issuedAt || nowMs > p.expiresAt) { confirmations.remove(tok); error("ConfirmationExpired") }
+        require(p.envId == environmentId && p.repo == repoPath && p.action == action && p.fp == expectedFp) { "InvalidConfirmationToken" }
         confirmations.remove(tok); pushChange(FfiGitWriteChange.ConfirmationConsumed(action))
     }
 
     private fun buildSpec(action: FfiGitWriteAction, method: String, paramsJson: String): FfiGitRpcRequestSpec {
         pushChange(FfiGitWriteChange.RequestBuilt(action, method))
-        return FfiGitRpcRequestSpec(environmentId, method, paramsJson)
+        return FfiGitRpcRequestSpec(environmentId, method, paramsJson, timeoutMs = null)
     }
 
     private fun pushChange(c: FfiGitWriteChange) { rev += 1L; if (pendingChanges.size >= 2_048) pendingChanges.removeFirst(); pendingChanges.addLast(rev to c) }
@@ -279,6 +304,7 @@ private class LocalGitWriteStoreBinding(private val environmentId: String, priva
         return h
     }
 
+    private fun jOptStr(s: String?): String = s?.let(::jStr) ?: "null"
     private fun jStr(s: String): String = buildString(s.length + 2) {
         append('"')
         for (ch in s) when (ch) { '"' -> append("\\\""); '\\' -> append("\\\\"); '\n' -> append("\\n"); '\r' -> append("\\r"); '\t' -> append("\\t"); else -> append(ch) }
