@@ -139,7 +139,10 @@ public struct GoatAppRootView: View {
                 }
                 reportPresence(for: scenePhase)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .goatNotificationDeepLinkDidReceive)) { notification in
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatNotificationDeepLinkDidReceive)
+                    .receive(on: DispatchQueue.main)
+            ) { notification in
                 if let link = PendingNotificationDeepLinkStore.shared.takePending()
                     ?? (notification.userInfo?["link"] as? GoatDeepLink) {
                     _ = workspaceViewModel.navigator.open(link)

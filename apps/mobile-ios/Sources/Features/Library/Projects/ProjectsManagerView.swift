@@ -14,31 +14,58 @@ public struct AddProjectSourceView: View {
     @Bindable public var viewModel: ProjectsManagerViewModel
     public var onConnectHub: () -> Void
     public var onOpenNewTaskDraft: (NewTaskDraftHandoff) -> Void
-    @State private var path: [AddProjectRoute] = []
+    public var onNavigate: ((GoatRoute) -> Void)?
+    @State private var inlinePath: [AddProjectRoute] = []
 
     public init(
         viewModel: ProjectsManagerViewModel,
         onConnectHub: @escaping () -> Void = {},
-        onOpenNewTaskDraft: @escaping (NewTaskDraftHandoff) -> Void = { _ in }
+        onOpenNewTaskDraft: @escaping (NewTaskDraftHandoff) -> Void = { _ in },
+        onNavigate: ((GoatRoute) -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.onConnectHub = onConnectHub
         self.onOpenNewTaskDraft = onOpenNewTaskDraft
+        self.onNavigate = onNavigate
     }
 
     public var body: some View {
-        NavigationStack(path: $path) {
-            AddProjectSourcePage(viewModel: viewModel, onConnectHub: onConnectHub)
-                .navigationDestination(for: AddProjectRoute.self) { route in
-                    addProjectDestination(
-                        route,
-                        viewModel: viewModel,
-                        path: $path,
-                        onConnectHub: onConnectHub
-                    )
+        Group {
+            if let current = inlinePath.last {
+                addProjectDestination(
+                    current,
+                    viewModel: viewModel,
+                    onOpenDestination: handleOpenDestination,
+                    onConnectHub: onConnectHub
+                )
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Back") {
+                            _ = inlinePath.popLast()
+                        }
+                    }
                 }
+            } else {
+                AddProjectSourcePage(
+                    viewModel: viewModel,
+                    onConnectHub: onConnectHub,
+                    onSelectRoute: handleSelectRoute
+                )
+            }
         }
         .addProjectDraftHandoff(viewModel, onOpenNewTaskDraft)
+    }
+
+    private func handleSelectRoute(_ route: AddProjectRoute) {
+        if let onNavigate {
+            onNavigate(addProjectGoatRoute(for: route, environmentID: viewModel.selectedEnvironmentID))
+        } else {
+            inlinePath.append(route)
+        }
+    }
+
+    private func handleOpenDestination(_ remoteURL: String, _ repositoryTitle: String) {
+        handleSelectRoute(.destination(remoteURL: remoteURL, repositoryTitle: repositoryTitle))
     }
 }
 
@@ -58,10 +85,8 @@ public struct AddProjectNewView: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            AddProjectNewPage(viewModel: viewModel, onConnectHub: onConnectHub)
-        }
-        .addProjectDraftHandoff(viewModel, onOpenNewTaskDraft)
+        AddProjectNewPage(viewModel: viewModel, onConnectHub: onConnectHub)
+            .addProjectDraftHandoff(viewModel, onOpenNewTaskDraft)
     }
 }
 
@@ -81,7 +106,7 @@ public struct AddProjectLocalView: View {
     }
 
     public var body: some View {
-        NavigationStack { AddProjectLocalPage(viewModel: viewModel, onConnectHub: onConnectHub) }
+        AddProjectLocalPage(viewModel: viewModel, onConnectHub: onConnectHub)
             .addProjectDraftHandoff(viewModel, onOpenNewTaskDraft)
     }
 }
@@ -91,38 +116,58 @@ public struct AddProjectRepositoryView: View {
     public var providerID: String?
     public var onConnectHub: () -> Void
     public var onOpenNewTaskDraft: (NewTaskDraftHandoff) -> Void
-    @State private var path: [AddProjectRoute] = []
+    public var onNavigate: ((GoatRoute) -> Void)?
+    @State private var inlinePath: [AddProjectRoute] = []
 
     public init(
         viewModel: ProjectsManagerViewModel,
         providerID: String? = nil,
         onConnectHub: @escaping () -> Void = {},
-        onOpenNewTaskDraft: @escaping (NewTaskDraftHandoff) -> Void = { _ in }
+        onOpenNewTaskDraft: @escaping (NewTaskDraftHandoff) -> Void = { _ in },
+        onNavigate: ((GoatRoute) -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.providerID = providerID
         self.onConnectHub = onConnectHub
         self.onOpenNewTaskDraft = onOpenNewTaskDraft
+        self.onNavigate = onNavigate
     }
 
     public var body: some View {
-        NavigationStack(path: $path) {
-            AddProjectRepositoryPage(
-                viewModel: viewModel,
-                providerID: providerID,
-                path: $path,
-                onConnectHub: onConnectHub
-            )
-            .navigationDestination(for: AddProjectRoute.self) { route in
+        Group {
+            if let current = inlinePath.last {
                 addProjectDestination(
-                    route,
+                    current,
                     viewModel: viewModel,
-                    path: $path,
+                    onOpenDestination: handleOpenDestination,
+                    onConnectHub: onConnectHub
+                )
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Back") {
+                            _ = inlinePath.popLast()
+                        }
+                    }
+                }
+            } else {
+                AddProjectRepositoryPage(
+                    viewModel: viewModel,
+                    providerID: providerID,
+                    onOpenDestination: handleOpenDestination,
                     onConnectHub: onConnectHub
                 )
             }
         }
         .addProjectDraftHandoff(viewModel, onOpenNewTaskDraft)
+    }
+
+    private func handleOpenDestination(_ remoteURL: String, _ repositoryTitle: String) {
+        let step = AddProjectRoute.destination(remoteURL: remoteURL, repositoryTitle: repositoryTitle)
+        if let onNavigate {
+            onNavigate(addProjectGoatRoute(for: step, environmentID: viewModel.selectedEnvironmentID))
+        } else {
+            inlinePath.append(step)
+        }
     }
 }
 
@@ -306,6 +351,28 @@ func addProjectSymbol(for kind: AddProjectSourceKind) -> String? {
     }
 }
 
+func addProjectGoatRoute(for route: AddProjectRoute, environmentID: String?) -> GoatRoute {
+    var baseParams: [String: String] = [:]
+    if let environmentID, !environmentID.isEmpty {
+        baseParams["environmentId"] = environmentID
+    }
+    switch route {
+    case .newProject:
+        return .addProjectNew(GoatRouteParams(baseParams))
+    case .localFolder:
+        return .addProjectLocal(GoatRouteParams(baseParams))
+    case .repository(let providerID):
+        if let providerID, !providerID.isEmpty {
+            baseParams["providerId"] = providerID
+        }
+        return .addProjectRepository(GoatRouteParams(baseParams))
+    case .destination(let remoteURL, let repositoryTitle):
+        baseParams["remoteUrl"] = remoteURL
+        baseParams["repositoryTitle"] = repositoryTitle
+        return .addProjectDestination(GoatRouteParams(baseParams))
+    }
+}
+
 public struct AddProjectDestinationView: View {
     @Bindable public var viewModel: ProjectsManagerViewModel
     public var remoteURL: String
@@ -328,14 +395,12 @@ public struct AddProjectDestinationView: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            AddProjectDestinationPage(
-                viewModel: viewModel,
-                remoteURL: remoteURL,
-                repositoryTitle: repositoryTitle,
-                onConnectHub: onConnectHub
-            )
-        }
+        AddProjectDestinationPage(
+            viewModel: viewModel,
+            remoteURL: remoteURL,
+            repositoryTitle: repositoryTitle,
+            onConnectHub: onConnectHub
+        )
         .addProjectDraftHandoff(viewModel, onOpenNewTaskDraft)
     }
 }
@@ -346,7 +411,7 @@ public struct AddProjectDestinationView: View {
 func addProjectDestination(
     _ route: AddProjectRoute,
     viewModel: ProjectsManagerViewModel,
-    path: Binding<[AddProjectRoute]>,
+    onOpenDestination: @escaping (_ remoteURL: String, _ repositoryTitle: String) -> Void,
     onConnectHub: @escaping () -> Void
 ) -> some View {
     switch route {
@@ -355,7 +420,12 @@ func addProjectDestination(
     case .localFolder:
         AddProjectLocalPage(viewModel: viewModel, onConnectHub: onConnectHub)
     case .repository(let providerID):
-        AddProjectRepositoryPage(viewModel: viewModel, providerID: providerID, path: path, onConnectHub: onConnectHub)
+        AddProjectRepositoryPage(
+            viewModel: viewModel,
+            providerID: providerID,
+            onOpenDestination: onOpenDestination,
+            onConnectHub: onConnectHub
+        )
     case .destination(let remoteURL, let repositoryTitle):
         AddProjectDestinationPage(
             viewModel: viewModel,
@@ -371,6 +441,7 @@ struct AddProjectSourcePage: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: ProjectsManagerViewModel
     var onConnectHub: () -> Void = {}
+    var onSelectRoute: (AddProjectRoute) -> Void = { _ in }
     @State private var awaitedLoad = false
 
     private var environment: AddProjectEnvironment? { selectedAddEnvironment(viewModel) }
@@ -433,7 +504,9 @@ struct AddProjectSourcePage: View {
     private func sourceSection(_ environment: AddProjectEnvironment) -> some View {
         Section {
             ForEach(addProjectSourceRows(for: environment), id: \.kind) { row in
-                NavigationLink(value: addProjectRoute(for: row.kind)) {
+                Button {
+                    onSelectRoute(addProjectRoute(for: row.kind))
+                } label: {
                     HStack(spacing: 12) {
                         if let symbol = addProjectSymbol(for: row.kind) {
                             Image(systemName: symbol)
@@ -452,9 +525,14 @@ struct AddProjectSourcePage: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .accessibilityHidden(true)
                     }
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 }
+                .buttonStyle(.plain)
                 .disabled(!row.isEnabled)
             }
         }

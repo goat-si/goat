@@ -359,6 +359,42 @@ public actor BotAvatarImageCache {
 
 public typealias BotAvatarImageLoader = @Sendable (String, String) async throws -> Data
 
+/// Throttles and caps `.goatLiveWorkspaceDidChange`-driven avatar retries per cache key so
+/// 20-host cold-launch notification bursts never trigger unbounded retry storms (`P1-3`).
+internal struct BotAvatarRetryGovernor: Equatable, Sendable {
+    static let maxRetries = 3
+    static let baseCooldownSeconds: TimeInterval = 2.0
+
+    private(set) var trackedKey: String = ""
+    private(set) var retryCount: Int = 0
+    private(set) var lastAttemptAt: Date?
+
+    mutating func resetIfKeyChanged(_ key: String) {
+        if trackedKey != key {
+            trackedKey = key
+            retryCount = 0
+            lastAttemptAt = nil
+        }
+    }
+
+    mutating func markLoadFailed(for key: String, at now: Date = Date()) {
+        resetIfKeyChanged(key)
+        lastAttemptAt = now
+    }
+
+    mutating func shouldTriggerRetry(for key: String, now: Date = Date()) -> Bool {
+        resetIfKeyChanged(key)
+        guard retryCount < Self.maxRetries else { return false }
+        let cooldown = Self.baseCooldownSeconds * Double(1 << retryCount)
+        if let lastAttemptAt, now.timeIntervalSince(lastAttemptAt) < cooldown {
+            return false
+        }
+        retryCount += 1
+        lastAttemptAt = now
+        return true
+    }
+}
+
 /// Unified bot face renderer shared across BotsTab hero, BotsTab roster rows, Bot Chat header,
 /// and proactive bot update rows (1:1 parity with RN `GoatBotFaceAvatar`).
 public struct BotFaceAvatarView: View {
@@ -375,6 +411,7 @@ public struct BotFaceAvatarView: View {
     @State private var loadedKey: String?
     @State private var isLoadingImage = false
     @State private var retryNonce = 0
+    @State private var retryGovernor = BotAvatarRetryGovernor()
 
     public init(
         face: BotFaceDescriptor?,
@@ -461,15 +498,23 @@ public struct BotFaceAvatarView: View {
                         return
                     }
                 }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
-                // Retry once a cold-launch connecting socket finishes coming online,
-                // without cancelling an already in-flight avatar fetch.
-                if !isLoadingImage
-                    && loadedKey != imageCacheKey
-                    && GoatImageCache.shared.cachedImage(forKey: imageCacheKey) == nil {
-                    retryNonce &+= 1
+                if !Task.isCancelled {
+                    retryGovernor.markLoadFailed(for: imageCacheKey)
                 }
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
+                    .receive(on: DispatchQueue.main)
+            ) { _ in
+                // Retry once a cold-launch connecting socket finishes coming online,
+                // throttled and capped across 20-host bursts and strictly on MainActor (`P1-3`).
+                guard !isLoadingImage,
+                      loadedKey != imageCacheKey,
+                      GoatImageCache.shared.cachedImage(forKey: imageCacheKey) == nil,
+                      retryGovernor.shouldTriggerRetry(for: imageCacheKey) else {
+                    return
+                }
+                retryNonce &+= 1
             }
 
         case .goatMark:

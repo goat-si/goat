@@ -67,14 +67,36 @@ final class TerminalOutputSubscription {
         onLifecycleEvent: @escaping @MainActor (LiveTerminalLifecycleEvent) -> Void,
         fail: @escaping @MainActor (String) -> Void
     ) async {
+        await runResilientLoop(
+            subscribe: { resume in
+                try await liveClient.subscribeTerminalEvents(sessionID: sessionID, resume: resume)
+            },
+            isEnvironmentOnline: {
+                liveClient.isTerminalEnvironmentOnline(sessionID: sessionID)
+            },
+            receive: receive,
+            onLifecycleEvent: onLifecycleEvent,
+            fail: fail
+        )
+    }
+
+    /// Testable resilient terminal subscription loop. Ignores unrelated `.goatLiveWorkspaceDidChange`
+    /// notifications from other hosts while this terminal's host/environment is offline, waking only
+    /// when THIS terminal's host transitions online (or after bounded backoff if already online).
+    internal static func runResilientLoop(
+        subscribe: @escaping @Sendable (_ resume: Bool) async throws -> AsyncThrowingStream<LiveTerminalStreamEvent, any Error>,
+        isEnvironmentOnline: @escaping @Sendable () -> Bool,
+        notificationCenter: NotificationCenter = .default,
+        maxBackoffMs: UInt64 = 30_000,
+        receive: @escaping @MainActor (_ data: Data, _ reset: Bool) -> Void,
+        onLifecycleEvent: @escaping @MainActor (LiveTerminalLifecycleEvent) -> Void,
+        fail: @escaping @MainActor (String) -> Void
+    ) async {
         var attempt = 0
         var didDisconnect = false
         while !Task.isCancelled {
             do {
-                let stream = try await liveClient.subscribeTerminalEvents(
-                    sessionID: sessionID,
-                    resume: didDisconnect
-                )
+                let stream = try await subscribe(didDisconnect)
                 attempt = 0
                 if didDisconnect {
                     didDisconnect = false
@@ -94,16 +116,32 @@ final class TerminalOutputSubscription {
             } catch is CancellationError {
                 return
             } catch let disconnect as LiveTerminalStreamDisconnectError where disconnect == .transportDisconnected {
+                let wasDisconnected = didDisconnect
                 didDisconnect = true
-                onLifecycleEvent(.transportDisconnected)
+                if !wasDisconnected {
+                    onLifecycleEvent(.transportDisconnected)
+                }
                 attempt += 1
-                await waitForReconnectSignalOrBackoff(attempt: attempt)
+                await waitForTargetEnvironmentReconnect(
+                    attempt: attempt,
+                    isEnvironmentOnline: isEnvironmentOnline,
+                    notificationCenter: notificationCenter,
+                    maxBackoffMs: maxBackoffMs
+                )
             } catch let coreError as GoatCoreError {
                 if case .environmentOffline = coreError {
+                    let wasDisconnected = didDisconnect
                     didDisconnect = true
-                    onLifecycleEvent(.transportDisconnected)
+                    if !wasDisconnected {
+                        onLifecycleEvent(.transportDisconnected)
+                    }
                     attempt += 1
-                    await waitForReconnectSignalOrBackoff(attempt: attempt)
+                    await waitForTargetEnvironmentReconnect(
+                        attempt: attempt,
+                        isEnvironmentOnline: isEnvironmentOnline,
+                        notificationCenter: notificationCenter,
+                        maxBackoffMs: maxBackoffMs
+                    )
                 } else {
                     if !Task.isCancelled { fail(coreError.localizedDescription) }
                     return
@@ -115,19 +153,31 @@ final class TerminalOutputSubscription {
         }
     }
 
-    private static func waitForReconnectSignalOrBackoff(attempt: Int) async {
-        let backoffMs = min(3_000, 100 * (1 << min(attempt - 1, 5)))
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask {
-                for await _ in NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange) {
-                    return
-                }
+    private static func waitForTargetEnvironmentReconnect(
+        attempt: Int,
+        isEnvironmentOnline: @escaping @Sendable () -> Bool,
+        notificationCenter: NotificationCenter,
+        maxBackoffMs: UInt64
+    ) async {
+        // When this terminal's host is already online (e.g., transient stream drop on an open socket),
+        // apply bounded exponential backoff instead of spinning immediately.
+        if isEnvironmentOnline() {
+            let shift = min(max(0, attempt - 1), 8)
+            let backoffMs = min(maxBackoffMs, UInt64(100) << shift)
+            try? await Task.sleep(nanoseconds: backoffMs * 1_000_000)
+            return
+        }
+        // Host is offline: wait strictly until THIS terminal's host/environment transitions online.
+        // Subscribe before re-checking online state to avoid missing a concurrent connect event.
+        let notifications = notificationCenter.notifications(named: .goatLiveWorkspaceDidChange)
+        if isEnvironmentOnline() {
+            return
+        }
+        for await _ in notifications {
+            if Task.isCancelled { return }
+            if isEnvironmentOnline() {
+                return
             }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(backoffMs) * 1_000_000)
-            }
-            _ = await group.next()
-            group.cancelAll()
         }
     }
 
