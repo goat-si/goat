@@ -1,6 +1,9 @@
 package si.goat.mobile.features.bots
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -10,7 +13,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -32,6 +34,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
  */
 internal class BotRosterPersistence(
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val minPersistIntervalMs: Long = DEFAULT_PERSIST_DEBOUNCE_MS,
 ) {
     internal data class CachedRoster(
         val environmentId: String,
@@ -40,46 +43,157 @@ internal class BotRosterPersistence(
         val savedAtMs: Long,
     )
 
+    private data class PersistedEntrySignature(
+        val id: String,
+        val name: String,
+        val isMain: Boolean,
+        val purpose: String?,
+        val avatar: String,
+        val avatarColor: String?,
+        val avatarImageUrl: String?,
+        val avatarCrop: String?,
+        val hasSession: Boolean,
+        val sessionArchived: Boolean,
+        val latestAnswer: String?,
+    )
+
+    private data class PersistedRosterSignature(
+        val computerLabel: String,
+        val entries: List<PersistedEntrySignature>,
+    )
+
+    private fun toSignature(computerLabel: String, entries: List<BotRosterEntry>): PersistedRosterSignature =
+        PersistedRosterSignature(
+            computerLabel = computerLabel,
+            entries = entries.map { entry ->
+                PersistedEntrySignature(
+                    id = entry.id,
+                    name = entry.name,
+                    isMain = entry.isMain,
+                    purpose = entry.purpose,
+                    avatar = entry.avatar,
+                    avatarColor = entry.avatarColor,
+                    avatarImageUrl = entry.avatarImageUrl,
+                    avatarCrop = entry.avatarCrop,
+                    hasSession = entry.hasSession,
+                    sessionArchived = entry.sessionArchived,
+                    latestAnswer = entry.latestAnswer,
+                )
+            },
+        )
+
+    private val persistLock = Any()
     private val memory = ConcurrentHashMap<String, CachedRoster>()
+    private val lastPersistedSignature = ConcurrentHashMap<String, PersistedRosterSignature>()
+    private val lastPersistAtMs = ConcurrentHashMap<String, Long>()
+    private val pendingFlushJobs = ConcurrentHashMap<String, Job>()
     @Volatile private var backingStore: FleetKeyValueStore? = null
 
     fun attachStore(store: FleetKeyValueStore) {
-        backingStore = store
+        synchronized(persistLock) {
+            if (backingStore !== store) {
+                for (job in pendingFlushJobs.values) job.cancel()
+                pendingFlushJobs.clear()
+                backingStore = store
+                lastPersistedSignature.clear()
+                lastPersistAtMs.clear()
+            }
+        }
     }
 
-    fun save(environmentId: String, computerLabel: String, entries: List<BotRosterEntry>) {
+    fun save(
+        environmentId: String,
+        computerLabel: String,
+        entries: List<BotRosterEntry>,
+        debounceScope: kotlinx.coroutines.CoroutineScope? = null,
+    ) {
         if (environmentId.isBlank() || entries.isEmpty()) return
+        val now = clockMs()
+        val signature = toSignature(computerLabel, entries)
         val record = CachedRoster(
             environmentId = environmentId,
             computerLabel = computerLabel,
             entries = entries,
-            savedAtMs = clockMs(),
+            savedAtMs = now,
         )
-        memory[environmentId] = record
-        backingStore?.put(storageKey(environmentId), encode(record))
+        var jobToStart: Job? = null
+        synchronized(persistLock) {
+            memory[environmentId] = record
+            val store = backingStore ?: return
+            if (lastPersistedSignature[environmentId] == signature) return
+            val lastWrite = lastPersistAtMs[environmentId]
+            val elapsed = if (lastWrite == null) Long.MAX_VALUE else now - lastWrite
+            if (minPersistIntervalMs <= 0L || lastWrite == null || elapsed >= minPersistIntervalMs) {
+                pendingFlushJobs.remove(environmentId)?.cancel()
+                lastPersistedSignature[environmentId] = signature
+                lastPersistAtMs[environmentId] = now
+                store.put(storageKey(environmentId), encode(record))
+            } else if (debounceScope != null) {
+                val delayMs = (minPersistIntervalMs - elapsed).coerceAtLeast(1L)
+                lateinit var scheduled: Job
+                scheduled = debounceScope.launch(start = CoroutineStart.LAZY) {
+                    delay(delayMs)
+                    flushPending(environmentId, scheduled)
+                }
+                pendingFlushJobs.put(environmentId, scheduled)?.cancel()
+                jobToStart = scheduled
+            }
+        }
+        jobToStart?.start()
+    }
+
+    private fun flushPending(environmentId: String, ownerJob: Job) {
+        synchronized(persistLock) {
+            if (pendingFlushJobs[environmentId] !== ownerJob) return
+            pendingFlushJobs.remove(environmentId)
+            val store = backingStore ?: return
+            val record = memory[environmentId] ?: return
+            val signature = toSignature(record.computerLabel, record.entries)
+            if (lastPersistedSignature[environmentId] == signature) return
+            lastPersistedSignature[environmentId] = signature
+            lastPersistAtMs[environmentId] = clockMs()
+            store.put(storageKey(environmentId), encode(record))
+        }
     }
 
     fun load(environmentId: String): CachedRoster? {
         if (environmentId.isBlank()) return null
         val now = clockMs()
-        memory[environmentId]?.let { cached ->
-            if (now - cached.savedAtMs <= TTL_MS) return cached
-            memory.remove(environmentId)
+        synchronized(persistLock) {
+            memory[environmentId]?.let { cached ->
+                if (now - cached.savedAtMs <= TTL_MS) return cached
+                memory.remove(environmentId)
+            }
+            val raw = backingStore?.get(storageKey(environmentId))?.takeIf { it.isNotBlank() } ?: return null
+            val decoded = decode(environmentId, raw) ?: return null
+            if (now - decoded.savedAtMs > TTL_MS) {
+                clearLocked(environmentId)
+                return null
+            }
+            memory[environmentId] = decoded
+            lastPersistedSignature[environmentId] = toSignature(decoded.computerLabel, decoded.entries)
+            lastPersistAtMs[environmentId] = decoded.savedAtMs
+            return decoded
         }
-        val raw = backingStore?.get(storageKey(environmentId))?.takeIf { it.isNotBlank() } ?: return null
-        val decoded = decode(environmentId, raw) ?: return null
-        if (now - decoded.savedAtMs > TTL_MS) {
-            clear(environmentId)
-            return null
-        }
-        memory[environmentId] = decoded
-        return decoded
     }
 
     fun clear(environmentId: String) {
         if (environmentId.isBlank()) return
-        memory.remove(environmentId)
-        backingStore?.put(storageKey(environmentId), "")
+        synchronized(persistLock) {
+            clearLocked(environmentId)
+        }
+    }
+
+    private fun clearLocked(environmentId: String) {
+        pendingFlushJobs.remove(environmentId)?.cancel()
+        val hadMemory = memory.remove(environmentId) != null
+        val hadPersisted = lastPersistedSignature.remove(environmentId) != null
+        lastPersistAtMs.remove(environmentId)
+        val store = backingStore ?: return
+        val key = storageKey(environmentId)
+        if (hadMemory || hadPersisted || !store.get(key).isNullOrEmpty()) {
+            store.put(key, "")
+        }
     }
 
     private fun storageKey(environmentId: String): String = "$KEY_PREFIX$environmentId"
@@ -87,6 +201,7 @@ internal class BotRosterPersistence(
     companion object {
         private const val KEY_PREFIX = "goat.bot.roster.summary.v1."
         private const val TTL_MS: Long = 7L * 24L * 60L * 60L * 1000L
+        internal const val DEFAULT_PERSIST_DEBOUNCE_MS: Long = 2_000L
 
         val shared: BotRosterPersistence = BotRosterPersistence()
 
@@ -216,6 +331,10 @@ internal class LiveBotRoster(
         }
         if (state.error != null) return base.copy(phase = BotRosterPhase.FAILED, connected = true, error = state.error)
         if (!state.ready) {
+            if (state.resetAfterReady) {
+                persistence.clear(host.id)
+                return base.copy(connected = true, reading = true)
+            }
             if (cached != null) {
                 return base.copy(
                     entries = cached.entries,
@@ -235,7 +354,7 @@ internal class LiveBotRoster(
                 phase = BotRosterPhase.READY,
                 connected = true,
                 supportsMembers = true,
-                canCreate = writable(state) || resolveReadyPoolHubWriteTarget(host.id) != null,
+                canCreate = paired(host.id) && writable(state),
             )
         }
         val sessionByBotId = HashMap<String, String>(profiles.size * 2)
@@ -269,7 +388,7 @@ internal class LiveBotRoster(
             )
         }
         if (entries.isNotEmpty()) {
-            persistence.save(host.id, host.name, entries)
+            persistence.save(host.id, host.name, entries, debounceScope = runtime.scope)
         } else if (state.didReset) {
             persistence.clear(host.id)
         }
@@ -278,7 +397,7 @@ internal class LiveBotRoster(
             phase = BotRosterPhase.READY,
             connected = true,
             supportsMembers = true,
-            canCreate = writable(state) || resolveReadyPoolHubWriteTarget(host.id) != null,
+            canCreate = paired(host.id) && writable(state),
         )
     }
 
@@ -302,38 +421,6 @@ internal class LiveBotRoster(
         val owner = status.poolOwner ?: return null
         if (!owner.isReady || owner.nodeId != machineId) return null
         return transportEnv to owner
-    }
-
-    private data class PoolHubWriteTarget(
-        val transportEnvId: String,
-        val hubSocket: String,
-        val targetNodeId: String,
-        val targetName: String,
-        val poolOwner: PoolOwnerRecord,
-        val transportMachine: BotMachine,
-        val remoteState: BotMachine,
-    )
-
-    private fun resolveReadyPoolHubWriteTarget(id: String): PoolHubWriteTarget? {
-        if (id.isBlank() || paired(id)) return null
-        val (transportEnv, owner) = isActiveReadyPoolHub(id) ?: return null
-        val hubSocket = runtime.resolveAttachedSocket(transportEnv)?.socketId ?: return null
-        val transportMachine = machines.value[transportEnv]?.takeIf { it.socket == hubSocket && it.operate } ?: return null
-        val remoteState = machines.value[id]?.takeIf { it.ready && it.socket == hubSocket } ?: return null
-        val hasModel = remoteState.models.isNotEmpty() ||
-            transportMachine.models.isNotEmpty() ||
-            remoteState.profiles.values.any { it.entry.isMain && it.modelJson != null }
-        if (!hasModel) return null
-        val targetName = workspace.value.hosts.find { it.id == id }?.name ?: id
-        return PoolHubWriteTarget(
-            transportEnvId = transportEnv,
-            hubSocket = hubSocket,
-            targetNodeId = id,
-            targetName = targetName,
-            poolOwner = owner,
-            transportMachine = transportMachine,
-            remoteState = remoteState,
-        )
     }
 
     override fun selectBotRosterMachine(id: String?): CoreActionResult {
@@ -490,6 +577,10 @@ internal class LiveBotRoster(
         return reconnect(id)
     }
 
+    /**
+     * Rust `phone_policy.rs:180` classifies `CreateBot { machine: Some(_) }` as `LocalUiOnly`,
+     * so bot creation from phone is strictly limited to directly paired, writable hosts.
+     */
     override fun botCreationAvailability(id: String): BotCreationAvailability {
         val directState = live(id)
         if (directState != null) {
@@ -497,41 +588,34 @@ internal class LiveBotRoster(
             if (!writable(directState)) return BotCreationAvailability(false, "No bot model is available.")
             return BotCreationAvailability(true)
         }
-        if (resolveReadyPoolHubWriteTarget(id) != null) {
-            return BotCreationAvailability(true)
+        if (isActiveReadyPoolHub(id) != null) {
+            return BotCreationAvailability(false, "Pair this computer directly or use desktop to add bots.")
         }
         return BotCreationAvailability(false, "Connect this computer and sync its bots first.")
     }
 
     override fun botCreationCapabilities(environmentId: String): BotCreationCapabilities {
-        val state = live(environmentId)?.takeIf(::writable)
-        if (state != null) {
-            return BotCreationCapabilities(models = state.models.isNotEmpty(), accent = true, generateAvatar = true, uploadAvatar = true)
-        }
-        val hubTarget = resolveReadyPoolHubWriteTarget(environmentId) ?: return BotCreationCapabilities()
-        val hasModels = hubTarget.remoteState.models.isNotEmpty() || hubTarget.transportMachine.models.isNotEmpty()
-        return BotCreationCapabilities(models = hasModels, accent = true, generateAvatar = true, uploadAvatar = true)
+        val state = live(environmentId)?.takeIf(::writable) ?: return BotCreationCapabilities()
+        return BotCreationCapabilities(models = state.models.isNotEmpty(), accent = true, generateAvatar = true, uploadAvatar = true)
     }
 
-    override fun botCreationModels(environmentId: String): List<BotCreationModel> {
-        live(environmentId)?.models?.values?.toList()?.let { return it }
-        val hubTarget = resolveReadyPoolHubWriteTarget(environmentId) ?: return emptyList()
-        return (hubTarget.remoteState.models.values.ifEmpty { hubTarget.transportMachine.models.values }).toList()
-    }
+    override fun botCreationModels(environmentId: String): List<BotCreationModel> =
+        live(environmentId)?.models?.values?.toList().orEmpty()
 
     override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String, requestId: String) =
         createBotWithProfile(environmentId, BotCreationProfile(name, purpose, avatar), requestId)
 
     override suspend fun createBotWithProfile(environmentId: String, profile: BotCreationProfile, requestId: String): CoreValueResult<BotCreationResult> {
-        val directState = live(environmentId)?.takeIf(::writable)
-        val hubTarget = if (directState == null) resolveReadyPoolHubWriteTarget(environmentId) else null
-        if (directState == null && hubTarget == null) {
-            return CoreValueResult.Failure("This computer is unavailable for bot creation.", true)
+        if (!paired(environmentId)) {
+            return CoreValueResult.Failure(
+                "Pair this computer directly or use desktop to add bots.",
+                isUnavailable = true,
+            )
         }
-        val models = directState?.models
-            ?: hubTarget?.remoteState?.models?.ifEmpty { hubTarget.transportMachine.models }
-            ?: emptyMap()
-        val profiles = directState?.profiles ?: hubTarget?.remoteState?.profiles ?: emptyMap()
+        val directState = live(environmentId)?.takeIf(::writable)
+            ?: return CoreValueResult.Failure("This computer is unavailable for bot creation.", true)
+        val models = directState.models
+        val profiles = directState.profiles
         val selection = if (profile.modelId != null) models[profile.modelId]?.id
             else profiles.values.singleOrNull { it.entry.isMain }?.modelJson
         if (selection == null) return CoreValueResult.Failure("Choose an available bot model.")
@@ -548,25 +632,15 @@ internal class LiveBotRoster(
             put("imageCrop", profile.avatarCrop)
         }
         val params = JSONObject().put("name", profile.name.trim()).put("purpose", profile.purpose)
-            .put("face", face).put("modelSelection", JSONObject(selection)).apply {
-                if (hubTarget != null) {
-                    put("machine", JSONObject().put("nodeId", hubTarget.targetNodeId).put("name", hubTarget.targetName))
-                    put("expectedPoolOwner", hubTarget.poolOwner.toExpectedPoolOwnerJson())
-                }
-            }
-        val transportEnv = hubTarget?.transportEnvId ?: environmentId
-        val expectedSocket = directState?.socket ?: hubTarget!!.hubSocket
-        val response = runtime.performCanonicalRpc(transportEnv, "create_bot", params, requestId)
+            .put("face", face).put("modelSelection", JSONObject(selection))
+        val expectedSocket = directState.socket
+        val response = runtime.performCanonicalRpc(environmentId, "create_bot", params, requestId)
         if (response is CoreValueResult.Failure) return response
         val result = runCatching { JSONObject((response as CoreValueResult.Success).value) }.getOrNull()
         val bot = result?.optJSONObject("bot")
         val key = bot?.string("botId") ?: result?.string("botId")
         val thread = bot?.string("sessionThreadId") ?: result?.string("threadId")
-        val socketStillValid = if (directState != null) {
-            live(environmentId)?.socket == expectedSocket
-        } else {
-            runtime.resolveAttachedSocket(transportEnv)?.socketId == expectedSocket
-        }
+        val socketStillValid = live(environmentId)?.socket == expectedSocket
         if (key == null || thread == null || !socketStillValid) {
             return CoreValueResult.Failure("Couldn't confirm bot creation. Check your bots before retrying.")
         }
@@ -594,34 +668,20 @@ internal class LiveBotRoster(
 
     override suspend fun generateBotAvatar(environmentId: String, prompt: String): String {
         require(prompt.isNotBlank()) { "Describe the bot face." }
-        val directState = live(environmentId)
-        val hubTarget = if (directState == null) resolveReadyPoolHubWriteTarget(environmentId) else null
-        check(directState != null || hubTarget != null) { "Computer unavailable." }
-        val expectedSocket = directState?.socket ?: hubTarget!!.hubSocket
-        val transportEnv = hubTarget?.transportEnvId ?: environmentId
+        val directState = checkNotNull(live(environmentId)?.takeIf(::writable)) { "Computer unavailable." }
+        val expectedSocket = directState.socket
         val body = JSONObject().put("prompt", prompt.trim()).put("aspectRatio", "1:1")
         val item = post(environmentId, "/api/media-gen/generate-image", "application/json", body.toString().toByteArray())
             .string("libraryItemId")
-        val socketValid = if (directState != null) {
-            live(environmentId)?.socket == expectedSocket
-        } else {
-            runtime.resolveAttachedSocket(transportEnv)?.socketId == expectedSocket
-        }
+        val socketValid = live(environmentId)?.socket == expectedSocket
         check(item != null && socketValid) { "Could not generate a bot avatar." }
         val adopt = JSONObject().put("libraryItemId", item).toString().toByteArray()
         return post(environmentId, "/api/bots/avatars/from-media", "application/json", adopt).avatar()
     }
 
     private suspend fun post(id: String, path: String, type: String, bytes: ByteArray): JSONObject {
-        val directState = live(id)?.takeIf(::writable)
-        if (directState != null) {
-            val (status, response) = http.post(id, path, type, bytes, directState.socket)
-            check(status in 200..299) { "Avatar request failed." }
-            return runCatching { JSONObject(response) }.getOrNull() ?: error("Invalid avatar response.")
-        }
-        val hubTarget = checkNotNull(resolveReadyPoolHubWriteTarget(id)) { "Bot creation unavailable." }
-        val queryPath = "$path?machine=${URLEncoder.encode(hubTarget.targetNodeId, "UTF-8")}"
-        val (status, response) = http.post(hubTarget.transportEnvId, queryPath, type, bytes, hubTarget.hubSocket)
+        val directState = checkNotNull(live(id)?.takeIf(::writable)) { "Bot creation unavailable." }
+        val (status, response) = http.post(id, path, type, bytes, directState.socket)
         check(status in 200..299) { "Avatar request failed." }
         return runCatching { JSONObject(response) }.getOrNull() ?: error("Invalid avatar response.")
     }
