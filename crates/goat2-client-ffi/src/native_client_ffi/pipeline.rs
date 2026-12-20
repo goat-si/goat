@@ -61,6 +61,7 @@ pub(crate) struct BufferedVisibleMeta {
     pub(crate) item_id: String,
     pub(crate) first_offset_utf16: u64,
     pub(crate) stream_kind: Option<String>,
+    pub(crate) stream_epoch: u64,
     pub(crate) is_final: bool,
 }
 
@@ -74,6 +75,9 @@ pub(crate) struct RuntimeState {
     pub(crate) dirty_shell_cards: BTreeMap<(String, String), (u64, FfiShellCard)>,
     pub(crate) known_shell_cards: BTreeMap<(String, String), (u64, bool, bool)>,
     pub(crate) buffered_visible_meta: BTreeMap<(String, String), (u64, BufferedVisibleMeta)>,
+    stream_epochs: BTreeMap<(String, String), (u64, u64)>,
+    env_min_epochs: BTreeMap<String, (u64, u64)>,
+    global_min_epoch: u64,
     pub(crate) deferred_supervisor_commands: VecDeque<FfiSupervisorCommand>,
 }
 
@@ -89,6 +93,9 @@ impl RuntimeState {
             dirty_shell_cards: BTreeMap::new(),
             known_shell_cards: BTreeMap::new(),
             buffered_visible_meta: BTreeMap::new(),
+            stream_epochs: BTreeMap::new(),
+            env_min_epochs: BTreeMap::new(),
+            global_min_epoch: 0,
             deferred_supervisor_commands: VecDeque::new(),
         }
     }
@@ -146,16 +153,78 @@ impl RuntimeState {
         self.insert_dirty_shell_card(key, card);
     }
 
+    pub(crate) fn current_stream_epoch(&self, key: &(String, String)) -> u64 {
+        let key_epoch = self.stream_epochs.get(key).map_or(0, |(_, e)| *e);
+        let env_epoch = self.env_min_epochs.get(&key.0).map_or(0, |(_, e)| *e);
+        key_epoch.max(env_epoch).max(self.global_min_epoch)
+    }
+
+    pub(crate) fn advance_stream_epoch(&mut self, key: (String, String), epoch: u64) {
+        let touch = self.next_touch();
+        if let Some((entry_touch, existing)) = self.stream_epochs.get_mut(&key) {
+            *entry_touch = touch;
+            if epoch > *existing {
+                *existing = epoch;
+            }
+            return;
+        }
+        if self.stream_epochs.len() >= MAX_KNOWN_SHELL_CARDS
+            && let Some(oldest) = self
+                .stream_epochs
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.stream_epochs.remove(&oldest);
+        }
+        self.stream_epochs.insert(key, (touch, epoch));
+    }
+
+    pub(crate) fn advance_env_epoch(&mut self, environment_id: &str, epoch: u64) {
+        let touch = self.next_touch();
+        if let Some((entry_touch, existing)) = self.env_min_epochs.get_mut(environment_id) {
+            *entry_touch = touch;
+            if epoch > *existing {
+                *existing = epoch;
+            }
+        } else {
+            if self.env_min_epochs.len() >= MAX_BUFFERED_VISIBLE_META
+                && let Some(oldest) = self
+                    .env_min_epochs
+                    .iter()
+                    .min_by_key(|(_, (t, _))| *t)
+                    .map(|(k, _)| k.clone())
+            {
+                self.env_min_epochs.remove(&oldest);
+            }
+            self.env_min_epochs
+                .insert(environment_id.to_owned(), (touch, epoch));
+        }
+        self.stream_epochs
+            .retain(|(env, _), (_, e)| !(env == environment_id && *e < epoch));
+    }
+
+    pub(crate) fn advance_global_epoch(&mut self, epoch: u64) {
+        if epoch > self.global_min_epoch {
+            self.global_min_epoch = epoch;
+        }
+        self.stream_epochs.retain(|_, (_, e)| *e >= epoch);
+        self.env_min_epochs.retain(|_, (_, e)| *e >= epoch);
+    }
+
     pub(crate) fn upsert_buffered_visible_meta(
         &mut self,
         key: (String, String),
         item_id: String,
         first_offset_utf16: u64,
         stream_kind: Option<String>,
+        stream_epoch: u64,
         is_final: bool,
     ) {
         let touch = self.next_touch();
-        if let Some((entry_touch, meta)) = self.buffered_visible_meta.get_mut(&key) {
+        if let Some((entry_touch, meta)) = self.buffered_visible_meta.get_mut(&key)
+            && meta.stream_epoch == stream_epoch
+        {
             *entry_touch = touch;
             meta.is_final |= is_final;
             if meta.stream_kind.is_none() {
@@ -163,7 +232,8 @@ impl RuntimeState {
             }
             return;
         }
-        if self.buffered_visible_meta.len() >= MAX_BUFFERED_VISIBLE_META
+        if !self.buffered_visible_meta.contains_key(&key)
+            && self.buffered_visible_meta.len() >= MAX_BUFFERED_VISIBLE_META
             && let Some(oldest) = self
                 .buffered_visible_meta
                 .iter()
@@ -180,6 +250,7 @@ impl RuntimeState {
                     item_id,
                     first_offset_utf16,
                     stream_kind,
+                    stream_epoch,
                     is_final,
                 },
             ),
@@ -221,15 +292,20 @@ impl RuntimeState {
 pub(crate) struct ActiveMarkdownSlot {
     pub(crate) item_id: Option<String>,
     pub(crate) next_offset_utf16: u64,
+    pub(crate) stream_epoch: u64,
     pub(crate) session: Arc<StreamingMarkdownSession>,
 }
 
-/// Bounded per-`(environment_id, thread_id)` active streaming Markdown table preventing any
-/// cross-environment or cross-thread bleed.
+/// Bounded per-`(environment_id, thread_id)` active streaming Markdown table with monotonic
+/// stream-epoch fencing preventing any cross-environment, cross-thread, or concurrent
+/// flush-vs-finish TOCTOU bleed without ever nesting locks.
 #[derive(Default)]
 pub(crate) struct ActiveMarkdownMap {
     touch_seq: u64,
     slots: BTreeMap<(String, String), (u64, ActiveMarkdownSlot)>,
+    min_epochs: BTreeMap<(String, String), (u64, u64)>,
+    env_min_epochs: BTreeMap<String, (u64, u64)>,
+    global_min_epoch: u64,
 }
 
 impl ActiveMarkdownMap {
@@ -242,32 +318,134 @@ impl ActiveMarkdownMap {
         self.touch_seq
     }
 
+    pub(crate) fn min_epoch_for(&self, key: &(String, String)) -> u64 {
+        let key_min = self.min_epochs.get(key).map_or(0, |(_, e)| *e);
+        let env_min = self.env_min_epochs.get(&key.0).map_or(0, |(_, e)| *e);
+        key_min.max(env_min).max(self.global_min_epoch)
+    }
+
+    fn record_min_epoch(&mut self, key: (String, String), epoch: u64) {
+        let touch = self.next_touch();
+        if let Some((entry_touch, existing)) = self.min_epochs.get_mut(&key) {
+            *entry_touch = touch;
+            if epoch > *existing {
+                *existing = epoch;
+            }
+            return;
+        }
+        if self.min_epochs.len() >= MAX_KNOWN_SHELL_CARDS
+            && let Some(oldest) = self
+                .min_epochs
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.min_epochs.remove(&oldest);
+        }
+        self.min_epochs.insert(key, (touch, epoch));
+    }
+
     pub(crate) fn get(&self, key: &(String, String)) -> Option<&ActiveMarkdownSlot> {
         self.slots.get(key).map(|(_, slot)| slot)
     }
 
-    pub(crate) fn remove(&mut self, key: &(String, String)) -> Option<ActiveMarkdownSlot> {
-        self.slots.remove(key).map(|(_, slot)| slot)
-    }
-
-    pub(crate) fn remove_if(
+    /// Fence `(environment_id, thread_id)` at `epoch` and remove any existing slot whose
+    /// `stream_epoch < epoch` (preserving any newer slot already inserted at `>= epoch`).
+    pub(crate) fn fence_key(
         &mut self,
         key: &(String, String),
-        predicate: impl FnOnce(&ActiveMarkdownSlot) -> bool,
+        epoch: u64,
     ) -> Option<ActiveMarkdownSlot> {
-        if self.slots.get(key).is_some_and(|(_, slot)| predicate(slot)) {
+        self.record_min_epoch(key.clone(), epoch);
+        if self
+            .slots
+            .get(key)
+            .is_some_and(|(_, slot)| slot.stream_epoch < epoch)
+        {
             self.slots.remove(key).map(|(_, slot)| slot)
         } else {
             None
         }
     }
 
-    pub(crate) fn remove_environment(&mut self, environment_id: &str) -> Vec<ActiveMarkdownSlot> {
+    /// Conditionally fence and remove `(environment_id, thread_id)` when `force_fence` is true or
+    /// when an existing slot at `< epoch` satisfies `predicate`. Returns `(removed_slot, fenced)`.
+    pub(crate) fn fence_key_if(
+        &mut self,
+        key: &(String, String),
+        epoch: u64,
+        force_fence: bool,
+        predicate: impl FnOnce(&ActiveMarkdownSlot) -> bool,
+    ) -> (Option<ActiveMarkdownSlot>, bool) {
+        let matched = self
+            .slots
+            .get(key)
+            .is_some_and(|(_, slot)| slot.stream_epoch < epoch && predicate(slot));
+        if force_fence || matched {
+            self.record_min_epoch(key.clone(), epoch);
+        }
+        let removed = if matched {
+            self.slots.remove(key).map(|(_, slot)| slot)
+        } else {
+            None
+        };
+        (removed, force_fence || matched)
+    }
+
+    pub(crate) fn fence_environment(
+        &mut self,
+        environment_id: &str,
+        epoch: u64,
+    ) -> Vec<ActiveMarkdownSlot> {
+        let touch = self.next_touch();
+        if let Some((entry_touch, existing)) = self.env_min_epochs.get_mut(environment_id) {
+            *entry_touch = touch;
+            if epoch > *existing {
+                *existing = epoch;
+            }
+        } else {
+            if self.env_min_epochs.len() >= MAX_BUFFERED_VISIBLE_META
+                && let Some(oldest) = self
+                    .env_min_epochs
+                    .iter()
+                    .min_by_key(|(_, (t, _))| *t)
+                    .map(|(k, _)| k.clone())
+            {
+                self.env_min_epochs.remove(&oldest);
+            }
+            self.env_min_epochs
+                .insert(environment_id.to_owned(), (touch, epoch));
+        }
+        self.min_epochs
+            .retain(|(env, _), (_, e)| !(env == environment_id && *e < epoch));
+
         let keys: Vec<(String, String)> = self
             .slots
-            .keys()
-            .filter(|(env, _)| env == environment_id)
-            .cloned()
+            .iter()
+            .filter(|((env, _), (_, slot))| env == environment_id && slot.stream_epoch < epoch)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut removed = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some((_, slot)) = self.slots.remove(&key) {
+                removed.push(slot);
+            }
+        }
+        removed
+    }
+
+    pub(crate) fn fence_all(&mut self, epoch: u64) -> Vec<ActiveMarkdownSlot> {
+        if epoch > self.global_min_epoch {
+            self.global_min_epoch = epoch;
+        }
+        self.min_epochs.retain(|_, (_, e)| *e >= epoch);
+        self.env_min_epochs.retain(|_, (_, e)| *e >= epoch);
+
+        let keys: Vec<(String, String)> = self
+            .slots
+            .iter()
+            .filter(|(_, (_, slot))| slot.stream_epoch < epoch)
+            .map(|(k, _)| k.clone())
             .collect();
         let mut removed = Vec::with_capacity(keys.len());
         for key in keys {
@@ -304,19 +482,25 @@ impl ActiveMarkdownMap {
         removed
     }
 
-    /// Retrieve or create the slot for `(environment_id, thread_id)` matching `item_id` (resetting
-    /// the slot when `item_id` changes) and advance `next_offset_utf16`.
-    pub(crate) fn upsert_for_chunk(
+    /// Atomically check `stream_epoch >= min_epoch_for(&key)` under the `active_markdown` lock,
+    /// rejecting any stale chunk racing with a finish/reset/surface-switch/socket-close.
+    pub(crate) fn upsert_for_chunk_fenced(
         &mut self,
         key: (String, String),
         item_id: &str,
         next_offset_utf16: u64,
-    ) -> Arc<StreamingMarkdownSession> {
+        stream_epoch: u64,
+    ) -> Option<Arc<StreamingMarkdownSession>> {
+        if stream_epoch < self.min_epoch_for(&key) {
+            return None;
+        }
         let touch = self.next_touch();
         let same_item = self.slots.get(&key).is_some_and(|(_, slot)| {
-            slot.item_id
-                .as_deref()
-                .is_none_or(|existing| existing == item_id)
+            slot.stream_epoch == stream_epoch
+                && slot
+                    .item_id
+                    .as_deref()
+                    .is_none_or(|existing| existing == item_id)
         });
         if same_item && let Some((entry_touch, slot)) = self.slots.get_mut(&key) {
             *entry_touch = touch;
@@ -324,7 +508,7 @@ impl ActiveMarkdownMap {
                 slot.item_id = Some(item_id.to_owned());
             }
             slot.next_offset_utf16 = next_offset_utf16;
-            return Arc::clone(&slot.session);
+            return Some(Arc::clone(&slot.session));
         }
 
         if !self.slots.contains_key(&key)
@@ -347,11 +531,12 @@ impl ActiveMarkdownMap {
                 ActiveMarkdownSlot {
                     item_id: Some(item_id.to_owned()),
                     next_offset_utf16,
+                    stream_epoch,
                     session,
                 },
             ),
         );
-        cloned
+        Some(cloned)
     }
 
     #[cfg(test)]
@@ -458,6 +643,9 @@ pub(crate) struct MegazordInner {
     pub(crate) notifications: Arc<NotificationCoordinatorHandle>,
     pub(crate) runtime: Mutex<RuntimeState>,
     pub(crate) active_markdown: Mutex<ActiveMarkdownMap>,
+    /// Monotonic lock-free epoch generator fencing `RuntimeState` and `ActiveMarkdownMap` without
+    /// ever nesting locks across concurrent `ingest_raw_frame` / `flush_coalesced` / lifecycle calls.
+    pub(crate) stream_epoch_counter: AtomicU64,
     pub(crate) metrics: AtomicBoundaryMetrics,
     pub(crate) listener_failures: AtomicU64,
     pub(crate) cache_writes_enabled: AtomicBool,

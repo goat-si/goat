@@ -184,14 +184,8 @@ pub fn parse_pipeline_frame(raw_json: &str) -> ParsedPipelineFrame {
                     .get("preview")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
-                is_running: obj
-                    .get("isRunning")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                needs_you: obj
-                    .get("needsYou")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                is_running: obj.get("isRunning").and_then(Value::as_bool),
+                needs_you: obj.get("needsYou").and_then(Value::as_bool),
             }
         }
         "outbox_ack" => {

@@ -24,7 +24,7 @@ struct ThreadPipelineState {
     meta: PipelineThreadMeta,
     seq: u64,
     active_run_id: Option<String>,
-    newest_run_seq: Option<u64>,
+    highest_lifecycle_seq: Option<u64>,
 }
 
 /// Pure, deterministic, WASM-safe core coordinator for the Megazord zero-ping-pong pipeline.
@@ -137,6 +137,20 @@ impl NativeClientRuntime {
         self.visible_deltas_queued_total = 0;
     }
 
+    /// Clear transient run-lifecycle state (`is_running`, `active_run_id`, `highest_lifecycle_seq`)
+    /// for every tracked thread in `environment_id` when its active socket closes so reconnects
+    /// never carry stale run guards or stuck `Working` status.
+    pub fn clear_environment_run_state(&mut self, environment_id: &str) {
+        for ((env, _), state) in &mut self.threads {
+            if env == environment_id {
+                state.active_run_id = None;
+                state.highest_lifecycle_seq = None;
+                state.meta.is_running = false;
+                state.meta.is_final = true;
+            }
+        }
+    }
+
     /// Process one parsed host frame inside Rust.
     ///
     /// - Updates per-thread state for ALL threads (visible and offscreen).
@@ -183,7 +197,7 @@ impl NativeClientRuntime {
                         },
                         seq: 0,
                         active_run_id: None,
-                        newest_run_seq: None,
+                        highest_lifecycle_seq: None,
                     });
 
                 entry.seq = entry.seq.saturating_add(1);
@@ -265,6 +279,8 @@ impl NativeClientRuntime {
                 let is_visible = self.is_thread_visible(environment_id, &thread_id);
                 let key = (environment_id.to_owned(), thread_id.clone());
                 let explicit_title = title.as_ref().is_some_and(|t| !t.is_empty());
+                let initial_running = is_running.unwrap_or(false);
+                let initial_needs_you = needs_you.unwrap_or(false);
                 let entry = self
                     .threads
                     .entry(key)
@@ -275,15 +291,15 @@ impl NativeClientRuntime {
                             title: title.clone().unwrap_or_else(|| thread_id.clone()),
                             title_explicit: explicit_title,
                             preview: String::new(),
-                            is_running,
-                            needs_you,
+                            is_running: initial_running,
+                            needs_you: initial_needs_you,
                             last_activity_ms: now_ms,
                             total_utf16_len: 0,
-                            is_final: !is_running,
+                            is_final: !initial_running,
                         },
                         seq: 0,
                         active_run_id: None,
-                        newest_run_seq: None,
+                        highest_lifecycle_seq: None,
                     });
                 if let Some(t) = title
                     && !t.is_empty()
@@ -294,18 +310,22 @@ impl NativeClientRuntime {
                 if let Some(p) = preview {
                     entry.meta.preview = truncate_utf8(&p, MAX_PREVIEW_BYTES);
                 }
-                entry.meta.is_running = is_running;
-                entry.meta.needs_you = needs_you;
-                entry.meta.is_final = !is_running;
-                entry.meta.last_activity_ms = now_ms;
-                let mut stream_actions = Vec::new();
-                if !is_running {
-                    entry.active_run_id = None;
-                    stream_actions.push(StreamLifecycleAction::FinishRun {
-                        environment_id: environment_id.to_owned(),
-                        thread_id,
-                    });
+                if let Some(flag) = needs_you {
+                    entry.meta.needs_you = flag;
                 }
+                let mut stream_actions = Vec::new();
+                if let Some(running) = is_running {
+                    entry.meta.is_running = running;
+                    entry.meta.is_final = !running;
+                    if !running {
+                        entry.active_run_id = None;
+                        stream_actions.push(StreamLifecycleAction::FinishRun {
+                            environment_id: environment_id.to_owned(),
+                            thread_id,
+                        });
+                    }
+                }
+                entry.meta.last_activity_ms = now_ms;
                 let meta = entry.meta.clone();
 
                 let suppressed = !is_visible;
@@ -344,7 +364,7 @@ impl NativeClientRuntime {
                         },
                         seq: 0,
                         active_run_id: None,
-                        newest_run_seq: None,
+                        highest_lifecycle_seq: None,
                     });
 
                 let mut meta_changed = false;
@@ -353,14 +373,14 @@ impl NativeClientRuntime {
                 for ev in events {
                     match ev {
                         ThreadLifecycleEvent::RunStarted { run_id, seq } => {
-                            if let (Some(incoming_seq), Some(newest_seq)) =
-                                (seq, entry.newest_run_seq)
-                                && incoming_seq < newest_seq
+                            if let (Some(incoming_seq), Some(highest_seq)) =
+                                (seq, entry.highest_lifecycle_seq)
+                                && incoming_seq <= highest_seq
                             {
                                 continue;
                             }
                             if let Some(incoming_seq) = seq {
-                                entry.newest_run_seq = Some(incoming_seq);
+                                entry.highest_lifecycle_seq = Some(incoming_seq);
                             }
                             entry.active_run_id = run_id;
                             entry.meta.is_running = true;
@@ -376,14 +396,23 @@ impl NativeClientRuntime {
                             run_id,
                             item_id,
                             item_type,
-                            ..
+                            seq,
                         } => {
+                            if let (Some(incoming_seq), Some(highest_seq)) =
+                                (seq, entry.highest_lifecycle_seq)
+                                && incoming_seq <= highest_seq
+                            {
+                                continue;
+                            }
                             let matches_current = entry
                                 .active_run_id
                                 .as_deref()
                                 .is_none_or(|cur| run_id.as_deref().is_none_or(|r| r == cur));
                             if !matches_current {
                                 continue;
+                            }
+                            if let Some(incoming_seq) = seq {
+                                entry.highest_lifecycle_seq = Some(incoming_seq);
                             }
                             entry.meta.last_activity_ms = now_ms;
                             let is_assistant_message =
@@ -395,13 +424,22 @@ impl NativeClientRuntime {
                                 is_assistant_message,
                             });
                         }
-                        ThreadLifecycleEvent::RunFinished { run_id, .. } => {
+                        ThreadLifecycleEvent::RunFinished { run_id, seq, .. } => {
+                            if let (Some(incoming_seq), Some(highest_seq)) =
+                                (seq, entry.highest_lifecycle_seq)
+                                && incoming_seq <= highest_seq
+                            {
+                                continue;
+                            }
                             let matches_current = entry
                                 .active_run_id
                                 .as_deref()
                                 .is_none_or(|cur| run_id.as_deref().is_none_or(|r| r == cur));
                             if !matches_current {
                                 continue;
+                            }
+                            if let Some(incoming_seq) = seq {
+                                entry.highest_lifecycle_seq = Some(incoming_seq);
                             }
                             entry.active_run_id = None;
                             entry.meta.is_running = false;
@@ -437,7 +475,7 @@ impl NativeClientRuntime {
                 let key = (environment_id.to_owned(), thread_id.clone());
                 let thread_meta = if let Some(entry) = self.threads.get_mut(&key) {
                     entry.active_run_id = None;
-                    entry.newest_run_seq = None;
+                    entry.highest_lifecycle_seq = None;
                     entry.meta.is_running = false;
                     entry.meta.is_final = true;
                     entry.meta.last_activity_ms = now_ms;

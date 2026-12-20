@@ -261,3 +261,109 @@ fn thread_event_batch_thread_reset_and_older_run_guards_behave_deterministically
     assert!(vd.replace);
     assert_eq!(vd.stream_kind.as_deref(), Some("assistant_text"));
 }
+
+#[test]
+fn duplicate_seq_replay_and_metadata_only_thread_status_and_env_clear_are_safe() {
+    let mut rt = NativeClientRuntime::new();
+    rt.set_active_surface(ClientSurface::Thread {
+        environment_id: "env-1".into(),
+        thread_id: "thr-seq".into(),
+    });
+
+    // Run r1 at seq 1..=3.
+    let _ = rt.process_parsed_frame(
+        "env-1",
+        parse_pipeline_frame(
+            r#"{"type":"thread_event","subId":"s1","threadId":"thr-seq","line":{"v":1,"seq":1,"at":"2026-12-20T00:00:00Z","type":"run.started","runId":"r1"}}"#,
+        ),
+        100,
+    );
+    // Duplicate same-seq run.started (seq 1 <= 1) must be ignored.
+    let dup_start = rt.process_parsed_frame(
+        "env-1",
+        parse_pipeline_frame(
+            r#"{"type":"thread_event","subId":"s1","threadId":"thr-seq","line":{"v":1,"seq":1,"at":"2026-12-20T00:00:00Z","type":"run.started","runId":"r1"}}"#,
+        ),
+        101,
+    );
+    assert!(dup_start.stream_actions.is_empty());
+
+    // Metadata-only activity_upsert omitting `isRunning` must NOT stop the running thread!
+    let meta_only = rt.process_parsed_frame(
+        "env-1",
+        parse_pipeline_frame(
+            r#"{"type":"activity_upsert","threadId":"thr-seq","title":"Renamed while running"}"#,
+        ),
+        102,
+    );
+    assert!(
+        meta_only.stream_actions.is_empty(),
+        "omitted isRunning must not emit FinishRun"
+    );
+    assert_eq!(
+        rt.thread_meta("env-1", "thr-seq")
+            .map(|m| (m.is_running, m.title.as_str())),
+        Some((true, "Renamed while running"))
+    );
+
+    // Finish r1 at seq 3 -> advances highest_lifecycle_seq to 3.
+    let _ = rt.process_parsed_frame(
+        "env-1",
+        parse_pipeline_frame(
+            r#"{"type":"thread_event","subId":"s1","threadId":"thr-seq","line":{"v":1,"seq":3,"at":"2026-12-20T00:00:01Z","type":"run.finished","runId":"r1","outcome":"completed"}}"#,
+        ),
+        105,
+    );
+    // Replaying seq 1 run.started (1 <= 3) or seq 2 item.completed (2 <= 3) or seq 3 run.finished (3 <= 3) must be ignored.
+    let replay_start = rt.process_parsed_frame(
+        "env-1",
+        parse_pipeline_frame(
+            r#"{"type":"thread_event","subId":"s1","threadId":"thr-seq","line":{"v":1,"seq":1,"at":"2026-12-20T00:00:00Z","type":"run.started","runId":"r1"}}"#,
+        ),
+        106,
+    );
+    assert!(replay_start.stream_actions.is_empty());
+    assert_eq!(
+        rt.thread_meta("env-1", "thr-seq").map(|m| m.is_running),
+        Some(false)
+    );
+    let replay_item = rt.process_parsed_frame(
+        "env-1",
+        parse_pipeline_frame(
+            r#"{"type":"thread_event","subId":"s1","threadId":"thr-seq","line":{"v":1,"seq":2,"at":"2026-12-20T00:00:00Z","type":"item.completed","runId":"r1","item":{"id":"a1","type":"assistant_message"}}}"#,
+        ),
+        107,
+    );
+    assert!(replay_item.stream_actions.is_empty());
+
+    // Start r2 at seq 4, then clear_environment_run_state (simulating socket close) resets guards!
+    let _ = rt.process_parsed_frame(
+        "env-1",
+        parse_pipeline_frame(
+            r#"{"type":"thread_event","subId":"s1","threadId":"thr-seq","line":{"v":1,"seq":4,"at":"2026-12-20T00:00:02Z","type":"run.started","runId":"r2"}}"#,
+        ),
+        110,
+    );
+    assert_eq!(
+        rt.thread_meta("env-1", "thr-seq").map(|m| m.is_running),
+        Some(true)
+    );
+    rt.clear_environment_run_state("env-1");
+    assert_eq!(
+        rt.thread_meta("env-1", "thr-seq").map(|m| m.is_running),
+        Some(false)
+    );
+    // After reconnect (new epoch starting at seq 1), seq 1 is accepted cleanly!
+    let after_reconnect = rt.process_parsed_frame(
+        "env-1",
+        parse_pipeline_frame(
+            r#"{"type":"thread_event","subId":"s1","threadId":"thr-seq","line":{"v":1,"seq":1,"at":"2026-12-20T00:00:03Z","type":"run.started","runId":"r3"}}"#,
+        ),
+        120,
+    );
+    assert_eq!(after_reconnect.stream_actions.len(), 1);
+    assert_eq!(
+        rt.thread_meta("env-1", "thr-seq").map(|m| m.is_running),
+        Some(true)
+    );
+}

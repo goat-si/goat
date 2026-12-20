@@ -58,8 +58,8 @@ pub enum ParsedPipelineFrame {
         thread_id: String,
         title: Option<String>,
         preview: Option<String>,
-        is_running: bool,
-        needs_you: bool,
+        is_running: Option<bool>,
+        needs_you: Option<bool>,
     },
     ThreadLifecycle {
         thread_id: String,
