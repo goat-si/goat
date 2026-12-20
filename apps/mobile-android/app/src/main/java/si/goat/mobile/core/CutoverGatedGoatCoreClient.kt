@@ -29,6 +29,9 @@ import si.goat.mobile.core.pairing.PenPairingOutcome
 import si.goat.mobile.core.pairing.PenPairingRequest
 import si.goat.mobile.core.pairing.PenPairingView
 import si.goat.mobile.core.pairing.PullRequestRouting
+import si.goat.mobile.features.goatbotfull.GoatBotFullService
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.features.settingssuite.SettingsSuiteService
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -41,22 +44,72 @@ import java.util.concurrent.ConcurrentHashMap
  * main thread.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class CutoverGatedGoatCoreClient(
+class CutoverGatedGoatCoreClient private constructor(
     override val penChannel: PenChannel,
     private val cutoverState: StateFlow<CutoverMigrationState>,
     private val underlyingProvider: () -> GoatCoreClient,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val preferencesStore: AppPreferencesStore? = null,
-) : GoatCoreClient, GoatBotRosterClient {
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val preferencesStore: AppPreferencesStore?,
+    private val resolvedClientFlow: MutableStateFlow<GoatCoreClient?>,
+    private val delegates: CutoverGatedGoatCoreClientDelegates,
+) : GoatCoreClient,
+    GoatBotRosterClient,
+    GitHostCalls by delegates,
+    NotesHostCalls by delegates,
+    MediaHostCalls by delegates,
+    PullRequestCoreCalls by delegates,
+    GoatRichContentHost by delegates,
+    Wave12GCloudCoreCalls by delegates,
+    ComposerAttachHostCalls by delegates,
+    InboxQueueClient by delegates,
+    ThreadsListActionsClient by delegates,
+    LiveViewHostRpc by delegates {
 
-    private val resolvedClientFlow = MutableStateFlow<GoatCoreClient?>(null)
+    constructor(
+        penChannel: PenChannel,
+        cutoverState: StateFlow<CutoverMigrationState>,
+        underlyingProvider: () -> GoatCoreClient,
+        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        preferencesStore: AppPreferencesStore? = null,
+    ) : this(
+        penChannel = penChannel,
+        cutoverState = cutoverState,
+        underlyingProvider = underlyingProvider,
+        scope = scope,
+        ioDispatcher = ioDispatcher,
+        preferencesStore = preferencesStore,
+        resolvedClientFlow = MutableStateFlow(null),
+    )
+
+    private constructor(
+        penChannel: PenChannel,
+        cutoverState: StateFlow<CutoverMigrationState>,
+        underlyingProvider: () -> GoatCoreClient,
+        scope: CoroutineScope,
+        ioDispatcher: CoroutineDispatcher,
+        preferencesStore: AppPreferencesStore?,
+        resolvedClientFlow: MutableStateFlow<GoatCoreClient?>,
+    ) : this(
+        penChannel = penChannel,
+        cutoverState = cutoverState,
+        underlyingProvider = underlyingProvider,
+        scope = scope,
+        ioDispatcher = ioDispatcher,
+        preferencesStore = preferencesStore,
+        resolvedClientFlow = resolvedClientFlow,
+        delegates = CutoverGatedGoatCoreClientDelegates(scope, cutoverState, resolvedClientFlow),
+    )
+
     private val resolveMutex = Mutex()
     private val preferencesLock = Any()
 
     private val gatedPreferences = MutableStateFlow(preferencesStore?.load() ?: AppPreferences())
 
     init {
+        delegates.resolveClient = ::resolveActiveClientOffMain
+        delegates.gateMessage = ::gateReason
         scope.launch(ioDispatcher) {
             cutoverState.collect { state ->
                 if (isCutoverAllowed(state) && resolvedClientFlow.value == null) {
@@ -491,4 +544,41 @@ class CutoverGatedGoatCoreClient(
     override suspend fun refreshUsageLimits(
         environmentIds: Set<String>?,
     ): CoreValueResult<UsageSnapshotData> = gatedValue { it.refreshUsageLimits(environmentIds) }
+
+    override suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean): CoreValueResult<ScopedUsageLedgerData> =
+        gatedValue { it.loadScopedUsageLedger(target, refresh) }
+
+    override suspend fun consumeUsageResetCredit(environmentId: String, accountId: String, creditId: String?): CoreValueResult<UsageResetCreditOutcome> =
+        gatedValue { it.consumeUsageResetCredit(environmentId, accountId, creditId) }
+
+    override suspend fun enableCursorKeychainUsage(environmentId: String): CoreActionResult =
+        gatedAction { it.enableCursorKeychainUsage(environmentId) }
+
+    override suspend fun loadFleetUsageSnapshot(): CoreValueResult<UsageFleetOverview> =
+        gatedValue { it.loadFleetUsageSnapshot() }
+
+    override val newTaskCatalog: StateFlow<NewTaskCatalog> get() = delegates.newTaskCatalog
+    override suspend fun loadNewTaskModels(environmentId: String, projectId: String) = gatedValue { it.loadNewTaskModels(environmentId, projectId) }
+    override suspend fun loadNewTaskBranches(environmentId: String, projectId: String, query: String, cursor: String?) = gatedValue { it.loadNewTaskBranches(environmentId, projectId, query, cursor) }
+    override suspend fun checkoutNewTaskBranch(environmentId: String, projectId: String, branch: String) = gatedValue { it.checkoutNewTaskBranch(environmentId, projectId, branch) }
+    override suspend fun startNewTask(request: NewTaskStartRequest) = gatedValue { it.startNewTask(request) }
+    override suspend fun rememberNewTaskProject(ref: NewTaskProjectRef) = gatedAction { it.rememberNewTaskProject(ref) }
+    override suspend fun findPullRequestThread(environmentId: String, projectId: String, repository: String, number: Int) = gatedValue { it.findPullRequestThread(environmentId, projectId, repository, number) }
+    override suspend fun loadPullRequestHead(environmentId: String, projectId: String, repository: String, number: Int) = gatedValue { it.loadPullRequestHead(environmentId, projectId, repository, number) }
+    override suspend fun prepareFleetStartAttachments(transportEnvironmentId: String, requestId: String, attachments: List<ComposerAttachment>) = gatedValue { it.prepareFleetStartAttachments(transportEnvironmentId, requestId, attachments) }
+    override suspend fun startFleetThread(request: NewTaskFleetStartRequest): NewTaskFleetStartResult =
+        resolveActiveClientOffMain()?.startFleetThread(request) ?: NewTaskFleetStartResult.Refused(gateReason())
+    override suspend fun reconnectNewTaskEnvironment(environmentId: String) = gatedAction { it.reconnectNewTaskEnvironment(environmentId) }
+    override suspend fun openNewTaskFleetMachine(transportEnvironmentId: String, machineEnvironmentId: String) = gatedValue { it.openNewTaskFleetMachine(transportEnvironmentId, machineEnvironmentId) }
+    override suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String) = gatedAction { it.rememberNewTaskExecutionMachine(hostEnvironmentId, machineEnvironmentId) }
+
+    override val settingsSuite: SettingsSuiteService get() = delegates.settingsSuite
+    override fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService = delegates.goatBotFull(botId, rosterEnvironmentId)
+
+    override suspend fun loadPaletteProjects() = gatedValue { it.loadPaletteProjects() }
+    override suspend fun searchThreadMessages(environmentIds: List<String>, query: String) = gatedValue { it.searchThreadMessages(environmentIds, query) }
+    override suspend fun hostMemoryAvailable(environmentId: String) = gatedValue { it.hostMemoryAvailable(environmentId) }
+
+    override suspend fun forkThreadFromMessage(threadId: String, messageId: String) = gatedPair { it.forkThreadFromMessage(threadId, messageId) }
+    override suspend fun loadOlderThreadHistory(threadId: String) = gatedAction { it.loadOlderThreadHistory(threadId) }
 }

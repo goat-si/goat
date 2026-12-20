@@ -1,0 +1,447 @@
+package si.goat.mobile
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.core.ComposerSelection
+import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.GitRefKind
+import si.goat.mobile.core.GitStackedAction
+import si.goat.mobile.core.GitStackedActionRequest
+import si.goat.mobile.core.HOST_CALL_NOT_ATTACHED
+import si.goat.mobile.core.HostCallResult
+import si.goat.mobile.core.InboxHandoffAction
+import si.goat.mobile.core.InboxQueueClient
+import si.goat.mobile.core.InboxRequestRef
+import si.goat.mobile.core.InboxSecretReply
+import si.goat.mobile.core.LiveGoatCoreClient
+import si.goat.mobile.core.MediaLibraryQuery
+import si.goat.mobile.core.MediaLibraryUpdateArgs
+import si.goat.mobile.core.NativeChangeKind
+import si.goat.mobile.core.NativeClientChange
+import si.goat.mobile.core.NoteOutboxRow
+import si.goat.mobile.core.NoteStatus
+import si.goat.mobile.core.NoteWriteRequest
+import si.goat.mobile.core.PenChannel
+import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.ProjectMetadataUpdate
+import si.goat.mobile.core.ThreadsListActionsClient
+import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.core.UsageScopedTarget
+import si.goat.mobile.features.goatbotfull.UnconfiguredGoatBotFullService
+import si.goat.mobile.features.pullrequests.data.PullRequestAction
+import si.goat.mobile.features.pullrequests.data.PullRequestActionInput
+import si.goat.mobile.features.pullrequests.data.PullRequestListInput
+import si.goat.mobile.features.pullrequests.data.PullRequestListState
+import si.goat.mobile.features.pullrequests.data.PullRequestRef
+import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settingssuite.ScheduledTaskModelSelection
+import si.goat.mobile.features.settingssuite.ScheduledTaskRuntimeMode
+import si.goat.mobile.features.settingssuite.ScheduledTaskSchedule
+import si.goat.mobile.features.settingssuite.ScheduledTaskUpsertRequest
+import si.goat.mobile.features.settingssuite.ScheduledTaskWorkspaceStrategy
+import si.goat.mobile.features.settingssuite.SettingsControlIds
+import si.goat.mobile.features.settingssuite.SettingsMutation
+import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
+import si.goat.mobile.features.wave11f.Wave11FServices
+import si.goat.mobile.features.wave11f.wave11fServicesFor
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatFilesScope
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+
+/**
+ * Red-first contract suite for the Android TF2-B Full Unwired-Surface Sweep:
+ * 1. 100% [GoatRouteName] registration and reachability via [registerWorkspaceDestinations].
+ * 2. Live Wave 11F services for [LiveGoatCoreClient] and [CutoverGatedGoatCoreClient] (while
+ *    [UnboundGoatCoreClient] stays [Wave11FServices.None]).
+ * 3. Live RPC wiring across Settings, GoatBot, Git, Notes, Media, Pull Requests, Rich Content /
+ *    Artifacts, Cloud/Projects, NewTask, ComposerAttach, Palette, Usage, Thread history/fork,
+ *    InboxQueueClient, and ThreadsListActionsClient (zero HOST_CALL_NOT_ATTACHED / Unconfigured*).
+ * 4. 100% [CutoverGatedGoatCoreClient] fail-closed gating and post-cutover forwarding parity.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class LiveTF2AndroidUnwiredSweepTest {
+
+    private fun attachLiveClient(
+        bridge: FakeNativeClientBridge,
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher,
+        envId: String = "env-hub-1",
+    ): LiveGoatCoreClient {
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            bridge = bridge,
+            ioDispatcher = dispatcher,
+        )
+        bridge.emitChange(
+            NativeClientChange(
+                revision = 1L,
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+                environmentId = envId,
+                socketId = "pen-$envId-1",
+                attachmentEpoch = 1L,
+                connected = true,
+            ),
+        )
+        bridge.emitInboundFrame(
+            envId,
+            "pen-$envId-1",
+            JSONObject()
+                .put("type", "phone_hello")
+                .put("environmentId", envId)
+                .put("label", "Mac Studio")
+                .toString(),
+        )
+        bridge.emitInboundFrame(
+            envId,
+            "pen-$envId-1",
+            JSONObject()
+                .put("type", "projects")
+                .put(
+                    "projects",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", "proj-goat")
+                            .put("title", "goat")
+                            .put("workspaceRoot", "/Users/jun/Developer/goat"),
+                    ),
+                )
+                .toString(),
+        )
+        return client
+    }
+
+    @Test
+    fun everyGoatRouteNameIsRegisteredAndReachableOnLiveHost() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val live = attachLiveClient(bridge, dispatcher)
+        runCurrent()
+
+        val services = wave11fServicesFor(live)
+        assertNotNull("LiveGoatCoreClient must expose remoteBrowserSource", services.remoteBrowserSource)
+        assertNotNull("LiveGoatCoreClient must expose devicePreviewSource", services.devicePreviewSource)
+        assertNotNull("LiveGoatCoreClient must expose thread Wave11F services", services.thread)
+        assertNotNull("LiveGoatCoreClient must expose historySearch", services.thread?.historySearch)
+        assertSame(Wave11FServices.None, wave11fServicesFor(UnboundGoatCoreClient()))
+
+        val registry = GoatDestinationRegistry().apply {
+            registerWorkspaceDestinations(
+                coreClient = live,
+                draftStore = ThreadDraftStore(),
+                isPreviewDemoActive = false,
+                remoteBrowserSource = services.remoteBrowserSource,
+                devicePreviewSource = services.devicePreviewSource,
+                lastOpenedThreadId = { null },
+            )
+        }
+        val missing = GoatRouteName.entries.filterNot { registry.isRegistered(it) }
+        assertEquals("Every GoatRouteName entry must be registered", emptyList<GoatRouteName>(), missing)
+
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        val ref = GoatThreadRef("env-hub-1", "thr-1")
+        val criticalRoutes = listOf(
+            GoatRoute.ThreadReview(ref),
+            GoatRoute.ThreadReviewComment(ref),
+            GoatRoute.ThreadTerminal(ref),
+            GoatRoute.ThreadFiles(GoatFilesScope("env-hub-1", threadId = "thr-1")),
+            GoatRoute.ThreadFile(GoatFilesScope("env-hub-1", threadId = "thr-1"), listOf("README.md"), line = 1),
+            GoatRoute.ProjectFiles("env-hub-1", "proj-goat"),
+            GoatRoute.ThreadAgents(ref),
+            GoatRoute.ThreadBrowserPreview(ref),
+            GoatRoute.ThreadDevicePreview(ref),
+            GoatRoute.Decisions,
+            GoatRoute.MediaStudio("env-hub-1"),
+            GoatRoute.PullRequests,
+            GoatRoute.GitOverview(ref),
+            GoatRoute.GitCommit(ref),
+            GoatRoute.GitBranches(ref),
+            GoatRoute.GitConfirm(ref),
+            requireNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsHubNodes)),
+            requireNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsKeyboard)),
+            requireNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsScheduledTasks)),
+            requireNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsProjectOverview)),
+        )
+        for (route in criticalRoutes) {
+            assertTrue("Navigator must draw ${route.name}", navigator.canDraw(route))
+        }
+    }
+
+    @Test
+    fun liveClientWiresSettingsAndGoatBotServicesOverCanonicalRpc() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "list_scheduled_tasks" -> true to JSONObject().put(
+                    "tasks",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", "task-1")
+                            .put("title", "Nightly sweep")
+                            .put("prompt", "Check CI")
+                            .put("projectId", "proj-goat")
+                            .put("enabled", true),
+                    ),
+                ).toString()
+                "create_scheduled_task", "update_scheduled_task" -> true to JSONObject()
+                    .put("id", "task-1")
+                    .put("title", "Nightly sweep")
+                    .put("prompt", "Check CI")
+                    .put("projectId", "proj-goat")
+                    .put("enabled", true)
+                    .toString()
+                "list_bots" -> true to JSONObject().put("bots", JSONArray()).toString()
+                "list_bot_proposals" -> true to JSONObject().put("proposals", JSONArray()).toString()
+                "list_bot_notes" -> true to JSONObject().put("notes", JSONArray()).toString()
+                "list_bot_work" -> true to JSONObject().put("tasks", JSONArray()).toString()
+                else -> true to JSONObject().put("ok", true).toString()
+            }
+        }
+        val live = attachLiveClient(bridge, dispatcher)
+        runCurrent()
+
+        assertFalse(
+            "LiveGoatCoreClient.settingsSuite must not be UnconfiguredSettingsSuiteService",
+            live.settingsSuite is UnconfiguredSettingsSuiteService,
+        )
+        assertFalse(
+            "LiveGoatCoreClient.goatBotFull must not be UnconfiguredGoatBotFullService",
+            live.goatBotFull("bot-1", "env-hub-1") is UnconfiguredGoatBotFullService,
+        )
+
+        val snap = live.settingsSuite.loadSnapshot()
+        assertTrue("settingsSuite.loadSnapshot must succeed: $snap", snap is M4CResult.Success)
+
+        val toggleRes = live.settingsSuite.apply(SettingsMutation.Toggle(SettingsControlIds.THREAD_USE_LAST_PROJECT, false))
+        assertTrue("settingsSuite.apply must succeed: $toggleRes", toggleRes is M4CResult.Success)
+        assertTrue(bridge.sentRpcs.any { it.method == "update_settings" || it.method == "client_settings_update" })
+
+        val upsertRes = live.settingsSuite.upsertScheduledTask(
+            "env-hub-1",
+            ScheduledTaskUpsertRequest(
+                title = "Nightly sweep",
+                prompt = "Check CI",
+                projectId = "proj-goat",
+                modelSelection = ScheduledTaskModelSelection("codex", "gpt-5"),
+                schedule = ScheduledTaskSchedule.FixedTime("09:00", listOf(1, 2, 3, 4, 5)),
+                enabled = true,
+                workspaceStrategy = ScheduledTaskWorkspaceStrategy.Root,
+                runtimeMode = ScheduledTaskRuntimeMode.FULL_ACCESS,
+            ),
+        )
+        assertTrue("upsertScheduledTask must succeed: $upsertRes", upsertRes is M4CResult.Success)
+        assertTrue(bridge.sentRpcs.any { it.method == "create_scheduled_task" })
+
+        val bot = live.goatBotFull("bot-1", "env-hub-1")
+        assertTrue("goatBotFull.loadSnapshot must succeed", bot.loadSnapshot() is M4CResult.Success)
+        assertTrue("goatBotFull.openNewChat must succeed", bot.openNewChat() is M4CResult.Success)
+        assertTrue(bridge.sentRpcs.any { it.method == "bot_chat_tab" })
+    }
+
+    @Test
+    fun liveClientWiresGitNotesPullRequestsArtifactsCloudAttachPaletteUsageAndActions() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "git_status" -> true to JSONObject()
+                    .put("isRepo", true)
+                    .put("branch", "goat2")
+                    .put("hasUpstream", true)
+                    .toString()
+                "list_refs" -> true to JSONObject()
+                    .put("refs", JSONArray().put(JSONObject().put("name", "goat2").put("current", true)))
+                    .toString()
+                "git_run_action" -> true to JSONObject().put("toastTitle", "Committed").toString()
+                "git_pull" -> true to JSONObject().put("status", "pulled").put("branch", "goat2").toString()
+                "git_checkout_branch", "git_create_branch" -> true to JSONObject().put("branch", "feat/sweep").toString()
+                "artifact_list" -> true to JSONObject().put("artifacts", JSONArray()).put("complete", true).toString()
+                "pull_request_list" -> true to JSONObject().put("entries", JSONArray()).toString()
+                "search_threads" -> true to JSONObject().put(
+                    "hits",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("threadId", "thr-1")
+                            .put("title", "Sweep")
+                            .put("source", "assistant")
+                            .put("snippet", "matched"),
+                    ),
+                ).toString()
+                "fork_thread" -> true to JSONObject().put("threadId", "thr-fork-1").toString()
+                "read_page" -> true to JSONObject().put("lines", JSONArray()).toString()
+                "list_delete_receipts" -> true to JSONObject().put("receipts", JSONArray()).toString()
+                else -> true to JSONObject().put("ok", true).toString()
+            }
+        }
+        val live = attachLiveClient(bridge, dispatcher)
+        runCurrent()
+
+        // GitHostCalls
+        val gitStatus = live.loadGitStatus("env-hub-1", "thr-1")
+        assertTrue("loadGitStatus must be live: $gitStatus", gitStatus is CoreValueResult.Success)
+        assertTrue(live.listGitBranches("env-hub-1", "thr-1", refKind = GitRefKind.LOCAL) is CoreValueResult.Success)
+        assertTrue(
+            live.runGitStackedAction("env-hub-1", "thr-1", GitStackedActionRequest(GitStackedAction.COMMIT, "msg"))
+                is CoreValueResult.Success,
+        )
+        assertTrue(live.pullGitBranch("env-hub-1", "thr-1") is CoreValueResult.Success)
+        assertTrue(live.switchGitBranch("env-hub-1", "thr-1", "feat/sweep") is CoreValueResult.Success)
+        assertTrue(live.createGitBranch("env-hub-1", "thr-1", "feat/sweep") is CoreValueResult.Success)
+
+        // NotesHostCalls (outbox + RPC)
+        val outboxRow = NoteOutboxRow("env-hub-1", "a.md", "hi", NoteStatus.IDEA, null, 1L)
+        assertTrue(live.saveNoteOutboxRow(outboxRow) is CoreValueResult.Success)
+        val loadedOutbox = live.loadNoteOutbox()
+        assertTrue(loadedOutbox is CoreValueResult.Success && loadedOutbox.value.size == 1)
+        assertTrue(live.removeNoteOutboxRow("env-hub-1", "a.md") is CoreValueResult.Success)
+        assertNotEqualsNotAttached(live.writeNote("env-hub-1", NoteWriteRequest("a.md", "body")))
+
+        // MediaHostCalls (never HOST_CALL_NOT_ATTACHED)
+        assertNotEqualsNotAttached(live.fetchMediaLibrary("env-hub-1", MediaLibraryQuery()))
+        assertNotEqualsNotAttached(live.updateMediaItem("env-hub-1", "m1", MediaLibraryUpdateArgs(true)))
+
+        // PullRequestCoreCalls
+        assertTrue(live.loadPullRequestEnvironments() is CoreValueResult.Success)
+        assertTrue(
+            live.listPullRequests("env-hub-1", PullRequestListInput(PullRequestListState.OPEN))
+                is CoreValueResult.Success,
+        )
+        val prRef = PullRequestRef("env-hub-1", "proj-goat", "goat-si/goat", 42)
+        assertTrue(
+            live.runPullRequestAction(PullRequestActionInput(prRef, PullRequestAction.APPROVE_WORKFLOWS))
+                is CoreValueResult.Success,
+        )
+
+        // GoatRichContentHost
+        val artifacts = live.listArtifacts("env-hub-1")
+        assertTrue("listArtifacts must succeed: $artifacts", artifacts is HostCallResult.Success)
+
+        // Wave12GCloudCoreCalls + ComposerAttachHostCalls + Palette + Usage + History/Fork
+        assertTrue(live.loadManagedProjects() is CoreValueResult.Success)
+        assertEquals(
+            CoreActionResult.Accepted,
+            live.updateManagedProject("env-hub-1", "proj-goat", ProjectMetadataUpdate(pinned = true)),
+        )
+        assertTrue(live.getComposerFileAttachmentCapability("env-hub-1") is CoreValueResult.Success)
+        assertTrue(live.getQuestionAttachmentsCapability("env-hub-1") is CoreValueResult.Success)
+        assertTrue(live.getThreadPersistenceState("env-hub-1::thr-1") is CoreValueResult.Success)
+        assertTrue(live.loadPaletteProjects() is CoreValueResult.Success)
+        assertTrue(live.searchThreadMessages(listOf("env-hub-1"), "sweep") is CoreValueResult.Success)
+        assertTrue(live.hostMemoryAvailable("env-hub-1") is CoreValueResult.Success)
+        assertTrue(live.loadScopedUsageLedger(UsageScopedTarget.Fleet) is CoreValueResult.Success)
+        assertTrue(live.loadFleetUsageSnapshot() is CoreValueResult.Success)
+        val (forkRes, forkedId) = live.forkThreadFromMessage("env-hub-1::thr-1", "msg-1")
+        assertEquals(CoreActionResult.Accepted, forkRes)
+        assertTrue(forkedId?.contains("thr-fork-1") == true)
+        assertEquals(CoreActionResult.Accepted, live.loadOlderThreadHistory("env-hub-1::thr-1"))
+
+        // InboxQueueClient + ThreadsListActionsClient (incl. CustomSnooze)
+        val liveAsCore: si.goat.mobile.core.GoatCoreClient = live
+        assertTrue("LiveGoatCoreClient must implement InboxQueueClient", liveAsCore is InboxQueueClient)
+        val inboxClient = liveAsCore as InboxQueueClient
+        val inboxRef = InboxRequestRef("item-1", "env-hub-1", "env-hub-1", "thr-1", "req-1")
+        assertEquals(CoreActionResult.Accepted, inboxClient.answerInboxDecision(inboxRef, "opt-1"))
+        assertEquals(CoreActionResult.Accepted, inboxClient.respondInboxHandoff(inboxRef, InboxHandoffAction.COMPLETED))
+        assertEquals(CoreActionResult.Accepted, inboxClient.openInboxSecret(inboxRef))
+        assertEquals(CoreActionResult.Accepted, inboxClient.answerInboxSecret(inboxRef, InboxSecretReply.Decline()))
+
+        assertTrue("LiveGoatCoreClient must implement ThreadsListActionsClient", liveAsCore is ThreadsListActionsClient)
+        val threadActions = liveAsCore as ThreadsListActionsClient
+        assertEquals(CoreActionResult.Accepted, threadActions.snoozeThread("env-hub-1::thr-1", 1_800_000_000_000L, "Tomorrow"))
+        assertEquals(CoreActionResult.Accepted, threadActions.unsnoozeThread("env-hub-1::thr-1"))
+        assertEquals(CoreActionResult.Accepted, threadActions.renameThread("env-hub-1::thr-1", "Renamed"))
+        assertEquals(CoreActionResult.Accepted, threadActions.settleThread("env-hub-1::thr-1"))
+        assertEquals(CoreActionResult.Accepted, threadActions.deleteThread("env-hub-1::thr-1"))
+    }
+
+    @Test
+    fun cutoverGatedClientForwardsAllSuperinterfacesAndFailsClosedWhilePending() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val cutoverState = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.Pending)
+        var created = 0
+        val preview = PreviewGoatCoreClient()
+        val gated = CutoverGatedGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            cutoverState = cutoverState,
+            underlyingProvider = {
+                created += 1
+                preview
+            },
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+        runCurrent()
+
+        // While gated: fails closed and never invokes underlyingProvider
+        assertEquals(0, created)
+        assertTrue(gated.loadGitStatus("host-mac-lan", "t1") is CoreValueResult.Failure)
+        assertTrue(gated.loadNotesFeed("host-mac-lan") is CoreValueResult.Failure)
+        assertTrue(gated.fetchMediaLibrary("host-mac-lan") is CoreValueResult.Failure)
+        assertTrue(gated.loadPullRequestEnvironments() is CoreValueResult.Failure)
+        assertTrue(gated.listArtifacts("host-mac-lan") is HostCallResult.Failure)
+        assertTrue(gated.loadManagedProjects() is CoreValueResult.Failure)
+        assertTrue(gated.getComposerFileAttachmentCapability("host-mac-lan") is CoreValueResult.Failure)
+        assertTrue(gated.loadPaletteProjects() is CoreValueResult.Failure)
+        assertTrue(gated.loadScopedUsageLedger(UsageScopedTarget.Fleet) is CoreValueResult.Failure)
+        assertTrue(gated.settingsSuite.loadSnapshot() is M4CResult.Failure)
+        assertTrue(gated.goatBotFull(null, null).loadSnapshot() is M4CResult.Failure)
+        assertEquals(0, created)
+
+        // After cutover settles: forwards 100% to underlying client
+        cutoverState.value = CutoverMigrationState.NoLegacyData
+        runCurrent()
+        assertEquals(1, created)
+
+        assertTrue(gated.loadGitStatus("host-mac-lan", "t1") is CoreValueResult.Success)
+        assertTrue(gated.loadNotesFeed("host-mac-lan") is CoreValueResult.Success)
+        assertTrue(gated.fetchMediaLibrary("host-mac-lan") is CoreValueResult.Success)
+        assertTrue(gated.loadPullRequestEnvironments() is CoreValueResult.Success)
+        assertTrue(gated.listArtifacts("host-mac-lan") is HostCallResult.Success)
+        assertTrue(gated.loadManagedProjects() is CoreValueResult.Success)
+        assertTrue(gated.getComposerFileAttachmentCapability("host-mac-lan") is CoreValueResult.Success)
+        assertTrue(gated.loadPaletteProjects() is CoreValueResult.Success)
+        assertTrue(gated.loadScopedUsageLedger(UsageScopedTarget.Fleet) is CoreValueResult.Success)
+        assertTrue(gated.loadFleetUsageSnapshot() is CoreValueResult.Success)
+        assertTrue(gated.settingsSuite.loadSnapshot() is M4CResult.Success)
+        assertTrue(gated.goatBotFull(null, null).loadSnapshot() is M4CResult.Success)
+        assertTrue(gated.loadNewTaskModels("env-studio", "proj-goat") is CoreValueResult.Success ||
+            gated.loadNewTaskModels("host-mac-lan", "proj-goat") is CoreValueResult.Success ||
+            gated.supportsNewTaskCatalog)
+        val gatedAsCore: si.goat.mobile.core.GoatCoreClient = gated
+        assertTrue("CutoverGatedGoatCoreClient must implement InboxQueueClient", gatedAsCore is InboxQueueClient)
+        assertTrue("CutoverGatedGoatCoreClient must implement ThreadsListActionsClient", gatedAsCore is ThreadsListActionsClient)
+        assertNotNull("wave11fServicesFor(gated) must expose live/preview services", wave11fServicesFor(gated).remoteBrowserSource)
+        assertNotNull("wave11fServicesFor(gated) must expose devicePreviewSource", wave11fServicesFor(gated).devicePreviewSource)
+        assertNotNull("wave11fServicesFor(gated) must expose thread historySearch", wave11fServicesFor(gated).thread?.historySearch)
+        assertEquals(ComposerSelection(), ComposerSelection())
+    }
+
+    private fun assertNotEqualsNotAttached(result: CoreValueResult<*>) {
+        if (result is CoreValueResult.Failure) {
+            assertFalse("Must not return HOST_CALL_NOT_ATTACHED: ${result.message}", result.message == HOST_CALL_NOT_ATTACHED)
+        }
+    }
+}

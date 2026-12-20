@@ -28,6 +28,14 @@ internal data class InboxResolutionMeta(
  * `thread_event_batch`, `thread_caught_up`, `error`) arriving over the live Pen WebSocket and
  * projects them into [WorkspaceSnapshot] and [ThreadDetailSnapshot].
  */
+internal data class LiveProjectRecord(
+    val id: String,
+    val title: String,
+    val workspaceRoot: String,
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
+)
+
 internal class LiveGoatCoreClientFrames(
     private val workspaceFlow: MutableStateFlow<WorkspaceSnapshot>,
     private val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
@@ -42,7 +50,17 @@ internal class LiveGoatCoreClientFrames(
     private val cardsLock = Any()
     private val cardsByEnv = LinkedHashMap<String, LinkedHashMap<String, ThreadSummary>>()
     private val projectNamesByEnv = LinkedHashMap<String, Map<String, String>>()
+    private val projectsByEnv = LinkedHashMap<String, List<LiveProjectRecord>>()
     private val cardProjectIdByScopedId = LinkedHashMap<String, String>()
+    private val _projectsVersion = MutableStateFlow(0L)
+    val projectsVersion: kotlinx.coroutines.flow.StateFlow<Long> = _projectsVersion
+
+    fun projectsForEnvironment(environmentId: String): List<LiveProjectRecord> =
+        synchronized(cardsLock) { projectsByEnv[environmentId].orEmpty() }
+
+    fun allProjects(): List<Pair<String, LiveProjectRecord>> = synchronized(cardsLock) {
+        projectsByEnv.flatMap { (envId, list) -> list.map { envId to it } }
+    }
 
     private val inboxLock = Any()
     private val inboxByEnv = LinkedHashMap<String, List<InboxItem>>()
@@ -87,7 +105,9 @@ internal class LiveGoatCoreClientFrames(
         synchronized(cardsLock) {
             cardsByEnv.remove(environmentId)?.keys?.forEach(cardProjectIdByScopedId::remove)
             projectNamesByEnv.remove(environmentId)
+            projectsByEnv.remove(environmentId)
         }
+        _projectsVersion.value += 1L
         synchronized(inboxLock) {
             inboxByEnv.remove(environmentId)
             pendingInboxParts.remove(environmentId)
@@ -189,28 +209,43 @@ internal class LiveGoatCoreClientFrames(
     private fun handleProjectsFrame(environmentId: String, root: JSONObject) {
         val arr = root.optJSONArray("projects") ?: return
         val map = LinkedHashMap<String, String>(arr.length())
+        val records = ArrayList<LiveProjectRecord>(arr.length())
         for (i in 0 until arr.length()) {
             val proj = arr.optJSONObject(i) ?: continue
             val id = proj.optNonNullString("id").trim()
             if (id.isEmpty()) continue
+            val workspaceRoot = proj.optNonNullString("workspaceRoot").trim()
             val title = proj.optNonNullString("title").trim()
                 .ifEmpty { proj.optNonNullString("name").trim() }
-                .ifEmpty { LiveGoatCoreClientProjections.lastPathSegment(proj.optNonNullString("workspaceRoot")).orEmpty() }
+                .ifEmpty { LiveGoatCoreClientProjections.lastPathSegment(workspaceRoot).orEmpty() }
             if (title.isNotEmpty()) map[id] = title
+            records.add(
+                LiveProjectRecord(
+                    id = id,
+                    title = title.ifEmpty { id },
+                    workspaceRoot = workspaceRoot,
+                    pinned = proj.optBoolean("pinned", proj.optNonNullString("pinnedAt").isNotBlank()),
+                    archived = proj.optBoolean("archived", proj.optNonNullString("archivedAt").isNotBlank()),
+                ),
+            )
         }
         val updatedProjectsByScopedId = LinkedHashMap<String, String>()
         synchronized(cardsLock) {
             projectNamesByEnv[environmentId] = map
-            val envCards = cardsByEnv[environmentId] ?: return
-            for ((scopedId, summary) in envCards.entries.toList()) {
-                val pid = cardProjectIdByScopedId[scopedId] ?: continue
-                val resolvedTitle = map[pid] ?: continue
-                if (summary.projectName != resolvedTitle) {
-                    envCards[scopedId] = summary.copy(projectName = resolvedTitle)
-                    updatedProjectsByScopedId[scopedId] = resolvedTitle
+            projectsByEnv[environmentId] = records
+            val envCards = cardsByEnv[environmentId]
+            if (envCards != null) {
+                for ((scopedId, summary) in envCards.entries.toList()) {
+                    val pid = cardProjectIdByScopedId[scopedId] ?: continue
+                    val resolvedTitle = map[pid] ?: continue
+                    if (summary.projectName != resolvedTitle) {
+                        envCards[scopedId] = summary.copy(projectName = resolvedTitle)
+                        updatedProjectsByScopedId[scopedId] = resolvedTitle
+                    }
                 }
             }
         }
+        _projectsVersion.value += 1L
         for ((scopedId, resolvedTitle) in updatedProjectsByScopedId) {
             threadFlows[scopedId]?.update { current -> current?.copy(projectName = resolvedTitle) }
         }

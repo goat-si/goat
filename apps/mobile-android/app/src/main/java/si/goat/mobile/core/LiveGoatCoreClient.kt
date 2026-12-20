@@ -11,6 +11,9 @@ import org.json.JSONObject
 import si.goat.mobile.core.pairing.LivePairingHost
 import si.goat.mobile.core.pairing.PairingHost
 import si.goat.mobile.cutover.SecureSecretStore
+import si.goat.mobile.features.goatbotfull.GoatBotFullService
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.features.settingssuite.SettingsSuiteService
 import si.goat.mobile.lifecycle.GoatLifecycleParticipant
 import si.goat.mobile.lifecycle.GoatMemoryTrimParticipant
 import si.goat.mobile.lifecycle.MemoryPressureLevel
@@ -27,17 +30,54 @@ import java.util.concurrent.ConcurrentHashMap
  * 4. Message send (Rust send-first `ComposerOutboxHandle` + canonical `send_input` / reconnect flush)
  * 5. Inbox approvals & questions (canonical `resolve_request`, `snooze_thread`, `unsnooze_thread`, `mark_read`)
  */
-class LiveGoatCoreClient(
+class LiveGoatCoreClient private constructor(
     override val penChannel: PenChannel,
     private val bridge: NativeClientBridge,
-    secretStore: SecureSecretStore? = null,
-    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val preferencesStore: AppPreferencesStore? = null,
-    private val missingKeyText: (String) -> String = { "Pair $it again." },
-    private val clockMs: () -> Long = { System.currentTimeMillis() },
-    applicationContext: android.content.Context? = null,
-    private val alertContext: android.content.Context? = null,
-) : GoatCoreClient, GoatLifecycleParticipant, GoatMemoryTrimParticipant, GoatBotRosterClient {
+    secretStore: SecureSecretStore?,
+    ioDispatcher: CoroutineDispatcher,
+    private val preferencesStore: AppPreferencesStore?,
+    private val missingKeyText: (String) -> String,
+    private val clockMs: () -> Long,
+    applicationContext: android.content.Context?,
+    private val alertContext: android.content.Context?,
+    private val surfaces: LiveGoatCoreClientSurfaces,
+) : GoatCoreClient,
+    GoatLifecycleParticipant,
+    GoatMemoryTrimParticipant,
+    GoatBotRosterClient,
+    LiveViewHostRpc,
+    GitHostCalls by surfaces,
+    NotesHostCalls by surfaces,
+    MediaHostCalls by surfaces,
+    PullRequestCoreCalls by surfaces,
+    GoatRichContentHost by surfaces,
+    Wave12GCloudCoreCalls by surfaces,
+    ComposerAttachHostCalls by surfaces,
+    InboxQueueClient by surfaces,
+    ThreadsListActionsClient by surfaces {
+
+    constructor(
+        penChannel: PenChannel,
+        bridge: NativeClientBridge,
+        secretStore: SecureSecretStore? = null,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        preferencesStore: AppPreferencesStore? = null,
+        missingKeyText: (String) -> String = { "Pair $it again." },
+        clockMs: () -> Long = { System.currentTimeMillis() },
+        applicationContext: android.content.Context? = null,
+        alertContext: android.content.Context? = null,
+    ) : this(
+        penChannel = penChannel,
+        bridge = bridge,
+        secretStore = secretStore,
+        ioDispatcher = ioDispatcher,
+        preferencesStore = preferencesStore,
+        missingKeyText = missingKeyText,
+        clockMs = clockMs,
+        applicationContext = applicationContext,
+        alertContext = alertContext,
+        surfaces = LiveGoatCoreClientSurfaces(),
+    )
 
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
     @Volatile private var visible = true
@@ -73,8 +113,7 @@ class LiveGoatCoreClient(
     )
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
 
-    // N18-201: flipped to true by the live lane when it overrides newTaskCatalog and the twelve new-task members.
-    override val supportsNewTaskCatalog: Boolean = false
+    override val supportsNewTaskCatalog: Boolean = true
 
     private val _pairingState = MutableStateFlow<PairingState>(PairingState.Ready)
     override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
@@ -140,7 +179,34 @@ class LiveGoatCoreClient(
         sendFireAndForget = { envId, frame -> runtime.sendFireAndForgetFrame(envId, frame) },
     )
 
+    private val liveSettingsSuite = LiveSettingsSuiteService(
+        runtime = runtime,
+        reconnectHost = ::reconnectHostById,
+        removeHost = ::removeHost,
+        switchActiveHost = ::switchActiveHost,
+    )
+    private val botServices = ConcurrentHashMap<Pair<String?, String?>, GoatBotFullService>()
+
+    override val settingsSuite: SettingsSuiteService get() = liveSettingsSuite
+
+    override fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService =
+        botServices.computeIfAbsent(botId to rosterEnvironmentId) { (bId, envId) ->
+            LiveGoatBotFullService(bId, envId, runtime, liveSettingsSuite)
+        }
+
     init {
+        surfaces.git = LiveGitHostCalls(runtime)
+        surfaces.notes = LiveNotesHostCalls(runtime)
+        surfaces.media = LiveMediaHostCalls(penHttp)
+        surfaces.pullRequests = LivePullRequestCoreCalls(runtime)
+        surfaces.richContent = LiveRichContentHost(runtime, penHttp)
+        surfaces.cloudAndNewTask = LiveCloudAndNewTaskCalls(
+            runtime = runtime,
+            actions = actions,
+            reconnectHost = ::reconnectHostById,
+            loadUsageSummary = ::loadUsageSummary,
+        )
+        surfaces.inboxAndThreads = LiveInboxAndThreadsActions(runtime, actions)
         pairingController = LiveGoatCoreClientPairing(
             bridge = bridge,
             penChannel = penChannel,
@@ -543,6 +609,40 @@ class LiveGoatCoreClient(
             environmentIds = environmentIds,
             refresh = true,
         )
+
+    // ---- NewTask, Palette, Extended Usage, Thread Fork/History & LiveView RPC ----
+
+    override val newTaskCatalog: StateFlow<NewTaskCatalog> get() = surfaces.cloudAndNewTask.newTaskCatalog
+    override suspend fun loadNewTaskModels(environmentId: String, projectId: String) = surfaces.cloudAndNewTask.loadNewTaskModels(environmentId, projectId)
+    override suspend fun loadNewTaskBranches(environmentId: String, projectId: String, query: String, cursor: String?) = surfaces.cloudAndNewTask.loadNewTaskBranches(environmentId, projectId, query, cursor)
+    override suspend fun checkoutNewTaskBranch(environmentId: String, projectId: String, branch: String) = surfaces.cloudAndNewTask.checkoutNewTaskBranch(environmentId, projectId, branch)
+    override suspend fun startNewTask(request: NewTaskStartRequest) = surfaces.cloudAndNewTask.startNewTask(request)
+    override suspend fun rememberNewTaskProject(ref: NewTaskProjectRef) = surfaces.cloudAndNewTask.rememberNewTaskProject(ref)
+    override suspend fun findPullRequestThread(environmentId: String, projectId: String, repository: String, number: Int) = surfaces.cloudAndNewTask.findPullRequestThread(environmentId, projectId, repository, number)
+    override suspend fun loadPullRequestHead(environmentId: String, projectId: String, repository: String, number: Int) = surfaces.cloudAndNewTask.loadPullRequestHead(environmentId, projectId, repository, number)
+    override suspend fun prepareFleetStartAttachments(transportEnvironmentId: String, requestId: String, attachments: List<ComposerAttachment>) = surfaces.cloudAndNewTask.prepareFleetStartAttachments(transportEnvironmentId, requestId, attachments)
+    override suspend fun startFleetThread(request: NewTaskFleetStartRequest) = surfaces.cloudAndNewTask.startFleetThread(request)
+    override suspend fun reconnectNewTaskEnvironment(environmentId: String) = surfaces.cloudAndNewTask.reconnectNewTaskEnvironment(environmentId)
+    override suspend fun openNewTaskFleetMachine(transportEnvironmentId: String, machineEnvironmentId: String) = surfaces.cloudAndNewTask.openNewTaskFleetMachine(transportEnvironmentId, machineEnvironmentId)
+    override suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String) = surfaces.cloudAndNewTask.rememberNewTaskExecutionMachine(hostEnvironmentId, machineEnvironmentId)
+
+    override suspend fun loadPaletteProjects() = surfaces.cloudAndNewTask.loadPaletteProjects()
+    override suspend fun searchThreadMessages(environmentIds: List<String>, query: String) = surfaces.cloudAndNewTask.searchThreadMessages(environmentIds, query)
+    override suspend fun hostMemoryAvailable(environmentId: String) = surfaces.cloudAndNewTask.hostMemoryAvailable(environmentId)
+
+    override suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean) = surfaces.cloudAndNewTask.loadScopedUsageLedger(target, refresh)
+    override suspend fun consumeUsageResetCredit(environmentId: String, accountId: String, creditId: String?) = surfaces.cloudAndNewTask.consumeUsageResetCredit(environmentId, accountId, creditId)
+    override suspend fun enableCursorKeychainUsage(environmentId: String) = surfaces.cloudAndNewTask.enableCursorKeychainUsage(environmentId)
+    override suspend fun loadFleetUsageSnapshot() = surfaces.cloudAndNewTask.loadFleetUsageSnapshot()
+
+    override suspend fun forkThreadFromMessage(threadId: String, messageId: String) = surfaces.cloudAndNewTask.forkThreadFromMessage(threadId, messageId)
+    override suspend fun loadOlderThreadHistory(threadId: String) = surfaces.cloudAndNewTask.loadOlderThreadHistory(threadId)
+
+    override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?) =
+        runtime.performCanonicalRpc(environmentId, method, params, clientRequestId)
+
+    override fun subscribeLiveViewTopic(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean =
+        runtime.subscribeOnHost(scopeId, environmentId, topic, params)
 
     // ---- Dual-SQLite 0xdead10cc Lifecycle & Memory Trim ----
 

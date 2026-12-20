@@ -2,7 +2,9 @@ package si.goat.mobile.features.wave11f
 
 import java.util.WeakHashMap
 import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.core.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.LiveGoatCoreClient
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.conversationfind.HistorySearchClient
 import si.goat.mobile.features.devicepreview.DevicePreviewSource
@@ -88,6 +90,10 @@ fun wave11fDictationTranscriber(coreClient: GoatCoreClient, services: Wave11FSer
 /** The services for [coreClient], one instance per client so the shell and every thread screen share state. */
 fun wave11fServicesFor(coreClient: GoatCoreClient): Wave11FServices = synchronized(servicesByClient) {
     servicesByClient.getOrPut(coreClient) {
-        if (coreClient is PreviewGoatCoreClient) previewWave11FServices() else Wave11FServices.None
+        when (coreClient) {
+            is PreviewGoatCoreClient -> previewWave11FServices()
+            is LiveGoatCoreClient, is CutoverGatedGoatCoreClient -> liveWave11FServices(coreClient)
+            else -> Wave11FServices.None
+        }
     }
 }

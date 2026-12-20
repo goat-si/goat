@@ -36,7 +36,7 @@ class NewTaskCatalogCapabilityTest {
             bridge = FakeNativeClientBridge(),
             ioDispatcher = dispatcher,
         )
-        assertFalse(live.supportsNewTaskCatalog)
+        assertTrue(live.supportsNewTaskCatalog)
     }
 
     @Test

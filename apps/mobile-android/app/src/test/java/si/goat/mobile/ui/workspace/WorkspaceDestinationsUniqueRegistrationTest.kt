@@ -20,6 +20,9 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.ui.features.pairing.registerPairingDestinations
 import si.goat.mobile.ui.features.inbox.registerInboxDestinations
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.ui.features.thread.registerProjectOverviewDestination
+import si.goat.mobile.ui.features.thread.registerThreadAgentsForClient
+import si.goat.mobile.ui.features.thread.registerThreadSheetDestinations
 
 /**
  * [GoatDestinationRegistry.register] replaces an earlier screen for the same route without a warning, so two lanes
@@ -57,6 +60,9 @@ class WorkspaceDestinationsUniqueRegistrationTest {
             "dev tools" to names { registerDevToolsDestinations(coreClient) },
             "new task" to names { registerNewTaskDestinations(coreClient, ThreadDraftStore()) },
             "rich content" to names { registerRichContentDestinations(coreClient) },
+            "thread agents" to names { registerThreadAgentsForClient(coreClient) },
+            "thread sheets" to names { registerThreadSheetDestinations(coreClient) },
+            "project overview" to names { registerProjectOverviewDestination(coreClient) },
         )
         lanes.forEach { (lane, routes) -> assertTrue("$lane registers no route", routes.isNotEmpty()) }
         val owners = mutableMapOf<GoatRouteName, MutableList<String>>()
@@ -93,6 +99,9 @@ class WorkspaceDestinationsUniqueRegistrationTest {
             addAll(names { registerDevToolsDestinations(coreClient) })
             addAll(names { registerNewTaskDestinations(coreClient, ThreadDraftStore()) })
             addAll(names { registerRichContentDestinations(coreClient) })
+            addAll(names { registerThreadAgentsForClient(coreClient) })
+            addAll(names { registerThreadSheetDestinations(coreClient) })
+            addAll(names { registerProjectOverviewDestination(coreClient) })
         }
         assertEquals(expected, all)
         assertTrue(GoatRouteName.Settings in all)

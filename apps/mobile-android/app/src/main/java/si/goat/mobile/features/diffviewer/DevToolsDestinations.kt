@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.launch
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.filesbrowser.FilesBrowserScreen
 import si.goat.mobile.features.filesbrowser.ProjectFilesScreen
@@ -44,15 +46,24 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
         )
     }
 
-    register(GoatRouteName.ThreadReviewComment) { _ ->
+    register(GoatRouteName.ThreadReviewComment) { route ->
+        val commentRoute = route as GoatRoute.ThreadReviewComment
         val navigator = LocalGoatNavigator.current
+        val scope = rememberCoroutineScope()
         var draft by remember { mutableStateOf("") }
         ReviewAddCommentSheetBody(
             target = null,
             commentText = draft,
             onCommentTextChange = { draft = it },
             onDismiss = { navigator.goBack() },
-            onSubmit = { navigator.goBack() },
+            onSubmit = {
+                val trimmed = draft.trim()
+                if (trimmed.isNotEmpty()) {
+                    val key = coreClient.threadKey(commentRoute.ref.environmentId, commentRoute.ref.threadId)
+                    scope.launch { coreClient.sendMessage(key, trimmed) }
+                }
+                navigator.goBack()
+            },
             showGrabber = false,
             modifier = Modifier
                 .fillMaxSize()
@@ -84,6 +95,19 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
             scopeKey = filesRoute.scope.threadId
                 ?: filesRoute.scope.projectId?.let { "project:${filesRoute.scope.environmentId}:$it" }
                 ?: filesRoute.scope.cwd,
+        )
+    }
+
+    register(GoatRouteName.ThreadFile) { route ->
+        val fileRoute = route as GoatRoute.ThreadFile
+        val navigator = LocalGoatNavigator.current
+        val pathLabel = fileRoute.path.joinToString("/")
+        FilesBrowserScreen(
+            threadId = fileRoute.scope.threadId,
+            coreClient = coreClient,
+            onNavigateBack = { navigator.goBack() },
+            projectSubtitle = pathLabel.ifBlank { fileRoute.scope.projectName },
+            scopeKey = "file:${fileRoute.scope.threadId ?: fileRoute.scope.projectId.orEmpty()}:$pathLabel:${fileRoute.line ?: 0}",
         )
     }
 

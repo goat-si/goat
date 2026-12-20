@@ -34,6 +34,9 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.pairing.registerPairingDestinations
 import si.goat.mobile.ui.features.inbox.registerInboxDestinations
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
+import si.goat.mobile.ui.features.thread.registerProjectOverviewDestination
+import si.goat.mobile.ui.features.thread.registerThreadAgentsForClient
+import si.goat.mobile.ui.features.thread.registerThreadSheetDestinations
 import si.goat.mobile.ui.features.thread.threadLinkOpener
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 
@@ -108,6 +111,9 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
     }
     registerRichContentDestinations(coreClient)
     registerDevToolsDestinations(coreClient)
+    registerThreadAgentsForClient(coreClient)
+    registerThreadSheetDestinations(coreClient)
+    registerProjectOverviewDestination(coreClient)
 }
 
 /**
@@ -142,12 +148,24 @@ internal fun rememberWorkspaceComposerHooks(
     val canStart = navigator.canOpen(GoatRouteName.Thread) && (!coreClient.supportsNewTaskCatalog ||
         (navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))) &&
             navigator.canOpen(GoatRouteName.NewTaskProject)))
+    val canOpenTerminal = navigator.canOpen(GoatRouteName.ThreadTerminal)
     return WorkspaceComposerHooks(
         startNewTask = if (!canStart) null else ({
             scope.launch {
                 startWorkspaceThread(navigator, coreClient, machineName) { message ->
                     Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                 }
+            }
+        }),
+        openTerminalLauncher = if (!canOpenTerminal) null else ({
+            val ws = coreClient.workspace.value
+            val targetRef = navigator.stack.asReversed()
+                .firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef }
+                ?: ws.threads.firstOrNull()?.let { threadRefFor(it.id, ws) }
+                ?: selectedMachineId?.let { si.goat.mobile.navigation.GoatThreadRef(it, "") }
+                ?: ws.hosts.firstOrNull()?.let { si.goat.mobile.navigation.GoatThreadRef(it.id, "") }
+            if (targetRef != null) {
+                navigator.navigate(GoatRoute.ThreadTerminal(targetRef))
             }
         }),
         selectedMachineId = selectedMachineId,

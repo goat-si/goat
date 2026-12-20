@@ -28,12 +28,45 @@ internal class LivePenHttp(
     suspend fun post(
         id: String, path: String, mime: String, bytes: ByteArray,
         expectedSocket: String? = socketFor(id),
+    ): Pair<Int, String> = send("POST", id, path, mime, bytes, expectedSocket)
+
+    suspend fun get(
+        id: String, path: String, expectedSocket: String? = socketFor(id),
+    ): Pair<Int, String> {
+        val result = request(id, path, null, expectedSocket) {
+            put("method", "GET")
+            put("headers", JSONObject().put("Accept", "application/json"))
+        }
+        return result.optInt("status", 0) to result.optString("body")
+    }
+
+    suspend fun send(
+        method: String, id: String, path: String, mime: String, bytes: ByteArray,
+        expectedSocket: String? = socketFor(id),
     ): Pair<Int, String> {
         val result = request(id, path, bytes, expectedSocket) {
-            put("method", "POST")
+            put("method", method)
             put("headers", JSONObject().put("Content-Type", mime).put("Accept", "application/json"))
         }
-        return result.getInt("status") to result.optString("body")
+        return result.optInt("status", 0) to result.optString("body")
+    }
+
+    suspend fun fetchBytes(
+        id: String, path: String, maxBytes: Long = MAX_MEDIA_BYTES,
+    ): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
+        val file = File.createTempFile("pen-media-", ".bin")
+        try {
+            val response = request(id, path, null) {
+                put("sinkPath", file.absolutePath)
+                put("maxBytes", maxBytes)
+            }
+            val status = response.optInt("status", 0)
+            check(status in 200..299 && file.length() in 0L..maxBytes) { "HTTP $status reading $path" }
+            val mime = response.optString("contentType").ifBlank { "application/octet-stream" }
+            file.readBytes() to mime
+        } finally {
+            file.delete()
+        }
     }
 
     suspend fun image(id: String, path: String): ByteArray = withContext(Dispatchers.IO) {
@@ -92,6 +125,7 @@ internal class LivePenHttp(
 
     companion object {
         const val MAX_AVATAR_BYTES = 5 * 1024 * 1024
+        const val MAX_MEDIA_BYTES = 50L * 1024L * 1024L
     }
 }
 
