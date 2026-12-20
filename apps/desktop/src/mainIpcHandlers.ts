@@ -47,6 +47,7 @@ export interface MainIpcBindings {
   readonly openExternalIfSafe: (url: unknown) => Promise<boolean>;
   readonly liveAppWindows: () => Electron.BrowserWindow[];
   readonly isAppUrl: (url: string | undefined) => boolean;
+  readonly isAllowedSubframeUrl: (url: string | undefined) => boolean;
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
   readonly createWindow: () => Electron.BrowserWindow;
   readonly windowLoader: () => {
@@ -203,6 +204,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       ...b.threadPopoutWindow,
       applicationUrl: b.applicationUrl,
       isAppUrl: b.isAppUrl,
+      isAllowedSubframeUrl: b.isAllowedSubframeUrl,
       openExternalIfSafe: b.openExternalIfSafe,
       openAppUrl: (url) => {
         openAppLink(url);

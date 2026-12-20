@@ -94,7 +94,7 @@ import {
   normalBoundsOnWindowDisplay,
   resolveInitialMainWindowBounds,
 } from "./window/mainWindowPlacement.ts";
-import { createMainWindowNavigationGuard, isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
+import { isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 import { mainWindowWebPreferences } from "./window/mainWindowWebPreferences.ts";
 import { idleReclaimEnabled } from "./window/idleMemoryReclaim.ts";
@@ -132,7 +132,6 @@ import { createScreenRelayTargetLookup } from "./app/screenRelayTarget.ts";
 import {
   attachMacSwipe,
   attachMainWindowBounds,
-  attachMainWindowNavigation,
   attachPreviewWebviews,
   displayBounds,
   reveal as revealWindow,
@@ -430,6 +429,8 @@ function updateTitles(state: HostState): void {
 
 const isAppUrl = (url: string | undefined) =>
   url !== undefined && isSameOriginRendererNavigation({ applicationUrl, navigationUrl: url });
+const isAllowedSubframeUrl = (url: string | undefined) =>
+  subsystemsInstalled && lazy.isAllowedDesktopSubframeUrl(applicationUrl, url, hostEndpointOf(supervisor.state).wsUrl);
 
 // v1 ElectronShell.parseSafeExternalUrl: only web links leave the app into the OS default browser.
 function openExternalIfSafe(url: unknown): Promise<boolean> {
@@ -664,7 +665,7 @@ function createWindow(): BrowserWindow {
     revealOnLaunch();
   });
 
-  attachMainWindowNavigation(win, { isAppUrl, openExternalIfSafe, log });
+  lazy.attachMainWindowNavigation(win, { isAppUrl, isAllowedSubframeUrl, openExternalIfSafe, log });
   // #5630: scroll end, the update quit past beforeunload and wheel zoom, shared with thread popouts.
   attachAppWindowLifecycle(win, {
     platform: process.platform,
@@ -760,7 +761,7 @@ const mainIpc = createMainIpcHandlers({
   openExternalIfSafe,
   liveAppWindows,
   isAppUrl,
-  mainWindow,
+  isAllowedSubframeUrl, mainWindow,
   createWindow,
   windowLoader: () => windowLoader,
   threadPopoutWindow: { preload: join(HERE, "preload.cjs"), windowBackgroundFile, safeMode: isSafeModeLaunch(process.argv),

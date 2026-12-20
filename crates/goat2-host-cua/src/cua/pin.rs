@@ -44,7 +44,7 @@ pub const WINDOWS_ARM64: Archive = Archive {
 };
 pub const WINDOWS_X86_64: Archive = Archive {
     name: "cua-driver-rs-0.79.2-goat.1-windows-x86_64-binary.zip",
-    sha256: "974730c6febde2e8a0a2be55aa64cdec73a0c2c84a2ad74b965008d46d35729a",
+    sha256: "974730c6febde2e8a0a2be55aa64cdec73a0c2c84a2ad74b965008d46d37529a",
 };
 
 /// The archive for an OS / arch pair (Rust `std::env::consts` spelling); None where goat-cu
