@@ -124,7 +124,7 @@ final class MobileLoginBrowser: NSObject, ASWebAuthenticationPresentationContext
             return pairs[bestIndex].window
         }
         if let scene = preferredWindowScene() {
-            return scene.keyWindow ?? scene.windows.first ?? UIWindow(windowScene: scene)
+            return scene.keyWindow ?? scene.windows.first
         }
         return nil
     }

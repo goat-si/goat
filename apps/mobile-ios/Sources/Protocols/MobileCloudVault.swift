@@ -136,36 +136,20 @@ final class MobileCloudKeychainStorage: @unchecked Sendable {
     }
 
     func deleteSecret(key: String) throws {
-        let hadFallback = isUsingDefaultAccessGroupFallback
-        if let group = accessGroup, !hadFallback {
-            let status = backend.delete(query(key, accessGroup: group))
-            if status == errSecMissingEntitlement {
-                markDefaultGroupFallback()
-                try deleteFromDefaultGroup(key: key)
-                return
-            }
-            guard status == errSecSuccess || status == errSecItemNotFound else {
-                if status == errSecInteractionNotAllowed {
-                    throw MobileLoginError.keychainLocked
-                }
-                throw MobileLoginError.keychainFailed(operation: "delete", status: status)
-            }
-            return
-        }
-        // When default-group fallback was active (or no explicit group was set), wipe the default group
-        // and best-effort wipe the explicit group if present so sign-out never leaves an orphan entry.
-        try deleteFromDefaultGroup(key: key)
         if let group = accessGroup {
             let explicitStatus = backend.delete(query(key, accessGroup: group))
-            if explicitStatus != errSecSuccess
-                && explicitStatus != errSecItemNotFound
-                && explicitStatus != errSecMissingEntitlement {
+            if explicitStatus == errSecMissingEntitlement {
+                markDefaultGroupFallback()
+            } else if explicitStatus != errSecSuccess && explicitStatus != errSecItemNotFound {
                 if explicitStatus == errSecInteractionNotAllowed {
                     throw MobileLoginError.keychainLocked
                 }
                 throw MobileLoginError.keychainFailed(operation: "delete", status: explicitStatus)
             }
         }
+        // Always sweep the default access group as well so sign-out never leaves an orphan
+        // written under a prior fallback build even after entitlements change.
+        try deleteFromDefaultGroup(key: key)
     }
 
     private func deleteFromDefaultGroup(key: String) throws {
@@ -261,12 +245,21 @@ final class MobileCloudVault: SecretStoreBridge, DpopSignerBridge, @unchecked Se
             let data = try signer().publicKey.x963Representation
             return FfiDpopPublicJwk(kty: "EC", crv: "P-256",
                 x: CloudMobileLogin.encoded(data[1..<33]), y: CloudMobileLogin.encoded(data.suffix(32)))
-        } catch { throw FfiDpopSignerError.Unavailable(reason: "Signing key unavailable") }
+        } catch MobileLoginError.keychainLocked {
+            throw FfiDpopSignerError.Locked(reason: "Device is locked")
+        } catch {
+            throw FfiDpopSignerError.Unavailable(reason: "Signing key unavailable")
+        }
     }
 
     func signEs256(signingInput: Data) throws -> Data {
-        do { return try signer().signature(for: signingInput).rawRepresentation }
-        catch { throw FfiDpopSignerError.SigningFailed(reason: "Signing failed") }
+        do {
+            return try signer().signature(for: signingInput).rawRepresentation
+        } catch MobileLoginError.keychainLocked {
+            throw FfiDpopSignerError.Locked(reason: "Device is locked")
+        } catch {
+            throw FfiDpopSignerError.SigningFailed(reason: "Signing failed")
+        }
     }
 
     func manager() throws -> CloudAuthManagerHandle {

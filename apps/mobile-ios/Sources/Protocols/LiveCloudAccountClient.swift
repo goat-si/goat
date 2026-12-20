@@ -145,13 +145,21 @@ actor LiveCloudAccountClient: CloudAccountClient {
     private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
     func startGoogleSignIn() async throws -> CloudAccountSnapshot {
-        try await authenticate(restoring: nil)
+        try await authenticate(restoring: nil, supersedeExisting: true)
     }
 
-    private func authenticate(restoring: MobileSession?) async throws -> CloudAccountSnapshot {
+    private func authenticate(
+        restoring: MobileSession?,
+        supersedeExisting: Bool = false
+    ) async throws -> CloudAccountSnapshot {
         guard !fence.signingOut else { throw MobileLoginError.refused }
-        guard !authInFlight, browser == nil else { throw MobileLoginError.alreadyInProgress }
         guard session?.accountId == restoring?.accountId else { throw MobileLoginError.accountMismatch }
+        var supersededBrowser: MobileLoginBrowser?
+        if authInFlight || browser != nil {
+            guard supersedeExisting else { throw MobileLoginError.alreadyInProgress }
+            supersededBrowser = browser
+            browser = nil
+        }
         fence.invalidate()
         let token = fence.generation
         authInFlight = true
@@ -160,6 +168,10 @@ actor LiveCloudAccountClient: CloudAccountClient {
                 authInFlight = false
                 self.browser = nil
             }
+        }
+        if let supersededBrowser {
+            await supersededBrowser.cancel()
+            try fence.check(token)
         }
 
         let (live, vault, service) = try await context()

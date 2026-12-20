@@ -233,6 +233,30 @@ final class LiveTF3GoogleAuthTests: XCTestCase {
         }
     }
 
+    func testKeychainDeleteSweepsDefaultGroupOrphanEvenWithoutPriorFallback() throws {
+        let backend = ScriptedKeychainBackend()
+        // Pre-populate an orphan entry in the default group (e.g. written by a prior fallback build).
+        let orphan = NativeKeychainWriteItem(
+            service: MobileCloudKeychainStorage.defaultService,
+            logicalKey: "signed-mobile-session",
+            valueData: Data(#"{"accountId":"stale"}"#.utf8),
+            accessGroup: nil,
+            accessibility: .whenUnlockedThisDeviceOnly
+        )
+        XCTAssertEqual(backend.upsert(orphan), errSecSuccess)
+
+        let storage = MobileCloudKeychainStorage(
+            group: "U9ATA49N28.si.goat.goat2.native",
+            backend: backend
+        )
+        XCTAssertFalse(storage.isUsingDefaultAccessGroupFallback)
+        try storage.deleteSecret(key: "signed-mobile-session")
+        XCTAssertFalse(
+            backend.hasEntry(service: MobileCloudKeychainStorage.defaultService, logicalKey: "signed-mobile-session", accessGroup: nil),
+            "Sign-out delete must sweep default-group orphans even when explicit group succeeds"
+        )
+    }
+
     // MARK: - CloudMobileLogin start / callback / redeem / poll contract
 
     func testCloudMobileLoginNormalizesSchemeAndBuildsAuthTryGoatStartURL() throws {
@@ -513,5 +537,76 @@ final class LiveTF3GoogleAuthTests: XCTestCase {
             vm.accountError,
             "Could not open the sign-in window on this device. Bring GOAT to the foreground and try again."
         )
+    }
+
+    @MainActor
+    func testCloudWorkspacesViewModelTryAgainSupersedesInFlightGoogleSignInCleanly() async {
+        actor SupersedingAccountClient: CloudAccountClient {
+            private var activeContinuation: CheckedContinuation<CloudAccountSnapshot, any Error>?
+            private var startCount = 0
+            private var firstEnteredContinuation: CheckedContinuation<Void, Never>?
+
+            func waitForFirstAttemptToSuspend() async {
+                if startCount >= 1 && activeContinuation != nil { return }
+                await withCheckedContinuation { cont in
+                    firstEnteredContinuation = cont
+                }
+            }
+
+            func loadSnapshot() async throws -> CloudAccountSnapshot { .signedOut }
+
+            func startGoogleSignIn() async throws -> CloudAccountSnapshot {
+                startCount += 1
+                let attempt = startCount
+                if let prior = activeContinuation {
+                    activeContinuation = nil
+                    prior.resume(throwing: CancellationError())
+                }
+                if attempt == 1 {
+                    return try await withCheckedThrowingContinuation { cont in
+                        activeContinuation = cont
+                        firstEnteredContinuation?.resume()
+                        firstEnteredContinuation = nil
+                    }
+                }
+                return CloudAccountSnapshot(
+                    status: .signedIn,
+                    roomState: .connected,
+                    email: "jun@example.com",
+                    accountId: "acct-2",
+                    supportsAppleSignIn: false
+                )
+            }
+
+            func continueBrowserSignIn() async throws -> CloudAccountSnapshot { .signedOut }
+            func cancelBrowserSignIn() async throws -> CloudAccountSnapshot { .signedOut }
+            func startAppleSignIn() async throws -> CloudAccountSnapshot { .signedOut }
+            func requestMachineApproval(nodeId: String) async throws -> CloudAccountSnapshot { .signedOut }
+            func completeApprovedMachineConnection(nodeId: String) async throws -> CloudAccountSnapshot? { nil }
+            func signOut() async throws -> CloudAccountSnapshot { .signedOut }
+        }
+
+        let client = SupersedingAccountClient()
+        let vm = CloudWorkspacesViewModel(
+            accountClient: client,
+            runClient: PreviewCloudRunClient(),
+            now: { 0 }
+        )
+
+        let firstTask = Task { @MainActor in
+            await vm.startGoogleSignIn()
+        }
+        await client.waitForFirstAttemptToSuspend()
+        XCTAssertEqual(vm.account.status, .signingIn)
+        XCTAssertEqual(vm.account.browserSignIn, .inBrowser)
+
+        // Tap "Try again" while first attempt is still suspended.
+        await vm.startGoogleSignIn()
+        await firstTask.value
+
+        XCTAssertEqual(vm.account.status, .signedIn)
+        XCTAssertEqual(vm.account.accountId, "acct-2")
+        XCTAssertEqual(vm.account.email, "jun@example.com")
+        XCTAssertNil(vm.accountError)
     }
 }
