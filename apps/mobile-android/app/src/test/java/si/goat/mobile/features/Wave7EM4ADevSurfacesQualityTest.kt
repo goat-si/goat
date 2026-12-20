@@ -286,7 +286,7 @@ class Wave7EM4ADevSurfacesQualityTest {
         shouldFail = false
         vm.retryFailedInputs()
         assertEquals(0, vm.uiState.value.activeFailedQueuedCount)
-        assertEquals(listOf("\t", "pwd", "\u0003"), delivered)
+        assertEquals(listOf("\t", "pwd\r", "\u0003"), delivered)
         assertFalse(vm.uiState.value.isSendingInput)
     }
 
@@ -333,11 +333,11 @@ class Wave7EM4ADevSurfacesQualityTest {
                     sessionId: String,
                     input: String,
                 ): CoreValueResult<TerminalSessionItem> = when (input) {
-                    "pwd" -> {
+                    "pwd\r" -> {
                         failGate.await()
                         CoreValueResult.Failure("Write failed")
                     }
-                    "slow-cmd" -> {
+                    "slow-cmd\r" -> {
                         val result = baseClient.sendTerminalInput(sessionId, input)
                         delayedSendGate.await()
                         result
@@ -414,7 +414,7 @@ class Wave7EM4ADevSurfacesQualityTest {
 
                 failTab = false
                 vm.retryFailedInputs()
-                assertEquals(listOf("\t", "pwd", "\u0003"), delivered)
+                assertEquals(listOf("\t", "pwd\r", "\u0003"), delivered)
                 assertEquals(0, vm.uiState.value.activeFailedQueuedCount)
             }
 
@@ -429,7 +429,7 @@ class Wave7EM4ADevSurfacesQualityTest {
                         sessionId: String,
                         input: String,
                     ): CoreValueResult<TerminalSessionItem> {
-                        if (input == "first") {
+                        if (input == "first\r") {
                             gate1.await()
                             return CoreValueResult.Failure("Send failed")
                         }
@@ -475,7 +475,7 @@ class Wave7EM4ADevSurfacesQualityTest {
                 assertEquals(2, ioVm.uiState.value.activeFailedQueuedCount)
                 throwIo = false
                 ioVm.retryFailedInputs()
-                assertEquals(listOf("third", "\u0003"), delivered)
+                assertEquals(listOf("third\r", "\u0003"), delivered)
             }
 
             // R2 P1-3: Clear(slow) -> Send("pwd") preserves the 2 host output lines from "pwd".
@@ -543,7 +543,7 @@ class Wave7EM4ADevSurfacesQualityTest {
                         sessionId: String,
                         input: String,
                     ): CoreValueResult<TerminalSessionItem> {
-                        if (holdFirst && input == "cmd-1") gate.await()
+                        if (holdFirst && input == "cmd-1\r") gate.await()
                         sink.add(input)
                         return delegate.sendTerminalInput(sessionId, input)
                     }
@@ -1022,7 +1022,7 @@ class Wave7EM4ADevSurfacesQualityTest {
         }
 
         val terminalScreen = File(root, "terminal/TerminalScreen.kt").readText()
-        assertTrue("Terminal input must use KeyboardType.Ascii", terminalScreen.contains("KeyboardType.Ascii"))
+        assertFalse("Terminal input must not force KeyboardType.Ascii (breaks Korean/CJK IME)", terminalScreen.contains("KeyboardType.Ascii"))
         assertTrue("Terminal input must disable autoCorrect", terminalScreen.contains("autoCorrectEnabled = false"))
         assertTrue("Terminal input must set ImeAction.Send", terminalScreen.contains("ImeAction.Send"))
         assertTrue("Terminal input must wire KeyboardActions", terminalScreen.contains("onSend"))

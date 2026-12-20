@@ -5,7 +5,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::CacheError;
 use crate::kv_store;
-use crate::model::{CacheWrite, ConsistencyViolation, Delta, ScopeSnapshot};
+use crate::model::{
+    CacheWrite, ConsistencyViolation, Delta, MAX_THREAD_BASELINE_ORDINARY_SCOPES,
+    MAX_THREAD_BASELINE_TOTAL_BYTES, ScopeRetentionEntry, ScopeSnapshot, ThreadScopeClass,
+    classify_thread_baseline_scope, plan_thread_baseline_evictions,
+};
 use crate::shell_store;
 
 pub(crate) const SCHEMA_VERSION: i64 = 2;
@@ -76,14 +80,74 @@ pub(crate) fn apply(
             seq,
             payload,
         } => {
-            conn.prepare_cached("DELETE FROM deltas WHERE scope = ?1")?
-                .execute(params![scope])?;
-            conn.prepare_cached(
-                "INSERT INTO scopes (scope, baseline_seq, baseline, cursor_seq, generation) VALUES (?1, ?2, ?3, ?2, ?4)
-                 ON CONFLICT(scope) DO UPDATE SET baseline_seq = excluded.baseline_seq, baseline = excluded.baseline,
-                 cursor_seq = excluded.cursor_seq, generation = excluded.generation",
-            )?
-            .execute(params![scope, to_sql(*seq), payload, to_sql(generation)])?;
+            let existing: Option<(i64, i64, Vec<u8>, i64, i64)> = conn
+                .prepare_cached(
+                    "SELECT rowid, baseline_seq, baseline, cursor_seq, generation FROM scopes WHERE scope = ?1",
+                )?
+                .query_row(params![scope], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                })
+                .optional()?;
+            let has_deltas = conn
+                .prepare_cached("SELECT 1 FROM deltas WHERE scope = ?1 LIMIT 1")?
+                .query_row(params![scope], |row| row.get::<_, i64>(0))
+                .optional()?
+                .is_some();
+            let thread_class = classify_thread_baseline_scope(scope);
+            let unchanged = existing.as_ref().is_some_and(
+                |(_, baseline_seq, existing_payload, cursor_seq, existing_gen)| {
+                    !has_deltas
+                        && *baseline_seq == to_sql(*seq)
+                        && *cursor_seq == to_sql(*seq)
+                        && *existing_gen == to_sql(generation)
+                        && existing_payload == payload
+                },
+            );
+
+            if unchanged {
+                if let Some(existing_rowid) = existing.map(|(rowid, ..)| rowid)
+                    && thread_class.is_some()
+                {
+                    let removed_legacy = delete_legacy_thread_scope_if_present(conn, scope)?;
+                    let max_rowid: i64 = conn
+                        .prepare_cached("SELECT COALESCE(MAX(rowid), 0) FROM scopes")?
+                        .query_row([], |row| row.get(0))?;
+                    if existing_rowid < max_rowid && max_rowid < i64::MAX {
+                        conn.prepare_cached("UPDATE scopes SET rowid = ?2 WHERE scope = ?1")?
+                            .execute(params![scope, max_rowid + 1])?;
+                    }
+                    if removed_legacy || existing_rowid < max_rowid {
+                        enforce_thread_baseline_retention(conn, scope)?;
+                    }
+                }
+            } else {
+                if has_deltas {
+                    conn.prepare_cached("DELETE FROM deltas WHERE scope = ?1")?
+                        .execute(params![scope])?;
+                }
+                if thread_class.is_some() {
+                    let _ = delete_legacy_thread_scope_if_present(conn, scope)?;
+                    conn.prepare_cached(
+                        "INSERT OR REPLACE INTO scopes (scope, baseline_seq, baseline, cursor_seq, generation)
+                         VALUES (?1, ?2, ?3, ?2, ?4)",
+                    )?
+                    .execute(params![scope, to_sql(*seq), payload, to_sql(generation)])?;
+                    enforce_thread_baseline_retention(conn, scope)?;
+                } else {
+                    conn.prepare_cached(
+                        "INSERT INTO scopes (scope, baseline_seq, baseline, cursor_seq, generation) VALUES (?1, ?2, ?3, ?2, ?4)
+                         ON CONFLICT(scope) DO UPDATE SET baseline_seq = excluded.baseline_seq, baseline = excluded.baseline,
+                         cursor_seq = excluded.cursor_seq, generation = excluded.generation",
+                    )?
+                    .execute(params![scope, to_sql(*seq), payload, to_sql(generation)])?;
+                }
+            }
         }
         CacheWrite::AppendDeltas {
             scope,
@@ -128,10 +192,36 @@ pub(crate) fn apply(
                 prev = *seq;
             }
             if !deltas.is_empty() {
-                conn.prepare_cached(
-                    "UPDATE scopes SET cursor_seq = ?2, generation = ?3 WHERE scope = ?1",
-                )?
-                .execute(params![scope, to_sql(prev), to_sql(generation)])?;
+                if classify_thread_baseline_scope(scope).is_some() {
+                    let max_rowid: i64 = conn
+                        .prepare_cached("SELECT COALESCE(MAX(rowid), 0) FROM scopes")?
+                        .query_row([], |row| row.get(0))?;
+                    if max_rowid < i64::MAX {
+                        conn.prepare_cached(
+                            "UPDATE scopes SET rowid = ?4, cursor_seq = ?2, generation = ?3 WHERE scope = ?1",
+                        )?
+                        .execute(params![scope, to_sql(prev), to_sql(generation), max_rowid + 1])?;
+                    } else {
+                        conn.prepare_cached(
+                            "UPDATE scopes SET cursor_seq = ?2, generation = ?3 WHERE scope = ?1",
+                        )?
+                        .execute(params![
+                            scope,
+                            to_sql(prev),
+                            to_sql(generation)
+                        ])?;
+                    }
+                    enforce_thread_baseline_retention(conn, scope)?;
+                } else {
+                    conn.prepare_cached(
+                        "UPDATE scopes SET cursor_seq = ?2, generation = ?3 WHERE scope = ?1",
+                    )?
+                    .execute(params![
+                        scope,
+                        to_sql(prev),
+                        to_sql(generation)
+                    ])?;
+                }
             }
         }
         CacheWrite::RemoveScope { scope } => {
@@ -270,6 +360,73 @@ pub(crate) fn verify(conn: &Connection) -> Result<Vec<ConsistencyViolation>, Cac
     Ok(out)
 }
 
+fn delete_legacy_thread_scope_if_present(
+    conn: &Connection,
+    canonical_scope: &str,
+) -> Result<bool, CacheError> {
+    if canonical_scope.starts_with('[') {
+        return Ok(false);
+    }
+    let Some((env, thread)) = canonical_scope.split_once(':') else {
+        return Ok(false);
+    };
+    let Ok(legacy) = serde_json::to_string(&[env, thread]) else {
+        return Ok(false);
+    };
+    let exists: Option<i64> = conn
+        .prepare_cached("SELECT 1 FROM scopes WHERE scope = ?1")?
+        .query_row(params![&legacy], |row| row.get(0))
+        .optional()?;
+    if exists.is_none() {
+        return Ok(false);
+    }
+    conn.prepare_cached("DELETE FROM deltas WHERE scope = ?1")?
+        .execute(params![&legacy])?;
+    conn.prepare_cached("DELETE FROM scopes WHERE scope = ?1")?
+        .execute(params![&legacy])?;
+    Ok(true)
+}
+
+fn enforce_thread_baseline_retention(
+    conn: &Connection,
+    protected_scope: &str,
+) -> Result<(), CacheError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT s.scope,
+                LENGTH(s.baseline) + COALESCE((SELECT SUM(LENGTH(d.payload)) FROM deltas d WHERE d.scope = s.scope), 0)
+         FROM scopes s
+         ORDER BY s.rowid ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let (scope, byte_len) = row?;
+        let Some(class) = classify_thread_baseline_scope(&scope) else {
+            continue;
+        };
+        entries.push(ScopeRetentionEntry {
+            scope,
+            bytes: usize::try_from(byte_len.max(0)).unwrap_or(usize::MAX),
+            bot: class == ThreadScopeClass::Bot,
+        });
+    }
+    let evicted = plan_thread_baseline_evictions(
+        &entries,
+        protected_scope,
+        MAX_THREAD_BASELINE_ORDINARY_SCOPES,
+        MAX_THREAD_BASELINE_TOTAL_BYTES,
+    );
+    for scope in evicted {
+        conn.prepare_cached("DELETE FROM deltas WHERE scope = ?1")?
+            .execute(params![&scope])?;
+        conn.prepare_cached("DELETE FROM scopes WHERE scope = ?1")?
+            .execute(params![&scope])?;
+    }
+    Ok(())
+}
+
 /// Seqs and generations are validated to fit i64 before any write (`CacheWrite::validate`).
 fn to_sql(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
@@ -277,4 +434,291 @@ fn to_sql(value: u64) -> i64 {
 
 fn from_sql(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    use crate::{CacheConfig, ClientCache, ReadClass, WriteClass};
+
+    fn open_temp_cache() -> (tempfile::TempDir, ClientCache) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = ClientCache::open(dir.path().join("conv.sqlite"), 1, CacheConfig::default())
+            .expect("open cache");
+        (dir, cache)
+    }
+
+    #[test]
+    fn ordinary_thread_baselines_evict_lru_above_24_while_pinning_bots() {
+        let (_dir, cache) = open_temp_cache();
+        // Pin two bot conversations first (oldest).
+        for bot in [
+            "env-1:channel-bot:main",
+            "[\"env-1\",\"goat-bot-session:s1\"]",
+        ] {
+            cache
+                .write(
+                    1,
+                    WriteClass::Essential,
+                    CacheWrite::ReplaceBaseline {
+                        scope: bot.into(),
+                        seq: 1,
+                        payload: b"bot".to_vec(),
+                    },
+                )
+                .expect("write bot");
+        }
+        // Write 25 ordinary threads (mix of canonical and legacy RN JSON keys).
+        for i in 0..25u64 {
+            let scope = if i % 2 == 0 {
+                format!("env-1:thr-{i:02}")
+            } else {
+                serde_json::to_string(&["env-1", &format!("thr-{i:02}")]).expect("json")
+            };
+            cache
+                .write(
+                    1,
+                    WriteClass::Essential,
+                    CacheWrite::ReplaceBaseline {
+                        scope,
+                        seq: i + 1,
+                        payload: format!("payload-{i}").into_bytes(),
+                    },
+                )
+                .expect("write ordinary");
+        }
+        let scopes = cache
+            .list_scopes(1, ReadClass::Required)
+            .expect("list")
+            .value;
+        // 24 ordinary + 2 pinned bots = 26 scopes total; oldest ordinary (thr-00) was evicted.
+        assert_eq!(scopes.len(), 26, "scopes: {scopes:?}");
+        assert!(
+            cache
+                .load_scope(1, ReadClass::Required, "env-1:thr-00")
+                .expect("load")
+                .value
+                .is_none(),
+            "oldest ordinary thread must be evicted"
+        );
+        assert!(
+            cache
+                .load_scope(1, ReadClass::Required, "env-1:channel-bot:main")
+                .expect("load")
+                .value
+                .is_some(),
+            "bot thread must stay pinned against ordinary count limit"
+        );
+        assert!(
+            cache
+                .load_scope(
+                    1,
+                    ReadClass::Required,
+                    "[\"env-1\",\"goat-bot-session:s1\"]"
+                )
+                .expect("load")
+                .value
+                .is_some(),
+            "legacy RN bot thread must stay pinned against ordinary count limit"
+        );
+        assert!(cache.verify_consistency(1).expect("verify").is_empty());
+    }
+
+    #[test]
+    fn total_byte_budget_evicts_ordinary_first_then_oldest_bots_and_protects_current_scope() {
+        let (_dir, cache) = open_temp_cache();
+        // 3 MiB budget; write 1 MiB bot-old, 1 MiB ordinary, 1 MiB bot-new (total 3 MiB = fits).
+        let one_mib = 1024 * 1024;
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::ReplaceBaseline {
+                    scope: "env-1:channel-bot:old".into(),
+                    seq: 1,
+                    payload: vec![1u8; one_mib],
+                },
+            )
+            .expect("bot old");
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::ReplaceBaseline {
+                    scope: "env-1:thr-ordinary".into(),
+                    seq: 1,
+                    payload: vec![2u8; one_mib],
+                },
+            )
+            .expect("ordinary");
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::AppendDeltas {
+                    scope: "env-1:thr-ordinary".into(),
+                    expected_cursor: 1,
+                    deltas: vec![Delta {
+                        seq: 2,
+                        payload: b"delta-to-clean-up".to_vec(),
+                    }],
+                },
+            )
+            .expect("ordinary delta");
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::ReplaceBaseline {
+                    scope: "env-1:channel-bot:new".into(),
+                    seq: 1,
+                    payload: vec![3u8; one_mib],
+                },
+            )
+            .expect("bot new");
+
+        // Now write a 1.5 MiB member bot baseline -> total would be 4.5 MiB > 3 MiB.
+        // Ordinary goes first (down to 3.5 MiB), then oldest bot goes (down to 2.5 MiB <= 3 MiB).
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::ReplaceBaseline {
+                    scope: "env-1:channel-member-bot:latest".into(),
+                    seq: 1,
+                    payload: vec![4u8; 1536 * 1024],
+                },
+            )
+            .expect("member bot");
+
+        assert!(
+            cache
+                .load_scope(1, ReadClass::Required, "env-1:thr-ordinary")
+                .expect("load")
+                .value
+                .is_none(),
+            "ordinary thread must be evicted first when over 3 MiB"
+        );
+        assert!(
+            cache
+                .load_scope(1, ReadClass::Required, "env-1:channel-bot:old")
+                .expect("load")
+                .value
+                .is_none(),
+            "oldest bot must be evicted once ordinary threads cannot free enough space"
+        );
+        assert!(
+            cache
+                .load_scope(1, ReadClass::Required, "env-1:channel-bot:new")
+                .expect("load")
+                .value
+                .is_some()
+        );
+        assert!(
+            cache
+                .load_scope(1, ReadClass::Required, "env-1:channel-member-bot:latest")
+                .expect("load")
+                .value
+                .is_some()
+        );
+        // Writing a single 3.5 MiB baseline alone must never evict itself (evicts older bots instead).
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::ReplaceBaseline {
+                    scope: "env-1:channel-bot:huge".into(),
+                    seq: 1,
+                    payload: vec![5u8; 3584 * 1024],
+                },
+            )
+            .expect("huge bot");
+        let scopes = cache
+            .list_scopes(1, ReadClass::Required)
+            .expect("list")
+            .value;
+        assert_eq!(scopes, vec!["env-1:channel-bot:huge".to_owned()]);
+        // Zero orphaned deltas after evicting scopes that had deltas.
+        assert!(cache.verify_consistency(1).expect("verify").is_empty());
+    }
+
+    #[test]
+    fn touching_older_scope_refreshes_lru_and_roster_scopes_stay_outside_eviction() {
+        let (_dir, cache) = open_temp_cache();
+        let roster = format!(r#"["bot-roster",1,"env-1","{}"]"#, "a".repeat(64));
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::ReplaceBaseline {
+                    scope: roster.clone(),
+                    seq: 1,
+                    payload: b"roster".to_vec(),
+                },
+            )
+            .expect("roster");
+        for i in 0..24u64 {
+            cache
+                .write(
+                    1,
+                    WriteClass::Essential,
+                    CacheWrite::ReplaceBaseline {
+                        scope: format!("env-1:thr-{i:02}"),
+                        seq: 1,
+                        payload: b"same".to_vec(),
+                    },
+                )
+                .expect("write");
+        }
+        // Touch thr-00 with an identical baseline -> becomes MRU, so thr-01 is now LRU!
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::ReplaceBaseline {
+                    scope: "env-1:thr-00".into(),
+                    seq: 1,
+                    payload: b"same".to_vec(),
+                },
+            )
+            .expect("touch thr-00");
+        // Insert 25th ordinary thread -> must evict thr-01 (not thr-00, and not roster).
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::ReplaceBaseline {
+                    scope: "env-1:thr-24".into(),
+                    seq: 1,
+                    payload: b"new".to_vec(),
+                },
+            )
+            .expect("write thr-24");
+
+        assert!(
+            cache
+                .load_scope(1, ReadClass::Required, "env-1:thr-00")
+                .expect("load")
+                .value
+                .is_some(),
+            "recently touched thr-00 must survive"
+        );
+        assert!(
+            cache
+                .load_scope(1, ReadClass::Required, "env-1:thr-01")
+                .expect("load")
+                .value
+                .is_none(),
+            "oldest untouched thr-01 must be evicted"
+        );
+        assert!(
+            cache
+                .load_scope(1, ReadClass::Required, &roster)
+                .expect("load")
+                .value
+                .is_some(),
+            "roster scope must remain outside thread baseline LRU"
+        );
+        assert!(cache.verify_consistency(1).expect("verify").is_empty());
+    }
 }

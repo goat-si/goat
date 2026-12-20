@@ -20,13 +20,18 @@ public enum PullRequestClipboardHelper {
 }
 
 public enum PullRequestColorHelper {
-    /// Parses a 6-character hex string (with or without leading `#`) into a `Color`.
-    public static func color(hex raw: String?, fallback: Color) -> Color {
-        guard let raw else { return fallback }
+    /// Parses a 6-character hex string (with or without leading `#`) into a `GoatHexColor`.
+    public static func hexColor(hex raw: String?) -> GoatHexColor? {
+        guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleaned = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
-        guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else { return fallback }
-        return GoatHexColor(hex: value).color
+        guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else { return nil }
+        return GoatHexColor(hex: value)
+    }
+
+    /// Parses a 6-character hex string (with or without leading `#`) into a `Color`.
+    public static func color(hex raw: String?, fallback: Color) -> Color {
+        hexColor(hex: raw)?.color ?? fallback
     }
 }
 
@@ -220,7 +225,9 @@ public struct PullRequestLabelPillView: View {
     }
 
     public var body: some View {
-        let dotColor = PullRequestColorHelper.color(hex: label.color, fallback: palette.iconMuted.color)
+        let dotHex = PullRequestColorHelper.hexColor(hex: label.color)
+        let dotColor = dotHex?.color ?? palette.iconMuted.color
+        let pillBackground = palette.prLabelBadgeBackground(dotHex: dotHex)
         HStack(spacing: 5) {
             if label.color != nil {
                 Circle()
@@ -235,7 +242,7 @@ public struct PullRequestLabelPillView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .frame(maxWidth: maxWidth, alignment: .leading)
-        .background(dotColor.opacity(0.14))
+        .background(pillBackground.color)
         .clipShape(Capsule())
         .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
     }

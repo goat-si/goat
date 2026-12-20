@@ -837,3 +837,269 @@ async fn a_send_whose_write_fails_keeps_its_uploads_sent() {
     );
     t.host.shutdown().await;
 }
+
+fn synthetic_mp4_15s_1280x720() -> Vec<u8> {
+    let bx = |fourcc: &[u8; 4], payload: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        out.extend_from_slice(fourcc);
+        out.extend_from_slice(payload);
+        out
+    };
+    let mut ftyp_p = Vec::new();
+    ftyp_p.extend_from_slice(b"isom");
+    ftyp_p.extend_from_slice(&0u32.to_be_bytes());
+    ftyp_p.extend_from_slice(b"isom");
+    let ftyp = bx(b"ftyp", &ftyp_p);
+
+    let mut mvhd_p = vec![0u8; 20];
+    mvhd_p[12..16].copy_from_slice(&1000u32.to_be_bytes());
+    mvhd_p[16..20].copy_from_slice(&15_000u32.to_be_bytes());
+    let mvhd = bx(b"mvhd", &mvhd_p);
+
+    let mut tkhd_p = vec![0u8; 84];
+    tkhd_p[40..44].copy_from_slice(&0x0001_0000i32.to_be_bytes());
+    tkhd_p[56..60].copy_from_slice(&0x0001_0000i32.to_be_bytes());
+    tkhd_p[76..80].copy_from_slice(&(1280u32 << 16).to_be_bytes());
+    tkhd_p[80..84].copy_from_slice(&(720u32 << 16).to_be_bytes());
+    let tkhd = bx(b"tkhd", &tkhd_p);
+
+    let mut hdlr_p = vec![0u8; 24];
+    hdlr_p[8..12].copy_from_slice(b"vide");
+    let mdia = bx(b"mdia", &bx(b"hdlr", &hdlr_p));
+    let trak = bx(b"trak", &[tkhd, mdia].concat());
+    let moov = bx(b"moov", &[mvhd, trak].concat());
+    [ftyp, moov].concat()
+}
+
+fn synthetic_webm_1s_32x24() -> Vec<u8> {
+    let el = |id: &[u8], payload: &[u8]| -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(id);
+        out.push((payload.len() as u8) | 0x80);
+        out.extend_from_slice(payload);
+        out
+    };
+    let ebml = el(&[0x1A, 0x45, 0xDF, 0xA3], &el(&[0x42, 0x82], b"webm"));
+    let info = el(
+        &[0x15, 0x49, 0xA9, 0x66],
+        &el(&[0x44, 0x89], &1000.0f32.to_be_bytes()),
+    );
+    let video = el(
+        &[0xE0],
+        &[
+            el(&[0xB0], &32u16.to_be_bytes()),
+            el(&[0xBA], &24u16.to_be_bytes()),
+        ]
+        .concat(),
+    );
+    let track_entry = el(&[0xAE], &[el(&[0x83], &[1]), video].concat());
+    let tracks = el(&[0x16, 0x54, 0xAE, 0x6B], &track_entry);
+    let seg = el(&[0x18, 0x53, 0x80, 0x67], &[info, tracks].concat());
+    [ebml, seg].concat()
+}
+
+/// Video attachments expose sniffed durationMs, width and height on attachment.pending_list and
+/// thread.read (both uploaded MP4s and legacy/pre-existing WebM thread blobs), while corrupt video
+/// payloads degrade gracefully without failing uploads or reads.
+#[tokio::test]
+async fn video_upload_exposes_duration_and_resolution_on_pending_list_and_thread_read() {
+    let t = setup().await;
+    let (thread, caller) = t.running("vid").await;
+
+    // 1. Valid synthetic MP4 (15s, 1280x720) through prepare_upload -> PUT -> pending_list -> send -> thread.read
+    let mp4 = synthetic_mp4_15s_1280x720();
+    let prep = ok(t
+        .host
+        .mcp()
+        .attachment_prepare_upload(
+            &caller,
+            AttachmentPrepareUploadArgs {
+                upload: serde_json::from_value(json!({
+                    "type": "file",
+                    "name": "regression.mp4",
+                    "mimeType": "video/mp4",
+                    "sizeBytes": mp4.len(),
+                }))
+                .unwrap(),
+                client_request_id: "vid-mp4-1".into(),
+            },
+        )
+        .await);
+    let mp4_id = prep["attachmentId"].as_str().unwrap().to_string();
+    let mp4_url = prep["relativeUrl"].as_str().unwrap().to_string();
+    let put_resp = reqwest::Client::new()
+        .put(format!("{}{mp4_url}", t.base))
+        .body(mp4.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status().as_u16(), 200);
+    let put_attachment: Value = put_resp.json().await.unwrap();
+    assert_eq!(put_attachment["durationMs"], json!(15_000));
+    assert_eq!(put_attachment["width"], json!(1280));
+    assert_eq!(put_attachment["height"], json!(720));
+
+    let pending = t.pending(&caller).await;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["attachmentId"], json!(mp4_id));
+    assert_eq!(pending[0]["durationMs"], json!(15_000));
+    assert_eq!(pending[0]["width"], json!(1280));
+    assert_eq!(pending[0]["height"], json!(720));
+
+    // Forwarding the exact PUT response JSON (including durationMs/width/height) directly into
+    // thread.send_attachments must succeed and remain authoritative to the host's record.
+    let send_mp4_args: ThreadSendAttachmentsArgs = serde_json::from_value(json!({
+        "message": "check recording",
+        "attachments": [put_attachment],
+        "clientRequestId": "vid-send-1",
+    }))
+    .unwrap();
+    ok(t.host
+        .mcp()
+        .thread_send_attachments(&caller, send_mp4_args)
+        .await);
+
+    // 2. Corrupt video upload succeeds cleanly with metadata omitted (no crash / no tool error).
+    let corrupt = b"not-a-valid-mp4-header-payload";
+    let bad_prep = ok(t
+        .host
+        .mcp()
+        .attachment_prepare_upload(
+            &caller,
+            AttachmentPrepareUploadArgs {
+                upload: serde_json::from_value(json!({
+                    "type": "file",
+                    "name": "corrupt.mp4",
+                    "mimeType": "video/mp4",
+                    "sizeBytes": corrupt.len(),
+                }))
+                .unwrap(),
+                client_request_id: "vid-corrupt-1".into(),
+            },
+        )
+        .await);
+    let bad_id = bad_prep["attachmentId"].as_str().unwrap().to_string();
+    assert_eq!(
+        t.put(bad_prep["relativeUrl"].as_str().unwrap(), corrupt)
+            .await,
+        200
+    );
+    let bad_pending = t.pending(&caller).await;
+    let bad_entry = bad_pending
+        .iter()
+        .find(|u| u["attachmentId"] == json!(bad_id))
+        .unwrap();
+    assert!(bad_entry.get("durationMs").is_none());
+    assert!(bad_entry.get("width").is_none());
+    assert!(bad_entry.get("height").is_none());
+
+    // 3. Legacy WebM attachment written to the thread log without sniffed metadata is lazily
+    // enriched by thread.read from its on-disk thread blob.
+    let webm = synthetic_webm_1s_32x24();
+    let blob_ref = t
+        .host
+        .store()
+        .put_blob(&thread, "legacy-clip.webm", &webm)
+        .unwrap();
+    let legacy_input: goat2_contracts::InputAccepted = serde_json::from_value(json!({
+        "inputId": "inp_legacy_webm",
+        "from": InputSource::User,
+        "mode": "steer",
+        "text": "legacy webm",
+        "clientRequestId": "legacy-webm-req-1",
+        "attachments": [{
+            "type": "file",
+            "id": "att_legacy_webm",
+            "name": "legacy-clip.webm",
+            "mimeType": "video/webm",
+            "sizeBytes": webm.len(),
+            "blob": blob_ref,
+        }],
+    }))
+    .unwrap();
+    t.host
+        .store()
+        .append(&thread, vec![LogEvent::InputAccepted(legacy_input)])
+        .unwrap();
+
+    let read = ok(t
+        .host
+        .mcp()
+        .thread_read(
+            &caller,
+            goat2_host::api::ThreadReadArgs {
+                thread_id: thread.clone(),
+                host: None,
+                before: None,
+                limit: Some(50),
+                view: None,
+                tail: None,
+                after_position: None,
+                run_limit: None,
+                max_chars_per_item: None,
+            },
+        )
+        .await);
+    let lines = read["lines"].as_array().unwrap();
+    let find_att = |id: &str| -> Value {
+        lines
+            .iter()
+            .filter_map(|l| l.get("attachments").and_then(Value::as_array))
+            .flatten()
+            .find(|a| a["id"] == json!(id))
+            .cloned()
+            .unwrap_or_else(|| panic!("attachment {id} missing from thread.read lines: {lines:?}"))
+    };
+
+    let read_mp4 = find_att(&mp4_id);
+    assert_eq!(read_mp4["durationMs"], json!(15_000));
+    assert_eq!(read_mp4["width"], json!(1280));
+    assert_eq!(read_mp4["height"], json!(720));
+
+    let read_webm = find_att("att_legacy_webm");
+    assert_eq!(read_webm["durationMs"], json!(1_000));
+    assert_eq!(read_webm["width"], json!(32));
+    assert_eq!(read_webm["height"], json!(24));
+
+    // Incremental read (`afterPosition`) filters before enrichment and still enriches the kept line.
+    let prev_seq = lines
+        .iter()
+        .find(|l| {
+            l.get("attachments")
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.iter().any(|x| x["id"] == json!(mp4_id)))
+        })
+        .and_then(|l| l["seq"].as_u64())
+        .unwrap();
+    let incremental = ok(t
+        .host
+        .mcp()
+        .thread_read(
+            &caller,
+            goat2_host::api::ThreadReadArgs {
+                thread_id: thread.clone(),
+                host: None,
+                before: None,
+                limit: Some(50),
+                view: Some("messages".into()),
+                tail: None,
+                after_position: Some(prev_seq),
+                run_limit: None,
+                max_chars_per_item: None,
+            },
+        )
+        .await);
+    let inc_lines = incremental["lines"].as_array().unwrap();
+    let inc_webm = inc_lines
+        .iter()
+        .filter_map(|l| l.get("attachments").and_then(Value::as_array))
+        .flatten()
+        .find(|a| a["id"] == json!("att_legacy_webm"))
+        .expect("legacy webm in incremental messages read");
+    assert_eq!(inc_webm["durationMs"], json!(1_000));
+    assert_eq!(inc_webm["width"], json!(32));
+    assert_eq!(inc_webm["height"], json!(24));
+
+    t.host.shutdown().await;
+}

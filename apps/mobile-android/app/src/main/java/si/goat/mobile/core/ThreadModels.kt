@@ -95,6 +95,12 @@ data class InlineApprovalPayload(
     val allowsSessionApproval: Boolean = true,
 )
 
+data class WorkStallNoticePayload(
+    val threadId: String,
+    val runId: String? = null,
+    val lastActivityAt: String? = null,
+)
+
 data class InlineAskPayload(
     val askId: String,
     val question: String,
@@ -107,6 +113,7 @@ data class InlineAskPayload(
     val capability: RequestResponseCapability = RequestResponseCapability.LIVE,
     val header: String? = null,
     val optionDescriptions: Map<String, String> = emptyMap(),
+    val optionIdToLabel: Map<String, String> = emptyMap(),
     val multiSelect: Boolean = false,
 )
 
@@ -155,6 +162,8 @@ data class ComposerSelection(
 enum class SuggestionTrigger(val prefix: Char) {
     MENTION('@'),
     SLASH('/'),
+    SKILL('$'),
+    PULL_REQUEST('#'),
 }
 
 data class ComposerSuggestion(
@@ -211,6 +220,8 @@ data class ThreadFeedItem(
     val revision: String? = null,
     val phase: ThreadFeedAnswerPhase? = null,
     val seq: Long? = null,
+    val stallNotice: WorkStallNoticePayload? = null,
+    val isNotificationAck: Boolean = false,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"

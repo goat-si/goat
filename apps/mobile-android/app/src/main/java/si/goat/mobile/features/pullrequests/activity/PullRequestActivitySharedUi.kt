@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,20 +32,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.features.pullrequests.data.ChangeRequestTerminology
 import si.goat.mobile.features.pullrequests.data.PullRequestActor
+import si.goat.mobile.features.pullrequests.detail.PullRequestInlineSpan
+import si.goat.mobile.features.pullrequests.detail.PullRequestMarkdownLogic
 import si.goat.mobile.features.pullrequests.ui.PullRequestEmptyState
 import si.goat.mobile.ui.theme.GoatColorTokens
 import si.goat.mobile.ui.theme.GoatTheme
@@ -193,16 +204,25 @@ internal fun PullRequestCardRow(
 }
 
 /**
- * Lightweight inline/block markdown renderer for PR comments, discussion replies, and guide copy.
- * Keeps all text at >= 12.sp using theme tokens.
+ * Inline/block markdown renderer for PR comments, discussion replies, and guide copy with full GFM
+ * table and clickable link parity. Keeps all text at >= 12.sp using theme tokens.
  */
 @Composable
 internal fun PullRequestMarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
     color: Color = GoatTheme.colors.foreground,
+    provider: String? = null,
+    changeRequestUrl: String? = null,
+    onOpenUrl: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val uriHandler = LocalUriHandler.current
+    val openUrl: (String) -> Unit = onOpenUrl ?: { url ->
+        if (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
+            runCatching { uriHandler.openUri(url) }
+        }
+    }
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -221,13 +241,16 @@ internal fun PullRequestMarkdownText(
                             text = block.code,
                             style = GoatTokens.MonoStyle,
                             color = colors.foreground,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                         )
                     }
                 }
                 is MarkdownBlock.Heading -> {
                     Text(
-                        text = styleInlineMarkdown(block.text, colors),
+                        text = styleInlineMarkdown(block.text, colors, provider, changeRequestUrl, openUrl),
                         style = MaterialTheme.typography.titleMedium,
                         color = color,
                     )
@@ -243,7 +266,25 @@ internal fun PullRequestMarkdownText(
                             color = colors.foregroundMuted,
                         )
                         Text(
-                            text = styleInlineMarkdown(block.text, colors),
+                            text = styleInlineMarkdown(block.text, colors, provider, changeRequestUrl, openUrl),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = color,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                is MarkdownBlock.OrderedItem -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = block.number,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.foregroundMuted,
+                        )
+                        Text(
+                            text = styleInlineMarkdown(block.text, colors, provider, changeRequestUrl, openUrl),
                             style = MaterialTheme.typography.bodyMedium,
                             color = color,
                             modifier = Modifier.weight(1f),
@@ -258,15 +299,52 @@ internal fun PullRequestMarkdownText(
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Text(
-                            text = styleInlineMarkdown(block.text, colors),
+                            text = styleInlineMarkdown(block.text, colors, provider, changeRequestUrl, openUrl),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
                     }
                 }
+                is MarkdownBlock.Table -> {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.card,
+                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                        ) {
+                            PullRequestCommentTableRow(
+                                cells = block.headers,
+                                isHeader = true,
+                                colors = colors,
+                                provider = provider,
+                                changeRequestUrl = changeRequestUrl,
+                                onOpenUrl = openUrl,
+                            )
+                            block.rows.forEach { row ->
+                                HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+                                PullRequestCommentTableRow(
+                                    cells = row,
+                                    isHeader = false,
+                                    colors = colors,
+                                    provider = provider,
+                                    changeRequestUrl = changeRequestUrl,
+                                    onOpenUrl = openUrl,
+                                )
+                            }
+                        }
+                    }
+                }
+                MarkdownBlock.HorizontalRule -> {
+                    HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+                }
                 is MarkdownBlock.Paragraph -> {
                     Text(
-                        text = styleInlineMarkdown(block.text, colors),
+                        text = styleInlineMarkdown(block.text, colors, provider, changeRequestUrl, openUrl),
                         style = MaterialTheme.typography.bodyMedium,
                         color = color,
                     )
@@ -276,58 +354,77 @@ internal fun PullRequestMarkdownText(
     }
 }
 
-private fun styleInlineMarkdown(text: String, colors: GoatColorTokens): AnnotatedString =
-    buildAnnotatedString {
-        var i = 0
-        while (i < text.length) {
-            when {
-                text.startsWith("`", i) -> {
-                    val end = text.indexOf('`', i + 1)
-                    if (end > i + 1) {
-                        val start = length
-                        append(text.substring(i + 1, end))
-                        addStyle(
-                            SpanStyle(
-                                fontFamily = FontFamily.Monospace,
-                                background = colors.groupedCard,
-                            ),
-                            start,
-                            length,
-                        )
-                        i = end + 1
-                    } else {
-                        append(text[i])
-                        i++
-                    }
+@Composable
+private fun PullRequestCommentTableRow(
+    cells: List<String>,
+    isHeader: Boolean,
+    colors: GoatColorTokens,
+    provider: String?,
+    changeRequestUrl: String?,
+    onOpenUrl: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .background(if (isHeader) colors.groupedCard else Color.Transparent)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        cells.forEach { cell ->
+            Text(
+                text = styleInlineMarkdown(cell, colors, provider, changeRequestUrl, onOpenUrl),
+                style = if (isHeader) {
+                    MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                } else {
+                    MaterialTheme.typography.bodySmall
+                },
+                color = colors.foreground,
+                modifier = Modifier.widthIn(min = 84.dp, max = 220.dp),
+            )
+        }
+    }
+}
+
+private fun styleInlineMarkdown(
+    text: String,
+    colors: GoatColorTokens,
+    provider: String?,
+    changeRequestUrl: String?,
+    onOpenUrl: (String) -> Unit,
+): AnnotatedString {
+    val spans = PullRequestMarkdownLogic.parseInline(text, provider, changeRequestUrl)
+    return buildAnnotatedString {
+        spans.forEach { span ->
+            when (span) {
+                is PullRequestInlineSpan.Plain -> append(span.text)
+                is PullRequestInlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                    append(span.text)
                 }
-                text.startsWith("**", i) -> {
-                    val end = text.indexOf("**", i + 2)
-                    if (end > i + 2) {
-                        val start = length
-                        append(text.substring(i + 2, end))
-                        addStyle(SpanStyle(fontWeight = FontWeight.SemiBold), start, length)
-                        i = end + 2
-                    } else {
-                        append(text[i])
-                        i++
-                    }
+                is PullRequestInlineSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                    append(span.text)
                 }
-                text.startsWith("*", i) && !text.startsWith("**", i) -> {
-                    val end = text.indexOf('*', i + 1)
-                    if (end > i + 1) {
-                        val start = length
-                        append(text.substring(i + 1, end))
-                        addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, length)
-                        i = end + 1
-                    } else {
-                        append(text[i])
-                        i++
-                    }
+                is PullRequestInlineSpan.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+                    append(span.text)
                 }
-                else -> {
-                    append(text[i])
-                    i++
+                is PullRequestInlineSpan.Code -> withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = colors.groupedCard,
+                    ),
+                ) {
+                    append(span.text)
+                }
+                is PullRequestInlineSpan.Link -> withLink(
+                    LinkAnnotation.Clickable(
+                        tag = "pr_comment_url",
+                        styles = TextLinkStyles(
+                            style = SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline),
+                        ),
+                        linkInteractionListener = { onOpenUrl(span.url) },
+                    ),
+                ) {
+                    append(span.label)
                 }
             }
         }
     }
+}

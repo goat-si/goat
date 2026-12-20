@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import java.time.ZoneId
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -12,9 +13,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.LiveViewHostRpc
 import si.goat.mobile.core.ScopedLedgerResultStatus
 import si.goat.mobile.core.ScopedUsageLedgerData
 import si.goat.mobile.core.UsageChartKind
@@ -292,6 +295,24 @@ class UsageViewModel(
                                 .firstOrNull { it.connected && it.localNodeId == currentScope.nodeId }
                                 ?.let { setOf(it.environmentId) }
                             UsageScope.Connected, UsageScope.Fleet -> snapshotBefore.selectedEnvironmentIds
+                        }
+                        // S10-05: Trigger live `refresh_providers` before reading refreshed limits.
+                        val liveRpc = coreClient as? LiveViewHostRpc
+                        if (liveRpc != null) {
+                            val refreshTargets = (envIds ?: snapshotBefore.environments
+                                .filter { it.connected }
+                                .map { it.environmentId }
+                                .toSet())
+                            for (envId in refreshTargets) {
+                                runCatching {
+                                    liveRpc.performLiveViewRpc(
+                                        environmentId = envId,
+                                        method = "refresh_providers",
+                                        params = JSONObject().put("refreshModels", false),
+                                        clientRequestId = "crq-${UUID.randomUUID()}",
+                                    )
+                                }
+                            }
                         }
                         coreClient.refreshUsageLimits(environmentIds = envIds)
                     } else {

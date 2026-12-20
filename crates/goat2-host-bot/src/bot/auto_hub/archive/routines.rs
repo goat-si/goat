@@ -32,10 +32,10 @@ pub(super) struct Routine {
     updated: i64,
 }
 
-/// A gate script runs local code, a webhook holds local credentials, and an app event routine
-/// listens to connections (chat, email relay, repository, sidecar) that exist only here.
+/// A gate script runs local code, a webhook holds local credentials, and event triggers
+/// (app events, MCP events, thread events) listen to connections and servers that exist only here.
 fn local_only(task: &TaskRecord) -> bool {
-    task.gate_script.is_some() || task.schedule.is_webhook() || task.schedule.is_app_event()
+    task.gate_script.is_some() || task.schedule.is_event_triggered()
 }
 
 pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Vec<Routine>> {
@@ -120,8 +120,7 @@ pub(super) fn validate(tasks: &[Routine], map: &Mapping) -> ResultOf<()> {
     for t in tasks {
         if !ids.insert(&t.id)
             || !map.threads.contains_key(&t.thread)
-            || t.schedule.is_webhook()
-            || t.schedule.is_app_event()
+            || t.schedule.is_event_triggered()
             || t.status == LastRunStatus::Running
             || t.schedule.clone().validate_and_normalize().is_err()
             || t.count > i64::MAX as u64

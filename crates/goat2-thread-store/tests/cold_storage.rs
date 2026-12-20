@@ -421,6 +421,9 @@ fn attachments_and_unreferenced_files_stay_loose() {
         mime_type: "text/plain".into(),
         size_bytes: attachment.size_bytes,
         blob: Some(attachment.clone()),
+        duration_ms: None,
+        width: None,
+        height: None,
     }];
     store
         .append(

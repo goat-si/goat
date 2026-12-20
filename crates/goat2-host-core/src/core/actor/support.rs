@@ -236,9 +236,10 @@ pub(super) fn start_failed_hold(run_id: &RunId, context: Option<String>) -> LogE
 pub(super) fn cut_off_item(
     thread: &ThreadId,
     run: &ActiveRun,
-    stream: crate::core::StreamingText,
+    mut stream: crate::core::StreamingText,
     now: &str,
 ) -> Option<ItemCompleted> {
+    let _ = stream.gate_emit(None);
     if stream.text.trim().is_empty() {
         return None;
     }

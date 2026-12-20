@@ -140,6 +140,8 @@ fn registry_schema_fields_match_structs() {
                 full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
                 full["examples"][0]["args"]["capabilities"] =
                     json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
+                full["examples"][0]["args"]["workspaceStrategy"] =
+                    json!({"type": "worktree", "githubRepo": "owner/repo"});
                 fields::<api::TaskCreateArgs>(&full);
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
@@ -454,7 +456,7 @@ fn registry_schema_fields_match_structs() {
             ),
             "pull_request.create" => fields_of::<goat2_contracts::PullRequestCreateMcpInput>(
                 e,
-                json!({"title":"Open the change","clientRequestId":"k","threadId":"t",
+                json!({"title":"Open the change","clientRequestId":"k","threadId":"t","cwd":"subrepo",
                     "body":"Description","head":"topic","base":"main","expectedHeadSha":"a".repeat(40),
                     "draft":true,"link":false}),
             ),

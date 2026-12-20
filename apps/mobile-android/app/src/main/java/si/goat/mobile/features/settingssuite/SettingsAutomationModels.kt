@@ -244,6 +244,8 @@ internal fun applyAutomationAndProjectPreviewMutation(
         ),
     )
     is SettingsMutation.SetConnectorAccess -> updateConnectorAccess(snapshot, mutation.connectorId, mutation.access)
+    is SettingsMutation.CompleteConnectorOAuth -> M4CResult.Success(snapshot)
+    is SettingsMutation.SaveConnectorSecret -> M4CResult.Success(snapshot)
     is SettingsMutation.RunConfirmed -> handleAutomationConfirmed(snapshot, mutation.confirmation)
     else -> null
 }
@@ -358,6 +360,11 @@ private fun handleAutomationAct(snapshot: SettingsSuiteSnapshot, id: String): M4
         val connectorId = id.removePrefix(SettingsControlIds.CONNECTOR_RECONSENT_PREFIX)
         reconsentConnector(snapshot, connectorId)
     }
+    id.startsWith(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX) -> {
+        val connectorId = id.removePrefix(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX)
+        reconsentConnector(snapshot, connectorId)
+    }
+    id.startsWith(SettingsControlIds.CONNECTOR_BOT_SELECT_PREFIX) -> M4CResult.Success(snapshot)
     else -> null
 }
 

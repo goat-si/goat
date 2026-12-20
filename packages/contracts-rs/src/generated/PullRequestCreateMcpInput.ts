@@ -4,7 +4,11 @@ import type { ThreadId } from "./ThreadId.ts";
 /**
  * `pull_request.create` arguments.
  */
-export type PullRequestCreateMcpInput = { title: string, clientRequestId: string, threadId?: ThreadId, body?: string,
+export type PullRequestCreateMcpInput = { title: string, clientRequestId: string, threadId?: ThreadId,
+/**
+ * Optional checkout directory inside the target thread's workspace or scratch directory.
+ */
+cwd?: string, body?: string,
 /**
  * Short branch name. Defaults to the checked-out branch.
  */

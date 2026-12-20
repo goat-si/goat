@@ -316,7 +316,7 @@ internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
 }
 
 /**
- * Detects an active trailing `@mention` or `/slash` token at the end of the draft text.
+ * Detects an active trailing `@mention`, `/slash`, `$skill`, or `#pr` token at the end of the draft text (`S2-05`).
  */
 internal fun detectActiveComposerTrigger(draftText: String): ActiveTriggerQuery? {
     if (draftText.isEmpty() || draftText.last().isWhitespace()) return null
@@ -327,6 +327,8 @@ internal fun detectActiveComposerTrigger(draftText: String): ActiveTriggerQuery?
     val trigger = when (token.firstOrNull()) {
         '@' -> SuggestionTrigger.MENTION
         '/' -> if (tokenStart == 0) SuggestionTrigger.SLASH else null
+        '$' -> SuggestionTrigger.SKILL
+        '#' -> SuggestionTrigger.PULL_REQUEST
         else -> null
     } ?: return null
     return ActiveTriggerQuery(

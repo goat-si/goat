@@ -386,6 +386,7 @@ fun FilePreviewPanelCard(
     onLoadPrevious: (() -> Unit)?,
     onLoadMore: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    highlightedLine: Int? = null,
 ) {
     val colors = GoatTheme.colors
     Surface(
@@ -460,11 +461,22 @@ fun FilePreviewPanelCard(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         for (line in slice.lines) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val isHighlighted = highlightedLine != null && line.lineNumber == highlightedLine
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = if (isHighlighted) {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.navSelectedIndicator, RoundedCornerShape(4.dp))
+                                } else {
+                                    Modifier
+                                },
+                            ) {
                                 Text(
                                     text = line.lineNumber.toString(),
                                     style = GoatTokens.MonoStyle,
-                                    color = colors.foregroundMuted,
+                                    color = if (isHighlighted) colors.foreground else colors.foregroundMuted,
+                                    fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Normal,
                                     textAlign = TextAlign.End,
                                     modifier = Modifier.width(38.dp),
                                 )

@@ -14,6 +14,7 @@ pub mod clock;
 pub mod conn;
 pub mod direct;
 pub mod limits;
+pub mod liveness;
 pub mod pathrace;
 pub mod socket;
 pub mod splice;

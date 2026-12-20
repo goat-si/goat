@@ -20,6 +20,7 @@ internal class LiveGoatCoreClientActions(
     private val allHostsProvider: () -> List<PersistedPairedHost>,
     private val clockMs: () -> Long,
     private val uploader: ((String) -> LiveAttachmentUpload)? = null,
+    private val onAttachmentBoundToLogicalEnv: ((logicalEnvId: String, transportEnvId: String, rawThreadId: String, attachmentId: String) -> Unit)? = null,
     private val answerAttachmentError: () -> String = { "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread." },
 ) {
     suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult {
@@ -151,7 +152,7 @@ internal class LiveGoatCoreClientActions(
     }
 
     suspend fun rpcToAction(envId: String?, method: String, params: JSONObject): CoreActionResult =
-        when (val res = runtime.performCanonicalRpc(envId, method, params, UUID.randomUUID().toString())) {
+        when (val res = runtime.performRoutedRpc(envId, method, params, UUID.randomUUID().toString())) {
             is CoreValueResult.Success -> CoreActionResult.Accepted
             is CoreValueResult.Failure -> if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)
         }
@@ -233,6 +234,10 @@ internal class LiveGoatCoreClientActions(
                 if (runtime.resolveAttachedSocket(transportEnvId) != socket) {
                     return CoreActionResult.Unavailable("Computer changed during upload. Try again.")
                 }
+                val uploadedId = wire.optString("id", "").trim()
+                if (uploadedId.isNotEmpty()) {
+                    onAttachmentBoundToLogicalEnv?.invoke(envId, transportEnvId, scoped.threadId, uploadedId)
+                }
                 arr.put(wire)
             }
             arr
@@ -241,6 +246,13 @@ internal class LiveGoatCoreClientActions(
         }
         val entryId = "outbox-${UUID.randomUUID()}"
         val clientRequestId = "crq-${UUID.randomUUID()}"
+        val targetNodeId = remoteMachine?.first ?: transportEnvId
+        val expectedPoolOwner = resolveExpectedPoolOwnerForBotThread(
+            scopedCompositeId = scoped.compositeId,
+            rawThreadId = scoped.threadId,
+            transportEnvId = transportEnvId,
+            targetNodeId = targetNodeId,
+        )
         val payload = JSONObject().apply {
             put("threadId", scoped.threadId)
             put("text", text.trim())
@@ -249,6 +261,7 @@ internal class LiveGoatCoreClientActions(
             remoteMachine?.let { (nodeId, name) ->
                 put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
             }
+            expectedPoolOwner?.let { put("expectedPoolOwner", it) }
         }
         val queued = if (change == null) payload else JSONObject().put("params", payload).put("changeThread", change)
         val saved = bridge.enqueueOutboxMessage(
@@ -273,16 +286,206 @@ internal class LiveGoatCoreClientActions(
         if (envId.isEmpty() || !runtime.isConnected(envId)) {
             return CoreActionResult.Unavailable("Connect this computer before changing the model.")
         }
-        val params = runtime.frames.usageAndCatalog.buildChangeThreadParams(
-            envId, scoped.threadId, selection, runtime.frames.threadModels.current(scoped.compositeId),
-        )
+        val route = runtime.resolveRouteTarget(envId)
+        val transportEnvId = route?.transportEnvironmentId ?: envId
+        val remoteMachine = route?.remoteMachine
+        val params = (
+            runtime.frames.usageAndCatalog.buildChangeThreadParams(
+                envId, scoped.threadId, selection, runtime.frames.threadModels.current(scoped.compositeId),
+            ) ?: runtime.frames.usageAndCatalog.buildChangeThreadParams(
+                transportEnvId, scoped.threadId, selection, runtime.frames.threadModels.current(scoped.compositeId),
+            )
+            )?.apply {
+            remoteMachine?.let { (nodeId, name) ->
+                put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+            }
+        }
         if (params == null || params.length() <= 1) return CoreActionResult.Rejected("Choose an available model on this computer.")
         val models = runtime.frames.threadModels
-        return models.delivery(envId).withLock {
-            val result = rpcToAction(envId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, params)
+        return models.delivery(transportEnvId).withLock {
+            val result = rpcToAction(transportEnvId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, params)
             if (result == CoreActionResult.Accepted) models.apply(scoped.compositeId, params)
             result
         }
+    }
+
+    private fun resolveExpectedPoolOwnerForBotThread(
+        scopedCompositeId: String,
+        rawThreadId: String,
+        transportEnvId: String,
+        targetNodeId: String,
+    ): JSONObject? {
+        val summary = workspaceFlow.value.threads.firstOrNull { it.id == scopedCompositeId }
+        val knownBotInRoster = runtime.frames.botRoster.machines.value[targetNodeId]?.profiles?.values?.any { prof ->
+            prof.session == rawThreadId || prof.chatTabs.any { it.threadId == rawThreadId }
+        } == true
+        val isBotThread = !summary?.botId.isNullOrBlank() || knownBotInRoster
+        if (!isBotThread) return null
+        val owner = runtime.frames.fleetState.hostStatus(transportEnvId)?.poolOwner
+            ?: runtime.frames.fleetState.hostStatus(targetNodeId)?.poolOwner
+            ?: return null
+        if (!owner.isReady || owner.nodeId != targetNodeId) return null
+        return owner.toExpectedPoolOwnerJson()
+    }
+
+    // ---- S2-04 / S2-09: Extended host-backed thread actions ----
+
+    suspend fun clearThreadSession(threadId: String): CoreActionResult {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        return rpcToAction(
+            scoped.environmentId.ifBlank { null },
+            "clear_session",
+            JSONObject().put("threadId", scoped.threadId),
+        )
+    }
+
+    suspend fun createSideChat(threadId: String, prompt: String?): Pair<CoreActionResult, String?> {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val params = JSONObject().put("threadId", scoped.threadId).apply {
+            prompt?.trim()?.takeIf { it.isNotEmpty() }?.let { put("prompt", it) }
+        }
+        return when (val res = runtime.performRoutedRpc(scoped.environmentId.ifBlank { null }, "create_side_chat", params, "crq-${UUID.randomUUID()}")) {
+            is CoreValueResult.Failure -> (if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)) to null
+            is CoreValueResult.Success -> {
+                val createdId = runCatching {
+                    val obj = JSONObject(res.value)
+                    obj.optString("threadId", "").ifBlank { obj.optJSONObject("thread")?.optString("id", "").orEmpty() }
+                }.getOrDefault("")
+                val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
+                val composite = createdId.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.format(envId, it) }
+                CoreActionResult.Accepted to composite
+            }
+        }
+    }
+
+    suspend fun rewindThreadBranch(
+        threadId: String,
+        targetRunId: String,
+        newText: String? = null,
+    ): CoreActionResult {
+        val cleanRunId = targetRunId.trim()
+        if (cleanRunId.isEmpty()) return CoreActionResult.Rejected("Target run ID is required.")
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val params = JSONObject()
+            .put("threadId", scoped.threadId)
+            .put("targetRunId", cleanRunId)
+            .apply { newText?.takeIf { it.isNotBlank() }?.let { put("newText", it.trim()) } }
+        return rpcToAction(scoped.environmentId.ifBlank { null }, "rewind_branch", params)
+    }
+
+    suspend fun switchThreadBranch(threadId: String, targetRunId: String): CoreActionResult {
+        val cleanRunId = targetRunId.trim()
+        if (cleanRunId.isEmpty()) return CoreActionResult.Rejected("Target run ID is required.")
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val params = JSONObject()
+            .put("threadId", scoped.threadId)
+            .put("targetRunId", cleanRunId)
+        return rpcToAction(scoped.environmentId.ifBlank { null }, "switch_branch", params)
+    }
+
+    suspend fun preCompactForkThread(threadId: String): Pair<CoreActionResult, String?> {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val params = JSONObject().put("threadId", scoped.threadId)
+        return when (val res = runtime.performRoutedRpc(scoped.environmentId.ifBlank { null }, "pre_compact_fork", params, "crq-${UUID.randomUUID()}")) {
+            is CoreValueResult.Failure -> (if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)) to null
+            is CoreValueResult.Success -> {
+                val createdId = runCatching { JSONObject(res.value).optString("threadId", "") }.getOrDefault("")
+                val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
+                val composite = createdId.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.format(envId, it) }
+                CoreActionResult.Accepted to composite
+            }
+        }
+    }
+
+    suspend fun sendChatApproval(
+        threadId: String,
+        text: String,
+        binding: ChatApprovalBinding,
+    ): CoreActionResult {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty() || binding.requestId.isBlank() || binding.approvalContentHash.isBlank()) {
+            return CoreActionResult.Rejected("Chat approval text and binding are required.")
+        }
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val params = JSONObject()
+            .put("threadId", scoped.threadId)
+            .put("text", cleanText)
+            .put(
+                "chatApprovalBinding",
+                JSONObject()
+                    .put("requestId", binding.requestId)
+                    .put("approvalContentHash", binding.approvalContentHash)
+                    .put("cardRevision", binding.cardRevision)
+                    .put("expiresAtMs", binding.expiresAtMs),
+            )
+        return directRpcToAction(scoped.environmentId.ifBlank { null }, "send_chat_approval", params)
+    }
+
+    suspend fun stopStalledWork(
+        workerThreadId: String,
+        runId: String,
+        lastActivityAt: String,
+    ): CoreActionResult {
+        val cleanRunId = runId.trim()
+        val cleanLastActivity = lastActivityAt.trim()
+        if (cleanRunId.isEmpty() || cleanLastActivity.isEmpty()) {
+            return CoreActionResult.Rejected("Stalled worker runId and lastActivityAt are required.")
+        }
+        val scoped = runtime.resolveScopedThreadId(workerThreadId)
+        val params = JSONObject()
+            .put("threadId", scoped.threadId)
+            .put("runId", cleanRunId)
+            .put("lastActivityAt", cleanLastActivity)
+        return directRpcToAction(scoped.environmentId.ifBlank { null }, "work_stall_stop", params)
+    }
+
+    suspend fun waitOnStalledWork(
+        workerThreadId: String,
+        runId: String,
+        lastActivityAt: String,
+    ): CoreActionResult {
+        val cleanRunId = runId.trim()
+        val cleanLastActivity = lastActivityAt.trim()
+        if (cleanRunId.isEmpty() || cleanLastActivity.isEmpty()) {
+            return CoreActionResult.Rejected("Stalled worker runId and lastActivityAt are required.")
+        }
+        val scoped = runtime.resolveScopedThreadId(workerThreadId)
+        val params = JSONObject()
+            .put("threadId", scoped.threadId)
+            .put("runId", cleanRunId)
+            .put("lastActivityAt", cleanLastActivity)
+        return directRpcToAction(scoped.environmentId.ifBlank { null }, "work_stall_wait", params)
+    }
+
+    private suspend fun directRpcToAction(envId: String?, method: String, params: JSONObject): CoreActionResult =
+        when (val res = runtime.performCanonicalRpc(envId, method, params, "crq-${UUID.randomUUID()}")) {
+            is CoreValueResult.Success -> CoreActionResult.Accepted
+            is CoreValueResult.Failure -> if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)
+        }
+
+    suspend fun editQueuedInput(threadId: String, inputId: String, text: String): CoreActionResult {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val params = JSONObject()
+            .put("threadId", scoped.threadId)
+            .put("inputId", inputId)
+            .put("text", text.trim())
+        return rpcToAction(scoped.environmentId.ifBlank { null }, "edit_queued", params)
+    }
+
+    suspend fun reorderQueuedInputs(threadId: String, inputIds: List<String>): CoreActionResult {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val params = JSONObject()
+            .put("threadId", scoped.threadId)
+            .put("inputIds", JSONArray(inputIds))
+        return rpcToAction(scoped.environmentId.ifBlank { null }, "reorder_queued", params)
+    }
+
+    suspend fun promoteQueuedToSteer(threadId: String, inputId: String): CoreActionResult {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val params = JSONObject()
+            .put("threadId", scoped.threadId)
+            .put("inputId", inputId)
+        return rpcToAction(scoped.environmentId.ifBlank { null }, "promote_to_steer", params)
     }
 
     suspend fun loadUsageSummary(

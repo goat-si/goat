@@ -396,10 +396,11 @@ internal fun GoatBotTaskPeekOverlay(
 private fun GoatBotPeekWorkFoldRow(fold: GoatBotPeekActivityItem.WorkFold) {
     val colors = GoatTheme.colors
     var expanded by remember(fold.key) { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (fold.completedSteps.isNotEmpty()) {
             Box(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .heightIn(min = GoatTokens.MinTouchTarget)
                     .clickable(role = Role.Button) { expanded = !expanded },
                 contentAlignment = Alignment.CenterStart,
@@ -426,20 +427,27 @@ private fun GoatBotPeekWorkFoldRow(fold: GoatBotPeekActivityItem.WorkFold) {
                             text = fold.headingLabel(),
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.foregroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
             if (expanded) {
                 Column(
-                    modifier = Modifier.padding(start = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     fold.completedSteps.forEach { step -> GoatBotPeekStepItem(step, live = false) }
                 }
             }
         } else {
-            Text(text = fold.headingLabel(), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            Text(
+                text = fold.headingLabel(),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.foregroundMuted,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         fold.liveStep?.let { live -> GoatBotPeekStepItem(live, live = true) }
     }
@@ -449,6 +457,7 @@ private fun GoatBotPeekWorkFoldRow(fold: GoatBotPeekActivityItem.WorkFold) {
 private fun GoatBotPeekStepItem(step: GoatBotPeekStep, live: Boolean) {
     val colors = GoatTheme.colors
     Row(
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -476,8 +485,9 @@ private fun GoatBotPeekStepItem(step: GoatBotPeekStep, live: Boolean) {
             text = step.label,
             style = MaterialTheme.typography.bodySmall,
             color = if (step.kind == GoatBotPeekStepKind.FAILED) colors.danger else colors.foregroundMuted,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }

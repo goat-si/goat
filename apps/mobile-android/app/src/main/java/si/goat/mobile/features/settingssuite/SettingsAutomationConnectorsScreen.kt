@@ -16,6 +16,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,24 @@ internal fun SettingsConnectorsScreen(
     var oauthStateInput by remember { mutableStateOf("") }
     var oauthCodeInput by remember { mutableStateOf("") }
     var oauthFeedback by remember { mutableStateOf<String?>(null) }
+    var pendingOAuthComplete by remember { mutableStateOf(false) }
+    var sawOAuthCompleteBusy by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.isMutating, pendingOAuthComplete) {
+        if (pendingOAuthComplete) {
+            if (state.isMutating) {
+                sawOAuthCompleteBusy = true
+            } else if (sawOAuthCompleteBusy) {
+                oauthFeedback = if (state.actionErrorMessage == null) {
+                    "OAuth callback completed."
+                } else {
+                    null
+                }
+                pendingOAuthComplete = false
+                sawOAuthCompleteBusy = false
+            }
+        }
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
@@ -82,7 +101,10 @@ internal fun SettingsConnectorsScreen(
                                 primary = active,
                                 role = Role.RadioButton,
                                 selectedState = active,
-                                onClick = { selectedBotId = bot.id },
+                                onClick = {
+                                    selectedBotId = bot.id
+                                    viewModel.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_BOT_SELECT_PREFIX + bot.id))
+                                },
                             )
                         }
                     }
@@ -143,14 +165,21 @@ internal fun SettingsConnectorsScreen(
                         connector = connector,
                         botName = selectedBot?.name,
                         busy = state.isMutating,
+                        actionErrorMessage = state.actionErrorMessage,
                         onSetAccess = { access ->
-                            viewModel.apply(SettingsMutation.SetConnectorAccess(connector.id, access))
+                            viewModel.apply(SettingsMutation.SetConnectorAccess(connector.id, access, selectedBot?.id))
                         },
                         onToggleEnabled = {
                             viewModel.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_TOGGLE_PREFIX + connector.id))
                         },
                         onReconsent = {
                             viewModel.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_RECONSENT_PREFIX + connector.id))
+                        },
+                        onOAuthLogin = {
+                            viewModel.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX + connector.id))
+                        },
+                        onSaveSecret = { slot, value ->
+                            viewModel.apply(SettingsMutation.SaveConnectorSecret(connector.id, slot, value))
                         },
                     )
                 }
@@ -222,10 +251,13 @@ internal fun SettingsConnectorsScreen(
                             primary = true,
                             enabled = !state.isMutating && oauthStateInput.trim().isNotEmpty() && oauthCodeInput.trim().isNotEmpty(),
                             onClick = {
-                                oauthFeedback = "Callback received. Refreshing connectors\u2026"
+                                val submittedState = oauthStateInput.trim()
+                                val submittedCode = oauthCodeInput.trim()
+                                oauthFeedback = "Submitting OAuth callback\u2026"
+                                pendingOAuthComplete = true
                                 oauthStateInput = ""
                                 oauthCodeInput = ""
-                                viewModel.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_REFRESH))
+                                viewModel.apply(SettingsMutation.CompleteConnectorOAuth(submittedState, submittedCode))
                             },
                         )
                     }
@@ -411,11 +443,37 @@ private fun ConnectorApprovalCard(
                         color = colors.foregroundMuted,
                     )
                 }
-                Text(
-                    text = SettingsConnectorsLogic.toolsSummary(approval),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                )
+                if (approval.subject.isNotBlank()) {
+                    Text(
+                        text = approval.subject,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                    )
+                }
+                if (approval.bodyPreview.isNotBlank()) {
+                    Surface(
+                        color = colors.screen,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(12.dp)),
+                    ) {
+                        Text(
+                            text = approval.bodyPreview,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foreground,
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        )
+                    }
+                }
+                val hasToolCounts = approval.readToolCount > 0 || approval.writeToolCount > 0 || approval.externalSendToolCount > 0
+                if (hasToolCounts || approval.bodyPreview.isBlank()) {
+                    Text(
+                        text = SettingsConnectorsLogic.toolsSummary(approval),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                    )
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -439,9 +497,12 @@ private fun ConnectorCard(
     connector: SettingsConnector,
     botName: String?,
     busy: Boolean,
+    actionErrorMessage: String?,
     onSetAccess: (SettingsConnectorAccess) -> Unit,
     onToggleEnabled: () -> Unit,
     onReconsent: () -> Unit,
+    onOAuthLogin: () -> Unit,
+    onSaveSecret: (slotName: String, value: String) -> Unit,
 ) {
     val colors = GoatTheme.colors
     val isPending = connector.status == SettingsConnectorStatus.PENDING_APPROVAL
@@ -449,6 +510,20 @@ private fun ConnectorCard(
     var secretSlot by remember(connector.id) { mutableStateOf("api_key") }
     var secretValue by remember(connector.id) { mutableStateOf("") }
     var secretSaved by remember(connector.id) { mutableStateOf(false) }
+    var pendingSecretSave by remember(connector.id) { mutableStateOf(false) }
+    var sawSecretSaveBusy by remember(connector.id) { mutableStateOf(false) }
+
+    LaunchedEffect(busy, pendingSecretSave) {
+        if (pendingSecretSave) {
+            if (busy) {
+                sawSecretSaveBusy = true
+            } else if (sawSecretSaveBusy) {
+                secretSaved = actionErrorMessage == null
+                pendingSecretSave = false
+                sawSecretSaveBusy = false
+            }
+        }
+    }
 
     Surface(
         color = colors.card,
@@ -487,7 +562,7 @@ private fun ConnectorCard(
                         SettingsConnectorStatus.NEEDS_SIGN_IN -> "Sign in"
                         else -> "Re-authenticate"
                     }
-                    AutomationPillButton(label = oauthLabel, enabled = !busy && !isPending, onClick = onReconsent)
+                    AutomationPillButton(label = oauthLabel, enabled = !busy && !isPending, onClick = onOAuthLogin)
                 }
                 AutomationPillButton(
                     label = if (connector.enabled) "Disable" else "Enable",
@@ -522,9 +597,13 @@ private fun ConnectorCard(
                         primary = true,
                         enabled = !busy && secretSlot.trim().isNotEmpty() && secretValue.trim().isNotEmpty(),
                         onClick = {
+                            val slot = secretSlot.trim()
+                            val secret = secretValue
                             secretValue = ""
                             secretOpen = false
-                            secretSaved = true
+                            secretSaved = false
+                            pendingSecretSave = true
+                            onSaveSecret(slot, secret)
                         },
                     )
                 }

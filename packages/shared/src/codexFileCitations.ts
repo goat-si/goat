@@ -1,3 +1,5 @@
+import { trimEndChars } from "@goat2/client/linear-text";
+
 export interface CodexFileCitationLink {
   readonly path: string;
   readonly href: string;
@@ -14,7 +16,8 @@ function positiveInteger(value: string | null | undefined): number | undefined {
 }
 
 function citationLabel(path: string): string {
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  // One backward pass replaces the unanchored trailing-slash regex.
+  const normalized = trimEndChars(path.replaceAll("\\", "/"), "/");
   return normalized.slice(normalized.lastIndexOf("/") + 1) || normalized || "File";
 }
 

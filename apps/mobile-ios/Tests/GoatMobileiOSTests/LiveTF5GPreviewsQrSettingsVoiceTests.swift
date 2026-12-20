@@ -167,60 +167,67 @@ final class LiveTF5GPreviewsQrSettingsVoiceTests: XCTestCase {
         let png = Self.samplePngData
         let tid = Self.threadID
 
-        stack.bridge.penHttpFetchHandler = { req, _ in
+        let stateJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "hosts": [["id": "local", "label": "Mac Studio"]],
+            "hostStatuses": ["local": ["status": "ready"]],
+            "devices": [
+                [
+                    "hostId": "local",
+                    "id": "IOS-SIM-1",
+                    "platform": "ios",
+                    "name": "iPhone 17 Pro",
+                    "version": "26.1",
+                    "booted": true,
+                    "physical": false,
+                ],
+                [
+                    "hostId": "local",
+                    "id": "emulator-5554",
+                    "platform": "android",
+                    "name": "Pixel 9",
+                    "version": "16",
+                    "booted": true,
+                    "physical": false,
+                ],
+            ],
+            "sessions": [
+                [
+                    "threadId": tid,
+                    "hostId": "local",
+                    "deviceId": "IOS-SIM-1",
+                    "platform": "ios",
+                    "openedAt": "2026-12-20T09:00:00Z",
+                ],
+                [
+                    "threadId": tid,
+                    "hostId": "local",
+                    "deviceId": "emulator-5554",
+                    "platform": "android",
+                    "openedAt": "2026-12-20T09:01:00Z",
+                ],
+            ],
+        ])
+
+        // JSON/POST endpoints use `penHttpRequest` (preserving POST bodyText, BS3 P0-13),
+        // while binary PNG screenshots use `penHttpFetchData`.
+        stack.bridge.penHttpRequestHandler = { req in
             capturedPaths.withLock { $0.append("\(req.method) \(req.path)") }
             if req.path == "/api/device/state" {
-                let stateJSON = LiveGoatCoreClientProjections.encodeJSON([
-                    "hosts": [["id": "local", "label": "Mac Studio"]],
-                    "hostStatuses": ["local": ["status": "ready"]],
-                    "devices": [
-                        [
-                            "hostId": "local",
-                            "id": "IOS-SIM-1",
-                            "platform": "ios",
-                            "name": "iPhone 17 Pro",
-                            "version": "26.1",
-                            "booted": true,
-                            "physical": false,
-                        ],
-                        [
-                            "hostId": "local",
-                            "id": "emulator-5554",
-                            "platform": "android",
-                            "name": "Pixel 9",
-                            "version": "16",
-                            "booted": true,
-                            "physical": false,
-                        ],
-                    ],
-                    "sessions": [
-                        [
-                            "threadId": tid,
-                            "hostId": "local",
-                            "deviceId": "IOS-SIM-1",
-                            "platform": "ios",
-                            "openedAt": "2026-12-20T09:00:00Z",
-                        ],
-                        [
-                            "threadId": tid,
-                            "hostId": "local",
-                            "deviceId": "emulator-5554",
-                            "platform": "android",
-                            "openedAt": "2026-12-20T09:01:00Z",
-                        ],
-                    ],
-                ])
-                return PenHttpBinaryResponse(status: 200, contentType: "application/json", data: Data(stateJSON.utf8))
-            }
-            if req.path.hasPrefix("/api/device-hub/vendor/serve-sim/api/screenshot")
-                || req.path.hasPrefix("/api/device-hub/vendor/serve-emu/api/screenshot") {
-                return PenHttpBinaryResponse(status: 200, contentType: "image/png", data: png)
+                return PenHttpUploadResponse(status: 200, body: stateJSON)
             }
             if req.path == "/api/device/action" {
                 if let body = req.bodyText {
                     capturedActionBodies.withLock { $0.append(body) }
                 }
-                return PenHttpBinaryResponse(status: 200, contentType: "application/json", data: Data("{}".utf8))
+                return PenHttpUploadResponse(status: 200, body: "{}")
+            }
+            return PenHttpUploadResponse(status: 404, body: "{}")
+        }
+        stack.bridge.penHttpFetchHandler = { req, _ in
+            capturedPaths.withLock { $0.append("\(req.method) \(req.path)") }
+            if req.path.hasPrefix("/api/device-hub/vendor/serve-sim/api/screenshot")
+                || req.path.hasPrefix("/api/device-hub/vendor/serve-emu/api/screenshot") {
+                return PenHttpBinaryResponse(status: 200, contentType: "image/png", data: png)
             }
             return PenHttpBinaryResponse(status: 404, contentType: "application/json", data: Data("{}".utf8))
         }
@@ -274,15 +281,19 @@ final class LiveTF5GPreviewsQrSettingsVoiceTests: XCTestCase {
         XCTAssertTrue(actions[0].contains("\"setOrientation\"") && actions[0].contains("\"landscape_left\""))
         XCTAssertTrue(actions[1].contains("\"setOrientation\"") && actions[1].contains("\"portrait_upside_down\""))
 
-        // Live pointer drag (.touch(.begin) -> .touch(.move) -> .touch(.end)) synthesizes a real .swipe instead of .tap!
-        stack.bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        // Non-physical remote touch fails closed cleanly without calling `LocalUiOnly` `device_settings` (BS3 P0-18).
         try await deviceClient.send(.touch(.begin, DeviceNormalizedPoint(x: 0.5, y: 0.8)), deviceKey: iosKey)
         try await deviceClient.send(.touch(.move, DeviceNormalizedPoint(x: 0.5, y: 0.5)), deviceKey: iosKey)
-        try await deviceClient.send(.touch(.end, DeviceNormalizedPoint(x: 0.5, y: 0.2)), deviceKey: iosKey)
-        let swipeRPC = try XCTUnwrap(stack.bridge.recordedRPCs.last { $0.method == "device_settings" })
-        XCTAssertTrue(swipeRPC.paramsJSON.contains("\"swipe\""), "Dragged live touch must synthesize swipe, got \(swipeRPC.paramsJSON)")
-        XCTAssertTrue(swipeRPC.paramsJSON.contains("\"y1\":8000"))
-        XCTAssertTrue(swipeRPC.paramsJSON.contains("\"y2\":2000"))
+        do {
+            try await deviceClient.send(.touch(.end, DeviceNormalizedPoint(x: 0.5, y: 0.2)), deviceKey: iosKey)
+            XCTFail("Expected non-physical paired phone touch end to fail closed without sending LocalUiOnly device_settings")
+        } catch let err as DevicePreviewError {
+            XCTAssertTrue(err.localizedDescription.lowercased().contains("not available"))
+        }
+        XCTAssertTrue(
+            stack.bridge.recordedRPCs.filter { $0.method == "device_settings" }.isEmpty,
+            "Paired phone must never send LocalUiOnly device_settings RPCs"
+        )
     }
 
     // MARK: - 2. P1-26: Remote Machine Live Preview Forwarding & Agent Cursor Overlay

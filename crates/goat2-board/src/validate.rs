@@ -152,3 +152,30 @@ pub(crate) fn alias_name(raw: &str) -> BoardResult<String> {
     }
     Ok(name)
 }
+
+/// Pre-validates a `board.join` payload before auto-creating a missing owner board, matching
+/// `ops_admin::join` so a refused join never leaves an unused board on disk.
+pub fn validate_new_board_join_input(
+    input: &goat2_contracts::BoardJoinInput,
+    partition: goat2_contracts::BoardTrustPartition,
+) -> BoardResult<()> {
+    if let Some(raw) = input.alias.as_deref() {
+        alias_name(raw)?;
+        if partition == goat2_contracts::BoardTrustPartition::External {
+            return Err(BoardError::Forbidden(
+                "external aliases are disabled".into(),
+            ));
+        }
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for raw in &input.channels {
+        let name = channel_name(raw)?;
+        if name != goat2_contracts::BOARD_DEFAULT_CHANNEL {
+            names.insert(name);
+        }
+    }
+    if names.len() + 1 > goat2_contracts::BOARD_MAX_CHANNELS {
+        return Err(BoardError::InvalidInput("channel limit reached".into()));
+    }
+    Ok(())
+}

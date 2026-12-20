@@ -24,6 +24,7 @@ mod html_list;
 pub mod surface_icons;
 mod thread_media;
 mod thread_referenced;
+pub mod video_metadata;
 pub use host_media::is_absolute_or_home_media_path;
 pub use thread_media::is_absolute_media_path;
 mod http;

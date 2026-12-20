@@ -37,6 +37,8 @@ public struct LiveHtmlWebView: View {
     public let onOpenExternalURL: ((URL) -> Void)?
     public let onExpand: ((LiveHtmlExpandPayload) -> Void)?
     public let onMcpAppMessage: ((McpAppBridgeMessage) -> Void)?
+    /// Invoked when interactive HTML calls `window.goat.sendPrompt(...)` (`P0-06`).
+    public let onSendPrompt: ((String) -> Void)?
     /// Fix on the error banner; nil hides Fix (RN `onRequestFix`).
     public let onRequestFix: ((String) -> Void)?
 
@@ -70,6 +72,7 @@ public struct LiveHtmlWebView: View {
         onOpenExternalURL: ((URL) -> Void)? = nil,
         onExpand: ((LiveHtmlExpandPayload) -> Void)? = nil,
         onMcpAppMessage: ((McpAppBridgeMessage) -> Void)? = nil,
+        onSendPrompt: ((String) -> Void)? = nil,
         onRequestFix: ((String) -> Void)? = nil
     ) {
         self.fragment = fragment
@@ -92,6 +95,7 @@ public struct LiveHtmlWebView: View {
         self.onOpenExternalURL = onOpenExternalURL
         self.onExpand = onExpand
         self.onMcpAppMessage = onMcpAppMessage
+        self.onSendPrompt = onSendPrompt
         self.onRequestFix = onRequestFix
     }
 
@@ -151,6 +155,8 @@ public struct LiveHtmlWebView: View {
                             }
                         } else if case .openLink(let url) = msg {
                             onOpenExternalURL?(url)
+                        } else if case .sendPrompt(let prompt) = msg {
+                            onSendPrompt?(prompt)
                         }
                         onMcpAppMessage?(msg)
                     },

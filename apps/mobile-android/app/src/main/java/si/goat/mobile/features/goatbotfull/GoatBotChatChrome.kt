@@ -193,6 +193,7 @@ internal fun GoatBotEmptyChat(
                     size = 56.dp,
                     botName = resolved.botName,
                     isMember = resolved.isMember,
+                    botId = snap?.botId,
                     avatar = snap?.avatar.orEmpty(),
                     avatarColor = snap?.avatarColor,
                     avatarImageUrl = snap?.avatarImageUrl,

@@ -96,7 +96,10 @@ private struct SettingsScheduledTasksScopedPage: View {
             .onChange(of: currentMachines, initial: true) { _, next in
                 model.connectionChanged(next)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
+                    .receive(on: DispatchQueue.main)
+            ) { _ in
                 model.connectionChanged(machines())
             }
     }
@@ -146,7 +149,10 @@ struct SettingsScheduledTaskEditorRouteHost: View {
             guard let model else { return }
             model.connectionChanged(next)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
+        .onReceive(
+            NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
+                .receive(on: DispatchQueue.main)
+        ) { _ in
             guard let model else { return }
             model.connectionChanged(machines())
         }

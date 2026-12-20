@@ -759,6 +759,8 @@ fun ReviewEmptyChangesBanner(
         DiffScope.WORKING_TREE -> "Staged, unstaged, and untracked files"
         DiffScope.STAGED -> "No staged changes ready to commit"
         DiffScope.BRANCH_BASE -> "No changes relative to branch base"
+        DiffScope.TURN -> "No file changes recorded for this turn"
+        DiffScope.COMMIT -> "No file changes recorded for this commit"
     }
     Column(modifier = modifier.fillMaxWidth()) {
         Column(
@@ -810,6 +812,9 @@ fun ReviewAddCommentSheetBody(
     onSubmit: () -> Unit,
     modifier: Modifier = Modifier,
     showGrabber: Boolean = false,
+    filePathFallback: String? = null,
+    scopeTitleFallback: String? = null,
+    allowGeneralComment: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     Column(
@@ -865,7 +870,7 @@ fun ReviewAddCommentSheetBody(
             Spacer(modifier = Modifier.size(GoatLayout.MinTouchTarget))
         }
 
-        if (target == null) {
+        if (target == null && !allowGeneralComment) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = colors.card,
@@ -899,12 +904,16 @@ fun ReviewAddCommentSheetBody(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = target.selectionLabel,
+                    text = target?.selectionLabel
+                        ?: if (!filePathFallback.isNullOrBlank()) "FILE COMMENT" else "REVIEW COMMENT",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = colors.foregroundMuted,
                 )
                 Text(
-                    text = target.filePath,
+                    text = target?.filePath
+                        ?: filePathFallback?.takeIf { it.isNotBlank() }
+                        ?: scopeTitleFallback?.takeIf { it.isNotBlank() }
+                        ?: "Review",
                     style = GoatTokens.MonoStyle,
                     color = colors.foregroundMuted,
                     maxLines = 2,
@@ -912,49 +921,51 @@ fun ReviewAddCommentSheetBody(
                 )
             }
 
-            val lineBg = when (target.line.kind) {
-                DiffLineKind.ADDITION -> colors.diffAddSurface
-                DiffLineKind.DELETION -> colors.diffRemoveSurface
-                else -> colors.card
-            }
-            val lineFg = when (target.line.kind) {
-                DiffLineKind.ADDITION -> colors.diffAddForeground
-                DiffLineKind.DELETION -> colors.diffRemoveForeground
-                else -> colors.foreground
-            }
-            val prefix = when (target.line.kind) {
-                DiffLineKind.ADDITION -> "+"
-                DiffLineKind.DELETION -> "-"
-                else -> " "
-            }
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = lineBg,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (target != null) {
+                val lineBg = when (target.line.kind) {
+                    DiffLineKind.ADDITION -> colors.diffAddSurface
+                    DiffLineKind.DELETION -> colors.diffRemoveSurface
+                    else -> colors.card
+                }
+                val lineFg = when (target.line.kind) {
+                    DiffLineKind.ADDITION -> colors.diffAddForeground
+                    DiffLineKind.DELETION -> colors.diffRemoveForeground
+                    else -> colors.foreground
+                }
+                val prefix = when (target.line.kind) {
+                    DiffLineKind.ADDITION -> "+"
+                    DiffLineKind.DELETION -> "-"
+                    else -> " "
+                }
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = lineBg,
+                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = target.unifiedLineNumber?.toString().orEmpty(),
-                        style = GoatTokens.MonoStyle,
-                        color = colors.foregroundMuted,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.width(34.dp),
-                    )
-                    Text(
-                        text = "$prefix${target.line.content}",
-                        style = GoatTokens.MonoStyle,
-                        color = lineFg,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = target.unifiedLineNumber?.toString().orEmpty(),
+                            style = GoatTokens.MonoStyle,
+                            color = colors.foregroundMuted,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.width(34.dp),
+                        )
+                        Text(
+                            text = "$prefix${target.line.content}",
+                            style = GoatTokens.MonoStyle,
+                            color = lineFg,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
 
@@ -1027,6 +1038,9 @@ fun ReviewAddCommentModalSheet(
     onCommentTextChange: (String) -> Unit,
     onDismiss: () -> Unit,
     onSubmit: () -> Unit,
+    filePathFallback: String? = null,
+    scopeTitleFallback: String? = null,
+    allowGeneralComment: Boolean = true,
 ) {
     val colors = GoatTheme.colors
     ModalBottomSheet(
@@ -1044,6 +1058,9 @@ fun ReviewAddCommentModalSheet(
             onDismiss = onDismiss,
             onSubmit = onSubmit,
             showGrabber = false,
+            filePathFallback = filePathFallback,
+            scopeTitleFallback = scopeTitleFallback,
+            allowGeneralComment = allowGeneralComment,
         )
     }
 }

@@ -109,10 +109,10 @@ fun SettingsDiagnosticsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = actions.back) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.foreground)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = localizedSettingsText("Back"), tint = colors.foreground)
             }
             Text(
-                text = SettingsDiagnosticsCopy.TITLE,
+                text = localizedSettingsText(SettingsDiagnosticsCopy.TITLE),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
             )
@@ -124,7 +124,7 @@ fun SettingsDiagnosticsScreen(
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             item {
-                DiagnosticsSection(title = SettingsDiagnosticsCopy.CRASHES_SECTION) {
+                DiagnosticsSection(title = localizedSettingsText(SettingsDiagnosticsCopy.CRASHES_SECTION)) {
                     when (val crash = state.crashState) {
                         SettingsDiagnosticsCrashState.Loading -> DiagnosticsStatusBlock(
                             icon = null,
@@ -140,7 +140,7 @@ fun SettingsDiagnosticsScreen(
                         )
                         is SettingsDiagnosticsCrashState.Empty -> DiagnosticsStatusBlock(
                             icon = Icons.Outlined.CheckCircle,
-                            title = SettingsDiagnosticsCopy.NO_CRASHES_TITLE,
+                            title = localizedSettingsText(SettingsDiagnosticsCopy.NO_CRASHES_TITLE),
                             detail = crash.detail,
                             loading = false,
                         )
@@ -155,7 +155,7 @@ fun SettingsDiagnosticsScreen(
             }
 
             if (state.showsThreadStreams) item {
-                DiagnosticsSection(title = SettingsDiagnosticsCopy.THREAD_STREAMS_SECTION) {
+                DiagnosticsSection(title = localizedSettingsText(SettingsDiagnosticsCopy.THREAD_STREAMS_SECTION)) {
                     if (state.streamLines.isEmpty()) {
                         Text(
                             text = SettingsDiagnosticsCopy.THREAD_STREAMS_EMPTY,

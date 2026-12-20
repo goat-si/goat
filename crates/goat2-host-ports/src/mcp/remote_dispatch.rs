@@ -8,8 +8,21 @@ use goat2_contracts::{ProjectId, StartMode, ThreadKind, WorkspaceStrategy};
 // The /mesh/rpc wire types and the PeerDialer transport abstraction (goat2-host-peer), as at the old path.
 pub use goat2_host_peer::rpc::*;
 
+mod auto_host;
+pub use auto_host::auto_resolve_dispatched_peer;
 mod board_call;
 pub use board_call::serve_board_call;
+mod repo_infer;
+pub use repo_infer::{
+    InferredRemoteRepo, apply_inferred_worktree_strategy, infer_caller_remote_repo,
+    local_task_result, options_to_vec, resolve_remote_task_workspace_strategy,
+    sanitize_origin_url_to_https, should_infer_remote_launch_repo, should_infer_remote_task_repo,
+};
+mod state_types;
+pub use state_types::{
+    MAX_ORGANIZE_RECEIPTS, ORGANIZE_RECEIPT_HOLD_SECS, OrganizeReceipt, PersistedState,
+    UiLaunchReceipt, args_fingerprint, manifest_digest,
+};
 
 use crate::api::{
     Caller, ErrorCode, OriginReportArgs, SurfaceResult, TaskCreateArgs, ThreadLaunchArgs,
@@ -437,9 +450,9 @@ pub fn require_remote_launch_folder(
         return Ok(());
     }
     let lead = if worktree {
-        "A worktree launch on another host needs cwd or projectId naming a Git repository there, or repoUrl/githubRepo on workspaceStrategy."
+        "A worktree launch on another host could not infer a public Git origin remote from the caller's workspace; pass workspaceStrategy with githubRepo or repoUrl, or cwd or projectId naming a Git repository there."
     } else {
-        "thread.launch on another host needs cwd or projectId (a folder or project on that host), or scratch: true for a thread outside any project in that host's default folder."
+        "thread.launch on another host needs cwd or projectId (a folder or project on that host), workspaceStrategy with githubRepo/repoUrl, or scratch: true for a thread outside any project in that host's default folder."
     };
     Err(SurfaceResult::err(
         ErrorCode::InvalidRequest,
@@ -534,6 +547,12 @@ pub fn precheck_task_create(caller: &Caller, args: &TaskCreateArgs) -> Result<()
             false,
         ));
     }
+    validate_worktree_repo_source_args(
+        None,
+        args.cwd.as_deref(),
+        None,
+        args.workspace_strategy.as_ref(),
+    )?;
     Ok(())
 }
 

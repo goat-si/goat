@@ -327,11 +327,12 @@ extension LiveGoatCoreClient {
         }
 
         if envSnap.poolBrainSupported {
-            let targetNodeID = state.records[envID]?.nodeID ?? envID
+            // Rust `pool_primary_set.primary` expects host `thisMachine.nodeId` (`environmentID`),
+            // NEVER the Pen QR transport `record.nodeID` (`P0-04`).
             let raw = try await performCanonicalRPC(
                 environmentID: envID,
                 method: "pool_primary_set",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["primary": targetNodeID]),
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["primary": envID]),
                 clientRequestID: UUID().uuidString
             )
             if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
@@ -344,66 +345,10 @@ extension LiveGoatCoreClient {
             return
         }
 
-        // Claim-based (`goatBotHome` capability): match RN `planGoatBotHomeChange` + `writeGoatBotHomeChange`.
-        let homeState = resolveBotSettingsHomeState()
-        guard homeState.resolutionKnown else {
-            throw GoatCoreError.rpcFailure(message: "GOAT Bot home is still loading. Try again.")
-        }
-        guard envSnap.supportsBot else {
-            throw GoatCoreError.rpcFailure(message: "This computer cannot run GOAT Bot.")
-        }
-
-        let writableTargets = state.order.filter { candidateID in
-            guard state.records[candidateID] != nil else { return false }
-            let connected = state.statuses[candidateID] == .online
-            let snap = frames.botSettings.snapshot(for: candidateID)
-            return connected && snap.goatBotHomeCapability && snap.canWriteSettings(connected: connected)
-        }
-        guard writableTargets.contains(envID) else {
-            throw GoatCoreError.rpcFailure(message: "Permission required to change GOAT Bot home.")
-        }
-
-        var observedMax = frames.botSettings.currentObservedMaxHomeClaim()
-        for candidateID in state.order {
-            if let claim = frames.botSettings.snapshot(for: candidateID).goatBotHomeClaim {
-                if let existing = observedMax {
-                    if GoatBotHomeClaim.compare(claim, existing) > 0 { observedMax = claim }
-                } else {
-                    observedMax = claim
-                }
-            }
-        }
-        let nextClaim = GoatBotHomeClaim.makeNext(
-            environmentID: envID,
-            nowMs: Int64(Date().timeIntervalSince1970 * 1000),
-            observedMax: observedMax
+        // GOAT 2 `UpdateSettings` has no `goatBotHome` field and rejects empty patches as `LocalUiOnly` (`P0-04`).
+        throw GoatCoreError.rpcFailure(
+            message: "Changing GOAT Bot home requires a Pool-enabled host or GOAT on desktop."
         )
-        frames.botSettings.recordObservedHomeClaim(nextClaim)
-
-        let payloadJSON = LiveGoatCoreClientProjections.encodeJSON(["goatBotHome": nextClaim.wireObject])
-        var allSucceeded = true
-        for targetID in writableTargets {
-            do {
-                let raw = try await performCanonicalRPC(
-                    environmentID: targetID,
-                    method: "update_settings",
-                    paramsJSON: payloadJSON,
-                    clientRequestID: UUID().uuidString
-                )
-                if let root = LiveGoatCoreClientProjections.parseJSONObject(raw) {
-                    let settingsObj = (root["settings"] as? [String: Any]) ?? root
-                    if let reported = LiveGoatCoreClientBotSettingsStore.parseGoatBotHomeClaim(settingsObj["goatBotHome"]) {
-                        frames.botSettings.updateHostReportedGoatBotHomeClaim(environmentID: targetID, claim: reported)
-                    }
-                }
-            } catch {
-                allSucceeded = false
-            }
-        }
-        notifyWorkspaceChanged()
-        if !allSucceeded {
-            throw GoatCoreError.rpcFailure(message: "Could not save on every computer. Reconnect to sync the choice.")
-        }
     }
 
     public func loadBotAlertSettings() async throws -> [SettingsBotAlertComputer] {

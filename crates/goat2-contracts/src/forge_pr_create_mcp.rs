@@ -23,6 +23,15 @@ pub struct PullRequestCreateMcpInput {
     #[schemars(with = "ThreadId")]
     #[ts(optional)]
     pub thread_id: Option<ThreadId>,
+    /// Optional checkout directory inside the target thread's workspace or scratch directory.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String", length(min = 1, max = 4096))]
+    #[ts(optional)]
+    pub cwd: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

@@ -11,6 +11,8 @@ import si.goat.mobile.core.UniFFINativeClientParsers.parseOutboundFrame
 import si.goat.mobile.core.UniFFINativeClientParsers.parseQuiesceReport
 import si.goat.mobile.core.UniFFIReflectionSupport.constructRecord
 import si.goat.mobile.core.UniFFIReflectionSupport.enumConstant
+import si.goat.mobile.core.UniFFIReflectionSupport.hasProperty
+import si.goat.mobile.core.UniFFIReflectionSupport.hasWritableProperty
 import si.goat.mobile.core.UniFFIReflectionSupport.invokeInstance
 import si.goat.mobile.core.UniFFIReflectionSupport.invokeStatic
 import si.goat.mobile.core.UniFFIReflectionSupport.loadClassOrNull
@@ -21,6 +23,7 @@ import si.goat.mobile.core.UniFFIReflectionSupport.readNullableString
 import si.goat.mobile.core.UniFFIReflectionSupport.readProperty
 import si.goat.mobile.core.UniFFIReflectionSupport.readString
 import si.goat.mobile.core.UniFFIReflectionSupport.requireClass
+import si.goat.mobile.core.UniFFIReflectionSupport.writeProperty
 import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
@@ -699,13 +702,7 @@ class UniFFINativeClientBridge private constructor(
 
             val pairingService = runCatching {
                 val basePairCfg = invokeStatic(topLevel, "defaultPenPairingConfig")!!
-                val pairCfg = constructRecord(
-                    basePairCfg.javaClass,
-                    ffiPenChannel,
-                    readProperty(basePairCfg, "pqMode"),
-                    readBoolean(basePairCfg, "enforceRelayAllowlist", true),
-                    readBoolean(basePairCfg, "allowLoopback", false),
-                )
+                val pairCfg = applyPairingConfigOverrides(basePairCfg, ffiPenChannel)
                 constructRecord(requireClass(PAIRING_SERVICE_CLASS), pairCfg)
             }.getOrNull()
 
@@ -720,26 +717,98 @@ class UniFFINativeClientBridge private constructor(
         internal const val MIN_PEN_SOCKET_CAP: Int = 64
         internal const val MAX_PEN_CONFIG_SOCKETS: Int = 256
 
+        internal fun applyPairingConfigOverrides(
+            basePairCfg: Any,
+            ffiPenChannel: Any,
+        ): Any {
+            if (writeProperty(basePairCfg, "channel", ffiPenChannel)) {
+                return basePairCfg
+            }
+            return constructRecord(
+                basePairCfg.javaClass,
+                ffiPenChannel,
+                readProperty(basePairCfg, "pqMode"),
+                readBoolean(basePairCfg, "enforceRelayAllowlist", true),
+                readBoolean(basePairCfg, "allowLoopback", false),
+            )
+        }
+
         internal fun applyConfigOverrides(
             baseConfig: Any,
             shellStorePath: String?,
             ffiPenChannel: Any,
+            directHintsPath: String? = null,
         ): Any {
             val penTransport = readProperty(baseConfig, "penTransport")!!
             val maxActive = maxOf(readInt(penTransport, "maxActiveSockets", MIN_PEN_SOCKET_CAP), MIN_PEN_SOCKET_CAP)
                 .coerceAtMost(MAX_PEN_CONFIG_SOCKETS)
             val maxPending = maxOf(readInt(penTransport, "maxPendingOpens", MIN_PEN_SOCKET_CAP), MIN_PEN_SOCKET_CAP)
                 .coerceAtMost(MAX_PEN_CONFIG_SOCKETS)
-            val updatedPenTransport = constructRecord(
-                penTransport.javaClass,
-                ffiPenChannel,
-                readProperty(penTransport, "pqMode"),
-                readBoolean(penTransport, "enforceSocketCap", true),
-                maxActive,
-                maxPending,
-                readBoolean(penTransport, "allowLoopbackDirect", false),
-                readBoolean(penTransport, "enforceRelayAllowlist", true),
-            )
+
+            // Prefer mutating UniFFI-generated Kotlin `var` setters directly on the Rust-defaulted
+            // records so newly added Rust fields (e.g. `directHintsPath` from LANE-RS-3) are
+            // preserved automatically without positional constructor coupling. Check writability
+            // up-front so mixed mutable/immutable records are never partially mutated.
+            val canMutateInPlace = hasWritableProperty(penTransport, "channel") &&
+                hasWritableProperty(penTransport, "maxActiveSockets") &&
+                hasWritableProperty(penTransport, "maxPendingOpens") &&
+                (shellStorePath == null || hasWritableProperty(baseConfig, "shellStorePath"))
+            if (canMutateInPlace) {
+                writeProperty(penTransport, "channel", ffiPenChannel)
+                writeProperty(penTransport, "maxActiveSockets", maxActive)
+                writeProperty(penTransport, "maxPendingOpens", maxPending)
+                if (directHintsPath != null) {
+                    writeProperty(penTransport, "directHintsPath", directHintsPath)
+                    if (hasWritableProperty(baseConfig, "directHintsPath")) {
+                        writeProperty(baseConfig, "directHintsPath", directHintsPath)
+                    }
+                }
+                if (shellStorePath != null) {
+                    writeProperty(baseConfig, "shellStorePath", shellStorePath)
+                }
+                writeProperty(baseConfig, "penTransport", penTransport)
+                return baseConfig
+            }
+
+            val hasDirectHints = hasProperty(penTransport, "directHintsPath")
+            val resolvedDirectHints = directHintsPath ?: readNullableString(penTransport, "directHintsPath")
+            val updatedPenTransport = if (hasDirectHints) {
+                runCatching {
+                    constructRecord(
+                        penTransport.javaClass,
+                        ffiPenChannel,
+                        readProperty(penTransport, "pqMode"),
+                        readBoolean(penTransport, "enforceSocketCap", true),
+                        maxActive,
+                        maxPending,
+                        readBoolean(penTransport, "allowLoopbackDirect", false),
+                        readBoolean(penTransport, "enforceRelayAllowlist", true),
+                        resolvedDirectHints,
+                    )
+                }.getOrElse {
+                    constructRecord(
+                        penTransport.javaClass,
+                        ffiPenChannel,
+                        readProperty(penTransport, "pqMode"),
+                        readBoolean(penTransport, "enforceSocketCap", true),
+                        maxActive,
+                        maxPending,
+                        readBoolean(penTransport, "allowLoopbackDirect", false),
+                        readBoolean(penTransport, "enforceRelayAllowlist", true),
+                    )
+                }
+            } else {
+                constructRecord(
+                    penTransport.javaClass,
+                    ffiPenChannel,
+                    readProperty(penTransport, "pqMode"),
+                    readBoolean(penTransport, "enforceSocketCap", true),
+                    maxActive,
+                    maxPending,
+                    readBoolean(penTransport, "allowLoopbackDirect", false),
+                    readBoolean(penTransport, "enforceRelayAllowlist", true),
+                )
+            }
             return constructRecord(
                 baseConfig.javaClass,
                 readString(baseConfig, "conversationsDbPath"),

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,13 +44,16 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
@@ -104,7 +108,7 @@ internal fun NoteMarkdownReader(
                                 else -> MaterialTheme.typography.titleMedium
                             }
                             Text(
-                                text = renderInlineMarkdown(block.text, colors.groupedCard, colors.link),
+                                text = renderInlineMarkdown(block.text, colors.groupedCard, colors.link, onOpenLink),
                                 style = style,
                                 color = colors.foreground,
                             )
@@ -145,7 +149,7 @@ internal fun NoteMarkdownReader(
                                     modifier = Modifier.padding(top = 1.dp).size(20.dp),
                                 )
                                 Text(
-                                    text = renderInlineMarkdown(block.slot.label, colors.groupedCard, colors.link),
+                                    text = renderInlineMarkdown(block.slot.label, colors.groupedCard, colors.link, onOpenLink),
                                     style = MaterialTheme.typography.bodyLarge.copy(
                                         textDecoration = if (block.slot.checked) {
                                             TextDecoration.LineThrough
@@ -165,7 +169,7 @@ internal fun NoteMarkdownReader(
                             ) {
                                 Text("•", style = MaterialTheme.typography.bodyLarge, color = colors.foregroundMuted)
                                 Text(
-                                    text = renderInlineMarkdown(block.text, colors.groupedCard, colors.link),
+                                    text = renderInlineMarkdown(block.text, colors.groupedCard, colors.link, onOpenLink),
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = colors.foreground,
                                     modifier = Modifier.weight(1f),
@@ -181,7 +185,7 @@ internal fun NoteMarkdownReader(
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                             ) {
                                 Text(
-                                    text = renderInlineMarkdown(block.text, colors.card, colors.link),
+                                    text = renderInlineMarkdown(block.text, colors.card, colors.link, onOpenLink),
                                     style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
                                     color = colors.foregroundMuted,
                                 )
@@ -212,9 +216,37 @@ internal fun NoteMarkdownReader(
                                     .padding(vertical = 4.dp),
                             )
                         }
+                        is NoteMarkdownBlock.Table -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.card,
+                                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                ) {
+                                    NoteMarkdownTableRow(
+                                        cells = block.headers,
+                                        isHeader = true,
+                                        onOpenLink = onOpenLink,
+                                    )
+                                    block.rows.forEach { row ->
+                                        HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
+                                        NoteMarkdownTableRow(
+                                            cells = row,
+                                            isHeader = false,
+                                            onOpenLink = onOpenLink,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         is NoteMarkdownBlock.Paragraph -> {
                             Text(
-                                text = renderInlineMarkdown(block.text, colors.groupedCard, colors.link),
+                                text = renderInlineMarkdown(block.text, colors.groupedCard, colors.link, onOpenLink),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = colors.foreground,
                             )
@@ -499,13 +531,42 @@ internal fun NoteLinkedThreadCard(
     }
 }
 
+@Composable
+private fun NoteMarkdownTableRow(
+    cells: List<String>,
+    isHeader: Boolean,
+    onOpenLink: (String) -> Unit,
+) {
+    val colors = GoatTheme.colors
+    Row(
+        modifier = Modifier
+            .background(if (isHeader) colors.groupedCard else colors.card)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        cells.forEach { cell ->
+            Text(
+                text = renderInlineMarkdown(cell, colors.groupedCard, colors.link, onOpenLink),
+                style = if (isHeader) {
+                    MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                } else {
+                    MaterialTheme.typography.bodySmall
+                },
+                color = colors.foreground,
+                modifier = Modifier.widthIn(min = 84.dp, max = 220.dp),
+            )
+        }
+    }
+}
+
 private val INLINE_TOKEN_REGEX =
-    Regex("(`[^`]+`|\\*\\*[^*]+\\*\\*|\\*[^*]+\\*|\\[([^\\]]+)]\\(([^)]+)\\))")
+    Regex("(`[^`]+`|\\*\\*[^*]+\\*\\*|~~[^~]+~~|\\*[^*]+\\*|\\[([^\\]]+)]\\(([^)]+)\\)|(https?://[^\\s<>()]+))")
 
 private fun renderInlineMarkdown(
     text: String,
     codeBackground: androidx.compose.ui.graphics.Color,
     linkColor: androidx.compose.ui.graphics.Color,
+    onOpenLink: (String) -> Unit,
 ): AnnotatedString = buildAnnotatedString {
     var cursor = 0
     for (match in INLINE_TOKEN_REGEX.findAll(text)) {
@@ -513,6 +574,7 @@ private fun renderInlineMarkdown(
             append(text.substring(cursor, match.range.first))
         }
         val token = match.value
+        val bareUrl = match.groupValues[4]
         when {
             token.startsWith("`") && token.endsWith("`") -> {
                 pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackground))
@@ -524,15 +586,47 @@ private fun renderInlineMarkdown(
                 append(token.substring(2, token.length - 2))
                 pop()
             }
+            token.startsWith("~~") && token.endsWith("~~") -> {
+                pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
+                append(token.substring(2, token.length - 2))
+                pop()
+            }
             token.startsWith("*") && token.endsWith("*") -> {
                 pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
                 append(token.substring(1, token.length - 1))
                 pop()
             }
             token.startsWith("[") -> {
-                pushStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
-                append(match.groupValues[2])
-                pop()
+                val label = match.groupValues[2]
+                val href = match.groupValues[3]
+                withLink(
+                    LinkAnnotation.Clickable(
+                        tag = "note_link",
+                        styles = TextLinkStyles(
+                            style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                        ),
+                        linkInteractionListener = { onOpenLink(href) },
+                    ),
+                ) {
+                    append(label)
+                }
+            }
+            bareUrl.isNotEmpty() -> {
+                val cleanUrl = bareUrl.trimEnd('.', ',', ';', ')', ']')
+                withLink(
+                    LinkAnnotation.Clickable(
+                        tag = "note_url",
+                        styles = TextLinkStyles(
+                            style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                        ),
+                        linkInteractionListener = { onOpenLink(cleanUrl) },
+                    ),
+                ) {
+                    append(cleanUrl)
+                }
+                if (cleanUrl.length < bareUrl.length) {
+                    append(bareUrl.substring(cleanUrl.length))
+                }
             }
             else -> append(token)
         }

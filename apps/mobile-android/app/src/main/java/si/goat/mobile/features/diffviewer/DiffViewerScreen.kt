@@ -93,6 +93,16 @@ private fun reviewScopeTitle(scope: DiffScope): String = when (scope) {
     DiffScope.WORKING_TREE -> "Working tree"
     DiffScope.STAGED -> "Staged"
     DiffScope.BRANCH_BASE -> "Branch base"
+    DiffScope.TURN -> "Turn"
+    DiffScope.COMMIT -> "Commit"
+}
+
+private fun reviewWireScopeId(scope: DiffScope): String = when (scope) {
+    DiffScope.WORKING_TREE -> "uncommitted"
+    DiffScope.STAGED -> "staged"
+    DiffScope.BRANCH_BASE -> "branch"
+    DiffScope.TURN -> "turn"
+    DiffScope.COMMIT -> "commit"
 }
 
 private fun compactReviewGitStatus(status: GitThreadStatusSnapshot?): String {
@@ -215,7 +225,7 @@ fun DiffViewerScreen(
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
     val storeHolder: DiffViewerDestinationStoreHolder = viewModel()
-    val destinationKey = "diff:${coreClient::class.java.name}:${threadId.orEmpty()}:${initialScope.name}"
+    val destinationKey = "diff:${coreClient::class.java.name}:${environmentId.orEmpty()}:${threadId.orEmpty()}:${initialScope.name}"
     val viewModel = remember(storeHolder, destinationKey) {
         val store = storeHolder.storeFor(destinationKey)
         ViewModelProvider(
@@ -224,6 +234,7 @@ fun DiffViewerScreen(
                 threadId = threadId,
                 initialScope = initialScope,
                 coreClient = coreClient,
+                environmentId = environmentId,
             ),
         )[DiffViewerViewModel::class.java]
     }
@@ -279,59 +290,127 @@ fun DiffViewerScreen(
         }
     }
 
-    val sectionMenuItems = remember(state.selectedScope, state.reviewFilter, searchVisible) {
-        listOf<GoatMenuItem>(
-            GoatMenuGroup(
-                id = "scopes",
-                inline = true,
-                items = DiffScope.entries.map { scope ->
-                    GoatMenuAction(
-                        id = "scope:${scope.name}",
-                        title = reviewScopeTitle(scope),
-                        selected = scope == state.selectedScope,
-                        onClick = { viewModel.selectScope(scope) },
-                    )
-                },
-            ),
-            GoatMenuGroup(
-                id = "review-filter",
-                title = "Files",
-                inline = true,
-                items = DiffReviewFilter.entries.map { filter ->
-                    GoatMenuAction(
-                        id = "filter:${filter.name}",
-                        title = filter.label,
-                        selected = filter == state.reviewFilter,
-                        onClick = { viewModel.selectReviewFilter(filter) },
-                    )
-                },
-            ),
-            GoatMenuAction(
-                id = "search-files",
-                title = if (searchVisible) "Hide file search" else "Search files",
-                icon = Icons.Rounded.Search,
-                onClick = {
-                    if (searchVisible) viewModel.updateSearchQuery("")
-                    searchVisible = !searchVisible
-                },
-            ),
-            GoatMenuAction(
-                id = "add-comment",
-                title = "Add Comment",
-                icon = Icons.Rounded.RateReview,
-                onClick = {
-                    commentTarget = null
-                    commentDraft = ""
-                    showCommentSheet = true
-                },
-            ),
-            GoatMenuAction(
-                id = "refresh",
-                title = "Refresh",
-                icon = Icons.Rounded.Refresh,
-                onClick = viewModel::load,
-            ),
-        )
+    val sectionMenuItems = remember(
+        state.selectedScope,
+        state.selectedRunId,
+        state.selectedCommitSha,
+        state.commits,
+        state.reviewFilter,
+        searchVisible,
+        snap?.turns,
+        state.selectedFilePath,
+    ) {
+        buildList<GoatMenuItem> {
+            add(
+                GoatMenuGroup(
+                    id = "scopes",
+                    inline = true,
+                    items = DiffScope.entries.map { scope ->
+                        GoatMenuAction(
+                            id = "scope:${scope.name}",
+                            title = reviewScopeTitle(scope),
+                            selected = scope == state.selectedScope,
+                            onClick = { viewModel.selectScope(scope) },
+                        )
+                    },
+                ),
+            )
+            val turns = snap?.turns.orEmpty()
+            if (turns.isNotEmpty()) {
+                add(
+                    GoatMenuGroup(
+                        id = "turns",
+                        title = "Turns",
+                        inline = true,
+                        items = turns.mapNotNull { checkpoint ->
+                            val runId = checkpoint.runId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                            GoatMenuAction(
+                                id = "turn:$runId",
+                                title = checkpoint.label,
+                                selected = state.selectedScope == DiffScope.TURN && state.selectedRunId == runId,
+                                onClick = { viewModel.selectTurn(runId) },
+                            )
+                        },
+                    ),
+                )
+            }
+            if (state.commits.isNotEmpty()) {
+                add(
+                    GoatMenuGroup(
+                        id = "commits",
+                        title = "Commits",
+                        inline = true,
+                        items = state.commits.take(10).map { commit ->
+                            val label = if (commit.subject.isNotBlank()) {
+                                "${commit.shortSha} · ${commit.subject}"
+                            } else {
+                                commit.shortSha
+                            }
+                            GoatMenuAction(
+                                id = "commit:${commit.sha}",
+                                title = label,
+                                selected = state.selectedScope == DiffScope.COMMIT && state.selectedCommitSha == commit.sha,
+                                onClick = { viewModel.selectCommit(commit.sha) },
+                            )
+                        },
+                    ),
+                )
+            }
+            add(
+                GoatMenuGroup(
+                    id = "review-filter",
+                    title = "Files",
+                    inline = true,
+                    items = DiffReviewFilter.entries.map { filter ->
+                        GoatMenuAction(
+                            id = "filter:${filter.name}",
+                            title = filter.label,
+                            selected = filter == state.reviewFilter,
+                            onClick = { viewModel.selectReviewFilter(filter) },
+                        )
+                    },
+                ),
+            )
+            add(
+                GoatMenuAction(
+                    id = "search-files",
+                    title = if (searchVisible) "Hide file search" else "Search files",
+                    icon = Icons.Rounded.Search,
+                    onClick = {
+                        if (searchVisible) viewModel.updateSearchQuery("")
+                        searchVisible = !searchVisible
+                    },
+                ),
+            )
+            add(
+                GoatMenuAction(
+                    id = "add-comment",
+                    title = "Add Comment",
+                    icon = Icons.Rounded.RateReview,
+                    onClick = {
+                        commentTarget = null
+                        commentDraft = ""
+                        ReviewCommentSelectionStore.set(
+                            ActiveReviewCommentSelection(
+                                target = null,
+                                filePath = state.selectedFilePath,
+                                scopeTitle = headerTitle,
+                                scopeId = reviewWireScopeId(state.selectedScope),
+                            ),
+                        )
+                        showCommentSheet = true
+                    },
+                ),
+            )
+            add(
+                GoatMenuAction(
+                    id = "refresh",
+                    title = "Refresh",
+                    icon = Icons.Rounded.Refresh,
+                    onClick = viewModel::load,
+                ),
+            )
+        }
     }
 
     val gitMenuItems = remember(gitStatus, onOpenGitOverview) {
@@ -633,11 +712,20 @@ fun DiffViewerScreen(
                                                     horizontalScrollState = hunkScrollStates[item.hunkId] ?: remember(item.hunkId) { ScrollState(0) },
                                                     isLastInHunk = item.isLastInHunk,
                                                     onClick = {
-                                                        commentTarget = DiffLineCommentTarget(
+                                                        val target = DiffLineCommentTarget(
                                                             filePath = detail.summary.path,
                                                             line = item.line,
                                                         )
+                                                        commentTarget = target
                                                         commentDraft = ""
+                                                        ReviewCommentSelectionStore.set(
+                                                            ActiveReviewCommentSelection(
+                                                                target = target,
+                                                                filePath = detail.summary.path,
+                                                                scopeTitle = headerTitle,
+                                                                scopeId = reviewWireScopeId(state.selectedScope),
+                                                            ),
+                                                        )
                                                         showCommentSheet = true
                                                     },
                                                 )
@@ -663,20 +751,22 @@ fun DiffViewerScreen(
             target = commentTarget,
             commentText = commentDraft,
             onCommentTextChange = { commentDraft = it },
+            filePathFallback = state.selectedFilePath,
+            scopeTitleFallback = headerTitle,
+            allowGeneralComment = true,
             onDismiss = {
                 showCommentSheet = false
                 commentTarget = null
                 commentDraft = ""
+                ReviewCommentSelectionStore.clear()
             },
             onSubmit = {
                 val activeTarget = commentTarget
                 val trimmed = commentDraft.trim()
-                if (activeTarget != null && trimmed.isNotEmpty()) {
-                    if (onSubmitReviewComment != null) {
+                if (trimmed.isNotEmpty()) {
+                    viewModel.submitReviewComment(activeTarget, trimmed)
+                    if (activeTarget != null && onSubmitReviewComment != null) {
                         onSubmitReviewComment(activeTarget, trimmed)
-                    } else {
-                        val lineRef = activeTarget.unifiedLineNumber?.let { ":L$it" }.orEmpty()
-                        clipboard.setText(AnnotatedString("${activeTarget.filePath}$lineRef — $trimmed"))
                     }
                 }
                 showCommentSheet = false

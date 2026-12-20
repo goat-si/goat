@@ -68,6 +68,7 @@ impl RpcMultiplexer {
                     && ft != "error"
                     && expected_host_ws_reply_type(&entry.method) != Some(ft.as_str())
                 {
+                    self.pending.remove(&envelope.request_id);
                     return Err(RpcError::MalformedFrame {
                         reason: "unexpected HostWs reply type for pending request".into(),
                     });
@@ -127,7 +128,7 @@ impl RpcMultiplexer {
                     socket_id,
                     attachment_epoch,
                     &subscription_id,
-                    cursor,
+                    cursor.clone(),
                 ) else {
                     return Ok(RpcInboundEvent::IgnoredUnknownId {
                         environment_id: environment_id.to_owned(),
@@ -136,6 +137,9 @@ impl RpcMultiplexer {
                         id: subscription_id,
                     });
                 };
+                if let Some(new_cursor) = cursor {
+                    self.update_desired_subscription_cursor(&sub.subscription_id, new_cursor);
+                }
                 Ok(RpcInboundEvent::SubscriptionEvent {
                     environment_id: sub.environment_id,
                     socket_id: sub.socket_id,

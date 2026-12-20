@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_mount_thread_actions">Actions du fil</string>
+    <string name="w11f_mount_copy_thread">Copier le fil</string>
+    <string name="w11f_mount_open_side_chat">Ouvrir le chat latéral</string>
+    <string name="w11f_mount_computer_use_history">Historique d’utilisation de l’ordinateur</string>
+    <string name="w11f_mount_view_device">Voir l’appareil</string>
+    <string name="w11f_mount_view_browser">Voir le navigateur</string>
+    <string name="w11f_mount_view_prefix">Voir</string>
+    <string name="w11f_mount_devices_word">appareils</string>
+    <string name="w11f_mount_browser_tabs_words">onglets du navigateur</string>
+</resources>

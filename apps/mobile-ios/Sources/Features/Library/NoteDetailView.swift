@@ -203,14 +203,15 @@ public struct NoteDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             if viewModel.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("Empty note")
-                    .font(GoatTokens.Typography.body)
+                    .goatFont(.body)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
-                Text(viewModel.body)
-                    .font(GoatTokens.Typography.body)
-                    .foregroundStyle(palette.foreground.color)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                ThreadMarkdownRendererView(
+                    markdown: viewModel.body,
+                    isMutedProse: false,
+                    insideBorderedSurface: true
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(16)
