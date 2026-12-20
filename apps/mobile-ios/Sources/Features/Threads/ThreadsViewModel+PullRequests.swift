@@ -33,15 +33,27 @@ extension ThreadsViewModel {
     public func loadLinkedPullRequests(threads: [ThreadSummary], client: any GoatCoreClientProtocol) async {
         linkedPullRequestGeneration &+= 1
         let generation = linkedPullRequestGeneration
-        let refs = threads.filter { !$0.isArchived }
+        // Cap concurrent & total `thread_pull_request` RPCs so 19+ machines / 300+ threads never
+        // exhaust Rust `rpc_pending_requests (limit 256)` (`P0-09`).
+        let refs = threads
+            .filter { !$0.isArchived }
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(24)
             .map { GoatThreadRef(environmentId: $0.machineID, threadId: $0.id) }
-        var loaded: [String: [ThreadLinkedPullRequestRecord]] = [:]
+        var loaded = linkedPullRequests
+        let maxConcurrent = 3
         await withTaskGroup(of: (String, [ThreadLinkedPullRequestRecord]?).self) { group in
-            for ref in refs {
+            var idx = 0
+            func enqueue() {
+                guard idx < refs.count else { return }
+                let ref = refs[idx]
+                idx += 1
                 group.addTask { (ref.threadId, try? await client.loadThreadLinkedPullRequests(thread: ref)) }
             }
+            for _ in 0..<min(maxConcurrent, refs.count) { enqueue() }
             for await (id, links) in group {
                 if let links { loaded[id] = links }
+                enqueue()
             }
         }
         guard generation == linkedPullRequestGeneration, !Task.isCancelled else { return }
