@@ -232,11 +232,17 @@ internal suspend fun ArtifactsController.runCreate(
     connected: Boolean,
     onCreated: ((ArtifactRecord) -> Unit)?,
 ) {
-    val parityHost = host as? ArtifactParityHost ?: return
-    mutableState.update { it.copy(actionBusy = true, actionError = null) }
     val owner = currentOpenSeq()
+    val parityHost = host as? ArtifactParityHost
+    if (parityHost == null) {
+        updateActionState(owner) { it.copy(actionError = "Artifact creation is not attached.") }
+        return
+    }
+    mutableState.update { it.copy(actionBusy = true, actionError = null) }
     val result = parityHost.createArtifact(environmentId, title, kind, text, threadId, projectId)
-    if (stopOnDenial(result)) return
+    // NOTE: `artifact_create` can be refused as `LocalUiOnly` on phone sessions; never call
+    // `stopOnDenial` (which wipes the offline cache and transitions mounted screens to Denied).
+    if (!cache.current()) return
     updateActionState(owner) { it.copy(actionBusy = false) }
     when (result) {
         is HostCallResult.Success -> {
@@ -265,7 +271,7 @@ internal suspend fun ArtifactsController.runCreate(
         }
         is HostCallResult.Failure -> {
             updateActionState(owner) {
-                it.copy(actionError = result.error.displayMessage ?: strings.restoreFailed())
+                it.copy(actionError = result.error.displayMessage ?: "Could not create artifact.")
             }
         }
     }
@@ -276,9 +282,13 @@ internal suspend fun ArtifactsController.runUpdate(
     text: String,
     connected: Boolean,
 ) {
-    val parityHost = host as? ArtifactParityHost ?: return
-    mutableState.update { it.copy(actionBusy = true, actionError = null) }
     val owner = currentOpenSeq()
+    val parityHost = host as? ArtifactParityHost
+    if (parityHost == null) {
+        updateActionState(owner) { it.copy(actionError = "Artifact editing is not attached.") }
+        return
+    }
+    mutableState.update { it.copy(actionBusy = true, actionError = null) }
     val result = parityHost.updateArtifact(
         environmentId = environmentId,
         artifactId = state.artifact.artifactId,
@@ -292,22 +302,29 @@ internal suspend fun ArtifactsController.runUpdate(
             updateRecord(result.value.artifact)
             val detailResult = host.getArtifact(environmentId, state.artifact.artifactId)
             if (stopOnDenial(detailResult)) return
-            if (detailResult is HostCallResult.Success) {
-                cache.writeDetail(detailResult.value, now = nowMs())
-                if (owner != currentOpenSeq()) return
-                showVersionInternal(
-                    artifact = result.value.artifact,
-                    detail = detailResult.value,
-                    wanted = result.value.version.version,
-                    connected = connected,
-                )
+            when (detailResult) {
+                is HostCallResult.Success -> {
+                    cache.writeDetail(detailResult.value, now = nowMs())
+                    if (owner != currentOpenSeq()) return
+                    showVersionInternal(
+                        artifact = result.value.artifact,
+                        detail = detailResult.value,
+                        wanted = result.value.version.version,
+                        connected = connected,
+                    )
+                }
+                is HostCallResult.Failure -> {
+                    updateActionState(owner) {
+                        it.copy(actionError = detailResult.error.displayMessage ?: strings.versionsLoadFailed())
+                    }
+                }
             }
         }
         is HostCallResult.Failure -> {
             val message = if (result.error.isVersionConflict) {
                 strings.versionConflict()
             } else {
-                result.error.displayMessage ?: strings.restoreFailed()
+                result.error.displayMessage ?: "Could not update artifact."
             }
             updateActionState(owner) { it.copy(actionError = message) }
         }
@@ -321,11 +338,16 @@ internal suspend fun ArtifactsController.runPromote(
     kind: String?,
     onPromoted: ((ArtifactRecord) -> Unit)?,
 ) {
-    val parityHost = host as? ArtifactParityHost ?: return
-    mutableState.update { it.copy(actionBusy = true, actionError = null) }
     val owner = currentOpenSeq()
+    val parityHost = host as? ArtifactParityHost
+    if (parityHost == null) {
+        updateActionState(owner) { it.copy(actionError = "Artifact promotion is not attached.") }
+        return
+    }
+    mutableState.update { it.copy(actionBusy = true, actionError = null) }
     val result = parityHost.promoteArtifact(environmentId, threadId, path, title, kind)
-    if (stopOnDenial(result)) return
+    // NOTE: `artifact_promote` can be refused as `LocalUiOnly` on phone sessions; never wipe offline cache.
+    if (!cache.current()) return
     updateActionState(owner) { it.copy(actionBusy = false) }
     when (result) {
         is HostCallResult.Success -> {
@@ -350,7 +372,7 @@ internal suspend fun ArtifactsController.runPromote(
         }
         is HostCallResult.Failure -> {
             updateActionState(owner) {
-                it.copy(actionError = result.error.displayMessage ?: strings.restoreFailed())
+                it.copy(actionError = result.error.displayMessage ?: "Could not promote file to artifact.")
             }
         }
     }

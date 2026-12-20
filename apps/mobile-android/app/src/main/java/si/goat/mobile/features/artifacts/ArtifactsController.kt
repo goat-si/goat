@@ -150,8 +150,9 @@ class ArtifactsController(
         artifact: ArtifactRecord,
         connected: Boolean,
         initialVersion: Int? = null,
+        forceInitialVersion: Boolean = false,
     ) {
-        scope.launch(dispatcher) { openArtifactInternal(artifact, connected, initialVersion) }
+        scope.launch(dispatcher) { openArtifactInternal(artifact, connected, initialVersion, forceInitialVersion) }
     }
 
     /** RN `showVersion` (ArtifactsBrowser.tsx:328-363). */
@@ -243,6 +244,12 @@ class ArtifactsController(
         val id = event.artifact.artifactId
         if (event.deleted) {
             cache.remove(id)
+            val viewerDeleted = mutableState.value.viewer?.artifact?.artifactId == id
+            if (viewerDeleted) {
+                openSeq += 1
+                readSeq += 1
+                selectedVersion = null
+            }
             mutableState.update { prev ->
                 val nextList = when (val currentList = prev.list) {
                     is ArtifactListState.Ready -> currentList.copy(
@@ -250,22 +257,33 @@ class ArtifactsController(
                     )
                     else -> currentList
                 }
-                val viewerDeleted = prev.viewer?.artifact?.artifactId == id
-                if (viewerDeleted) {
-                    openSeq += 1
-                    readSeq += 1
-                }
+                val isCurrentlyViewed = prev.viewer?.artifact?.artifactId == id
                 prev.copy(
                     list = nextList,
-                    viewer = if (viewerDeleted) null else prev.viewer,
-                    sheet = if (viewerDeleted) null else prev.sheet,
-                    renameOpen = if (viewerDeleted) false else prev.renameOpen,
-                    confirmDelete = if (viewerDeleted) false else prev.confirmDelete,
+                    viewer = if (isCurrentlyViewed) null else prev.viewer,
+                    sheet = if (isCurrentlyViewed) null else prev.sheet,
+                    renameOpen = if (isCurrentlyViewed) false else prev.renameOpen,
+                    confirmDelete = if (isCurrentlyViewed) false else prev.confirmDelete,
+                    actionBusy = if (isCurrentlyViewed) false else prev.actionBusy,
+                    actionError = if (isCurrentlyViewed) null else prev.actionError,
                 )
             }
             return
         }
 
+        // Evict stale cached detail when metadata or latestVersion changed so reloading never reverts backwards.
+        val cachedDetail = cache.readDetail(id)?.value
+        if (
+            cachedDetail != null &&
+            (
+                cachedDetail.artifact.latestVersion != event.artifact.latestVersion ||
+                    cachedDetail.artifact.latestVersionId != event.artifact.latestVersionId ||
+                    cachedDetail.artifact.title != event.artifact.title ||
+                    cachedDetail.artifact.starred != event.artifact.starred
+            )
+        ) {
+            cache.removeDetail(id)
+        }
         val cachedList = cache.readList()
         if (cachedList != null) {
             val exists = cachedList.value.any { it.artifactId == id }
@@ -442,12 +460,13 @@ class ArtifactsController(
         artifact: ArtifactRecord,
         connected: Boolean,
         initialVersion: Int?,
+        forceInitialVersion: Boolean = false,
     ) {
         val seq = ++openSeq
         // Actions on the artifact shown before belong to it: the newly opened one starts idle.
         mutableState.update { it.copy(actionBusy = false, actionError = null) }
         val cached = cache.readDetail(artifact.artifactId)
-        val wanted = if (selectedVersion?.first == artifact.artifactId) {
+        val wanted = if (!forceInitialVersion && selectedVersion?.first == artifact.artifactId) {
             selectedVersion?.second
         } else {
             initialVersion

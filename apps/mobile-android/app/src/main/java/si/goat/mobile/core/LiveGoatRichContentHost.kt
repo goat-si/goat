@@ -322,20 +322,18 @@ internal class LiveGoatRichContentHost(
 
     // ---- PAR-10: Live Artifacts subscription, invalidation epoch, create/update/promote/save ----
 
+    /**
+     * Subscribes to `subscribe_artifacts` strictly 1-hop (`phone_policy.rs:94-142` marks
+     * `SubscribeArtifacts { machine: Some(_) }` as `LocalUiOnly` on paired phone connections).
+     */
     override fun subscribeArtifacts(environmentId: String): String? {
         val envId = environmentId.trim()
-        if (envId.isEmpty()) return null
-        val route = runtime.resolveRouteTarget(envId) ?: return null
-        val transportEnv = route.transportEnvironmentId
-        if (runtime.resolveAttachedSocket(transportEnv) == null) return null
-        val params = route.remoteMachine?.let { (nodeId, name) ->
-            JSONObject().put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
-        }
+        if (envId.isEmpty() || runtime.resolveAttachedSocket(envId) == null) return null
         return runtime.subscribeOnHostWithId(
             scopeId = "artifacts:$envId",
-            environmentId = transportEnv,
+            environmentId = envId,
             topic = "subscribe_artifacts",
-            params = params,
+            params = null,
         )
     }
 
@@ -343,8 +341,7 @@ internal class LiveGoatRichContentHost(
         val trimmedSub = subId.trim()
         if (trimmedSub.isEmpty()) return
         val envId = environmentId.trim()
-        val transportEnv = runtime.resolveRouteTarget(envId)?.transportEnvironmentId ?: envId
-        runtime.unsubscribeOnHost(transportEnv, trimmedSub)
+        runtime.unsubscribeOnHost(envId, trimmedSub)
     }
 
     /**
@@ -376,7 +373,7 @@ internal class LiveGoatRichContentHost(
             threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("threadId", it) }
             projectId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("projectId", it) }
         }
-        return parseArtifactWriteResult(environmentId, artifactRpc(environmentId, "artifact_create", params))
+        return parseArtifactWriteResult(environmentId, directArtifactRpc(environmentId, "artifact_create", params))
     }
 
     override suspend fun updateArtifact(
@@ -395,7 +392,7 @@ internal class LiveGoatRichContentHost(
             .put("artifactId", cleanId)
             .put("expectedVersion", expectedVersion)
             .put("text", text)
-        return parseArtifactWriteResult(environmentId, artifactRpc(environmentId, "artifact_update", params))
+        return parseArtifactWriteResult(environmentId, directArtifactRpc(environmentId, "artifact_update", params))
     }
 
     override suspend fun promoteArtifact(
@@ -424,7 +421,7 @@ internal class LiveGoatRichContentHost(
             title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it) }
             cleanKind?.let { put("kind", it) }
         }
-        return parseArtifactWriteResult(environmentId, artifactRpc(environmentId, "artifact_promote", params))
+        return parseArtifactWriteResult(environmentId, directArtifactRpc(environmentId, "artifact_promote", params))
     }
 
     override suspend fun saveArtifactToWorkspace(
@@ -449,22 +446,47 @@ internal class LiveGoatRichContentHost(
             .put("threadId", cleanThread)
             .put("path", cleanPath)
             .put("overwrite", overwrite)
-        return when (val res = artifactRpc(environmentId, "artifact_save_to_workspace", params)) {
+        return when (val res = directArtifactRpc(environmentId, "artifact_save_to_workspace", params)) {
             is HostCallResult.Failure -> res
             is HostCallResult.Success -> {
                 val container = res.value.optJSONObject("artifactSaved")
                     ?: res.value.optJSONObject("value")?.optJSONObject("artifactSaved")
                     ?: res.value
+                val writtenBytes = when {
+                    container.has("bytes") && !container.isNull("bytes") -> container.optLong("bytes", 0L)
+                    else -> container.optLong("bytesWritten", 0L)
+                }.coerceAtLeast(0L)
                 HostCallResult.Success(
                     ArtifactSavedToWorkspace(
                         artifactId = container.optNonNullString("artifactId").ifBlank { cleanId },
                         version = container.optInt("version", version).coerceAtLeast(1),
                         path = container.optNonNullString("path").ifBlank { cleanPath },
-                        bytesWritten = container.optLong("bytesWritten", 0L).coerceAtLeast(0L),
+                        bytesWritten = writtenBytes,
                     ),
                 )
             }
         }
+    }
+
+    /**
+     * Strictly 1-hop artifact RPC (`phone_policy.rs:94-142`): never injects `machine: Some(...)`
+     * on phone connections, returning `not_available` if the environment is not directly attached.
+     */
+    private suspend fun directArtifactRpc(
+        environmentId: String,
+        method: String,
+        params: JSONObject,
+    ): HostCallResult<JSONObject> {
+        val envId = environmentId.trim()
+        if (envId.isEmpty() || runtime.resolveAttachedSocket(envId) == null) {
+            return HostCallResult.Failure(
+                HostCallError(
+                    code = "not_available",
+                    message = "Artifacts write requires a direct connection to this computer.",
+                ),
+            )
+        }
+        return directRpc(envId, method, params)
     }
 
     private fun parseArtifactWriteResult(
@@ -481,7 +503,12 @@ internal class LiveGoatRichContentHost(
             if (artifact == null || ver == null) {
                 HostCallResult.Failure(HostCallError(code = HostCallError.BAD_ANSWER))
             } else {
-                ArtifactInvalidationEpochStore.recordChange(environmentId, artifact, deleted = false)
+                ArtifactInvalidationEpochStore.recordChange(
+                    environmentId = environmentId,
+                    artifact = artifact,
+                    deleted = false,
+                    localWrite = true,
+                )
                 HostCallResult.Success(
                     ArtifactWrite(
                         artifact = artifact,

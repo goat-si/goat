@@ -318,11 +318,33 @@ private fun ScopedArtifactViewer(
 
     LaunchedEffect(controller, args.environmentId, connected) {
         ArtifactInvalidationEpochStore.events.collect { event ->
-            if (event.environmentId == args.environmentId) {
-                controller.applyLiveInvalidation(event)
-                if (!event.deleted && event.artifact.artifactId == initialArtifact.artifactId && connected) {
-                    controller.openArtifact(event.artifact, connected = true, initialVersion = event.artifact.latestVersion)
-                }
+            if (event.environmentId != args.environmentId) return@collect
+            val prevViewer = controller.uiState.value.viewer
+            val wasTrackingLatest = prevViewer == null || prevViewer.version == null ||
+                prevViewer.version == prevViewer.artifact.latestVersion
+            val versionAdvanced = prevViewer != null &&
+                event.artifact.artifactId == prevViewer.artifact.artifactId &&
+                event.artifact.latestVersion > prevViewer.artifact.latestVersion
+
+            controller.applyLiveInvalidation(event)
+
+            if (event.deleted && event.artifact.artifactId == initialArtifact.artifactId) {
+                ArtifactNoticeStore.setNotice(strings.deletedNotice())
+                onBack()
+            } else if (
+                !event.deleted &&
+                !event.localWrite &&
+                event.artifact.artifactId == initialArtifact.artifactId &&
+                connected &&
+                versionAdvanced &&
+                wasTrackingLatest
+            ) {
+                controller.openArtifact(
+                    artifact = event.artifact,
+                    connected = true,
+                    initialVersion = event.artifact.latestVersion,
+                    forceInitialVersion = true,
+                )
             }
         }
     }

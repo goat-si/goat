@@ -1,12 +1,12 @@
 package si.goat.mobile.features.artifacts
 
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import si.goat.mobile.core.ArtifactRecord
 import si.goat.mobile.core.ArtifactWrite
@@ -70,6 +70,7 @@ data class ArtifactInvalidationEvent(
     val artifact: ArtifactRecord,
     val deleted: Boolean,
     val epoch: Long,
+    val localWrite: Boolean = false,
 )
 
 /**
@@ -80,13 +81,17 @@ data class ArtifactInvalidationEvent(
  * artifacts without falsely denying access.
  */
 object ArtifactInvalidationEpochStore {
+    private val lock = Any()
     private val _epochs = MutableStateFlow<Map<String, Long>>(emptyMap())
     val epochs: StateFlow<Map<String, Long>> = _epochs.asStateFlow()
 
     private val _lastEvents = MutableStateFlow<Map<String, ArtifactInvalidationEvent>>(emptyMap())
     val lastEvents: StateFlow<Map<String, ArtifactInvalidationEvent>> = _lastEvents.asStateFlow()
 
-    private val _events = MutableSharedFlow<ArtifactInvalidationEvent>(extraBufferCapacity = 64)
+    private val _events = MutableSharedFlow<ArtifactInvalidationEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     val events: SharedFlow<ArtifactInvalidationEvent> = _events.asSharedFlow()
 
     fun currentEpoch(environmentId: String): Long = _epochs.value[environmentId.trim()] ?: 0L
@@ -95,20 +100,22 @@ object ArtifactInvalidationEpochStore {
         environmentId: String,
         artifact: ArtifactRecord,
         deleted: Boolean,
+        localWrite: Boolean = false,
     ): ArtifactInvalidationEvent {
         val env = environmentId.trim()
-        var nextEpoch = 1L
-        _epochs.update { current ->
-            nextEpoch = (current[env] ?: 0L) + 1L
-            current + (env to nextEpoch)
+        val event = synchronized(lock) {
+            val nextEpoch = (_epochs.value[env] ?: 0L) + 1L
+            val ev = ArtifactInvalidationEvent(
+                environmentId = env,
+                artifact = artifact,
+                deleted = deleted,
+                epoch = nextEpoch,
+                localWrite = localWrite,
+            )
+            _epochs.value = _epochs.value + (env to nextEpoch)
+            _lastEvents.value = _lastEvents.value + (env to ev)
+            ev
         }
-        val event = ArtifactInvalidationEvent(
-            environmentId = env,
-            artifact = artifact,
-            deleted = deleted,
-            epoch = nextEpoch,
-        )
-        _lastEvents.update { it + (env to event) }
         _events.tryEmit(event)
         return event
     }
@@ -145,7 +152,9 @@ object ArtifactInvalidationEpochStore {
     }
 
     internal fun resetForTesting() {
-        _epochs.value = emptyMap()
-        _lastEvents.value = emptyMap()
+        synchronized(lock) {
+            _epochs.value = emptyMap()
+            _lastEvents.value = emptyMap()
+        }
     }
 }

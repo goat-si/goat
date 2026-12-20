@@ -45,6 +45,7 @@ data class CachedEntry<T>(
 interface ArtifactCache {
     fun current(): Boolean
     fun remove(artifactId: String)
+    fun removeDetail(artifactId: String) = Unit
     fun clear()
     fun readList(): CachedEntry<List<ArtifactRecord>>?
     fun writeList(list: List<ArtifactRecord>, now: Long, complete: Boolean = false)
@@ -143,6 +144,15 @@ fun createArtifactCache(
                         listed.savedAtMs,
                     ),
                 )
+            }
+        }
+
+        override fun removeDetail(artifactId: String) = safe {
+            kv.remove(detailKey(artifactId))
+            val known = readDetailIds()
+            val kept = known.filterNot { it == artifactId }
+            if (kept.size != known.size) {
+                kv.write(detailsIndexKey, ArtifactCacheCodec.encodeStringList(kept))
             }
         }
 

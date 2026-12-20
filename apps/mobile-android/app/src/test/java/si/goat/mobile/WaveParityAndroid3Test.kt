@@ -341,11 +341,11 @@ class WaveParityAndroid3Test {
         h.bridge.rpcResponder = { sent ->
             when (sent.method) {
                 "proactive_action" -> true to """{"proactive":{"status":{"enabled":true}}}"""
-                "forge_providers" -> true to """{"forgeProviders":[{"provider":"github","configured":true}]}"""
-                "publish_repository" -> true to """{"publishRepository":{"url":"https://github.com/owner/repo","remoteName":"origin"}}"""
-                "browse_directory" -> true to """{"directoryBrowse":{"cwd":"/Users/demo/Developer/web","entries":[{"name":"src","path":"/Users/demo/Developer/web/src","isGitRepo":false}]}}"""
+                "forge_providers" -> true to """{"forgeProviders":[{"kind":"github","label":"GitHub","status":"ready","version":"2.60.0","installHint":"","detail":null,"auth":{"status":"authenticated","account":"owner","host":"github.com","detail":null}}]}"""
+                "publish_repository" -> true to """{"publishRepository":{"repository":{"provider":"github","nameWithOwner":"owner/repo","url":"https://github.com/owner/repo","sshUrl":"git@github.com:owner/repo.git"},"remoteName":"origin","remoteUrl":"git@github.com:owner/repo.git","branch":"main","status":"published"}}"""
+                "browse_directory" -> true to """{"directoryBrowse":{"parentPath":"/Users/demo/Developer/web","entries":[{"name":"src","fullPath":"/Users/demo/Developer/web/src","isGitRepo":false}]}}"""
                 "vcs_patch" -> true to """{"patch":{"patch":"diff --git a/src/a.rs b/src/a.rs\n","truncated":false}}"""
-                "read_appearance" -> true to """{"appearance":{"theme":"obsidian","colorScheme":"dark"}}"""
+                "read_appearance" -> true to """{"appearance":{"themeId":"obsidian","themeMode":"dark"}}"""
                 "stop_computer_use" -> true to """{"computerUseState":{"emergencyStopped":true,"reason":"Stopped computer use (Esc)"}}"""
                 "computer_use_permissions" -> true to """{"computerUsePermissions":{"platform":"macos","state":"permission_missing","accessibility":"granted","screenRecording":"missing"}}"""
                 else -> false to """{"error":"unexpected ${sent.method}"}"""
@@ -358,8 +358,17 @@ class WaveParityAndroid3Test {
         assertEquals("get_status", pParams.getJSONObject("action").getString("action"))
         assertFalse(pParams.has("machine"))
 
+        // phone_policy.rs:70-74: forge_providers on remote peer without threadId is LocalUiOnly -> refused
+        assertTrue(h.clients.listForgeProviders("peer-remote-1", cwd = "/work/repo", threadId = null) is CoreValueResult.Failure)
+
         val forge = h.clients.listForgeProviders("peer-remote-1", cwd = "/work/repo", threadId = "t1")
         assertTrue(forge is CoreValueResult.Success)
+        val forgeList = (forge as CoreValueResult.Success).value
+        assertEquals(1, forgeList.size)
+        assertEquals("github", forgeList.single().provider)
+        assertTrue(forgeList.single().configured)
+        assertEquals("owner", forgeList.single().account)
+        assertEquals("github.com", forgeList.single().host)
         val forgeSent = h.bridge.sentRpcs.first { it.method == "forge_providers" }
         assertEquals(h.envId, forgeSent.environmentId)
         val forgeParams = JSONObject(forgeSent.paramsJson)
@@ -379,6 +388,7 @@ class WaveParityAndroid3Test {
             threadId = "t1",
         )
         assertTrue(pub is CoreValueResult.Success)
+        assertEquals("https://github.com/owner/repo", (pub as CoreValueResult.Success).value.url)
         val pubParams = JSONObject(h.bridge.sentRpcs.first { it.method == "publish_repository" }.paramsJson)
         assertEquals("/work/repo", pubParams.getString("cwd"))
         assertEquals("github", pubParams.getString("provider"))
@@ -391,6 +401,10 @@ class WaveParityAndroid3Test {
 
         val browse = h.clients.browseDirectory(h.envId, partialPath = "./src", cwd = "/Users/demo/Developer/web")
         assertTrue(browse is CoreValueResult.Success)
+        val browseVal = (browse as CoreValueResult.Success).value
+        assertEquals("/Users/demo/Developer/web", browseVal.cwd)
+        assertEquals(1, browseVal.entries.size)
+        assertEquals("/Users/demo/Developer/web/src", browseVal.entries.single().path)
         val browseParams = JSONObject(h.bridge.sentRpcs.first { it.method == "browse_directory" }.paramsJson)
         assertEquals("./src", browseParams.getString("partialPath"))
         assertEquals("/Users/demo/Developer/web", browseParams.getString("cwd"))
@@ -416,6 +430,8 @@ class WaveParityAndroid3Test {
 
         val app = h.clients.readAppearance(h.envId)
         assertTrue(app is CoreValueResult.Success)
+        assertEquals("obsidian", (app as CoreValueResult.Success).value.theme)
+        assertEquals("dark", app.value.colorScheme)
         val appParams = JSONObject(h.bridge.sentRpcs.first { it.method == "read_appearance" }.paramsJson)
         assertFalse(appParams.has("machine"))
 
@@ -465,20 +481,25 @@ class WaveParityAndroid3Test {
         h.bridge.rpcResponder = { sent ->
             when (sent.method) {
                 "artifact_create", "artifact_update", "artifact_promote" -> true to writeResponse
+                "artifact_save_to_workspace" -> true to """{"artifactSaved":{"artifactId":"art_0123456789abcdef0123456789abcdef","version":2,"path":"docs/plan.md","bytes":42,"overwritten":true}}"""
                 else -> false to """{"error":"unexpected"}"""
             }
         }
 
-        // Subscribe live artifacts
-        val subId = h.richHost.subscribeArtifacts("peer-remote-1")
+        // phone_policy.rs:94-142: subscribe_artifacts and artifact_* writes are strictly 1-hop on phone
+        assertNull(h.richHost.subscribeArtifacts("peer-remote-1"))
+        assertTrue(h.richHost.createArtifact("peer-remote-1", "Page", "html", "<p>hi</p>") is HostCallResult.Failure)
+
+        // Subscribe live artifacts directly on attached host
+        val subId = h.richHost.subscribeArtifacts(h.envId)
         assertNotNull(subId)
         val sub = h.bridge.sentSubscriptions.first { it.topic == "subscribe_artifacts" }
         assertEquals(h.envId, sub.environmentId)
-        assertEquals("peer-remote-1", JSONObject(sub.paramsJson!!).getJSONObject("machine").getString("nodeId"))
+        assertNull(sub.paramsJson)
 
-        // Create
+        // Create (1-hop, no machine)
         val created = h.richHost.createArtifact(
-            environmentId = "peer-remote-1",
+            environmentId = h.envId,
             title = "Page",
             kind = "html",
             text = "<p>hello</p>",
@@ -492,11 +513,11 @@ class WaveParityAndroid3Test {
         assertEquals("<p>hello</p>", createParams.getString("text"))
         assertEquals("thread-1", createParams.getString("threadId"))
         assertEquals("project-1", createParams.getString("projectId"))
-        assertEquals("peer-remote-1", createParams.getJSONObject("machine").getString("nodeId"))
+        assertFalse(createParams.has("machine"))
 
-        // Update with expectedVersion
+        // Update with expectedVersion (1-hop, no machine)
         val updated = h.richHost.updateArtifact(
-            environmentId = "peer-remote-1",
+            environmentId = h.envId,
             artifactId = "art_0123456789abcdef0123456789abcdef",
             expectedVersion = 2,
             text = "# Plan\n",
@@ -506,10 +527,11 @@ class WaveParityAndroid3Test {
         assertEquals("art_0123456789abcdef0123456789abcdef", updateParams.getString("artifactId"))
         assertEquals(2, updateParams.getInt("expectedVersion"))
         assertEquals("# Plan\n", updateParams.getString("text"))
+        assertFalse(updateParams.has("machine"))
 
-        // Promote
+        // Promote (1-hop, no machine)
         val promoted = h.richHost.promoteArtifact(
-            environmentId = "peer-remote-1",
+            environmentId = h.envId,
             threadId = "thread-1",
             path = "/workspace/page.html",
             title = "Page",
@@ -521,22 +543,35 @@ class WaveParityAndroid3Test {
         assertEquals("/workspace/page.html", promoteParams.getString("path"))
         assertEquals("Page", promoteParams.getString("title"))
         assertEquals("html", promoteParams.getString("kind"))
+        assertFalse(promoteParams.has("machine"))
+
+        // Save to workspace parses canonical `bytes` field
+        val saved = h.richHost.saveArtifactToWorkspace(
+            environmentId = h.envId,
+            artifactId = "art_0123456789abcdef0123456789abcdef",
+            version = 2,
+            threadId = "thread-1",
+            path = "docs/plan.md",
+            overwrite = true,
+        )
+        assertTrue(saved is HostCallResult.Success)
+        assertEquals(42L, (saved as HostCallResult.Success).value.bytesWritten)
 
         // Live invalidation epoch from `artifact_updated` host frame does NOT deny ArtifactCacheEpochStore
         val epochBefore = ArtifactInvalidationEpochStore.currentEpoch(h.envId)
         val denialBefore = ArtifactCacheEpochStore.currentEpoch(h.envId)
-        val frame = JSONObject()
+        val updateFrame = JSONObject()
             .put("type", "artifact_updated")
             .put("subId", "artifacts")
             .put("artifact", sampleArtifactJson)
-            .put("deleted", true)
-        val parsedEvent = h.richHost.handleArtifactUpdatedFrame(h.envId, frame)
-        assertNotNull(parsedEvent)
-        assertTrue(parsedEvent!!.deleted)
+            .put("deleted", false)
+        val updateEvent = h.richHost.handleArtifactUpdatedFrame(h.envId, updateFrame)
+        assertNotNull(updateEvent)
+        assertFalse(updateEvent!!.deleted)
         assertEquals(epochBefore + 1L, ArtifactInvalidationEpochStore.currentEpoch(h.envId))
         assertEquals(denialBefore, ArtifactCacheEpochStore.currentEpoch(h.envId))
 
-        // Controller applies live invalidation: removes deleted record from list & cache
+        // Stale cached detail is evicted when live update bumps latestVersion
         val kv = MemoryKv()
         val cache = createArtifactCache(kv, h.envId, clock = { 1000L })
         val rec = ArtifactRecord(
@@ -549,6 +584,24 @@ class WaveParityAndroid3Test {
             createdAtMs = 1000L,
         )
         cache.writeList(listOf(rec), now = 1000L, complete = true)
+        cache.writeDetail(
+            si.goat.mobile.core.ArtifactDetail(
+                artifact = rec,
+                versions = listOf(
+                    si.goat.mobile.core.ArtifactVersionRecord(
+                        artifactId = rec.artifactId,
+                        version = 1,
+                        versionId = "artv_1",
+                        contentSha256 = "sha1",
+                        rawBytes = 10L,
+                        pinned = false,
+                        change = "created",
+                        createdAtMs = 1000L,
+                    ),
+                ),
+            ),
+            now = 1000L,
+        )
         val controller = ArtifactsController(
             host = h.richHost,
             environmentId = h.envId,
@@ -558,12 +611,25 @@ class WaveParityAndroid3Test {
             dispatcher = UnconfinedTestDispatcher(testScheduler),
             clock = { 2000L },
         )
+        controller.applyLiveInvalidation(updateEvent)
+        assertNull("Stale detail must be evicted when latestVersion advances", cache.readDetail(rec.artifactId))
+        assertEquals(2, (controller.uiState.value.list as ArtifactListState.Ready).records.single().latestVersion)
+
+        // Delete event removes record from list & cache
+        val deleteFrame = JSONObject()
+            .put("type", "artifact_updated")
+            .put("subId", "artifacts")
+            .put("artifact", sampleArtifactJson)
+            .put("deleted", true)
+        val parsedEvent = h.richHost.handleArtifactUpdatedFrame(h.envId, deleteFrame)
+        assertNotNull(parsedEvent)
+        assertTrue(parsedEvent!!.deleted)
         controller.applyLiveInvalidation(parsedEvent)
         val listState = controller.uiState.value.list as ArtifactListState.Ready
         assertTrue(listState.records.isEmpty())
         assertTrue(cache.readList()!!.value.isEmpty())
 
-        h.richHost.unsubscribeArtifacts("peer-remote-1", subId!!)
+        h.richHost.unsubscribeArtifacts(h.envId, subId!!)
         assertTrue(subId in h.bridge.unsubscribedIds)
     }
 
@@ -620,6 +686,12 @@ class WaveParityAndroid3Test {
                 }
             }
         }
+        // P2 safety: dot-only and leading-dot titles sanitize safely and BOM-prefixed HTML is not double-wrapped
+        val dotRec = ArtifactRecord("art-dot", "..", "markdown", 1, "v1", 100L, 100L)
+        assertEquals("artifact.md", ArtifactExporter.export(dotRec, "hi").fileName)
+        val bomHtmlRec = ArtifactRecord("art-bom", "Index", "html", 1, "v1", 100L, 100L)
+        val bomHtml = "\uFEFF<!doctype html><html><body>ok</body></html>"
+        assertEquals(bomHtml, ArtifactExporter.export(bomHtmlRec, bomHtml, standaloneHtml = true).text)
     }
 
     // ---- PAR-11: Live Subscriptions (PR, PR Refreshes, VCS Branch, Workspace, Fleet Usage, Project Clones) ----
@@ -727,31 +799,46 @@ class WaveParityAndroid3Test {
         val h = createLiveHarness(remotePeerId = "peer-remote-1", remotePeerName = "Remote Mac")
         h.bridge.rpcResponder = { sent ->
             when (sent.method) {
-                "list_webhook_deliveries" -> true to """{"webhookDeliveries":[{"deliveryId":"whdel-1","status":"delivered"}]}"""
+                "list_webhook_deliveries" -> true to """{"webhookDeliveries":[{"id":"whdel-1","taskId":"sched_1","receivedAt":"2026-12-20T00:00:00Z","method":"POST","bodyBytes":18,"outcome":"accepted","signatureVerified":true,"missingFields":[],"body":"{\"action\":\"opened\"}"}]}"""
                 "replay_webhook_delivery" -> true to """{"webhookDeliveryId":"whdel-2"}"""
                 "test_webhook_task" -> true to """{"webhookDeliveryId":"whdel-test-1"}"""
-                "list_app_event_catalog" -> true to """{"appEventCatalog":[{"id":"github.push","label":"GitHub Push"}]}"""
-                "list_app_event_attempts" -> true to """{"appEventAttempts":[{"attemptId":"att-1","matched":true}]}"""
-                "test_app_event_task" -> true to """{"appEventAttempt":{"attemptId":"att-test-1","matched":true}}"""
+                "list_app_event_catalog" -> true to """{"appEventCatalog":[{"provider":"github","connectionId":"conn-gh-1","label":"GitHub Push","eventTypes":["push"],"transport":"webhook","available":true}]}"""
+                "list_app_event_attempts" -> true to """{"appEventAttempts":[{"id":"att-1","taskId":"sched_1","provider":"github","eventType":"push","receivedAt":"2026-12-20T00:00:00Z","outcome":"started"}]}"""
+                "test_app_event_task" -> true to """{"appEventAttempt":{"id":"att-test-1","taskId":"sched_1","provider":"github","eventType":"push","receivedAt":"2026-12-20T00:00:00Z","outcome":"joined"}}"""
                 "list_computer_use_apps" -> true to """{"computerUseApps":{"threadId":"thread-1","apps":[{"app":"Mail"},{"app":"Notes"}]}}"""
                 "resume_computer_use" -> true to """{"computerUseState":{"emergencyStopped":false}}"""
                 "revoke_computer_use_app" -> true to """{"computerUseApps":{"threadId":"thread-1","apps":[{"app":"Mail"}]}}"""
-                "rescan_global_skills" -> true to """{"globalSkills":{"skills":[{"name":"goat2"}]}}"""
+                "rescan_global_skills" -> true to """{"globalSkills":{"skills":[{"name":"goat2","path":"goat:builtin/goat2","scope":"builtin","enabled":true}]}}"""
                 "write_bot_notes" -> true to """{"notes":{"notes":[{"index":0,"text":"hello"}],"revision":"r2","truncated":false}}"""
                 else -> false to """{"error":"unexpected ${sent.method}"}"""
             }
         }
 
-        assertTrue(h.clients.listWebhookDeliveries(h.envId, "sched_1", deliveryId = "whdel-1") is CoreValueResult.Success)
+        val deliveries = h.clients.listWebhookDeliveries(h.envId, "sched_1", deliveryId = "whdel-1")
+        assertTrue(deliveries is CoreValueResult.Success)
+        assertEquals("whdel-1", (deliveries as CoreValueResult.Success).value.single().deliveryId)
+        assertEquals("accepted", deliveries.value.single().status)
         assertTrue(h.clients.replayWebhookDelivery(h.envId, "sched_1", "whdel-1") is CoreValueResult.Success)
         assertTrue(h.clients.testWebhookTask(h.envId, "sched_1", body = """{"action":"opened"}""") is CoreValueResult.Success)
-        assertTrue(h.clients.listAppEventCatalog(h.envId) is CoreValueResult.Success)
-        assertTrue(h.clients.listAppEventAttempts(h.envId, "sched_1") is CoreValueResult.Success)
-        assertTrue(h.clients.testAppEventTask(h.envId, "sched_1", text = "Build failed on main") is CoreValueResult.Success)
+        val catalog = h.clients.listAppEventCatalog(h.envId)
+        assertTrue(catalog is CoreValueResult.Success)
+        assertEquals("conn-gh-1", (catalog as CoreValueResult.Success).value.single().id)
+        val attempts = h.clients.listAppEventAttempts(h.envId, "sched_1")
+        assertTrue(attempts is CoreValueResult.Success)
+        assertEquals("att-1", (attempts as CoreValueResult.Success).value.single().attemptId)
+        assertTrue(attempts.value.single().matched)
+        val testedAttempt = h.clients.testAppEventTask(h.envId, "sched_1", text = "Build failed on main")
+        assertTrue(testedAttempt is CoreValueResult.Success)
+        assertEquals("att-test-1", (testedAttempt as CoreValueResult.Success).value.attemptId)
+        assertTrue(testedAttempt.value.matched)
         assertTrue(h.clients.listComputerUseApps(h.envId, "thread-1") is CoreValueResult.Success)
-        assertTrue(h.clients.resumeComputerUse("peer-remote-1") is CoreValueResult.Success)
+        // phone_policy.rs:750: resume_computer_use must be strictly 1-hop (never pivot via hub machine)
+        assertTrue(h.clients.resumeComputerUse("peer-remote-1") is CoreValueResult.Failure)
+        assertTrue(h.clients.resumeComputerUse(h.envId) is CoreValueResult.Success)
         assertTrue(h.clients.revokeComputerUseApp(h.envId, "thread-1", "Notes") is CoreValueResult.Success)
-        assertTrue(h.clients.rescanGlobalSkills(h.envId) is CoreValueResult.Success)
+        val skills = h.clients.rescanGlobalSkills(h.envId)
+        assertTrue(skills is CoreValueResult.Success)
+        assertTrue((skills as CoreValueResult.Success).value.skills.single().builtIn)
         assertTrue(h.clients.writeBotNotes(h.envId, botId = "b", text = "hello", expectedRevision = "r") is CoreValueResult.Success)
 
         val whList = JSONObject(h.bridge.sentRpcs.first { it.method == "list_webhook_deliveries" }.paramsJson)
@@ -780,7 +867,7 @@ class WaveParityAndroid3Test {
         assertFalse(cuRevoke.has("machine"))
 
         val cuResume = JSONObject(h.bridge.sentRpcs.first { it.method == "resume_computer_use" }.paramsJson)
-        assertEquals("peer-remote-1", cuResume.getJSONObject("machine").getString("nodeId"))
+        assertFalse("resume_computer_use must not attach machine", cuResume.has("machine"))
 
         // rescan_global_skills on remote peer without threadId is LocalUiOnly -> refused
         assertTrue(h.clients.rescanGlobalSkills("peer-remote-1", threadId = null) is CoreValueResult.Failure)
@@ -807,8 +894,8 @@ class WaveParityAndroid3Test {
             when (sent.method) {
                 "git_delete_branch" -> true to """{"gitDeleteBranch":{"branch":"feat/old","deleted":true}}"""
                 "git_prepare_pull_request_thread" -> true to """{"gitPreparePullRequestThread":{"branch":"pr/7","worktreePath":"/work/wt-7","mode":"worktree"}}"""
-                "pull_request_diff_file_contents" -> true to """{"pullRequestDiffFileContents":{"oldContent":"old\n","newContent":"new\n","truncated":false}}"""
-                "vcs_refresh_upstream" -> true to """{"gitStatus":{"isRepo":true,"refName":"main","aheadCount":0,"behindCount":0}}"""
+                "pull_request_diff_file_contents" -> true to """{"pullRequestDiffFileContents":{"oldContents":"old\n","newContents":"new\n"}}"""
+                "vcs_refresh_upstream" -> true to """{"gitStatus":{"isRepo":true,"isDefaultRef":false,"refName":"feat/x","hasPrimaryRemote":true,"hasUpstream":true,"aheadCount":2,"behindCount":1,"aheadOfDefaultCount":2,"hasWorkingTreeChanges":true,"workingTree":{"files":[{"path":"src/a.rs","insertions":5,"deletions":1}]},"pr":{"number":42,"state":"open","url":"https://github.com/owner/repo/pull/42"}}}"""
                 "workspace_git_status" -> true to """{"workspaceGitStatus":{"entries":[{"path":"src/lib.rs","status":"modified"},{"path":"src/new.rs","status":"added"}],"truncated":false}}"""
                 "workspace_search_contents" -> true to """{"workspaceSearchContents":{"matches":[{"path":"src/main.rs","lineNumber":3,"lineContent":"fn main() {","matchRanges":[{"start":0,"end":7}]}],"truncated":true,"regexFallbackError":"regex parse error"}}"""
                 else -> false to """{"error":"unexpected ${sent.method}"}"""
@@ -846,6 +933,8 @@ class WaveParityAndroid3Test {
             newPath = "a",
         )
         assertTrue(diffContents is CoreValueResult.Success)
+        assertEquals("old\n", (diffContents as CoreValueResult.Success).value.oldContent)
+        assertEquals("new\n", diffContents.value.newContent)
         val dcParams = JSONObject(h.bridge.sentRpcs.first { it.method == "pull_request_diff_file_contents" }.paramsJson)
         assertEquals("change", dcParams.getString("changeType"))
         assertEquals("a", dcParams.getString("oldPath"))
@@ -860,6 +949,11 @@ class WaveParityAndroid3Test {
             includeBranchChanges = true,
         )
         assertTrue(refresh is CoreValueResult.Success)
+        val refreshedSnap = (refresh as CoreValueResult.Success).value
+        assertTrue(refreshedSnap.hasWorkingTreeChanges)
+        assertEquals(1, refreshedSnap.workingTreeFiles.size)
+        assertEquals(42, refreshedSnap.pr?.number)
+        assertTrue(refreshedSnap.hasUpstream)
         val refParams = JSONObject(h.bridge.sentRpcs.first { it.method == "vcs_refresh_upstream" }.paramsJson)
         assertFalse(refParams.getBoolean("includePr"))
         assertTrue(refParams.getBoolean("includeBranchChanges"))

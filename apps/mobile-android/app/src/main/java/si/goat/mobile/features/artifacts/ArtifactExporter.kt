@@ -91,7 +91,7 @@ object ArtifactExporter {
             if (!standaloneHtml) {
                 rawText
             } else {
-                val trimmed = rawText.trimStart()
+                val trimmed = rawText.trimStart('\uFEFF').trimStart()
                 if (trimmed.startsWith("<!doctype", ignoreCase = true) || trimmed.startsWith("<html", ignoreCase = true)) {
                     rawText
                 } else {
@@ -133,8 +133,10 @@ object ArtifactExporter {
             rawBase
         }
         val sanitized = EXPORT_NON_FILENAME_CHAR.replace(baseWithoutSameExt, "_")
-            .trim('_')
+            .replace(Regex("\\.{2,}"), "_")
+            .trim('_', '.', '-')
             .take(100)
+            .trim('_', '.', '-')
             .ifEmpty { "artifact" }
         return "$sanitized.$ext"
     }

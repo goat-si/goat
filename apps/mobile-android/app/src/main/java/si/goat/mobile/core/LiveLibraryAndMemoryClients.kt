@@ -237,11 +237,19 @@ internal class LiveLibraryAndMemoryClients(
         threadId: String? = null,
     ): JSONObject {
         val envId = requireDirectMemoryEnv(environmentId)
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) {
+            throw MemoryClientException(message = "Search query must not be empty.", code = "invalid_request")
+        }
+        val cleanScope = scope?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanScope != null && cleanScope !in VALID_MEMORY_SCOPES) {
+            throw MemoryClientException(message = "Unsupported memory scope '$cleanScope'.", code = "invalid_request")
+        }
         val params = JSONObject()
-            .put("query", query)
+            .put("query", cleanQuery)
             .put("limit", limit.coerceIn(1, 100))
             .apply {
-                scope?.trim()?.takeIf { it in VALID_MEMORY_SCOPES }?.let { put("scope", it) }
+                cleanScope?.let { put("scope", it) }
                 projectKey?.trim()?.takeIf { it.isNotEmpty() }?.let { put("projectKey", it) }
                 threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("threadId", it) }
             }
@@ -254,10 +262,14 @@ internal class LiveLibraryAndMemoryClients(
         kind: String? = null,
     ): JSONObject {
         val envId = requireDirectMemoryEnv(environmentId)
+        val cleanKind = kind?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanKind != null && cleanKind !in VALID_MEMORY_HISTORY_KINDS) {
+            throw MemoryClientException(message = "Unsupported memory history kind '$cleanKind'.", code = "invalid_request")
+        }
         val params = JSONObject()
             .put("limit", limit.coerceIn(1, 100))
             .apply {
-                kind?.trim()?.takeIf { it in VALID_MEMORY_HISTORY_KINDS }?.let { put("kind", it) }
+                cleanKind?.let { put("kind", it) }
             }
         return runDirectMemoryRpc(envId, "memory_list_history_runs", params)
     }
@@ -291,27 +303,47 @@ internal class LiveLibraryAndMemoryClients(
         cwd: String? = null,
         threadId: String? = null,
     ): CoreValueResult<List<ForgeProviderStatusRecord>> {
+        val cleanTid = threadId?.trim()?.takeIf { it.isNotEmpty() }
         val params = JSONObject().apply {
             cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cwd", it) }
-            threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("threadId", it) }
+            cleanTid?.let { put("threadId", it) }
         }
-        return performRoutedJsonRpc(environmentId, "forge_providers", params) { root ->
+        val parser: (JSONObject) -> List<ForgeProviderStatusRecord> = { root ->
             val arr = root.optJSONArray("forgeProviders") ?: JSONArray()
             buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val provider = obj.optNonNullString("provider").trim()
-                    if (provider.isEmpty()) continue
+                    val kind = obj.optNonNullString("kind").trim()
+                        .ifEmpty { obj.optNonNullString("provider").trim() }
+                    if (kind.isEmpty()) continue
+                    val auth = obj.optJSONObject("auth")
+                    val authStatus = auth?.optNonNullString("status").orEmpty().lowercase()
+                    val status = obj.optNonNullString("status").lowercase()
+                    val configured = when {
+                        auth != null -> authStatus == "authenticated" || authStatus == "ready"
+                        obj.has("configured") -> obj.optBoolean("configured", false)
+                        else -> status == "ready" || status == "available"
+                    }
                     add(
                         ForgeProviderStatusRecord(
-                            provider = provider,
-                            configured = obj.optBoolean("configured", false),
-                            account = obj.optNonNullString("account").ifBlank { null },
-                            host = obj.optNonNullString("host").ifBlank { null },
+                            provider = kind,
+                            configured = configured,
+                            account = auth?.optNonNullString("account").orEmpty()
+                                .ifBlank { obj.optNonNullString("account") }
+                                .ifBlank { null },
+                            host = auth?.optNonNullString("host").orEmpty()
+                                .ifBlank { obj.optNonNullString("host") }
+                                .ifBlank { null },
                         ),
                     )
                 }
             }
+        }
+        // phone_policy.rs:70-74: ForgeProviders { machine: Some(_), thread_id: None } is LocalUiOnly.
+        return if (cleanTid == null) {
+            performDirectOneHopRpc(environmentId, "forge_providers", params, parser)
+        } else {
+            performRoutedJsonRpc(environmentId, "forge_providers", params, parse = parser)
         }
     }
 
@@ -352,8 +384,12 @@ internal class LiveLibraryAndMemoryClients(
             }
         return performRoutedJsonRpc(environmentId, "publish_repository", params) { root ->
             val obj = root.optJSONObject("publishRepository") ?: root
+            val repoUrl = obj.optJSONObject("repository")?.optNonNullString("url").orEmpty()
+                .ifBlank { obj.optNonNullString("remoteUrl") }
+                .ifBlank { obj.optNonNullString("url") }
+                .ifBlank { null }
             PublishRepositoryResult(
-                url = obj.optNonNullString("url").ifBlank { null },
+                url = repoUrl,
                 remoteName = obj.optNonNullString("remoteName").ifBlank { cleanRemote },
                 raw = obj,
             )
@@ -380,19 +416,22 @@ internal class LiveLibraryAndMemoryClients(
             val entries = buildList(entriesArr.length()) {
                 for (i in 0 until entriesArr.length()) {
                     val e = entriesArr.optJSONObject(i) ?: continue
-                    val path = e.optNonNullString("path").trim()
-                    if (path.isEmpty()) continue
+                    val fullPath = e.optNonNullString("fullPath").trim()
+                        .ifEmpty { e.optNonNullString("path").trim() }
+                    if (fullPath.isEmpty()) continue
                     add(
                         DirectoryBrowseEntry(
-                            name = e.optNonNullString("name").ifBlank { path.substringAfterLast('/') },
-                            path = path,
+                            name = e.optNonNullString("name").ifBlank { fullPath.substringAfterLast('/') },
+                            path = fullPath,
                             isGitRepo = e.optBoolean("isGitRepo", false),
                         ),
                     )
                 }
             }
             DirectoryBrowseResult(
-                cwd = obj.optNonNullString("cwd").ifBlank { cwd.orEmpty() },
+                cwd = obj.optNonNullString("parentPath")
+                    .ifBlank { obj.optNonNullString("cwd") }
+                    .ifBlank { cwd.orEmpty() },
                 entries = entries,
             )
         }
@@ -432,8 +471,8 @@ internal class LiveLibraryAndMemoryClients(
         performDirectOneHopRpc(environmentId, "read_appearance", JSONObject()) { root ->
             val obj = root.optJSONObject("appearance") ?: root
             AppearanceSettingsResult(
-                theme = obj.optNonNullString("theme").ifBlank { null },
-                colorScheme = obj.optNonNullString("colorScheme").ifBlank { null },
+                theme = obj.optNonNullString("themeId").ifBlank { obj.optNonNullString("theme").ifBlank { null } },
+                colorScheme = obj.optNonNullString("themeMode").ifBlank { obj.optNonNullString("colorScheme").ifBlank { null } },
                 raw = obj,
             )
         }
@@ -442,14 +481,19 @@ internal class LiveLibraryAndMemoryClients(
         environmentId: String,
         reason: String? = null,
     ): CoreValueResult<ComputerUseControlStateResult> {
+        val sanitizedReason = reason
+            ?.filter { !it.isISOControl() }
+            ?.trim()
+            ?.take(MAX_COMPUTER_USE_REASON_CHARS)
+            ?.takeIf { it.isNotEmpty() }
         val params = JSONObject().apply {
-            reason?.trim()?.takeIf { it.isNotEmpty() }?.let { put("reason", it) }
+            sanitizedReason?.let { put("reason", it) }
         }
         return performRoutedJsonRpc(environmentId, "stop_computer_use", params) { root ->
             val obj = root.optJSONObject("computerUseState") ?: root
             ComputerUseControlStateResult(
                 emergencyStopped = obj.optBoolean("emergencyStopped", true),
-                reason = obj.optNonNullString("reason").ifBlank { reason },
+                reason = obj.optNonNullString("reason").ifBlank { sanitizedReason },
                 stoppedAt = if (obj.has("stoppedAt") && !obj.isNull("stoppedAt")) obj.optLong("stoppedAt") else null,
             )
         }
@@ -523,7 +567,7 @@ internal class LiveLibraryAndMemoryClients(
             }
         return openRoutedSubscription(
             environmentId = environmentId,
-            scopeId = "vcs-branch:${environmentId.trim()}:$cleanCwd",
+            scopeId = "vcs-branch:${environmentId.trim()}:${stableScopeHash(cleanCwd)}",
             topic = "subscribe_vcs_branch",
             params = params,
         )
@@ -545,7 +589,7 @@ internal class LiveLibraryAndMemoryClients(
             }
         return openRoutedSubscription(
             environmentId = environmentId,
-            scopeId = "workspace:${environmentId.trim()}:$cleanCwd",
+            scopeId = "workspace:${environmentId.trim()}:${stableScopeHash(cleanCwd)}",
             topic = "subscribe_workspace",
             params = params,
         )
@@ -586,15 +630,20 @@ internal class LiveLibraryAndMemoryClients(
             buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optNonNullString("deliveryId").trim()
+                    val id = obj.optNonNullString("id").trim()
+                        .ifEmpty { obj.optNonNullString("deliveryId").trim() }
                     if (id.isEmpty()) continue
                     add(
                         WebhookDeliveryRecord(
                             deliveryId = id,
-                            status = obj.optNonNullString("status").ifBlank { "unknown" },
+                            status = obj.optNonNullString("outcome")
+                                .ifBlank { obj.optNonNullString("status") }
+                                .ifBlank { "unknown" },
                             receivedAt = obj.optNonNullString("receivedAt").ifBlank { null },
                             error = obj.optNonNullString("error").ifBlank { null },
-                            payloadPreview = obj.optNonNullString("payloadPreview").ifBlank { null },
+                            payloadPreview = obj.optNonNullString("body")
+                                .ifBlank { obj.optNonNullString("payloadPreview") }
+                                .ifBlank { null },
                         ),
                     )
                 }
@@ -643,13 +692,16 @@ internal class LiveLibraryAndMemoryClients(
             buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optNonNullString("id").trim()
+                    val id = obj.optNonNullString("connectionId").trim()
+                        .ifEmpty { obj.optNonNullString("id").trim() }
                     if (id.isEmpty()) continue
                     add(
                         AppEventCatalogEntry(
                             id = id,
                             label = obj.optNonNullString("label").ifBlank { id },
-                            description = obj.optNonNullString("description").ifBlank { null },
+                            description = obj.optNonNullString("unavailableReason")
+                                .ifBlank { obj.optNonNullString("description") }
+                                .ifBlank { null },
                         ),
                     )
                 }
@@ -668,14 +720,23 @@ internal class LiveLibraryAndMemoryClients(
             buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optNonNullString("attemptId").trim()
+                    val id = obj.optNonNullString("id").trim()
+                        .ifEmpty { obj.optNonNullString("attemptId").trim() }
                     if (id.isEmpty()) continue
+                    val outcome = obj.optNonNullString("outcome").ifBlank { obj.optNonNullString("status") }.ifBlank { null }
+                    val matched = if (outcome != null) {
+                        outcome.equals("started", ignoreCase = true) || outcome.equals("joined", ignoreCase = true)
+                    } else {
+                        obj.optBoolean("matched", false)
+                    }
                     add(
                         AppEventAttemptRecord(
                             attemptId = id,
-                            matched = obj.optBoolean("matched", false),
-                            status = obj.optNonNullString("status").ifBlank { null },
-                            createdAt = obj.optNonNullString("createdAt").ifBlank { null },
+                            matched = matched,
+                            status = outcome,
+                            createdAt = obj.optNonNullString("receivedAt")
+                                .ifBlank { obj.optNonNullString("createdAt") }
+                                .ifBlank { null },
                         ),
                     )
                 }
@@ -697,11 +758,21 @@ internal class LiveLibraryAndMemoryClients(
             }
         return performDirectOneHopRpc(environmentId, "test_app_event_task", params) { root ->
             val obj = root.optJSONObject("appEventAttempt") ?: root
+            val outcome = obj.optNonNullString("outcome").ifBlank { obj.optNonNullString("status") }.ifBlank { null }
+            val matched = if (outcome != null) {
+                outcome.equals("started", ignoreCase = true) || outcome.equals("joined", ignoreCase = true)
+            } else {
+                obj.optBoolean("matched", false)
+            }
             AppEventAttemptRecord(
-                attemptId = obj.optNonNullString("attemptId").ifBlank { taskId },
-                matched = obj.optBoolean("matched", false),
-                status = obj.optNonNullString("status").ifBlank { null },
-                createdAt = obj.optNonNullString("createdAt").ifBlank { null },
+                attemptId = obj.optNonNullString("id")
+                    .ifBlank { obj.optNonNullString("attemptId") }
+                    .ifBlank { taskId },
+                matched = matched,
+                status = outcome,
+                createdAt = obj.optNonNullString("receivedAt")
+                    .ifBlank { obj.optNonNullString("createdAt") }
+                    .ifBlank { null },
             )
         }
     }
@@ -718,8 +789,9 @@ internal class LiveLibraryAndMemoryClients(
         }
     }
 
+    /** Strictly 1-hop (`phone_policy.rs:750`: never pivots via hub `machine`). */
     suspend fun resumeComputerUse(environmentId: String): CoreValueResult<ComputerUseControlStateResult> =
-        performRoutedJsonRpc(environmentId, "resume_computer_use", JSONObject()) { root ->
+        performDirectOneHopRpc(environmentId, "resume_computer_use", JSONObject()) { root ->
             val obj = root.optJSONObject("computerUseState") ?: root
             ComputerUseControlStateResult(
                 emergencyStopped = obj.optBoolean("emergencyStopped", false),
@@ -751,9 +823,13 @@ internal class LiveLibraryAndMemoryClients(
         includeBuiltIn: Boolean? = null,
     ): CoreValueResult<GlobalSkillsInventoryResult> {
         val cleanTid = threadId?.trim()?.takeIf { it.isNotEmpty() }
+        val isRemotePeer = runtime.resolveRouteTarget(environmentId)?.remoteMachine != null
         val params = JSONObject().apply {
             cleanTid?.let { put("threadId", it) }
-            cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cwd", it) }
+            // client_frame_providers_bots.rs:107: never combine remote `machine` with local `cwd`.
+            if (!isRemotePeer) {
+                cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cwd", it) }
+            }
             includeBuiltIn?.let { put("includeBuiltIn", it) }
         }
         val parser: (JSONObject) -> GlobalSkillsInventoryResult = { root ->
@@ -764,12 +840,13 @@ internal class LiveLibraryAndMemoryClients(
                     val obj = arr.optJSONObject(i) ?: continue
                     val name = obj.optNonNullString("name").trim()
                     if (name.isEmpty()) continue
+                    val scopeStr = obj.optNonNullString("scope").trim()
                     add(
                         GlobalSkillEntry(
                             name = name,
                             description = obj.optNonNullString("description").ifBlank { null },
                             path = obj.optNonNullString("path").ifBlank { null },
-                            builtIn = obj.optBoolean("builtIn", false),
+                            builtIn = scopeStr.equals("builtin", ignoreCase = true) || obj.optBoolean("builtIn", false),
                         ),
                     )
                 }
@@ -888,8 +965,8 @@ internal class LiveLibraryAndMemoryClients(
     ): CoreValueResult<PullRequestDiffFileContentsResult> {
         val cleanCwd = cwd.trim()
         val cleanRepo = repository.trim()
-        if (cleanCwd.isEmpty() || cleanRepo.isEmpty() || number <= 0) {
-            return CoreValueResult.Failure("Valid cwd, repository, and PR number are required.")
+        if (cleanCwd.isEmpty() || cleanRepo.isEmpty() || number <= 0 || oldPath.isBlank() || newPath.isBlank()) {
+            return CoreValueResult.Failure("Valid cwd, repository, PR number, oldPath, and newPath are required.")
         }
         val params = JSONObject()
             .put("cwd", cleanCwd)
@@ -909,9 +986,19 @@ internal class LiveLibraryAndMemoryClients(
             }
         return performRoutedJsonRpc(environmentId, "pull_request_diff_file_contents", params) { root ->
             val obj = root.optJSONObject("pullRequestDiffFileContents") ?: root
+            val oldVal = when {
+                obj.has("oldContents") && !obj.isNull("oldContents") -> obj.optString("oldContents")
+                obj.has("oldContent") && !obj.isNull("oldContent") -> obj.optString("oldContent")
+                else -> null
+            }
+            val newVal = when {
+                obj.has("newContents") && !obj.isNull("newContents") -> obj.optString("newContents")
+                obj.has("newContent") && !obj.isNull("newContent") -> obj.optString("newContent")
+                else -> null
+            }
             PullRequestDiffFileContentsResult(
-                oldContent = if (obj.has("oldContent") && !obj.isNull("oldContent")) obj.optString("oldContent") else null,
-                newContent = if (obj.has("newContent") && !obj.isNull("newContent")) obj.optString("newContent") else null,
+                oldContent = oldVal,
+                newContent = newVal,
                 truncated = obj.optBoolean("truncated", false),
                 binary = obj.optBoolean("binary", false),
             )
@@ -935,15 +1022,64 @@ internal class LiveLibraryAndMemoryClients(
                 threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("threadId", it) }
             }
         return performRoutedJsonRpc(environmentId, "vcs_refresh_upstream", params) { root ->
-            val obj = root.optJSONObject("gitStatus") ?: root.optJSONObject("status") ?: root
-            GitThreadStatusSnapshot(
-                isRepo = obj.optBoolean("isRepo", true),
-                refName = obj.optNonNullString("refName").ifBlank { obj.optNonNullString("branch").ifBlank { null } },
-                aheadCount = obj.optInt("aheadCount", 0),
-                behindCount = obj.optInt("behindCount", 0),
-                cwd = obj.optNonNullString("cwd").ifBlank { cleanCwd },
-            )
+            parseFullGitStatusObject(root.optJSONObject("gitStatus") ?: root.optJSONObject("status") ?: root, cleanCwd)
         }
+    }
+
+    private fun parseFullGitStatusObject(obj: JSONObject, fallbackCwd: String): GitThreadStatusSnapshot {
+        val wt = obj.optJSONObject("workingTree")
+        val filesArr = wt?.optJSONArray("files") ?: obj.optJSONArray("files") ?: JSONArray()
+        val files = buildList(filesArr.length()) {
+            for (i in 0 until filesArr.length()) {
+                val f = filesArr.optJSONObject(i) ?: continue
+                val path = f.optNonNullString("path").ifBlank { continue }
+                add(GitChangedFile(path, f.optInt("insertions", 0), f.optInt("deletions", 0)))
+            }
+        }
+        val prObj = obj.optJSONObject("pr")
+        val pr = prObj?.let {
+            val number = it.optInt("number", 0)
+            if (number > 0) {
+                GitBranchPrInfo(
+                    number = number,
+                    state = it.optNonNullString("state").ifBlank { "open" },
+                    url = it.optNonNullString("url").ifBlank { null },
+                )
+            } else {
+                null
+            }
+        }
+        val branch = obj.optNonNullString("refName").ifBlank { obj.optNonNullString("branch").ifBlank { null } }
+        val scp = obj.optJSONObject("sourceControlProvider")
+        val repoHost = obj.optNonNullString("repositoryHost").ifBlank {
+            scp?.optNonNullString("host").orEmpty().ifBlank { null }
+        }
+        val repoName = obj.optNonNullString("repositoryName").ifBlank {
+            scp?.optNonNullString("repository").orEmpty().ifBlank { null }
+        }
+        val aheadOfDefault = if (obj.has("aheadOfDefaultCount") && !obj.isNull("aheadOfDefaultCount")) {
+            obj.optInt("aheadOfDefaultCount")
+        } else {
+            null
+        }
+        return GitThreadStatusSnapshot(
+            isRepo = obj.optBoolean("isRepo", true),
+            refName = branch,
+            threadBranch = obj.optNonNullString("threadBranch").ifBlank { branch },
+            isDefaultRef = obj.optBoolean("isDefaultRef", false),
+            hasPrimaryRemote = obj.optBoolean("hasPrimaryRemote", false),
+            hasUpstream = obj.optBoolean("hasUpstream", false),
+            aheadCount = obj.optInt("aheadCount", 0),
+            behindCount = obj.optInt("behindCount", 0),
+            aheadOfDefaultCount = aheadOfDefault,
+            hasWorkingTreeChanges = obj.optBoolean("hasWorkingTreeChanges", files.isNotEmpty()),
+            workingTreeFiles = files,
+            pr = pr,
+            cwd = obj.optNonNullString("cwd").ifBlank { fallbackCwd },
+            worktreePath = obj.optNonNullString("worktreePath").ifBlank { null },
+            repositoryHost = repoHost,
+            repositoryName = repoName,
+        )
     }
 
     suspend fun workspaceGitStatus(
@@ -984,13 +1120,13 @@ internal class LiveLibraryAndMemoryClients(
         threadId: String? = null,
     ): CoreValueResult<WorkspaceSearchContentsResult> {
         val cleanCwd = cwd.trim()
-        val cleanQuery = query.trim()
-        if (cleanCwd.isEmpty() || cleanQuery.isEmpty()) {
-            return CoreValueResult.Failure("cwd and query are required for workspace_search_contents.")
+        // project_search.rs:106: preserve intentional whitespace in query; cap at 256 UTF-16 code units.
+        if (cleanCwd.isEmpty() || query.isEmpty() || query.length > MAX_WORKSPACE_SEARCH_QUERY_CHARS) {
+            return CoreValueResult.Failure("Valid cwd and non-empty query (<= 256 chars) are required for workspace_search_contents.")
         }
         val input = JSONObject()
             .put("cwd", cleanCwd)
-            .put("query", cleanQuery)
+            .put("query", query)
             .put("limit", limit.coerceIn(1, 500))
             .put("caseSensitive", caseSensitive)
             .put("wholeWord", wholeWord)
@@ -1270,11 +1406,19 @@ internal class LiveLibraryAndMemoryClients(
     private fun JSONObject.optNonNullString(key: String): String =
         if (isNull(key)) "" else optString(key, "")
 
+    private fun stableScopeHash(raw: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+            .take(8)
+            .joinToString("") { "%02x".format(it) }
+
     companion object {
         // GOAT 2 names the host's main bot "goat" (packages/client-runtime/src/goat2/botMethods.ts:1278).
         private const val DEFAULT_MAIN_BOT_ID = "goat"
         private const val MEMORY_STATUS_AWAIT_MS: Long = 1_500L
         private const val MEMORY_STATUS_POLL_MS: Long = 25L
+        private const val MAX_COMPUTER_USE_REASON_CHARS: Int = 512
+        private const val MAX_WORKSPACE_SEARCH_QUERY_CHARS: Int = 256
         private val VALID_MEMORY_SCOPES = setOf("user", "project", "thread")
         private val VALID_MEMORY_HISTORY_KINDS = setOf("extraction", "dreaming", "edit", "remove", "revert")
         private val VALID_PUBLISH_VISIBILITIES = setOf("private", "public")
