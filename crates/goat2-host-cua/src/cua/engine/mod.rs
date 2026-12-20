@@ -141,6 +141,7 @@ mod secret_fill;
 mod session;
 mod settings_overlay;
 mod stop;
+mod v0792_capabilities;
 mod wave90b;
 mod window_yield;
 
