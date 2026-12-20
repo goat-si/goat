@@ -4,7 +4,7 @@ use crate::block::{Kind, ListData, RawNode, Seg, trimmed_len};
 use crate::inline::{Content, decode_text, parse_inline};
 use crate::model::{BlockNode, NodeKind, RichText, TableCell};
 use crate::span::{Span, Utf16Index};
-use crate::table::split_row;
+use crate::table::{split_row, table_within_caps};
 
 /// The span and nodes of top-level block `top`.
 pub(crate) fn render_block(
@@ -93,19 +93,37 @@ pub(crate) fn render_block(
             }
             Kind::Item => NodeKind::ListItem { task: None },
             Kind::Table => {
-                let mut rows = n.lines.iter().map(|seg| table_row(*seg, src, utf16));
-                let header = rows.next().unwrap_or_default();
-                let width = header.len();
-                let rows = rows
-                    .map(|mut row| {
-                        row.truncate(width);
-                        row
-                    })
-                    .collect();
-                NodeKind::Table {
-                    alignments: n.aligns.clone(),
-                    header,
-                    rows,
+                let body_rows = n.lines.len().saturating_sub(1);
+                if !table_within_caps(n.aligns.len(), body_rows) {
+                    let mut all_lines = Vec::with_capacity(n.lines.len() + 1);
+                    if let Some(&first) = n.lines.first() {
+                        all_lines.push(first);
+                    }
+                    if let Some(delim) = n.delimiter {
+                        all_lines.push(delim);
+                    }
+                    if n.lines.len() > 1 {
+                        all_lines.extend_from_slice(&n.lines[1..]);
+                    }
+                    let (content, _) = lines_content(&all_lines, src, false);
+                    NodeKind::Paragraph {
+                        text: parse_inline(&content, utf16),
+                    }
+                } else {
+                    let mut rows = n.lines.iter().map(|seg| table_row(*seg, src, utf16));
+                    let header = rows.next().unwrap_or_default();
+                    let width = header.len();
+                    let rows = rows
+                        .map(|mut row| {
+                            row.truncate(width);
+                            row
+                        })
+                        .collect();
+                    NodeKind::Table {
+                        alignments: n.aligns.clone(),
+                        header,
+                        rows,
+                    }
                 }
             }
             Kind::ThematicBreak => NodeKind::ThematicBreak,

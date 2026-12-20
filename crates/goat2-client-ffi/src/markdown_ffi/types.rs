@@ -289,3 +289,177 @@ pub struct FfiMarkdownDeltaResult {
     pub patches: Vec<FfiMarkdownBlockPatch>,
     pub stats: FfiMarkdownParseStats,
 }
+
+/// GitHub Alert callout kind (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum FfiMarkdownGithubAlertKind {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
+/// GFM task list checkbox with its exact source byte and UTF-16 span (`[ ]` / `[x]` / `[X]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct FfiMarkdownTaskCheckbox {
+    pub checked: bool,
+    pub marker_span: FfiMarkdownSpan,
+}
+
+/// Leading YAML frontmatter metadata (`--- ... ---` / `--- ... ...`) masked from body blocks.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiMarkdownFrontmatter {
+    pub span: FfiMarkdownSpan,
+    pub yaml: String,
+}
+
+/// Inline run kind for the unified rich Markdown AST (includes dedicated inline & display math runs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum FfiRichMarkdownRunKind {
+    Text,
+    Code,
+    SoftBreak,
+    HardBreak,
+    Image,
+    InlineMath,
+    DisplayMath,
+}
+
+/// One contiguous inline run inside [`FfiRichMarkdownText`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRichMarkdownInlineRun {
+    pub kind: FfiRichMarkdownRunKind,
+    /// Bitmask of `FFI_STYLE_*` flags.
+    pub style: u8,
+    pub link_index: Option<u32>,
+    pub image_index: Option<u32>,
+    pub math_index: Option<u32>,
+    pub display: FfiMarkdownSpan,
+    pub source: FfiMarkdownSpan,
+}
+
+/// Inline or display LaTeX math range with exact display and source spans.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRichMarkdownMathRange {
+    pub display_mode: bool,
+    pub tex: String,
+    pub display: FfiMarkdownSpan,
+    pub source: FfiMarkdownSpan,
+}
+
+/// Flattened display text with styled runs, strictly classified links, and currency-safe math ranges.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRichMarkdownText {
+    pub text: String,
+    pub runs: Vec<FfiRichMarkdownInlineRun>,
+    pub links: Vec<FfiMarkdownLink>,
+    pub math_ranges: Vec<FfiRichMarkdownMathRange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRichMarkdownTableCell {
+    pub span: FfiMarkdownSpan,
+    pub text: FfiRichMarkdownText,
+}
+
+/// Flat row wrapper so UniFFI never nests `Vec<Vec<...>>` ambiguously across Swift and Kotlin.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRichMarkdownTableRow {
+    pub cells: Vec<FfiRichMarkdownTableCell>,
+}
+
+/// Rich Markdown block/container AST node kind shared by Swift and Kotlin renderers.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiRichMarkdownNodeKind {
+    Paragraph {
+        text: FfiRichMarkdownText,
+    },
+    Heading {
+        level: u8,
+        setext: bool,
+        text: FfiRichMarkdownText,
+    },
+    CodeBlock {
+        fenced: bool,
+        fence_closed: bool,
+        info: String,
+        language: Option<String>,
+        code: String,
+    },
+    BlockQuote {
+        alert: Option<FfiMarkdownGithubAlertKind>,
+    },
+    /// Named `ListBlock` (rather than `List`) so UniFFI Kotlin generation never shadows
+    /// `kotlin.collections.List<T>` inside sibling variants such as `Table`.
+    ListBlock {
+        ordered: bool,
+        start: u64,
+        tight: bool,
+        marker: String,
+    },
+    ListItem {
+        task: Option<FfiMarkdownTaskCheckbox>,
+    },
+    Table {
+        alignments: Vec<FfiMarkdownAlignment>,
+        header: Vec<FfiRichMarkdownTableCell>,
+        rows: Vec<FfiRichMarkdownTableRow>,
+    },
+    ThematicBreak,
+    MathBlock {
+        tex: String,
+        raw: String,
+        closed: bool,
+    },
+    Details {
+        summary: Option<String>,
+        summary_text: Option<FfiRichMarkdownText>,
+        open: bool,
+        closed: bool,
+    },
+}
+
+/// One node in a rich block's flat pre-order tree.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRichMarkdownBlockNode {
+    pub parent: Option<u32>,
+    pub depth: u32,
+    pub span: FfiMarkdownSpan,
+    pub kind: FfiRichMarkdownNodeKind,
+}
+
+/// One top-level rich Markdown block with stable `id` and flat pre-order `nodes`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRichMarkdownBlock {
+    pub id: u64,
+    pub span: FfiMarkdownSpan,
+    pub nodes: Vec<FfiRichMarkdownBlockNode>,
+}
+
+/// Feature toggles for [`super::session::parse_rich_markdown_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRichMarkdownOptions {
+    pub mask_frontmatter: bool,
+    pub enable_details: bool,
+    pub enable_math: bool,
+    pub enable_github_alerts: bool,
+}
+
+impl Default for FfiRichMarkdownOptions {
+    fn default() -> Self {
+        Self {
+            mask_frontmatter: true,
+            enable_details: true,
+            enable_math: true,
+            enable_github_alerts: true,
+        }
+    }
+}
+
+/// Unified rich Markdown document returned across UniFFI to both Swift and Kotlin.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRichMarkdownDocument {
+    pub frontmatter: Option<FfiMarkdownFrontmatter>,
+    pub blocks: Vec<FfiRichMarkdownBlock>,
+}

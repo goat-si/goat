@@ -225,6 +225,81 @@ pub(crate) fn is_cjk(c: char) -> bool {
         | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF)
 }
 
+/// Currency-safe plausibility gate for single-dollar `$inner$` spans in `t[inner_start..close]`.
+///
+/// Rejects currency patterns (`$100-$200`, `$10/$20`, `$100–$200`, `$5 and $10`, `$100-$USD`,
+/// `$10/$mo`, `$100-$200($x$)`, `$100은($x$)`) while preserving legitimate inline math (`$x^2$`,
+/// `$1 + 1 = 2$`, `$2x + 3y$`, `$10^6$`, `$x$입니다`, `**확률 $p$**로`).
+pub(crate) fn is_currency_safe_inline_dollar(t: &str, inner_start: usize, close: usize) -> bool {
+    let b = t.as_bytes();
+    if inner_start >= close
+        || b[inner_start].is_ascii_whitespace()
+        || b[close - 1].is_ascii_whitespace()
+    {
+        return false;
+    }
+    if b[inner_start..close].contains(&b'\n') {
+        return false;
+    }
+    // A closing single `$` is never immediately followed by an ASCII alphanumeric or `_`
+    // (rejects `$100-$200`, `$10/$20`, `$100-$USD`, `$10/$mo`; allows `$x$입니다`, `$x$,`, `$x$)`).
+    if b.get(close + 1)
+        .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return false;
+    }
+    // Never end an inline formula on a dangling opening bracket/paren like `$200($` before `$x$`.
+    if matches!(b[close - 1], b'(' | b'[') {
+        return false;
+    }
+    if b[inner_start].is_ascii_digit() {
+        // Reject dangling connectors right before the closing `$` (`$100-$`, `$10/$`, `$100,$`, `$100–$`).
+        if matches!(b[close - 1], b'-' | b'+' | b'/' | b',' | b';' | b':' | b'~') {
+            return false;
+        }
+        let inner = &t[inner_start..close];
+        if inner.ends_with('\u{2013}') || inner.ends_with('\u{2014}') {
+            return false;
+        }
+        // Scan past leading currency digits `[0-9.,]+`.
+        let mut after_num = inner_start;
+        while after_num < close
+            && (b[after_num].is_ascii_digit() || matches!(b[after_num], b'.' | b','))
+        {
+            after_num += 1;
+        }
+        if after_num < close {
+            let has_backslash = b[inner_start..close].contains(&b'\\');
+            if !has_backslash && inner.chars().any(is_cjk) {
+                return false;
+            }
+            if b[after_num].is_ascii_whitespace() {
+                let has_math_op = b[inner_start..close].iter().any(|&c| {
+                    matches!(
+                        c,
+                        b'\\'
+                            | b'^'
+                            | b'_'
+                            | b'='
+                            | b'+'
+                            | b'-'
+                            | b'*'
+                            | b'/'
+                            | b'<'
+                            | b'>'
+                            | b'{'
+                            | b'}'
+                    )
+                });
+                if !has_math_op {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 /// (left-flanking, right-flanking) for a delimiter run between `before` and `after` (`\n` at the
 /// edges). A CJK character on the far side counts like whitespace next to punctuation.
 fn flanking(before: char, after: char) -> (bool, bool) {
@@ -560,7 +635,9 @@ impl Parser<'_> {
     }
 
     // This renderer displays formulas as source. Keep the markers and their contents
-    // together so emphasis cannot consume a subscript or cross a formula boundary.
+    // together so emphasis cannot consume a subscript or cross a formula boundary, while
+    // never mistaking currency ranges (`$100-$200`, `$10/$20`, `$100 and **$200**-$300`)
+    // for inline math.
     fn literal_math(&mut self) {
         let at = self.pos;
         let b = self.b;
@@ -574,7 +651,7 @@ impl Parser<'_> {
                 .dollars
                 .get_or_insert_with(|| RunsByLength::build(b, b'$'));
             if let Some(close) = dollars.closer(width, end)
-                && (width == 2 || !b[close - 1].is_ascii_whitespace())
+                && (width == 2 || is_currency_safe_inline_dollar(self.t, end, close))
             {
                 end = close + width;
             }
@@ -678,14 +755,13 @@ impl Parser<'_> {
         let (left, right) = flanking(before, after);
         let (can_open, can_close) = if ch == b'_' {
             (
-                // Only relax intraword underscores against punctuation on the inside.
+                // Relax intraword underscores for CJK+punctuation boundaries, and for double+
+                // CJK-flanked `__` bold runs while keeping single intraword `_` (e.g.
+                // `snake_case_name`, `한국어_일반_단어`) literal.
                 left && (!right
                     || is_unicode_punct(before)
-                    || (is_cjk(before) && is_unicode_punct(after))),
-                right
-                    && (!left
-                        || is_unicode_punct(after)
-                        || (is_cjk(after) && is_unicode_punct(before))),
+                    || (is_cjk(before) && (is_unicode_punct(after) || (n >= 2 && is_cjk(after))))),
+                right && (!left || is_unicode_punct(after) || is_cjk(after)),
             )
         } else {
             (left, right)
@@ -725,8 +801,8 @@ impl Parser<'_> {
     }
 
     fn process_emphasis(&mut self, bottom: Option<usize>) {
-        // openers_bottom[char][can_open][orig % 3]
-        let mut openers_bottom = [[[bottom; 3]; 2]; 3];
+        // openers_bottom[char][can_open][orig % 6] (tracks both mod-3 and parity for even-pair runs)
+        let mut openers_bottom = [[[bottom; 6]; 2]; 3];
         let mut closer = match bottom {
             Some(b) => self.delims[b].next,
             None => self.head,
@@ -742,7 +818,7 @@ impl Parser<'_> {
                 b'_' => 1,
                 _ => 2,
             };
-            let slot = (kind, usize::from(cd.can_open), cd.orig % 3);
+            let slot = (kind, usize::from(cd.can_open), cd.orig % 6);
             let floor = openers_bottom[slot.0][slot.1][slot.2];
             let mut opener = cd.prev;
             let mut found = None;
@@ -752,9 +828,11 @@ impl Parser<'_> {
                 }
                 let od = &self.delims[o];
                 let cd = &self.delims[c];
+                let both_even = od.orig.is_multiple_of(2) && cd.orig.is_multiple_of(2);
                 let odd = kind != 2
                     && (cd.can_open || od.can_close)
                     && !cd.orig.is_multiple_of(3)
+                    && !both_even
                     && (od.orig + cd.orig).is_multiple_of(3);
                 if od.ch == cd.ch && od.can_open && !odd {
                     found = Some(o);

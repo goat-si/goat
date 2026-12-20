@@ -138,6 +138,10 @@ struct DelimiterIndex {
     newlines: Vec<usize>,
     /// Prefix sum of mathematical operator bytes in `slice[..k]` for O(1) range checks.
     math_op_prefix: Vec<u32>,
+    /// Prefix sum of backslash bytes in `slice[..k]` for O(1) range checks.
+    backslash_prefix: Vec<u32>,
+    /// Prefix sum of non-ASCII bytes in `slice[..k]` for O(1) CJK-currency guard.
+    non_ascii_prefix: Vec<u32>,
     /// For each byte offset `k`, the first index `>= k` whose byte is NOT a currency number char.
     next_non_num: Vec<usize>,
 }
@@ -153,12 +157,16 @@ impl DelimiterIndex {
             close_brackets: Vec::new(),
             newlines: Vec::new(),
             math_op_prefix: vec![0; len + 1],
+            backslash_prefix: vec![0; len + 1],
+            non_ascii_prefix: vec![0; len + 1],
             next_non_num: vec![len; len + 1],
         };
 
         let mut ops = 0u64;
         for (k, &b) in bytes.iter().enumerate() {
             idx.math_op_prefix[k + 1] = idx.math_op_prefix[k] + u32::from(is_math_operator_byte(b));
+            idx.backslash_prefix[k + 1] = idx.backslash_prefix[k] + u32::from(b == b'\\');
+            idx.non_ascii_prefix[k + 1] = idx.non_ascii_prefix[k] + u32::from(!b.is_ascii());
             ops += 1;
         }
         let mut next_non = len;
@@ -216,20 +224,56 @@ impl DelimiterIndex {
         (idx, ops)
     }
 
-    /// O(1) plausibility check preventing `$5 and $10` currency false positives without scanning
+    /// O(1) plausibility check preventing `$5 and $10`, `$100-$200`, `$10/$20`, `$100-$200($x$)`,
+    /// `$100은($x$)`, `$10/$mo`, and `$100-$USD` currency false positives without scanning
     /// candidate substrings.
-    fn is_plausible_inline_tex(&self, bytes: &[u8], inner_start: usize, inner_end: usize) -> bool {
+    fn is_plausible_inline_tex(
+        &self,
+        slice: &str,
+        bytes: &[u8],
+        inner_start: usize,
+        inner_end: usize,
+    ) -> bool {
         if inner_start >= inner_end {
             return false;
         }
-        if bytes.get(inner_end + 1).is_some_and(u8::is_ascii_digit) {
+        // Closing single `$` is never immediately followed by ASCII alphanumeric or `_`
+        // (rejects `$100-$200`, `$10/$20`, `$10/$mo`, `$100-$USD`; allows `$x$입니다`, `$x$,`).
+        if bytes
+            .get(inner_end + 1)
+            .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return false;
+        }
+        // Reject dangling opening bracket/paren immediately before closing `$` (`$200($` before `$x$`).
+        if matches!(bytes[inner_end - 1], b'(' | b'[') {
             return false;
         }
         if bytes[inner_start].is_ascii_digit() {
-            let after_num = self.next_non_num[inner_start].min(inner_end);
-            let has_math_op = self.math_op_prefix[inner_end] > self.math_op_prefix[inner_start];
-            if after_num < inner_end && bytes[after_num].is_ascii_whitespace() && !has_math_op {
+            // Reject dangling currency connectors (`$100-$`, `$10/$`, `$100,$`, `$100–$`).
+            if matches!(
+                bytes[inner_end - 1],
+                b'-' | b'+' | b'/' | b',' | b';' | b':' | b'~'
+            ) {
                 return false;
+            }
+            let inner = &slice[inner_start..inner_end];
+            if inner.ends_with('\u{2013}') || inner.ends_with('\u{2014}') {
+                return false;
+            }
+            let after_num = self.next_non_num[inner_start].min(inner_end);
+            if after_num < inner_end {
+                let has_backslash =
+                    self.backslash_prefix[inner_end] > self.backslash_prefix[inner_start];
+                let has_non_ascii =
+                    self.non_ascii_prefix[inner_end] > self.non_ascii_prefix[inner_start];
+                if has_non_ascii && !has_backslash {
+                    return false;
+                }
+                let has_math_op = self.math_op_prefix[inner_end] > self.math_op_prefix[inner_start];
+                if bytes[after_num].is_ascii_whitespace() && !has_math_op {
+                    return false;
+                }
             }
         }
         true
@@ -377,7 +421,7 @@ fn scan_text_slice(
                     && close_start > i + 1
                     && close_start < line_end
                     && !bytes[close_start - 1].is_ascii_whitespace()
-                    && idx.is_plausible_inline_tex(bytes, i + 1, close_start)
+                    && idx.is_plausible_inline_tex(slice, bytes, i + 1, close_start)
                 {
                     let close_end = close_start + 1;
                     let span_u16 = utf16_len(&slice[i..close_end]);
