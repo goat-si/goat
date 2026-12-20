@@ -48,6 +48,7 @@ fn new_thread() -> ThreadCreated {
                 options: None,
             },
             cwd: "/tmp".into(),
+            additional_workspace_roots: None,
             runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
             interaction_mode: None,
         },
