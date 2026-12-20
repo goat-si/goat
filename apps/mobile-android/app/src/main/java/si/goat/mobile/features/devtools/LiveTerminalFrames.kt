@@ -603,14 +603,21 @@ internal class LiveTerminalFrameState(
         else -> if (live) TerminalStatus.RUNNING else TerminalStatus.ERROR
     }
 
+    private fun JSONObject.optNonNullString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        val raw = opt(key) as? String ?: return null
+        return raw.trim().takeIf { it.isNotEmpty() }
+    }
+
     private fun parseProgramMeta(root: JSONObject): ProgramMeta {
         val psObj = root.optJSONObject("programState")
         if (psObj != null) {
-            val state = psObj.optString("state", psObj.optString("kind", "")).trim().ifEmpty { null }
-            val title = psObj.optString("title", "").trim().ifEmpty { null }
-            val message = psObj.optString("message", "").trim().ifEmpty { null }
-            val needsYou = psObj.optBoolean("needsYou", state == "blocked" || state == "waiting_for_input")
-            val hasSub = psObj.optBoolean("hasRunningSubprocess", state == "running" || state == "busy")
+            val state = psObj.optNonNullString("state") ?: psObj.optNonNullString("kind")
+            val title = psObj.optNonNullString("title")
+            val message = psObj.optNonNullString("message")
+            val blockedKind = psObj.optNonNullString("blockedKind")
+            val needsYou = psObj.optBoolean("needsYou", state == "blocked" || state == "waiting_for_input" || blockedKind != null)
+            val hasSub = psObj.optBoolean("hasRunningSubprocess", state == "running" || state == "busy" || state == "working")
             return ProgramMeta(
                 needsYou = needsYou,
                 programState = state,
@@ -619,14 +626,14 @@ internal class LiveTerminalFrameState(
                 programStateMessage = message,
             )
         }
-        val psStr = root.optString("programState", "").trim().ifEmpty { null }
+        val psStr = root.optNonNullString("programState")
         val needsYou = root.optBoolean("needsYou", psStr == "blocked" || psStr == "waiting_for_input")
         return ProgramMeta(
             needsYou = needsYou,
             programState = psStr,
-            hasRunningSubprocess = root.optBoolean("hasRunningSubprocess", psStr == "running" || psStr == "busy"),
-            programStateTitle = root.optString("programStateTitle", "").trim().ifEmpty { null },
-            programStateMessage = root.optString("programStateMessage", "").trim().ifEmpty { null },
+            hasRunningSubprocess = root.optBoolean("hasRunningSubprocess", psStr == "running" || psStr == "busy" || psStr == "working"),
+            programStateTitle = root.optNonNullString("programStateTitle"),
+            programStateMessage = root.optNonNullString("programStateMessage"),
         )
     }
 

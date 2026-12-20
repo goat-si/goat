@@ -1,5 +1,8 @@
 package si.goat.mobile.features.notes
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
@@ -9,9 +12,11 @@ import si.goat.mobile.features.devtools.CoreValueResult
 /**
  * Durable RS-2 Rust `NotesStoreHandle` bridge (`openWithShellCache`, `note_outbox`, `revoked_envs`)
  * used by [LiveNotesHostCalls] with zero manual Kotlin disk files.
+ * All synchronous SQLite FFI operations run off the main thread on [ioDispatcher].
  */
 internal class LiveNotesOutboxBridge(
     private val runtime: LiveGoatCoreClientRuntime,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private sealed interface RustHandleResolution {
         data class Ready(val handle: Any) : RustHandleResolution
@@ -70,7 +75,10 @@ internal class LiveNotesOutboxBridge(
         }
     }
 
-    fun listRows(environmentId: String?): CoreValueResult<List<NoteOutboxRow>> = synchronized(storeLock) {
+    private suspend inline fun <T> onIoLocked(crossinline block: () -> T): T =
+        withContext(ioDispatcher) { synchronized(storeLock) { block() } }
+
+    suspend fun listRows(environmentId: String?): CoreValueResult<List<NoteOutboxRow>> = onIoLocked {
         withRustNotesHandleLocked("Failed to list Rust note outbox.") { handle ->
             val raw = UniFFIReflectionSupport.invokeInstance(handle, "listNoteOutbox", environmentId) as? List<*>
                 ?: emptyList<Any>()
@@ -82,7 +90,7 @@ internal class LiveNotesOutboxBridge(
         )
     }
 
-    fun enqueueRowOrNull(
+    suspend fun enqueueRowOrNull(
         environmentId: String,
         path: String,
         body: String,
@@ -91,7 +99,7 @@ internal class LiveNotesOutboxBridge(
         nowMs: Long,
         title: String?,
         tags: List<String>,
-    ): CoreValueResult<NoteOutboxRow>? = synchronized(storeLock) {
+    ): CoreValueResult<NoteOutboxRow>? = onIoLocked {
         withRustNotesHandleLocked("Failed to enqueue note outbox.") { handle ->
             val write = buildFfiOutboxWrite(
                 environmentId = environmentId,
@@ -109,8 +117,8 @@ internal class LiveNotesOutboxBridge(
         }
     }
 
-    fun markInFlightOrNull(environmentId: String, path: String): CoreValueResult<NoteOutboxRow>? =
-        synchronized(storeLock) {
+    suspend fun markInFlightOrNull(environmentId: String, path: String): CoreValueResult<NoteOutboxRow>? =
+        onIoLocked {
             withRustNotesHandleLocked("Failed to mark note outbox in-flight.") { handle ->
                 val entry = UniFFIReflectionSupport.invokeInstance(handle, "markNoteOutboxInFlight", environmentId, path)
                     ?: error("NotesStoreHandle.markNoteOutboxInFlight returned null")
@@ -121,12 +129,12 @@ internal class LiveNotesOutboxBridge(
             }
         }
 
-    fun ackRowOrNull(
+    suspend fun ackRowOrNull(
         environmentId: String,
         path: String,
         sentUpdatedAtMs: Long,
         newRevision: String,
-    ): CoreValueResult<NoteOutboxRow?>? = synchronized(storeLock) {
+    ): CoreValueResult<NoteOutboxRow?>? = onIoLocked {
         withRustNotesHandleLocked("Failed to acknowledge note outbox.") { handle ->
             val raw = UniFFIReflectionSupport.invokeInstance(
                 handle,
@@ -144,11 +152,11 @@ internal class LiveNotesOutboxBridge(
         }
     }
 
-    fun markConflictOrNull(
+    suspend fun markConflictOrNull(
         environmentId: String,
         path: String,
         current: NoteDocumentItem,
-    ): CoreValueResult<NoteOutboxRow>? = synchronized(storeLock) {
+    ): CoreValueResult<NoteOutboxRow>? = onIoLocked {
         withRustNotesHandleLocked("Failed to mark note conflict.") { handle ->
             val remoteJson = LiveNotesWireCodec.serializeNoteDocument(current)
             val raw = UniFFIReflectionSupport.invokeInstance(
@@ -163,12 +171,12 @@ internal class LiveNotesOutboxBridge(
         }
     }
 
-    fun resolveConflictOrNull(
+    suspend fun resolveConflictOrNull(
         environmentId: String,
         path: String,
         keepMine: Boolean,
         newBaseRevision: String?,
-    ): CoreValueResult<NoteOutboxRow?>? = synchronized(storeLock) {
+    ): CoreValueResult<NoteOutboxRow?>? = onIoLocked {
         withRustNotesHandleLocked("Failed to resolve note conflict.") { handle ->
             val raw = UniFFIReflectionSupport.invokeInstance(
                 handle,
@@ -183,15 +191,15 @@ internal class LiveNotesOutboxBridge(
         }
     }
 
-    fun clearInFlightOrNull(environmentId: String, path: String): CoreValueResult<NoteOutboxRow?>? =
-        synchronized(storeLock) {
+    suspend fun clearInFlightOrNull(environmentId: String, path: String): CoreValueResult<NoteOutboxRow?>? =
+        onIoLocked {
             withRustNotesHandleLocked("Failed to clear in-flight note outbox.") { handle ->
                 val refreshedHandle = clearInFlightOnHandleLocked(handle, environmentId, path)
                 listRawOutboxEntryLocked(refreshedHandle, environmentId, path)?.let(::mapFfiOutboxEntryLocked)
             }
         }
 
-    fun saveRow(row: NoteOutboxRow): CoreValueResult<Unit> = synchronized(storeLock) {
+    suspend fun saveRow(row: NoteOutboxRow): CoreValueResult<Unit> = onIoLocked {
         withRustNotesHandleLocked("Failed to persist note outbox row.") { handle ->
             val rawExisting = listRawOutboxEntryLocked(handle, row.environmentId, row.path)
             val existing = rawExisting?.let(::mapFfiOutboxEntryLocked)
@@ -260,14 +268,14 @@ internal class LiveNotesOutboxBridge(
         } ?: run {
             val tomb = fallbackRevoked[row.environmentId]
             if (tomb != null && (tomb.active || row.localUpdatedAt <= tomb.revokedAtMs)) {
-                return@synchronized CoreValueResult.Failure("Environment ${row.environmentId} is revoked.", isUnavailable = false)
+                return@onIoLocked CoreValueResult.Failure("Environment ${row.environmentId} is revoked.", isUnavailable = false)
             }
             fallbackEntries[row.environmentId to row.path] = row
             CoreValueResult.Success(Unit)
         }
     }
 
-    fun removeRow(environmentId: String, path: String): CoreValueResult<Unit> = synchronized(storeLock) {
+    suspend fun removeRow(environmentId: String, path: String): CoreValueResult<Unit> = onIoLocked {
         withRustNotesHandleLocked("Failed to remove note outbox row.") { handle ->
             inFlightSnapshots.remove(environmentId to path)
             UniFFIReflectionSupport.invokeInstance(handle, "removeNoteOutbox", environmentId, path)
@@ -278,11 +286,11 @@ internal class LiveNotesOutboxBridge(
         }
     }
 
-    fun revokeEnvironment(
+    suspend fun revokeEnvironment(
         environmentId: String,
         reason: NoteRevocationReason,
         nowMs: Long,
-    ): CoreValueResult<NoteRevokedEnvironmentTombstone> = synchronized(storeLock) {
+    ): CoreValueResult<NoteRevokedEnvironmentTombstone> = onIoLocked {
         withRustNotesHandleLocked("Failed to revoke notes environment.") { handle ->
             val ffiReason = rustRevocationReasonFactory?.invoke(reason)
                 ?: UniFFIReflectionSupport.enumConstant(
@@ -311,20 +319,20 @@ internal class LiveNotesOutboxBridge(
         }
     }
 
-    fun reinstateEnvironment(environmentId: String): CoreValueResult<NoteRevokedEnvironmentTombstone?> =
-        synchronized(storeLock) {
+    suspend fun reinstateEnvironment(environmentId: String): CoreValueResult<NoteRevokedEnvironmentTombstone?> =
+        onIoLocked {
             withRustNotesHandleLocked("Failed to reinstate notes environment.") { handle ->
                 UniFFIReflectionSupport.invokeInstance(handle, "reinstateEnvironment", environmentId)
                     ?.let(::mapFfiRevokedTombstone)
             } ?: run {
-                val prev = fallbackRevoked[environmentId] ?: return@synchronized CoreValueResult.Success(null)
+                val prev = fallbackRevoked[environmentId] ?: return@onIoLocked CoreValueResult.Success(null)
                 val updated = prev.copy(active = false)
                 fallbackRevoked[environmentId] = updated
                 CoreValueResult.Success(updated)
             }
         }
 
-    fun isEnvironmentRevoked(environmentId: String): CoreValueResult<Boolean> = synchronized(storeLock) {
+    suspend fun isEnvironmentRevoked(environmentId: String): CoreValueResult<Boolean> = onIoLocked {
         withRustNotesHandleLocked("Failed to query notes environment revocation.") { handle ->
             UniFFIReflectionSupport.invokeInstance(handle, "isEnvironmentRevoked", environmentId) as? Boolean ?: false
         } ?: CoreValueResult.Success(fallbackRevoked[environmentId]?.active == true)
