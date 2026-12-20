@@ -1,8 +1,11 @@
 package si.goat.mobile.core
 
 import java.io.File
+import java.lang.ref.WeakReference
 import java.lang.reflect.Proxy
+import java.net.URI
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
@@ -18,15 +21,42 @@ import si.goat.mobile.core.UniFFIReflectionSupport.enumConstant
 import si.goat.mobile.core.UniFFIReflectionSupport.invokeInstance
 import si.goat.mobile.core.UniFFIReflectionSupport.invokeStatic
 
+/**
+ * Seam for registering and releasing Rust `PenHttpMedia` Range-206 loopback streaming routes
+ * (`register_media_proxy_route` / `unregister_media_proxy_route`).
+ */
+internal interface PenMediaProxyClient {
+    suspend fun registerMediaProxyRoute(environmentId: String, path: String): String
+    fun unregisterMediaProxyRoute(routeUrl: String)
+}
+
 /** PenHttpMedia is in the optional generated bindings, like PenPairingService. */
-internal class LivePenHttp(
+internal class LivePenHttp private constructor(
     private val channel: PenChannel,
     private val hostFor: (String) -> PersistedPairedHost?,
     private val identityFor: (PersistedPairedHost) -> PenPhoneIdentityRecord,
     private val socketFor: (String) -> String?,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val execute: suspend (JSONObject, ByteArray?) -> JSONObject = PenMediaService(channel)::execute,
-) {
+    private val ioDispatcher: CoroutineDispatcher,
+    private val execute: (suspend (JSONObject, ByteArray?) -> JSONObject)?,
+    private val registerProxyRoute: (suspend (JSONObject) -> String)?,
+    private val unregisterProxyRoute: ((String) -> Unit)?,
+) : PenMediaProxyClient {
+    constructor(
+        channel: PenChannel,
+        hostFor: (String) -> PersistedPairedHost?,
+        identityFor: (PersistedPairedHost) -> PenPhoneIdentityRecord,
+        socketFor: (String) -> String?,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        execute: (suspend (JSONObject, ByteArray?) -> JSONObject)? = null,
+    ) : this(channel, hostFor, identityFor, socketFor, ioDispatcher, execute, null, null)
+
+    private val defaultService by lazy { PenMediaService(channel) }
+    private val proxyRegistry = PenMediaProxyRouteRegistry()
+
+    init {
+        registerActiveInstance(this)
+    }
+
     suspend fun post(
         id: String, path: String, mime: String, bytes: ByteArray,
         expectedSocket: String? = socketFor(id),
@@ -127,7 +157,7 @@ internal class LivePenHttp(
         fetchAssetInternal(id, requestPath, MAX_AVATAR_BYTES.toLong()).first
     }
 
-    /** Downloads a host-minted asset (`/api/assets/...` or `/api/bots/avatars/...`) over Pen HTTP. */
+    /** Downloads a host-minted asset (`/api/assets/...` or `/api/media-gen/...`) over Pen HTTP. */
     suspend fun fetchAsset(
         id: String,
         path: String,
@@ -173,6 +203,114 @@ internal class LivePenHttp(
         }
     }
 
+    /**
+     * Registers a Rust `PenHttpMedia` Range-206 loopback streaming route (`http://127.0.0.1:<port>/...`)
+     * so Android video/audio players stream and seek large host media without full-blob buffering.
+     */
+    override suspend fun registerMediaProxyRoute(environmentId: String, path: String): String =
+        registerMediaProxyRoute(environmentId, path, expectedSocket = null)
+
+    suspend fun registerMediaProxyRoute(
+        environmentId: String,
+        path: String,
+        expectedSocket: String?,
+    ): String = withContext(ioDispatcher) {
+        val (transportEnvId, machineNodeId) = LiveMediaHostCalls.parseFleetTarget(environmentId)
+        val normalizedPath = normalizeMediaProxyPath(path)
+            ?: throw IllegalArgumentException("Invalid host media proxy path.")
+        val routedPath = appendMachineQuery(normalizedPath, machineNodeId)
+        require(isValidMediaPath(routedPath)) { "Invalid host media proxy path." }
+
+        val envGen = proxyRegistry.currentEnvironmentGeneration(transportEnvId)
+        var rawUrl: String? = null
+        try {
+            val socket = checkNotNull(expectedSocket ?: socketFor(transportEnvId))
+            check(socketFor(transportEnvId) == socket)
+            val host = checkNotNull(hostFor(transportEnvId))
+            check(transportEnvId.isNotBlank() && host.environmentId == transportEnvId)
+            val reqJson = buildNodeRequestJson(host, routedPath)
+            check(socket == socketFor(transportEnvId) && host == hostFor(transportEnvId))
+
+            val registered = checkNotNull(
+                withTimeoutOrNull(30_000L) {
+                    registerProxyRoute?.invoke(reqJson) ?: defaultService.registerMediaProxyRoute(reqJson)
+                },
+            )
+            rawUrl = registered
+
+            val validUrl = validateLoopbackMediaProxyUrl(registered)
+            if (validUrl == null) {
+                rawUrl = null
+                invokeUnregisterProxy(registered)
+                error("Rejected non-loopback Pen media proxy URL.")
+            }
+            if (socket != socketFor(transportEnvId) || host != hostFor(transportEnvId)) {
+                rawUrl = null
+                invokeUnregisterProxy(validUrl)
+                error("Host connection changed while registering media proxy route.")
+            }
+            val recorded = proxyRegistry.record(
+                environmentId = transportEnvId,
+                requestPath = routedPath,
+                routeUrl = validUrl,
+                expectedEnvGeneration = envGen,
+            ) { replacedUrl -> invokeUnregisterProxy(replacedUrl) }
+            if (!recorded) {
+                rawUrl = null
+                invokeUnregisterProxy(validUrl)
+                throw CancellationException("Environment purged during media proxy registration.")
+            }
+            rawUrl = null
+            validUrl
+        } catch (cancelled: CancellationException) {
+            rawUrl?.let { url ->
+                if (!proxyRegistry.isTracked(url)) invokeUnregisterProxy(url)
+            }
+            throw cancelled
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (_: Exception) {
+            error("Could not start media stream from this computer.")
+        } catch (_: LinkageError) {
+            error("Pen media transport unavailable.")
+        }
+    }
+
+    /** Idempotently unregisters a previously registered Range-206 loopback route on Rust `PenHttpMedia`. */
+    override fun unregisterMediaProxyRoute(routeUrl: String) {
+        if (routeUrl.isBlank()) return
+        val shouldUnregister = proxyRegistry.remove(routeUrl)
+        if (shouldUnregister) {
+            invokeUnregisterProxy(routeUrl)
+        }
+    }
+
+    /** Purges and unregisters all tracked loopback proxy routes for [environmentId] (fencing in-flight opens). */
+    fun purgeEnvironmentMediaProxyRoutes(environmentId: String): Int {
+        val (transportEnvId, _) = LiveMediaHostCalls.parseFleetTarget(environmentId)
+        val urls = proxyRegistry.purgeEnvironment(transportEnvId)
+        urls.forEach(::invokeUnregisterProxy)
+        return urls.size
+    }
+
+    /** Unregisters all tracked loopback proxy routes owned by this `LivePenHttp` instance. */
+    fun unregisterAllMediaProxyRoutes() {
+        proxyRegistry.clearAll().forEach(::invokeUnregisterProxy)
+    }
+
+    internal fun hasActiveConnectionFor(environmentId: String): Boolean {
+        val (transportEnvId, _) = LiveMediaHostCalls.parseFleetTarget(environmentId)
+        return transportEnvId.isNotBlank() &&
+            hostFor(transportEnvId) != null &&
+            socketFor(transportEnvId) != null
+    }
+
+    private fun invokeUnregisterProxy(routeUrl: String) {
+        runCatching {
+            unregisterProxyRoute?.invoke(routeUrl) ?: defaultService.unregisterMediaProxyRoute(routeUrl)
+        }
+    }
+
     private suspend fun fetchAssetInternal(
         id: String,
         requestPath: String,
@@ -181,28 +319,35 @@ internal class LivePenHttp(
         // Android's java.io.tmpdir is the private application cache.
         val file = File.createTempFile("goat-asset-", ".bin")
         return try {
-            val response = request(id, requestPath, null) {
-                put("method", "GET")
-                put("sinkPath", file.absolutePath)
-                put("maxBytes", maxBytes)
-            }
-            val status = response.optInt("status", 0)
-            val written = response.optLong("bytesWritten", -1L)
-            check(
-                (status == 200 || status == 206) &&
-                    file.exists() &&
-                    file.length() in 0L..maxBytes &&
-                    (written < 0L || file.length() == written),
-            ) {
-                "Could not download asset (status $status)."
-            }
-            val headers = response.optJSONObject("headers")
-            val contentType = headers?.string("content-type")
-                ?: headers?.string("Content-Type")
-                ?: response.string("contentType")
+            val contentType = fetchAssetToFile(id, requestPath, file, maxBytes)
             file.readBytes() to contentType
         } finally {
             file.delete()
+        }
+    }
+
+    private fun buildNodeRequestJson(
+        host: PersistedPairedHost,
+        path: String,
+        configure: JSONObject.() -> Unit = {},
+    ): JSONObject {
+        val identity = identityFor(host)
+        val effectiveRelays = when {
+            host.relays.isNotEmpty() -> host.relays
+            host.direct.isNotEmpty() -> emptyList()
+            else -> channel.compiledDefaultRelays()
+        }
+        return JSONObject().apply {
+            put("requestId", UUID.randomUUID().toString())
+            put("nodeId", host.nodeId)
+            put("noisePub", host.remoteNoisePubB64)
+            put("noiseKey", identity.noiseKeyB64)
+            put("relays", JSONArray(effectiveRelays))
+            put("direct", JSONArray(host.direct))
+            put("service", LiveGoatCoreClientPairing.PEN_SERVICE_NAME)
+            put("timeoutMs", 120_000)
+            put("path", path)
+            configure()
         }
     }
 
@@ -216,26 +361,13 @@ internal class LivePenHttp(
                 check(socketFor(id) == socket)
                 val host = checkNotNull(hostFor(id))
                 check(id.isNotBlank() && host.environmentId == id)
-                val identity = identityFor(host)
-                val effectiveRelays = when {
-                    host.relays.isNotEmpty() -> host.relays
-                    host.direct.isNotEmpty() -> emptyList()
-                    else -> channel.compiledDefaultRelays()
-                }
-                val request = JSONObject().apply {
-                    put("requestId", UUID.randomUUID().toString())
-                    put("nodeId", host.nodeId)
-                    put("noisePub", host.remoteNoisePubB64)
-                    put("noiseKey", identity.noiseKeyB64)
-                    put("relays", JSONArray(effectiveRelays))
-                    put("direct", JSONArray(host.direct))
-                    put("service", LiveGoatCoreClientPairing.PEN_SERVICE_NAME)
-                    put("timeoutMs", 120_000)
-                    put("path", path)
-                    configure()
-                }
+                val request = buildNodeRequestJson(host, path, configure)
                 check(socket == socketFor(id) && host == hostFor(id))
-                val result = checkNotNull(withTimeoutOrNull(125_000) { execute(request, body) })
+                val result = checkNotNull(
+                    withTimeoutOrNull(125_000) {
+                        execute?.invoke(request, body) ?: defaultService.execute(request, body)
+                    },
+                )
                 check(socket == socketFor(id) && host == hostFor(id))
                 result
             } catch (cancelled: CancellationException) {
@@ -257,6 +389,46 @@ internal class LivePenHttp(
         const val MAX_MEDIA_BYTES = MAX_VIDEO_BYTES
         const val MAX_ASSET_BYTES: Long = MAX_ATTACHMENT_BYTES
         private val MACHINE_NODE_ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
+        private val activeInstancesLock = Any()
+        private val activeInstances = ArrayList<WeakReference<LivePenHttp>>()
+
+        internal fun withMediaProxyHooksForTest(
+            channel: PenChannel,
+            hostFor: (String) -> PersistedPairedHost?,
+            identityFor: (PersistedPairedHost) -> PenPhoneIdentityRecord,
+            socketFor: (String) -> String?,
+            ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            execute: (suspend (JSONObject, ByteArray?) -> JSONObject)? = null,
+            registerProxyRoute: (suspend (JSONObject) -> String)? = null,
+            unregisterProxyRoute: ((String) -> Unit)? = null,
+        ): LivePenHttp = LivePenHttp(
+            channel = channel,
+            hostFor = hostFor,
+            identityFor = identityFor,
+            socketFor = socketFor,
+            ioDispatcher = ioDispatcher,
+            execute = execute,
+            registerProxyRoute = registerProxyRoute,
+            unregisterProxyRoute = unregisterProxyRoute,
+        )
+
+        private fun registerActiveInstance(instance: LivePenHttp) {
+            synchronized(activeInstancesLock) {
+                activeInstances.removeAll { it.get() == null || it.get() === instance }
+                activeInstances.add(WeakReference(instance))
+            }
+        }
+
+        internal fun resolveMediaProxyClient(environmentId: String): PenMediaProxyClient? {
+            synchronized(activeInstancesLock) {
+                activeInstances.removeAll { it.get() == null }
+                for (i in activeInstances.lastIndex downTo 0) {
+                    val candidate = activeInstances[i].get() ?: continue
+                    if (candidate.hasActiveConnectionFor(environmentId)) return candidate
+                }
+                return null
+            }
+        }
 
         internal fun appendMachineQuery(path: String, machineNodeId: String?): String {
             val trimmed = machineNodeId?.trim().orEmpty()
@@ -267,6 +439,42 @@ internal class LivePenHttp(
             if (hasMachine) return path
             val sep = if ('?' in path) '&' else '?'
             return "$path${sep}machine=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
+        }
+
+        /**
+         * Normalizes a host-relative path or `http(s)://pen.invalid/...` URL to a validated host
+         * request path suitable for `PenHttpMedia.registerMediaProxyRoute`.
+         */
+        internal fun normalizeMediaProxyPath(rawUrl: String): String? {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return null
+            val candidate = if (trimmed.startsWith("/")) {
+                trimmed
+            } else {
+                val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+                val scheme = uri.scheme?.lowercase()
+                if ((scheme != "http" && scheme != "https") || uri.host?.lowercase() != "pen.invalid") {
+                    return null
+                }
+                val rawPath = uri.rawPath ?: return null
+                val rawQuery = uri.rawQuery
+                if (rawQuery.isNullOrEmpty()) rawPath else "$rawPath?$rawQuery"
+            }
+            return candidate.takeIf(::isValidMediaPath)
+        }
+
+        /** Strictly accepts only Rust `MediaProxy` loopback URLs (`http://127.0.0.1:<port>/...`). */
+        internal fun validateLoopbackMediaProxyUrl(rawUrl: String): String? {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty() || trimmed.any { it.isISOControl() || it.isWhitespace() }) return null
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+            if (!uri.scheme.equals("http", ignoreCase = true)) return null
+            if (uri.host != "127.0.0.1") return null
+            if (uri.port !in 1..65535) return null
+            if (uri.rawUserInfo != null) return null
+            val path = uri.rawPath
+            if (path.isNullOrEmpty() || !path.startsWith("/")) return null
+            return trimmed
         }
 
         internal fun isAllowedAssetPath(path: String): Boolean {
@@ -290,11 +498,93 @@ internal class LivePenHttp(
     }
 }
 
+/**
+ * Bounded per-client tracker for registered Rust `PenHttpMedia` loopback proxy routes (matching
+ * Rust `MAX_PROXY_ROUTES = 64`), enforcing idempotent unregistration and environment purge fencing.
+ */
+private class PenMediaProxyRouteRegistry {
+    private data class RouteKey(val environmentId: String, val requestPath: String)
+    private data class TrackedRoute(val key: RouteKey, val routeUrl: String, val tick: Long)
+
+    private val lock = Any()
+    private var tick = 0L
+    private val routesByKey = LinkedHashMap<RouteKey, TrackedRoute>()
+    private val envPurgeGeneration = HashMap<String, Long>()
+
+    fun currentEnvironmentGeneration(environmentId: String): Long =
+        synchronized(lock) { envPurgeGeneration[environmentId] ?: 0L }
+
+    fun record(
+        environmentId: String,
+        requestPath: String,
+        routeUrl: String,
+        expectedEnvGeneration: Long,
+        onReplacedUrl: (String) -> Unit,
+    ): Boolean {
+        var replacedToUnregister: String? = null
+        val accepted = synchronized(lock) {
+            if ((envPurgeGeneration[environmentId] ?: 0L) != expectedEnvGeneration) {
+                return@synchronized false
+            }
+            tick++
+            val key = RouteKey(environmentId, requestPath)
+            val prevUrl = routesByKey[key]?.routeUrl
+            routesByKey[key] = TrackedRoute(key, routeUrl, tick)
+            while (routesByKey.size > MAX_PROXY_ROUTES) {
+                val oldestKey = routesByKey.values.minByOrNull { it.tick }?.key ?: break
+                routesByKey.remove(oldestKey)
+            }
+            if (prevUrl != null && prevUrl != routeUrl && routesByKey.values.none { it.routeUrl == prevUrl }) {
+                replacedToUnregister = prevUrl
+            }
+            true
+        }
+        replacedToUnregister?.let(onReplacedUrl)
+        return accepted
+    }
+
+    fun isTracked(routeUrl: String): Boolean = synchronized(lock) {
+        routesByKey.values.any { it.routeUrl == routeUrl }
+    }
+
+    /** Removes all entries pointing to [routeUrl]. Returns true if at least one entry was removed. */
+    fun remove(routeUrl: String): Boolean = synchronized(lock) {
+        routesByKey.entries.removeAll { it.value.routeUrl == routeUrl }
+    }
+
+    fun purgeEnvironment(environmentId: String): List<String> = synchronized(lock) {
+        envPurgeGeneration[environmentId] = (envPurgeGeneration[environmentId] ?: 0L) + 1L
+        val removed = ArrayList<String>()
+        val iter = routesByKey.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (entry.key.environmentId == environmentId) {
+                removed.add(entry.value.routeUrl)
+                iter.remove()
+            }
+        }
+        removed.distinct().filter { url -> routesByKey.values.none { it.routeUrl == url } }
+    }
+
+    fun clearAll(): List<String> = synchronized(lock) {
+        val urls = routesByKey.values.map { it.routeUrl }.distinct()
+        routesByKey.clear()
+        urls
+    }
+
+    companion object {
+        private const val MAX_PROXY_ROUTES = 64
+    }
+}
+
 private class PenMediaService(private val channel: PenChannel) {
     private val pkg = UniFFINativeClientBridge.PKG
     private val service by lazy {
-        val config = invokeStatic(Class.forName("$pkg.Goat_client_coreKt"), "defaultPenHttpMediaConfig",
-            enumConstant("$pkg.PenChannel", channel.name))
+        val config = invokeStatic(
+            Class.forName("$pkg.Goat_client_coreKt"),
+            "defaultPenHttpMediaConfig",
+            enumConstant("$pkg.PenChannel", channel.name),
+        )
         constructRecord(Class.forName("$pkg.PenHttpMedia"), config)
     }
 
@@ -303,20 +593,69 @@ private class PenMediaService(private val channel: PenChannel) {
         val transport = service
         val requestId = request.getString("requestId")
         val json = suspendCancellableCoroutine<String> { continuation ->
+            val finished = AtomicBoolean(false)
             val callback = Proxy.newProxyInstance(completion.classLoader, arrayOf(completion)) { proxy, method, args ->
                 when (method.name) {
                     "hashCode" -> System.identityHashCode(proxy)
                     "equals" -> proxy === args?.firstOrNull()
                     "toString" -> "PenHttpCompletion"
-                    "onSuccess" -> continuation.resume(args!![0] as String)
-                    "onFailure" -> continuation.resumeWithException(IllegalStateException("Pen transfer failed."))
+                    "onSuccess" -> if (finished.compareAndSet(false, true)) {
+                        continuation.resume(args!![0] as String)
+                    }
+                    "onFailure" -> if (finished.compareAndSet(false, true)) {
+                        continuation.resumeWithException(IllegalStateException("Pen transfer failed."))
+                    }
                     else -> null
                 }
             }
             if (body == null) invokeInstance(transport, "fetchToSink", request.toString(), callback)
             else invokeInstance(transport, "uploadBytes", request.toString(), body, null, callback)
-            continuation.invokeOnCancellation { invokeInstance(transport, "cancel", requestId) }
+            continuation.invokeOnCancellation {
+                finished.set(true)
+                runCatching { invokeInstance(transport, "cancel", requestId) }
+            }
         }
         return JSONObject(json)
+    }
+
+    suspend fun registerMediaProxyRoute(request: JSONObject): String {
+        val completion = Class.forName("$pkg.PenHttpCompletion")
+        val transport = service
+        return suspendCancellableCoroutine { continuation ->
+            val finished = AtomicBoolean(false)
+            val callback = Proxy.newProxyInstance(completion.classLoader, arrayOf(completion)) { proxy, method, args ->
+                when (method.name) {
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "equals" -> proxy === args?.firstOrNull()
+                    "toString" -> "PenHttpProxyRouteCompletion"
+                    "onSuccess" -> {
+                        val rawUrl = runCatching {
+                            JSONObject(args!![0] as String).optString("url")
+                        }.getOrDefault("")
+                        if (finished.compareAndSet(false, true)) {
+                            if (rawUrl.isNotBlank()) {
+                                continuation.resume(rawUrl)
+                            } else {
+                                continuation.resumeWithException(
+                                    IllegalStateException("Malformed Pen media proxy route response."),
+                                )
+                            }
+                        } else if (rawUrl.isNotBlank()) {
+                            runCatching { invokeInstance(transport, "unregisterMediaProxyRoute", rawUrl) }
+                        }
+                    }
+                    "onFailure" -> if (finished.compareAndSet(false, true)) {
+                        continuation.resumeWithException(IllegalStateException("Pen media proxy route failed."))
+                    }
+                    else -> null
+                }
+            }
+            invokeInstance(transport, "registerMediaProxyRoute", request.toString(), callback)
+            continuation.invokeOnCancellation { finished.set(true) }
+        }
+    }
+
+    fun unregisterMediaProxyRoute(routeUrl: String) {
+        invokeInstance(service, "unregisterMediaProxyRoute", routeUrl)
     }
 }
