@@ -13,6 +13,7 @@ pub mod media_studio;
 pub mod memory;
 pub mod notes;
 pub mod prs;
+pub mod settings_suite;
 pub mod terminal;
 
 use crate::contracts::CoreContractError;

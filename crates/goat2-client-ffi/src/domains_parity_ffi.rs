@@ -14,6 +14,7 @@ mod media_studio;
 mod media_studio_types;
 mod memory;
 mod notes;
+mod settings_suite;
 mod wake;
 
 #[cfg(test)]
@@ -26,6 +27,7 @@ pub use goat2_client_core::domains::media_studio::MediaStudioDomainError;
 pub use goat2_client_core::domains::memory::MemoryDomainError;
 pub use goat2_client_core::domains::notes::NotesDomainError;
 pub use goat2_client_core::domains::prs::PullRequestDomainError;
+pub use goat2_client_core::domains::settings_suite::SettingsSuiteDomainError;
 
 pub use artifacts::{
     ArtifactStoreHandle, FfiArtifactCacheLimits, FfiArtifactEnvelope, FfiArtifactError,
@@ -59,6 +61,10 @@ pub use notes::{
     FfiNoteConflict, FfiNoteConflictOutcome, FfiNoteConflictResolution, FfiNoteDraft,
     FfiNoteFilter, FfiNoteItemKind, FfiNoteRecord, FfiNotesChange, FfiNotesChangeBatch,
     NotesStoreHandle,
+};
+pub use settings_suite::{
+    FfiSettingsFrameEnvelope, FfiSettingsMachineRef, FfiSettingsSection,
+    FfiSettingsSnapshotEnvelope, FfiSettingsSuiteError, SettingsSuiteStoreHandle,
 };
 pub use wake::{
     FfiParityChangeSignal, FfiParityDomain, FfiParityListenerError, FfiParityRpcRequest,
