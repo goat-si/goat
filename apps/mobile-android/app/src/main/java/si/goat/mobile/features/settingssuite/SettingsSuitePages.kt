@@ -177,7 +177,6 @@ object SettingsControlIds {
     const val NOTIFICATIONS_SEND_TEST = "notifications.sendTest"
     const val NOTIFICATIONS_QUIET_PRESET = "notifications.quietPreset"
     const val NOTIFICATIONS_HIDE_LOCK_SCREEN = "notifications.hideLockScreenContent"
-    const val NOTIFICATIONS_AGENT_SCOPE = "notifications.agentScope"
     const val GOAT_BOT_SHOW_THREADS = "goatBot.showThreads"
     const val GOAT_BOT_SEPARATE_MEMORY = "goatBot.separateMemory"
     const val GOAT_BOT_AUTO_WORKER = "goatBot.autoWorker"
