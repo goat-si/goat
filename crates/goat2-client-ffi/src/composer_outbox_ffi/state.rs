@@ -17,6 +17,7 @@ use goat2_client_core::outbox_delivery::{OutboxDeliveryEngine, OutboxEntry, Retr
 use crate::composer_outbox_ffi::edit_session::{ActiveEditSession, CompletedEditRecord};
 use crate::composer_outbox_ffi::handle::ComposerOutboxHandle;
 use crate::composer_outbox_ffi::outbox_types::{FfiComposerOutboxWakeSignal, FfiOutboxError};
+use crate::composer_outbox_ffi::persistence::{OutboxFileStore, OutboxLoadError};
 use crate::composer_outbox_ffi::types::{
     ComposerOutboxWakeListener, FfiComposerDraftState, FfiComposerError, FfiComposerTriggerMatch,
     FfiTokenReplacement,
@@ -76,6 +77,7 @@ pub(crate) struct PendingWake {
 pub(crate) struct ComposerOutboxState {
     pub(crate) composer: ComposerStore,
     pub(crate) outbox: OutboxDeliveryEngine,
+    pub(crate) store: Option<OutboxFileStore>,
     pub(crate) active_edits: BTreeMap<ComposerDraftKey, ActiveEditSession>,
     pub(crate) next_edit_session_id: u64,
     pub(crate) completed_edit_order: VecDeque<u64>,
@@ -91,6 +93,7 @@ impl ComposerOutboxState {
         Self {
             composer: ComposerStore::new(),
             outbox: OutboxDeliveryEngine::new(policy),
+            store: None,
             active_edits: BTreeMap::new(),
             next_edit_session_id: 0,
             completed_edit_order: VecDeque::new(),
@@ -98,6 +101,63 @@ impl ComposerOutboxState {
             composer_wake_armed: true,
             outbox_wake_armed: true,
         }
+    }
+
+    pub(crate) fn open_persistent(
+        store: OutboxFileStore,
+        policy: RetryPolicy,
+        quarantine_on_corrupt: bool,
+    ) -> Result<Self, FfiOutboxError> {
+        policy.validate()?;
+        let outbox = match store.load_snapshot() {
+            Ok(Some(snapshot)) => match OutboxDeliveryEngine::from_snapshot(snapshot, policy) {
+                Ok((engine, report)) => {
+                    if report.mutated_on_restore {
+                        // Best-effort write-back: `from_snapshot` is idempotent and the next
+                        // durable mutation will persist the reconciled snapshot if startup I/O
+                        // hits transient ENOSPC or prewarm read-only storage.
+                        let _ = store.save_snapshot(&engine.to_snapshot());
+                    }
+                    engine
+                }
+                Err(_) if quarantine_on_corrupt => {
+                    store.quarantine_corrupt();
+                    OutboxDeliveryEngine::new(policy)
+                }
+                Err(err) => return Err(err.into()),
+            },
+            Ok(None) => OutboxDeliveryEngine::new(policy),
+            Err(OutboxLoadError::Corrupt(_)) if quarantine_on_corrupt => {
+                store.quarantine_corrupt();
+                OutboxDeliveryEngine::new(policy)
+            }
+            Err(err) => return Err(err.into_ffi()),
+        };
+        Ok(Self {
+            composer: ComposerStore::new(),
+            outbox,
+            store: Some(store),
+            active_edits: BTreeMap::new(),
+            next_edit_session_id: 0,
+            completed_edit_order: VecDeque::new(),
+            completed_edit_sessions: BTreeMap::new(),
+            composer_wake_armed: true,
+            outbox_wake_armed: true,
+        })
+    }
+
+    pub(crate) fn persist_outbox_with_rollback(
+        &mut self,
+        previous: OutboxDeliveryEngine,
+    ) -> Result<(), FfiOutboxError> {
+        if let Some(ref store) = self.store {
+            let snapshot = self.outbox.to_snapshot();
+            if let Err(err) = store.save_snapshot(&snapshot) {
+                self.outbox = previous;
+                return Err(err);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn alloc_edit_session_id(&mut self) -> u64 {
@@ -230,7 +290,25 @@ impl ComposerOutboxHandle {
     ) -> Result<R, FfiOutboxError> {
         let (result, wake) = {
             let mut guard = self.lock_state_outbox()?;
-            let result = op(&mut guard.outbox)?;
+            let prev = guard.store.as_ref().map(|_| guard.outbox.clone());
+            let durable_before = guard.outbox.durable_version();
+
+            let result = match op(&mut guard.outbox) {
+                Ok(val) => val,
+                Err(err) => {
+                    if let Some(previous) = prev {
+                        guard.outbox = previous;
+                    }
+                    return Err(err);
+                }
+            };
+
+            if guard.outbox.durable_version() != durable_before
+                && let Some(previous) = prev
+            {
+                guard.persist_outbox_with_rollback(previous)?;
+            }
+
             let wake = guard.take_wake();
             (result, wake)
         };

@@ -48,7 +48,7 @@ pub(super) async fn execute_10(
             .await
             .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
             Ok(CommandValue {
-                global_skills: Some(inventory),
+                global_skills: Some(Box::new(inventory)),
                 ..Default::default()
             })
         }
@@ -76,7 +76,7 @@ pub(super) async fn execute_10(
             }
             match host.inner.forge.host().git_pull(cwd_path, thread_id).await {
                 Ok(result) => Ok(CommandValue {
-                    git_pull: Some(result),
+                    git_pull: Some(Box::new(result)),
                     ..Default::default()
                 }),
                 Err(err) => Err(crate::forge::ws::map_forge_error(err.into()).into()),
@@ -159,7 +159,7 @@ pub(super) async fn execute_10(
                         .map_err(store_error)?;
                     }
                     Ok(CommandValue {
-                        git_create_branch: Some(result),
+                        git_create_branch: Some(Box::new(result)),
                         ..Default::default()
                     })
                 }
@@ -325,7 +325,7 @@ pub(super) async fn execute_10(
                     .await
                     .map_err(store_error)?;
                     Ok(CommandValue {
-                        git_checkout_branch: Some(result),
+                        git_checkout_branch: Some(Box::new(result)),
                         ..Default::default()
                     })
                 }
@@ -517,7 +517,7 @@ pub(super) async fn execute_10(
             };
             match host.inner.forge.host().git_delete_branch(input).await {
                 Ok(result) => Ok(CommandValue {
-                    git_delete_branch: Some(result),
+                    git_delete_branch: Some(Box::new(result)),
                     ..Default::default()
                 }),
                 Err(err) => {

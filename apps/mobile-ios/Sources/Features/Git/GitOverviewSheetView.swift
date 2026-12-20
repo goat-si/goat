@@ -4,6 +4,7 @@ import SwiftUI
 public struct GitOverviewSheetView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     @State private var viewModel: GitOverviewViewModel
@@ -84,19 +85,8 @@ public struct GitOverviewSheetView: View {
                             links: viewModel.linkedPullRequests,
                             canEdit: viewModel.canLinkPullRequests,
                             canWatch: viewModel.canWatchPullRequests,
-                            canOpenLink: { link in
-                                ThreadGitPullRequestRouting.canOpen(
-                                    route: viewModel.resolveLinkedPullRequestRoute(link),
-                                    navigator: navigator
-                                )
-                            },
                             onOpen: { link in
-                                guard let route = viewModel.resolveLinkedPullRequestRoute(link),
-                                      let navigator,
-                                      ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator)
-                                else { return }
-                                navigator.dismissPresentation()
-                                navigator.navigate(route)
+                                openLinkedPullRequest(link)
                             },
                             onToggleWatch: { link in
                                 Task { _ = await viewModel.toggleWatch(link) }
@@ -177,7 +167,6 @@ public struct GitOverviewSheetView: View {
                 ) {
                     handleMenuRowTap(row)
                 }
-                rowHairline
             }
 
             if let pullRow = viewModel.pullLatestRow {
@@ -189,7 +178,6 @@ public struct GitOverviewSheetView: View {
                 ) {
                     Task { _ = await viewModel.pullLatest() }
                 }
-                rowHairline
             }
 
             GitOverviewRow(
@@ -201,8 +189,6 @@ public struct GitOverviewSheetView: View {
                 openReviewChanges()
             }
 
-            rowHairline
-
             GitOverviewRow(
                 symbol: "point.topleft.down.curvedto.point.bottomright.up",
                 label: "Branches & worktrees",
@@ -213,8 +199,6 @@ public struct GitOverviewSheetView: View {
             }
 
             if viewModel.canLinkPullRequests {
-                rowHairline
-
                 GitOverviewRow(
                     symbol: "link",
                     label: "Link \(viewModel.terminology.singular)",
@@ -227,27 +211,15 @@ public struct GitOverviewSheetView: View {
             }
         }
         .background(palette.card.color)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
-        )
-    }
-
-    private var rowHairline: some View {
-        Rectangle()
-            .fill(palette.hairlineColor)
-            .frame(height: GoatTokens.Layout.hairlineWidth)
-            .padding(.leading, 56)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     private func worktreeSection(path: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("WORKTREE")
-                .font(.system(size: 12, weight: .bold))
-                .tracking(1)
+            Text("Worktree")
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(palette.foregroundMuted.color)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 8)
 
             Text(path)
                 .font(.footnote)
@@ -256,11 +228,7 @@ public struct GitOverviewSheetView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
                 .background(palette.card.color)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
-                )
+                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
     }
 
@@ -275,12 +243,39 @@ public struct GitOverviewSheetView: View {
                   ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator) else { return }
             navigator.dismissPresentation()
             navigator.navigate(route)
+        case .openExternalURL(let url):
+            openExternalPullRequestURL(url)
         case .dismissAndRunAction(let request):
             let model = viewModel
             closeSheet()
             Task { _ = await model.runAction(request) }
         case .showAlert(let title, let message):
             viewModel.presentAlert(title: title, message: message)
+        }
+    }
+
+    private func openLinkedPullRequest(_ link: ThreadGitLinkedPullRequest) {
+        let canOpenInApp = ThreadGitPullRequestRouting.canOpen(
+            route: viewModel.resolveLinkedPullRequestRoute(link),
+            navigator: navigator
+        )
+        switch viewModel.resolveLinkedPullRequestDestination(link, canOpenInApp: canOpenInApp) {
+        case .inApp(let route):
+            guard let navigator else { return }
+            navigator.dismissPresentation()
+            navigator.navigate(route)
+        case .externalBrowser(let url):
+            openExternalPullRequestURL(url)
+        case nil:
+            viewModel.reportOpenPRFailed()
+        }
+    }
+
+    private func openExternalPullRequestURL(_ url: URL) {
+        openURL(url) { accepted in
+            if !accepted {
+                viewModel.reportOpenPRFailed()
+            }
         }
     }
 
@@ -413,7 +408,7 @@ struct GitSheetHeader: View {
     }
 }
 
-/// One action row inside the grouped `GitOverviewSheetView` card.
+/// One action row inside the grouped `GitOverviewSheetView` card (RN `ListRow` + `ListRowLayout`).
 private struct GitOverviewRow: View {
     @Environment(\.goatPalette) private var palette
     let symbol: String
@@ -424,14 +419,14 @@ private struct GitOverviewRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(alignment: .center, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
                 Image(systemName: symbol)
-                    .font(.system(size: 18, weight: .regular))
+                    .font(.system(size: 20, weight: .regular))
                     .foregroundStyle(palette.icon.color)
                     .frame(width: 24, height: 24)
                     .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(label)
                         .font(.system(size: 16, weight: .regular))
                         .foregroundStyle(palette.foreground.color)
@@ -446,17 +441,111 @@ private struct GitOverviewRow: View {
                 }
 
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.iconMuted.color)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color.opacity(0.55))
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
-            .frame(minHeight: 56, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .frame(minHeight: description == nil ? 56 : 70, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(GoatPlainChromeButtonStyle())
         .opacity(isDisabled ? 0.45 : 1.0)
+        .disabled(isDisabled)
+    }
+}
+
+/// Full-width RN-parity capsule button for Git sheets (`Button.tsx` + `SheetActionButton`):
+/// borderless soft tonal fill when disabled (matching `GitBranches` & `GitCommit` RN screenshots),
+/// solid neutral primary, tonal secondary, or borderless text when enabled.
+struct GitSheetActionButton: View {
+    enum Tone {
+        case primary
+        case secondary
+        case text
+    }
+
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.isEnabled) private var environmentIsEnabled
+    let title: String
+    let systemImage: String
+    let tone: Tone
+    let isDisabled: Bool
+    let action: () -> Void
+
+    init(
+        _ title: String,
+        systemImage: String,
+        tone: Tone = .primary,
+        isDisabled: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.tone = tone
+        self.isDisabled = isDisabled
+        self.action = action
+    }
+
+    private var isEffectivelyDisabled: Bool {
+        isDisabled || !environmentIsEnabled
+    }
+
+    private var backgroundColor: Color {
+        if isEffectivelyDisabled {
+            return palette.groupedCard.color.opacity(0.55)
+        }
+        switch tone {
+        case .primary:
+            return palette.primary.color
+        case .secondary:
+            return palette.groupedCard.color
+        case .text:
+            return .clear
+        }
+    }
+
+    private var foregroundColor: Color {
+        if isEffectivelyDisabled {
+            return palette.foregroundMuted.color
+        }
+        switch tone {
+        case .primary:
+            return palette.primaryForeground.color
+        case .secondary, .text:
+            return palette.foreground.color
+        }
+    }
+
+    private var labelWeight: Font.Weight {
+        switch tone {
+        case .primary: return .semibold
+        case .secondary, .text: return .medium
+        }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 16, weight: .medium))
+                Text(title)
+                    .font(.system(size: 15, weight: labelWeight))
+                    .lineLimit(1)
+                    .minimumScaleFactor(GoatChromeMetrics.pillMinimumScaleFactor)
+                    .allowsTightening(true)
+            }
+            .foregroundStyle(foregroundColor)
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(backgroundColor)
+            )
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(GoatPlainChromeButtonStyle())
         .disabled(isDisabled)
     }
 }

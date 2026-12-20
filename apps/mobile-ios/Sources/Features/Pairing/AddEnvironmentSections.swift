@@ -29,7 +29,7 @@ struct PairedMachinesSection: View {
                             row(machine)
                         }
                     }
-                    .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(palette.groupedCard.color))
+                    .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(RNWorkspaceSurfaces.cardAlt(for: palette)))
                 }
                 if let error = viewModel.pairedMachinesError {
                     Text(error).font(.subheadline).foregroundStyle(palette.danger.color).padding(.horizontal, 16)
@@ -115,13 +115,16 @@ struct IncomingPenLinkCard: View {
         if let state = viewModel.incomingLink {
             VStack(alignment: .leading, spacing: 12) {
                 Text(state == .invalid ? "Invalid pairing link. Scan the QR code again." : "Pair with this machine?")
-                    .font(.callout.weight(.semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
                     .accessibilityAddTraits(.isHeader)
                 if case .ready(let machine) = state {
-                    Text("Unverified machine · \(machine)").font(.subheadline).foregroundStyle(palette.foreground.color)
+                    Text("Unverified machine · \(machine)")
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.foreground.color)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text("Continue only if you expected this invitation. Confirm the code on that machine before you approve.")
-                        .font(.subheadline)
+                        .font(.system(size: 14))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -131,12 +134,23 @@ struct IncomingPenLinkCard: View {
                             viewModel.confirmIncomingLink()
                         }
                     }
-                    PairingPillButton(title: "Cancel") { viewModel.cancelIncomingLink() }
+                    Button {
+                        viewModel.cancelIncomingLink()
+                    } label: {
+                        Text("Cancel")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(GoatPlainChromeButtonStyle())
+                    .accessibilityLabel("Cancel")
                 }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.card.color))
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(RNWorkspaceSurfaces.cardAlt(for: palette)))
         }
     }
 }

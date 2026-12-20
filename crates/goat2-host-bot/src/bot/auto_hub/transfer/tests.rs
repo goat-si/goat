@@ -411,3 +411,29 @@ fn hub_write_and_copy_futures_stay_small_for_debug_stacks() {
         );
     }
 }
+
+pub(in crate::bot::auto_hub) async fn race_idle_copy(owner: &Host, learner: &Host) {
+    wait_receivers_caught_up(owner, &[learner]).await;
+    let g = gates(owner).unwrap();
+    // Suspend reserve_write after it has read the revision, before its peer probe.
+    let writer = g.writes.read().await;
+    let admission = g.admission.lock().await;
+    let v = View::read(owner).await.unwrap();
+    assert_eq!(v.me, v.leader);
+    assert_eq!(v.me, v.hub.owner);
+    assert!(v.hub.ready() && v.fence.is_some());
+    assert!(v.hub.clean.is_none() && v.hub.dirty.is_none());
+    assert!(v.online.contains("second"));
+
+    let idle = tick(owner).await;
+    reserve(owner, &v, None)
+        .await
+        .unwrap_or_else(|e| panic!("first write refused: {e}, idle copy: {idle:?}"))
+        .expect("committed reservation");
+    idle.unwrap();
+    drop(admission);
+    drop(writer);
+    let receipt = super::super::tests::clean(owner).await;
+    assert_eq!(receipt.replica, "second");
+    assert_eq!(receipt.revision, v.hub.revision + 1);
+}

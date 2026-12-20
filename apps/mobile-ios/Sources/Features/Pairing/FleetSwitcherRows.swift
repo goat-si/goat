@@ -145,7 +145,7 @@ struct FleetAllMachinesRow: View {
 
     private var selectionBackground: some View {
         RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(isSelected ? palette.rowSelected.color : Color.clear)
+            .fill(isSelected ? RNWorkspaceSurfaces.threadSelected(for: palette) : Color.clear)
     }
 }
 
@@ -174,8 +174,8 @@ struct FleetMachineRow: View {
                                 .truncationMode(.middle)
                             if isHub {
                                 Text("Hub")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(palette.screen.color)
+                                    .font(GoatTokens.Typography.badge)
+                                    .foregroundStyle(palette.primaryForeground.color)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill(palette.foreground.color))
@@ -194,7 +194,7 @@ struct FleetMachineRow: View {
                 .frame(minHeight: 54)
                 .background(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(isSelected ? palette.rowSelected.color : Color.clear)
+                        .fill(isSelected ? RNWorkspaceSurfaces.threadSelected(for: palette) : Color.clear)
                 )
                 .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
@@ -245,7 +245,7 @@ struct FleetOfflineHubBanner: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.groupedCard.color))
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(RNWorkspaceSurfaces.cardAlt(for: palette)))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)

@@ -73,6 +73,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestDetailV2(target: GoatPullRequestTarget) async throws -> PullRequestDetailRecord {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return try lock.withLock {
             let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
             if let existing = prV2State.detailsByKey[key] { return existing }
@@ -87,6 +88,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestActivity(target: GoatPullRequestTarget) async throws -> PullRequestActivityRecord {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
             let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
             return prV2State.activitiesByKey[key] ?? prV2State.activitiesByKey.values.first ?? PullRequestActivityRecord()
@@ -95,6 +97,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestDiff(target: GoatPullRequestTarget, commit: String?, cursor: String?) async throws -> PullRequestDiffPage {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
             let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
             let pages = prV2State.diffsByKey[key] ?? prV2State.diffsByKey.values.first ?? []
@@ -105,6 +108,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestWithheldDiff(target: GoatPullRequestTarget, path: String, revision: String?) async throws -> DiffFileDetail {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return try lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             if let file = prV2State.withheldByKey[key]?[path] { return file }
@@ -114,6 +118,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestChangeBreakdown(target: GoatPullRequestTarget) async throws -> [PullRequestChangeBreakdownItem] {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return [
             PullRequestChangeBreakdownItem(label: "Code", additions: 342, deletions: 78),
             PullRequestChangeBreakdownItem(label: "Tests", additions: 60, deletions: 11),
@@ -123,11 +128,13 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestFilesViewed(target: GoatPullRequestTarget) async throws -> Set<String> {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock { prV2State.viewedByKey[prV2State.canonicalKey(for: target)] ?? [] }
     }
 
     public func setPullRequestFilesViewed(target: GoatPullRequestTarget, updates: [String: Bool]) async throws -> Set<String> {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             var set = prV2State.viewedByKey[key] ?? []
@@ -141,6 +148,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestStack(target: GoatPullRequestTarget) async throws -> PullRequestStackRecord? {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
             let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
             return prV2State.stacksByKey[key]
@@ -170,4 +178,43 @@ extension PreviewGoatCoreClient {
         return try await loadPullRequestReviewGuide(target: target)
     }
 
+}
+
+extension PreviewGoatCoreClient: PullRequestRoutingVerifying {
+    static let previewRoutingAccountID = "preview-account-1"
+
+    func verifyPreviewExpectedAccount(for target: GoatPullRequestTarget) throws {
+        if let expected = target.expectedAccountId, expected != Self.previewRoutingAccountID {
+            throw GoatCoreError.rpcFailure(message: "Pull request routing account mismatch.")
+        }
+    }
+
+    public func loadPullRequestRoutingOrigin(target: GoatPullRequestTarget) async throws -> PullRequestRoutingOriginIdentity? {
+        try checkForcedError()
+        return lock.withLock {
+            let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
+            let detail = prV2State.detailsByKey[key]
+            let host = target.host ?? detail?.entry.host ?? "github.com"
+            return PullRequestRoutingOriginIdentity(
+                provider: detail?.entry.providerName.lowercased() ?? "github",
+                host: host,
+                accountId: Self.previewRoutingAccountID,
+                projectTitle: detail?.entry.projectName
+            )
+        }
+    }
+
+    public func loadPullRequestRoutingIdentity(environmentID: String, host: String) async throws -> PullRequestRoutingAccountIdentity? {
+        try checkForcedError()
+        return lock.withLock {
+            guard snapshot.machines.contains(where: { $0.id == environmentID }) else { return nil }
+            return PullRequestRoutingAccountIdentity(
+                provider: "github",
+                host: host,
+                accountId: Self.previewRoutingAccountID
+            )
+        }
+    }
+
+    public func reportPullRequestRoutedState(target: GoatPullRequestTarget, state: PrState, isDraft: Bool) async {}
 }

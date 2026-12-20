@@ -50,6 +50,11 @@ public extension PreviewGoatCoreFixtures {
                 checkpoint: ThreadFeedCheckpoint(runID: "run-1", fileCount: 2, additions: 9, deletions: 3),
                 artifacts: [ThreadFeedArtifactRef(id: "turn-artifact-1", artifactID: nil, title: "Suspension cutover plan", pendingSourceItemID: "turn-artifact-1")]
             )),
+            .item(ThreadFeedRetainedItem(id: "preview-mcp-app", createdAt: at(65), runID: "run-1",
+                content: .mcpApp(attachmentID: "preview-mcp-html", title: "Preview status",
+                    reference: GoatMcpAppReference(attachmentID: "preview-mcp-html", server: "Preview",
+                        tool: "read_status", resourceURI: "ui://preview/status", sourceThreadID: threadID,
+                        itemID: "preview-mcp-tool", runID: "run-1", itemRevision: "1")))),
             .message(ThreadFeedMessage(item: followUp, runID: "run-2", createdAt: at(90))),
             .activity(ThreadFeedActivity(
                 id: "r2-boot", createdAt: at(93), runID: "run-2", kind: .commandExecution, lifecycle: .completed, action: .command,

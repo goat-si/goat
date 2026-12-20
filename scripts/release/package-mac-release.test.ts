@@ -9,6 +9,7 @@ import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARY,
+  GOAT2_PEN_BINARIES,
   GOAT2_SERVER_HELPERS,
   cliArchiveFileName,
   cliArchiveStem,
@@ -67,11 +68,10 @@ async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string;
   const binDir = join(resDir, "bin");
   await mkdir(binDir, { recursive: true });
   await writeFile(join(appPath, "Contents", "Info.plist"), "<plist version=\"1.0\"><dict/></plist>");
-  for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, "hc"]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, "hc"]) {
     await writeFile(join(binDir, bin), `#!/bin/sh\necho ${bin}\n`, { mode: 0o755 });
   }
-  // The Pen 2 node the app's goat2-host finds beside itself (build-dev-app.sh copies and signs it).
-  await writeFile(join(binDir, GOAT2_PEN_BINARY), "#!/bin/sh\necho pen\n", { mode: 0o755 });
+  for (const pen of GOAT2_PEN_BINARIES) await writeFile(join(binDir, pen), "#!/bin/sh\necho pen\n", { mode: 0o755 });
   await mkdir(join(resDir, "herdr-core"), { recursive: true });
   await writeFile(join(resDir, "herdr-core", "LICENSE"), "Apache-2.0\n");
   await writeFile(join(resDir, "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
@@ -383,7 +383,7 @@ describe("packageMacRelease", () => {
         commit: TEST_SHA,
         platform: "darwin",
         arch: "arm64",
-        binaries: [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY],
+        binaries: [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES],
       });
 
       // Verify notarytool was called 3 times (app zip, dmg, cli zip) and stapler stapled app + dmg.
@@ -487,11 +487,11 @@ describe("packageMacRelease", () => {
     }
   });
 
-  it("refuses an app without a signed, hardened goat2-pen beside goat2-host before notarizing anything", async () => {
+  for (const penName of GOAT2_PEN_BINARIES) it(`refuses an app without a signed, hardened ${penName} beside goat2-host before notarizing anything`, async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-pen-"));
     try {
       const { appPath, repoRoot, serverRuntimeDir } = await createFakeAppAndRepo(work);
-      const penPath = join(appPath, "Contents", "Resources", "bin", GOAT2_PEN_BINARY);
+      const penPath = join(appPath, "Contents", "Resources", "bin", penName);
       const options = {
         appPath, channel: "nightly", version: NIGHTLY_VERSION, sha: TEST_SHA, outputDir: join(work, "out"),
         identity: TEST_IDENTITY, notaryProfile: "goat-notary", repoRoot, serverRuntimeDir, requireNotarization: true,
@@ -507,8 +507,8 @@ describe("packageMacRelease", () => {
       };
 
       await rm(penPath);
-      await assert.rejects(() => packageMacRelease(options, runnerWith(true)), /Contents\/Resources\/bin\/goat2-pen/u);
-      assert.equal(calls.some((c) => c.program === "xcrun"), false, "no notarization of an app without goat2-pen");
+      await assert.rejects(() => packageMacRelease(options, runnerWith(true)), (e: Error) => e.message.includes(`Contents/Resources/bin/${penName}:`));
+      assert.equal(calls.some((c) => c.program === "xcrun"), false, `no notarization of an app without ${penName}`);
 
       await symlink("/bin/sh", penPath);
       await assert.rejects(() => packageMacRelease(options, runnerWith(true)), /regular file \(not symlink\)/u);
@@ -516,12 +516,12 @@ describe("packageMacRelease", () => {
 
       await writeFile(penPath, "#!/bin/sh\necho pen\n", { mode: 0o755 });
       calls.length = 0;
-      await assert.rejects(() => packageMacRelease(options, runnerWith(false)), /goat2-pen: binary is missing hardened runtime/u);
+      await assert.rejects(() => packageMacRelease(options, runnerWith(false)), (e: Error) => e.message.includes(`${penName}: binary is missing hardened runtime`));
       assert.ok(
         calls.some((c) => c.program === "codesign" && c.args[0] === "--verify" && c.args.at(-1) === penPath),
-        "goat2-pen's own signature is verified",
+        `${penName}'s own signature is verified`,
       );
-      assert.equal(calls.some((c) => c.program === "xcrun"), false, "no notarization of an app with an unhardened goat2-pen");
+      assert.equal(calls.some((c) => c.program === "xcrun"), false, `no notarization of an app with an unhardened ${penName}`);
     } finally {
       await rm(work, { recursive: true, force: true });
     }

@@ -10,19 +10,60 @@
 //! bot chats as the issue asks. Closing a tab keeps its thread, so reopening (most recently
 //! closed first, like reopening a closed view) brings the conversation back.
 
+use std::sync::Arc;
+
 use goat2_contracts::{
     BOT_CHAT_TABS_MAX, BotChatTab, BotChatTabAction, BotId, LogEvent, ModelSelection,
-    ThreadChanged, ThreadKind,
+    ThreadChanged, ThreadKind, bot::closed_at_order_key,
 };
 
-use super::registry;
+use super::{HostBots as _, registry};
 use crate::api::{CommandReply, CommandValue, Reason, command_error};
 use crate::core::Host;
 use crate::core::commands::{NewThread, create_thread, engine_config, start_runtime_mode};
 
+async fn lock_bot_tabs(host: &Host, bot_id: &BotId) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = {
+        let mut map = host
+            .bot_services()
+            .chat_tabs_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.entry(bot_id.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+    lock.lock_owned().await
+}
+
+fn unlock_bot_tabs(host: &Host, bot_id: &BotId, guard: tokio::sync::OwnedMutexGuard<()>) {
+    let mut map = host
+        .bot_services()
+        .chat_tabs_locks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    drop(guard);
+    if let Some(entry) = map.get(bot_id)
+        && Arc::strong_count(entry) == 1
+    {
+        map.remove(bot_id);
+    }
+}
+
 /// `bot_chat_tab`: open, close or reopen one of a bot's chat tabs. Answers with the tab's thread
 /// and the updated profile (also broadcast as `bot_changed`).
 pub(crate) async fn bot_chat_tab(
+    host: &Host,
+    bot_id: &BotId,
+    action: BotChatTabAction,
+) -> CommandReply {
+    let tabs_guard = lock_bot_tabs(host, bot_id).await;
+    let result = bot_chat_tab_locked(host, bot_id, action).await;
+    unlock_bot_tabs(host, bot_id, tabs_guard);
+    result
+}
+
+async fn bot_chat_tab_locked(
     host: &Host,
     bot_id: &BotId,
     action: BotChatTabAction,
@@ -40,7 +81,7 @@ pub(crate) async fn bot_chat_tab(
         BotChatTabAction::Open {
             title,
             model_selection,
-        } => open(host, &bot, title, model_selection)?,
+        } => open_with_max(host, &bot, title, model_selection, BOT_CHAT_TABS_MAX).await?,
         BotChatTabAction::Close { thread_id } => {
             if thread_id == bot.session_thread_id {
                 return Err(command_error(
@@ -99,29 +140,79 @@ pub(crate) async fn bot_chat_tab(
     })
 }
 
+/// Whether a thread's persisted fold and live runtime are completely idle, failing closed when
+/// the fold cannot be read.
+fn is_fold_and_runtime_idle(host: &Host, thread_id: &goat2_contracts::ThreadId) -> bool {
+    let Ok(Some(fold)) = host.store().fold_checked(thread_id) else {
+        return false;
+    };
+    let fold_idle = crate::core::peer_exec::fold_is_idle(&fold)
+        && fold.open_requests.is_empty()
+        && fold.running_child_ids.is_empty()
+        && fold.running_child_registrations.is_empty()
+        && fold.pending_handoff.is_none();
+    if !fold_idle {
+        return false;
+    }
+    host.runtime_of(thread_id)
+        .is_none_or(|rt| !rt.busy && rt.active_run.is_none())
+}
+
+/// Whether a closed chat tab is idle and unattached to active work, so auto-eviction at the
+/// tab cap can delete its thread cleanly without interrupting work or breaking references.
+/// Every check fails closed when underlying state cannot be verified.
+fn is_safe_to_evict(
+    host: &Host,
+    thread_id: &goat2_contracts::ThreadId,
+    cards: &[goat2_contracts::ThreadCard],
+    bound_task_threads: Option<&std::collections::HashSet<String>>,
+) -> bool {
+    if !is_fold_and_runtime_idle(host, thread_id) {
+        return false;
+    }
+    let has_child_or_side_chat = cards.iter().any(|c| {
+        c.parent.as_ref().is_some_and(|p| p.thread_id == *thread_id)
+            || c.side_chat_of.as_ref() == Some(thread_id)
+    });
+    if has_child_or_side_chat {
+        return false;
+    }
+    let has_scheduled_task =
+        bound_task_threads.is_none_or(|threads| threads.contains(thread_id.as_str()));
+    if has_scheduled_task {
+        return false;
+    }
+    if super::waits::has_thread_wait(host, thread_id) {
+        return false;
+    }
+    let has_board = host
+        .board()
+        .threads_root()
+        .join(thread_id.as_str())
+        .join("board")
+        .join("board.jsonl")
+        .exists();
+    !has_board
+}
+
+fn prune_deleted_tabs(host: &Host, bot_id: &BotId) {
+    let _ = update_tabs(host, bot_id, |tabs| {
+        let before = tabs.len();
+        tabs.retain(|t| host.store().card(&t.thread_id).is_some());
+        (tabs.len() != before).then_some(())
+    });
+}
+
 #[allow(clippy::result_large_err)] // reason: returns the contracts CommandError, like the other bot commands
-fn open(
+async fn open_with_max(
     host: &Host,
     bot: &goat2_contracts::BotProfile,
     title: Option<String>,
     model_selection: Option<ModelSelection>,
+    max_tabs: usize,
 ) -> Result<(goat2_contracts::ThreadId, goat2_contracts::BotProfile), crate::api::CommandError> {
-    // A tab whose thread was deleted by hand no longer counts (and leaves the list below).
-    let live = bot
-        .chat_tabs
-        .iter()
-        .filter(|t| host.store().card(&t.thread_id).is_some())
-        .count();
-    if live >= BOT_CHAT_TABS_MAX {
-        // Never drop a tab whose thread still exists: the bot would lose that thread (its brief,
-        // archive and delete would no longer reach it).
-        return Err(command_error(
-            Reason::NotAllowed,
-            format!(
-                "a bot keeps at most {BOT_CHAT_TABS_MAX} more chats, open or closed; delete an old chat's thread first"
-            ),
-        ));
-    }
+    // Validate the requested model before evicting any closed tab, so an invalid request
+    // never deletes an existing conversation.
     let picked = model_selection.is_some();
     let selection = model_selection.unwrap_or_else(|| bot.default_model_selection.clone());
     if picked {
@@ -151,11 +242,106 @@ fn open(
         }
     }
     let selection = super::models::sanitize_selection_options(host, &selection, true);
+
+    // A tab whose thread was deleted by hand no longer counts (and leaves the list below).
+    let live = bot
+        .chat_tabs
+        .iter()
+        .filter(|t| host.store().card(&t.thread_id).is_some())
+        .count();
+    let mut evicted = 0usize;
+    if live >= max_tabs {
+        // When full, delete the oldest idle closed tab(s) (with 7-day soft-delete recovery when
+        // enabled) so daily users who open and close chats never hit a dead end. Never drop a tab
+        // whose thread still exists: only remove entries whose delete_thread succeeds.
+        let mut closed_candidates: Vec<(&str, usize, goat2_contracts::ThreadId)> = bot
+            .chat_tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let at = t.closed_at.as_deref()?;
+                host.store()
+                    .card(&t.thread_id)
+                    .is_some()
+                    .then(|| (at, i, t.thread_id.clone()))
+            })
+            .collect();
+        closed_candidates.sort_by(|a, b| {
+            closed_at_order_key(a.0)
+                .cmp(&closed_at_order_key(b.0))
+                .then(a.1.cmp(&b.1))
+        });
+
+        let cards = host.store().cards();
+        let bound_task_threads: Option<std::collections::HashSet<String>> =
+            host.scheduled_tasks().list_tasks(None).ok().map(|tasks| {
+                tasks
+                    .into_iter()
+                    .filter_map(|t| t.bound_thread_id)
+                    .collect()
+            });
+        let needed = live.saturating_add(1).saturating_sub(max_tabs);
+        for (_, _, candidate_id) in closed_candidates {
+            if evicted >= needed {
+                break;
+            }
+            if !is_safe_to_evict(host, &candidate_id, &cards, bound_task_threads.as_ref()) {
+                continue;
+            }
+            // Re-check fold/runtime idleness right before deletion to narrow any TOCTOU window.
+            if !is_fold_and_runtime_idle(host, &candidate_id) {
+                continue;
+            }
+            if host.delete_thread(&candidate_id).await.is_ok() {
+                let mut view = bot.clone();
+                view.session_thread_id = candidate_id;
+                let _ = super::brief::forget_record(host, &view);
+                // Persist removal immediately so any later failure (create_thread, append,
+                // update_tabs, archive) cannot leave a dangling chat_tabs entry that breaks
+                // Fleet Hub archive export.
+                prune_deleted_tabs(host, &bot.bot_id);
+                evicted += 1;
+            }
+        }
+    }
+
+    // Re-read the bot after any awaited eviction so archive/delete concurrent with eviction
+    // is never bypassed.
+    let current_bot = host
+        .roster_bot(&bot.bot_id)
+        .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
+    if current_bot.archived_at.is_some() {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "this bot is archived; restore it before changing its chats",
+        ));
+    }
+    let live_after = current_bot
+        .chat_tabs
+        .iter()
+        .filter(|t| host.store().card(&t.thread_id).is_some())
+        .count();
+    if live_after >= max_tabs {
+        let closed_live_after = current_bot
+            .chat_tabs
+            .iter()
+            .filter(|t| t.closed_at.is_some() && host.store().card(&t.thread_id).is_some())
+            .count();
+        let message = if closed_live_after == 0 {
+            format!("a bot keeps at most {max_tabs} open chats; close an old chat first")
+        } else {
+            format!(
+                "a bot keeps at most {max_tabs} chats, and every closed chat is still busy or bound to active work; close another chat or wait for it to finish"
+            )
+        };
+        return Err(command_error(Reason::NotAllowed, message));
+    }
+
     // The new chat runs as the bot's session thread runs now (its runtime mode), so a chat tab
     // never widens or narrows what the bot may do.
     let runtime_mode = host
         .store()
-        .card(&bot.session_thread_id)
+        .card(&current_bot.session_thread_id)
         .map(|card| card.engine.runtime_mode)
         .unwrap_or_else(|| start_runtime_mode(None, None));
     let person_title = title
@@ -170,8 +356,10 @@ fn open(
         NewThread {
             project_id: None,
             kind: ThreadKind::Bot,
-            title: person_title.clone().unwrap_or_else(|| bot.name.clone()),
-            bot_id: Some(bot.bot_id.clone()),
+            title: person_title
+                .clone()
+                .unwrap_or_else(|| current_bot.name.clone()),
+            bot_id: Some(current_bot.bot_id.clone()),
             parent: None,
             launched_by: None,
             side_chat_of: None,
@@ -180,26 +368,33 @@ fn open(
         },
     )
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
-    if person_title.is_some() {
-        // A person's title, which the automatic title never replaces (as `rename_thread`).
-        host.append(
-            &card.id,
+    let thread_id = card.id.clone();
+    if person_title.is_some()
+        && let Err(e) = host.append(
+            &thread_id,
             vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
                 title_source: Some(Some(goat2_contracts::TitleSource::Person)),
                 ..Default::default()
             }))],
         )
-        .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+    {
+        let _ = host.delete_thread_hard(&thread_id).await;
+        return Err(command_error(Reason::Internal, e.to_string()));
     }
-    let thread_id = card.id.clone();
-    let updated = update_tabs(host, &bot.bot_id, |tabs| {
+    let updated = match update_tabs(host, &current_bot.bot_id, |tabs| {
         tabs.retain(|t| host.store().card(&t.thread_id).is_some());
         tabs.push(BotChatTab {
             thread_id: thread_id.clone(),
             closed_at: None,
         });
         Some(())
-    })?;
+    }) {
+        Ok(updated) => updated,
+        Err(err) => {
+            let _ = host.delete_thread_hard(&thread_id).await;
+            return Err(err);
+        }
+    };
     Ok((thread_id, updated))
 }
 
@@ -229,519 +424,5 @@ fn update_tabs(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use goat2_contracts::{
-        BotChatTabAction, BotId, ClientFrame, ModelSelection, ProviderInstanceId, ThreadId,
-        ThreadKind,
-    };
-
-    use crate::api::{CommandReply, WsHost};
-    use crate::bot::registry;
-    use crate::core::{Host, HostOptions};
-    use crate::stall::StallRecorder;
-
-    async fn open_host(dir: &std::path::Path) -> Host {
-        let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
-        let host = Host::open(
-            {
-                let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
-                opts.bot_runtime = Some(crate::BotService::FACTORY);
-                opts
-            },
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-            StallRecorder::open(dir).unwrap(),
-        )
-        .unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        host
-    }
-
-    async fn run(host: &Host, frame: ClientFrame) -> CommandReply {
-        Box::pin(host.command(frame)).await
-    }
-
-    fn selection(model: &str) -> ModelSelection {
-        ModelSelection {
-            instance_id: ProviderInstanceId::new("codex"),
-            model: model.into(),
-            options: None,
-        }
-    }
-
-    async fn member(host: &Host) -> goat2_contracts::BotProfile {
-        let reply = run(
-            host,
-            ClientFrame::CreateBot {
-                machine: None,
-                req_id: "r-create".into(),
-                client_request_id: "c-create".into(),
-                name: "Writer".into(),
-                purpose: "Writes".into(),
-                face: goat2_contracts::BotFace {
-                    shape: "circle".into(),
-                    color: "#225588".into(),
-                    goat: false,
-                    image_url: None,
-                    image_crop: None,
-                },
-                model_selection: selection("gpt-5"),
-                approved_fallbacks: None,
-                runtime_mode: None,
-                final_confirm: None,
-            },
-        )
-        .await
-        .expect("create member bot");
-        host.bot(&reply.bot_id.unwrap()).unwrap()
-    }
-
-    async fn tab(host: &Host, key: &str, bot: &BotId, action: BotChatTabAction) -> CommandReply {
-        run(
-            host,
-            ClientFrame::BotChatTab {
-                machine: None,
-                expected_pool_owner: None,
-                req_id: format!("r-{key}"),
-                client_request_id: format!("c-{key}"),
-                bot_id: bot.clone(),
-                action,
-            },
-        )
-        .await
-    }
-
-    fn open(title: Option<&str>) -> BotChatTabAction {
-        BotChatTabAction::Open {
-            title: title.map(str::to_owned),
-            model_selection: None,
-        }
-    }
-
-    fn open_ids(host: &Host, bot: &BotId) -> Vec<ThreadId> {
-        host.bot(bot).unwrap().open_chats()
-    }
-
-    #[tokio::test]
-    async fn chat_tabs_open_close_reopen_last_closed_first_and_survive_a_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = open_host(dir.path()).await;
-        let bot = member(&host).await;
-        let session = bot.session_thread_id.clone();
-        assert!(
-            bot.chat_tabs.is_empty(),
-            "a bot starts with its one session thread"
-        );
-
-        let first = tab(&host, "o1", &bot.bot_id, open(Some("  Release notes  ")))
-            .await
-            .expect("open a chat tab");
-        let t1 = first.thread_id.clone().unwrap();
-        assert_ne!(t1, session);
-        let card = host.store().card(&t1).expect("the tab's thread");
-        assert_eq!(card.kind, ThreadKind::Bot);
-        assert_eq!(card.bot_id.as_ref(), Some(&bot.bot_id));
-        assert_eq!(card.title, "Release notes");
-        assert_eq!(
-            card.engine.model_selection.model, "gpt-5",
-            "inherits the bot's default"
-        );
-        assert_eq!(first.bot.unwrap().chat_tabs.len(), 1);
-
-        let t2 = tab(&host, "o2", &bot.bot_id, open(None))
-            .await
-            .unwrap()
-            .thread_id
-            .unwrap();
-        assert_eq!(host.store().card(&t2).unwrap().title, "Writer");
-        assert_eq!(
-            open_ids(&host, &bot.bot_id),
-            vec![session.clone(), t1.clone(), t2.clone()]
-        );
-
-        // Every chat is the bot's: identity, memory and tools follow; only the session is primary.
-        let view = registry::bot_of_thread(&host, &t1).expect("a tab finds its bot");
-        assert_eq!(view.bot_id, bot.bot_id);
-        assert_eq!(view.session_thread_id, t1, "the bot as seen from the tab");
-        assert!(registry::is_bot_thread(&host, &t2));
-        assert!(registry::test_primary_bot_of_thread(&host, &t1).is_none());
-        assert!(registry::test_primary_bot_of_thread(&host, &session).is_some());
-
-        let refused = tab(
-            &host,
-            "c0",
-            &bot.bot_id,
-            BotChatTabAction::Close {
-                thread_id: session.clone(),
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(refused.reason, "not_allowed");
-        let none_closed = tab(
-            &host,
-            "r0",
-            &bot.bot_id,
-            BotChatTabAction::Reopen { thread_id: None },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(none_closed.reason, "thread_not_found");
-
-        tab(
-            &host,
-            "c1",
-            &bot.bot_id,
-            BotChatTabAction::Close {
-                thread_id: t1.clone(),
-            },
-        )
-        .await
-        .unwrap();
-        tab(
-            &host,
-            "c2",
-            &bot.bot_id,
-            BotChatTabAction::Close {
-                thread_id: t2.clone(),
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(open_ids(&host, &bot.bot_id), vec![session.clone()]);
-        assert!(host.store().card(&t1).is_some(), "closing keeps the thread");
-
-        let back = tab(
-            &host,
-            "r1",
-            &bot.bot_id,
-            BotChatTabAction::Reopen { thread_id: None },
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            back.thread_id.as_ref(),
-            Some(&t2),
-            "the last closed comes back first"
-        );
-        let back = tab(
-            &host,
-            "r2",
-            &bot.bot_id,
-            BotChatTabAction::Reopen { thread_id: None },
-        )
-        .await
-        .unwrap();
-        assert_eq!(back.thread_id.as_ref(), Some(&t1));
-        assert_eq!(
-            open_ids(&host, &bot.bot_id),
-            vec![session.clone(), t1.clone(), t2.clone()],
-            "tab order kept"
-        );
-
-        let stranger = tab(
-            &host,
-            "c3",
-            &bot.bot_id,
-            BotChatTabAction::Close {
-                thread_id: ThreadId::new("t-other"),
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(stranger.reason, "thread_not_found");
-
-        host.shutdown().await;
-        drop(host);
-        let host = open_host(dir.path()).await;
-        assert_eq!(
-            open_ids(&host, &bot.bot_id),
-            vec![session, t1, t2],
-            "tabs are saved with the profile"
-        );
-        host.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn a_tab_keeps_its_own_model_and_never_moves_the_bot_default() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = open_host(dir.path()).await;
-        let bot = member(&host).await;
-        let t1 = tab(&host, "o1", &bot.bot_id, open(None))
-            .await
-            .unwrap()
-            .thread_id
-            .unwrap();
-        let change = |key: &str, thread: &ThreadId, model: &str| ClientFrame::ChangeThread {
-            machine: None,
-            interaction_mode: None,
-            req_id: format!("r-{key}"),
-            client_request_id: format!("c-{key}"),
-            thread_id: thread.clone(),
-            model_selection: Some(selection(model)),
-            runtime_mode: None,
-            follow_up_mode: None,
-        };
-        run(&host, change("m1", &t1, "gpt-5-mini"))
-            .await
-            .expect("change the tab's model");
-        assert_eq!(
-            host.store().card(&t1).unwrap().engine.model_selection.model,
-            "gpt-5-mini"
-        );
-        let stored = host.bot(&bot.bot_id).unwrap();
-        assert_eq!(
-            stored.default_model_selection.model, "gpt-5",
-            "the bot's default stays"
-        );
-        assert_eq!(
-            host.store()
-                .card(&bot.session_thread_id)
-                .unwrap()
-                .engine
-                .model_selection
-                .model,
-            "gpt-5",
-            "the session thread keeps its model"
-        );
-        // The session thread is still the bot's model picker (backward compatible).
-        run(&host, change("m2", &bot.session_thread_id, "gpt-5-codex"))
-            .await
-            .unwrap();
-        assert_eq!(
-            host.bot(&bot.bot_id).unwrap().default_model_selection.model,
-            "gpt-5-codex"
-        );
-        assert_eq!(
-            host.store().card(&t1).unwrap().engine.model_selection.model,
-            "gpt-5-mini"
-        );
-
-        // A picked model on an unknown provider is refused before a thread is made.
-        let before = host.store().cards().len();
-        let refused = tab(
-            &host,
-            "o2",
-            &bot.bot_id,
-            BotChatTabAction::Open {
-                title: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: ProviderInstanceId::new("no-such"),
-                    model: "m".into(),
-                    options: None,
-                }),
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(refused.reason, "invalid_request");
-        assert_eq!(host.store().cards().len(), before);
-        host.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn an_archived_bot_refuses_its_tabs_and_delete_removes_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = open_host(dir.path()).await;
-        let bot = member(&host).await;
-        let t1 = tab(&host, "o1", &bot.bot_id, open(None))
-            .await
-            .unwrap()
-            .thread_id
-            .unwrap();
-        run(
-            &host,
-            ClientFrame::ArchiveBot {
-                machine: None,
-                req_id: "r-a".into(),
-                client_request_id: "c-a".into(),
-                bot_id: bot.bot_id.clone(),
-            },
-        )
-        .await
-        .unwrap();
-        let refused = tab(&host, "o2", &bot.bot_id, open(None)).await.unwrap_err();
-        assert_eq!(refused.reason, "not_allowed");
-        let send = run(
-            &host,
-            ClientFrame::SendInput {
-                machine: None,
-                context_records: None,
-                req_id: "r-s".into(),
-                client_request_id: "c-s".into(),
-                thread_id: t1.clone(),
-                text: "hello".into(),
-                mode: goat2_contracts::InputMode::Followup,
-                attachments: None,
-                workspace_strategy: None,
-                expected_pool_owner: None,
-                model_override: None,
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(
-            send.reason, "not_allowed",
-            "a tab of an archived bot takes no input"
-        );
-        run(
-            &host,
-            ClientFrame::DeleteBot {
-                machine: None,
-                req_id: "r-d".into(),
-                client_request_id: "c-d".into(),
-                bot_id: bot.bot_id.clone(),
-            },
-        )
-        .await
-        .unwrap();
-        assert!(
-            host.store().card(&t1).is_none(),
-            "the bot's tabs go with it"
-        );
-        assert!(host.store().card(&bot.session_thread_id).is_none());
-        host.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn each_tab_keeps_its_own_brief_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = open_host(dir.path()).await;
-        let bot = member(&host).await;
-        let t1 = tab(&host, "o1", &bot.bot_id, open(None))
-            .await
-            .unwrap()
-            .thread_id
-            .unwrap();
-        let record = crate::bot::brief::SessionRecord {
-            default_work_machine_id: None,
-            engine_ref: None,
-            identity: "tab".into(),
-            rules: None,
-            standing_notes: String::new(),
-            exclude_shared_memory: false,
-            final_confirm: false,
-            capabilities: None,
-            capabilities_explicit: None,
-            tools: None,
-            bot_memory_revision: None,
-            delivered_notes: None,
-            usage_at_brief: None,
-            started_at: "2026-12-08T00:00:00Z".into(),
-            notes_section: None,
-        };
-        let view = registry::bot_of_thread(&host, &t1).unwrap();
-        crate::bot::brief::write_record(&host, &view, &record).unwrap();
-        let primary = host.bot(&bot.bot_id).unwrap();
-        assert!(
-            crate::bot::brief::read_record(&host, &primary).is_none(),
-            "a tab's brief never stands in for the session thread's"
-        );
-        assert_eq!(
-            crate::bot::brief::read_record(&host, &view)
-                .unwrap()
-                .identity,
-            "tab"
-        );
-        let tabs_dir = registry::bot_dir(&host.options().data_dir, &bot.bot_id).join("tabs");
-        assert!(tabs_dir.read_dir().unwrap().count() == 1);
-        assert!(
-            !registry::bot_dir(&host.options().data_dir, &bot.bot_id)
-                .join("session.json")
-                .exists()
-        );
-        host.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn archive_holds_each_tab_queue_and_restore_releases_only_its_own_holds() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = open_host(dir.path()).await;
-        let bot = member(&host).await;
-        let t1 = tab(&host, "o1", &bot.bot_id, open(None))
-            .await
-            .unwrap()
-            .thread_id
-            .unwrap();
-        assert!(!host.is_queue_held(&t1));
-        let lifecycle = |key: &str, archive: bool| {
-            let (req_id, client_request_id) = (format!("r-{key}"), format!("c-{key}"));
-            if archive {
-                ClientFrame::ArchiveBot {
-                    machine: None,
-                    req_id,
-                    client_request_id,
-                    bot_id: bot.bot_id.clone(),
-                }
-            } else {
-                ClientFrame::RestoreBot {
-                    machine: None,
-                    req_id,
-                    client_request_id,
-                    bot_id: bot.bot_id.clone(),
-                }
-            }
-        };
-        run(&host, lifecycle("a", true)).await.unwrap();
-        assert!(
-            host.is_queue_held(&t1),
-            "archiving holds the tab's queue: nothing queued starts"
-        );
-        run(&host, lifecycle("r", false)).await.unwrap();
-        assert!(
-            !host.is_queue_held(&t1),
-            "restore releases the hold archiving placed"
-        );
-        host.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn a_full_bot_refuses_a_new_chat_and_never_drops_a_living_tab() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = open_host(dir.path()).await;
-        let bot = member(&host).await;
-        let mut ids = Vec::new();
-        for i in 0..goat2_contracts::BOT_CHAT_TABS_MAX {
-            let id = tab(&host, &format!("o{i}"), &bot.bot_id, open(None))
-                .await
-                .unwrap()
-                .thread_id
-                .unwrap();
-            ids.push(id);
-        }
-        let first = ids[0].clone();
-        tab(
-            &host,
-            "c0",
-            &bot.bot_id,
-            BotChatTabAction::Close {
-                thread_id: first.clone(),
-            },
-        )
-        .await
-        .unwrap();
-        let refused = tab(&host, "full", &bot.bot_id, open(None))
-            .await
-            .unwrap_err();
-        assert_eq!(refused.reason, "not_allowed");
-        assert!(
-            registry::bot_of_thread(&host, &first).is_some(),
-            "the closed tab stays the bot's"
-        );
-        // A tab whose thread was deleted frees its place and leaves the list.
-        host.delete_thread(&first).await.unwrap();
-        let fresh = tab(&host, "room", &bot.bot_id, open(None))
-            .await
-            .unwrap()
-            .thread_id
-            .unwrap();
-        let stored = host.bot(&bot.bot_id).unwrap();
-        assert_eq!(stored.chat_tabs.len(), goat2_contracts::BOT_CHAT_TABS_MAX);
-        assert!(stored.chat_tabs.iter().all(|t| t.thread_id != first));
-        assert!(stored.owns_chat(&fresh));
-        host.shutdown().await;
-    }
-}
+#[path = "chat_tabs_tests.rs"]
+mod tests;

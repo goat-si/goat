@@ -158,7 +158,7 @@ impl T {
                 attachment,
             })
             .await
-            .map(|v| v.attachment_upload.expect("an upload url"))
+            .map(|v| *v.attachment_upload.expect("an upload url"))
     }
 
     async fn put(&self, url: &str, body: Vec<u8>) -> reqwest::Response {
@@ -929,7 +929,7 @@ impl T {
                 attachment,
             })
             .await
-            .map(|v| v.attachment_upload.expect("an upload url"))
+            .map(|v| *v.attachment_upload.expect("an upload url"))
     }
 
     async fn start_with(

@@ -4,6 +4,7 @@ import SwiftUI
 /// Submit stays disabled until the acknowledgement, the email, and DELETE ACCOUNT all match (U4-21).
 public struct SettingsAccountDeletePage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.dismiss) private var dismiss
     @Bindable private var model: SettingsAccountDeleteViewModel
 
     public init(model: SettingsAccountDeleteViewModel) {
@@ -11,72 +12,187 @@ public struct SettingsAccountDeletePage: View {
     }
 
     public var body: some View {
-        List {
-            Section {
-                Text(model.title == SettingsAccountCopy.completeTitle
-                     ? "Your previous cloud account deletion did not finish. Confirm below to retry completing it."
-                     : "Deleting your GOAT Cloud account is permanent and cannot be undone.")
-                    .font(.subheadline)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                Text("Permanently deleted").font(.body.weight(.semibold)).foregroundStyle(palette.foreground.color)
-                Text("• GOAT Cloud account and linked sign-in identity").font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                Text("• Early Access and managed E2EE relay entitlement").font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                Text("• Remote push tokens and mesh account binding").font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                Text("• Offline computers may keep local sessions until they reconnect or you sign out locally.")
-                    .font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                Text("Stays on your computer").font(.body.weight(.semibold)).foregroundStyle(palette.foreground.color)
-                Text("• Local projects and git repositories").font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                Text("• Local thread history in ~/.goat2 (unless you delete local files separately)")
-                    .font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                if let runs = model.activeRunsNote {
-                    Text(runs).font(.subheadline).foregroundStyle(palette.foreground.color)
-                    Text("Active runs will keep working locally, but cloud relay and remote sync will disconnect immediately.")
-                        .font(.caption).foregroundStyle(palette.foregroundMuted.color)
-                }
-            } header: {
-                Text("Before you delete")
-            }
-            Section {
-                Toggle(isOn: $model.acknowledged) {
-                    Text("I understand that deleting my GOAT Cloud account is permanent and cannot be undone.")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // Card 1: Before you delete (danger border + triangle icon)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .foregroundStyle(palette.danger.color)
+                        Text("Before you delete")
+                            .font(.headline)
+                            .foregroundStyle(palette.danger.color)
+                    }
+                    Text(model.title == SettingsAccountCopy.completeTitle
+                         ? "Your previous cloud account deletion did not finish. Confirm below to retry completing it."
+                         : "Deleting your GOAT Cloud account is permanent and cannot be undone.")
                         .font(.subheadline)
-                        .foregroundStyle(palette.foreground.color)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .tint(palette.primary.color)
-                .accessibilityLabel("Confirm permanent account deletion")
-                if model.requiresEmail {
-                    TextField("Type your account email \(model.expectedEmail)", text: $model.typedEmail)
-                        .textContentType(.emailAddress)
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.emailAddress)
-                        #endif
-                        .accessibilityLabel("Account email confirmation")
-                }
-                TextField("Type DELETE ACCOUNT to confirm", text: $model.typedPhrase)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .accessibilityLabel("Type DELETE ACCOUNT")
-                if let error = model.error {
-                    Text(error).font(.subheadline).foregroundStyle(palette.danger.color)
-                }
-                Button(action: { Task { await model.submit() } }) {
-                    Text(model.busy ? "Deleting account…" : (model.title == SettingsAccountCopy.completeTitle ? "Retry completing deletion" : "Permanently delete account"))
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.card.color)
+                .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
+                        .strokeBorder(palette.danger.color.opacity(0.45), lineWidth: 1)
+                )
+
+                // Card 2: Permanently deleted
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Permanently deleted")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(palette.danger.color)
+                        .foregroundStyle(palette.foreground.color)
+                    Text("• GOAT Cloud account and linked sign-in identity")
+                    Text("• Early Access and managed E2EE relay entitlement")
+                    Text("• Remote push tokens and mesh account binding")
+                    Text("• Offline computers may keep local sessions until they reconnect or you sign out locally.")
                 }
-                .disabled(!model.canSubmit)
+                .font(.subheadline)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .settingsPanelCard(palette)
+
+                // Card 3: Stays on your computer
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Stays on your computer")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(palette.foreground.color)
+                    Text("• Local projects and git repositories")
+                    Text("• Local thread history in ~/.goat2 (unless you delete local files separately)")
+                }
+                .font(.subheadline)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .settingsPanelCard(palette)
+
+                // Card 4: Active runs warning (when present)
+                if let runs = model.activeRunsNote {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(runs)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.danger.color)
+                        Text("Active runs will keep working locally, but cloud relay and remote sync will disconnect immediately.")
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.card.color)
+                    .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
+                            .strokeBorder(palette.danger.color.opacity(0.45), lineWidth: 1)
+                    )
+                }
+
+                // Card 5: Confirmation form
+                VStack(alignment: .leading, spacing: 14) {
+                    Toggle(isOn: $model.acknowledged) {
+                        Text("I understand that deleting my GOAT Cloud account is permanent and cannot be undone.")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foreground.color)
+                    }
+                    .tint(palette.primary.color)
+                    .disabled(model.controlsDisabled)
+                    .accessibilityLabel("Confirm permanent account deletion")
+
+                    if model.requiresEmail {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Type your account email (\(model.expectedEmail))")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                            TextField(model.expectedEmail, text: $model.typedEmail)
+                                .textContentType(.emailAddress)
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                .keyboardType(.emailAddress)
+                                #endif
+                                .disabled(model.controlsDisabled)
+                                .settingsBorderedInput()
+                                .accessibilityLabel("Account email confirmation")
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Type DELETE ACCOUNT to confirm")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                        TextField("DELETE ACCOUNT", text: $model.typedPhrase)
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.characters)
+                            #endif
+                            .disabled(model.controlsDisabled)
+                            .settingsBorderedInput()
+                            .accessibilityLabel("Type DELETE ACCOUNT")
+                    }
+
+                    if !model.steps.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Deletion steps")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.foreground.color)
+                            ForEach(Array(model.steps.enumerated()), id: \.offset) { _, step in
+                                HStack {
+                                    Text(step.step).font(.caption).foregroundStyle(palette.foreground.color)
+                                    Spacer()
+                                    Text(step.status).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .background(palette.screen.color)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    if let error = model.error {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .foregroundStyle(palette.danger.color)
+                            Text(error)
+                                .font(.subheadline)
+                                .foregroundStyle(palette.danger.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.danger.color.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    Button {
+                        Task { await model.submit() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if model.controlsDisabled {
+                                ProgressView().tint(palette.primaryForeground.color)
+                            }
+                            Text(model.submitButtonLabel)
+                                .font(.body.weight(.semibold))
+                        }
+                        .foregroundStyle(model.canSubmit || model.controlsDisabled ? palette.primaryForeground.color : palette.foregroundMuted.color)
+                        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                        .background(model.canSubmit || model.controlsDisabled ? palette.danger.color : palette.screen.color)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!model.canSubmit)
+                }
+                .settingsPanelCard(palette)
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 32)
         }
+        .background(palette.screen.color)
         #if os(iOS)
-        .listStyle(.insetGrouped)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .scrollContentBackground(.hidden)
-        .background(palette.screen.color)
         .navigationTitle(model.title)
+        .onChange(of: model.finishedNotice) { _, notice in
+            if notice != nil { dismiss() }
+        }
     }
 }

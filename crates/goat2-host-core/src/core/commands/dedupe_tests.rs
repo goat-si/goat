@@ -1766,10 +1766,12 @@ fn command_value_stays_small_enough_for_the_debug_command_stack() {
 #[test]
 fn a_cached_save_reply_keeps_no_path_and_a_replay_rebuilds_it() {
     let reply: CommandReply = Ok(CommandValue {
-        workspace_file_written: Some(goat2_contracts::workspace_files::WorkspaceFileWritten {
-            relative_path: "notes/PATH-SENTINEL.md".into(),
-            version: Some("sha256:x".into()),
-        }),
+        workspace_file_written: Some(Box::new(
+            goat2_contracts::workspace_files::WorkspaceFileWritten {
+                relative_path: "notes/PATH-SENTINEL.md".into(),
+                version: Some("sha256:x".into()),
+            },
+        )),
         ..Default::default()
     });
     let cached = without_saved_path(&reply);

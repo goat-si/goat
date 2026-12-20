@@ -345,6 +345,7 @@ public enum GoatBotChatCopy {
 
 /// Feed operations from the host, as the native feed receives them (goatBotNativeRowMapper.ts:538-548).
 public enum GoatBotStreamEvent: Sendable, Equatable {
+    case snapshot(GoatBotChatSnapshot)
     case insertRow(GoatBotChatRow)
     /// Append text at offset (UTF-16 units already held); applies only at the held end.
     case appendText(rowID: String, offset: Int, text: String)
@@ -391,12 +392,21 @@ public struct GoatBotHomeSnapshot: Sendable, Equatable {
     public let machineLabel: String
     public let routines: [GoatBotRoutine]
     public let channels: GoatBotChannelsState
+    /// Whether this phone may create, edit and delete the bot's routines. It stays read-only unless the host says so.
+    public let routineAccess: GoatBotRoutineAccess
 
-    public init(botID: String, machineLabel: String, routines: [GoatBotRoutine], channels: GoatBotChannelsState) {
+    public init(
+        botID: String,
+        machineLabel: String,
+        routines: [GoatBotRoutine],
+        channels: GoatBotChannelsState,
+        routineAccess: GoatBotRoutineAccess = .readOnly
+    ) {
         self.botID = botID
         self.machineLabel = machineLabel
         self.routines = routines
         self.channels = channels
+        self.routineAccess = routineAccess
     }
 }
 

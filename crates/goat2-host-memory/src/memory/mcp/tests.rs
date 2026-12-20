@@ -469,6 +469,7 @@ async fn isolated_bot_status_redacts_pending_l1_and_unscoped_bot_forget_preserve
     let _ = svc
         .run_transactional_dream_now(crate::memory::dream::TransactionalDreamOptions {
             force: true,
+            model_policy: Some(crate::memory::dream::DreamModelPolicy::DeterministicOnly),
             require_l1_approval: true,
             episodic_retention: goat2_contracts::MemoryEpisodicRetention::Never,
             ..crate::memory::dream::TransactionalDreamOptions::default()

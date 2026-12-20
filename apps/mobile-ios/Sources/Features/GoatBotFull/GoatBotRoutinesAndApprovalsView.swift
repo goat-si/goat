@@ -15,27 +15,54 @@ public struct GoatBotRoutinesAndApprovalsView: View {
         }
         .background(palette.screen.color.ignoresSafeArea())
         .scrollContentBackground(.hidden)
-        .confirmationDialog(
-            viewModel.pendingRunConfirmation?.title ?? "",
-            // Dismissal runs the cancel-role button; the setter stays empty so Confirm still finds the pending run.
-            isPresented: Binding(get: { viewModel.pendingRunConfirmation != nil }, set: { _ in }),
-            titleVisibility: .visible
-        ) {
-            if let confirmation = viewModel.pendingRunConfirmation {
-                Button(confirmation.confirmText) {
-                    Task { await viewModel.confirmRunNow() }
-                }
-                Button(confirmation.cancelText, role: .cancel) {
-                    viewModel.cancelRunNow()
-                }
-            }
-        } message: {
-            Text(viewModel.pendingRunConfirmation?.message ?? "")
-        }
+        // RN Dialog.confirm is a system alert with Cancel (Dialog.tsx:10-19). A confirmation dialog in this sheet is drawn
+        // as a popover without Cancel on iOS 27.
+        .goatBotConfirmAlert(
+            viewModel.pendingRunConfirmation,
+            alert: \.alert,
+            onDismiss: { viewModel.cancelRunNow() },
+            onConfirm: { confirmation in Task { await viewModel.confirmRunNow(confirmation) } }
+        )
+        .goatBotConfirmAlert(
+            viewModel.routineEdit.pendingDelete,
+            alert: \.alert,
+            onDismiss: { viewModel.cancelDeleteRoutine() },
+            onConfirm: { confirmation in Task { await viewModel.confirmDeleteRoutine(confirmation) } }
+        )
         .task {
             if viewModel.homePhase == .idle {
                 viewModel.reloadHome()
             }
+        }
+    }
+}
+
+extension View {
+    /// Presents `item` as a system alert built from its GoatBotConfirmAlert. Cancel, or the alert closing any other
+    /// way, calls `onDismiss`. The confirm action gets the item it was shown for.
+    func goatBotConfirmAlert<Item>(
+        _ item: Item?,
+        alert: @escaping (Item) -> GoatBotConfirmAlert,
+        onDismiss: @escaping () -> Void,
+        onConfirm: @escaping (Item) -> Void
+    ) -> some View {
+        self.alert(
+            item.map { alert($0).title } ?? "",
+            isPresented: Binding(get: { item != nil }, set: { if !$0 { onDismiss() } }),
+            presenting: item
+        ) { shown in
+            ForEach(Array(alert(shown).actions.enumerated()), id: \.offset) { _, action in
+                switch action.role {
+                case .cancel:
+                    Button(action.title, role: .cancel, action: onDismiss)
+                case .destructive:
+                    Button(action.title, role: .destructive) { onConfirm(shown) }
+                case .standard:
+                    Button(action.title) { onConfirm(shown) }
+                }
+            }
+        } message: { shown in
+            Text(alert(shown).message)
         }
     }
 }
@@ -70,11 +97,6 @@ struct GoatBotRoutinesContent: View {
     }
 
     private var botName: String { viewModel.bot?.name ?? "" }
-
-    /// Footnote only after a connected read, matching the RN listed flag.
-    private var routinesListed: Bool {
-        viewModel.bot?.isConnected == true && viewModel.homePhase == .loaded
-    }
 
     private var needsYou: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -121,6 +143,9 @@ struct GoatBotRoutinesContent: View {
 
     private var routineCard: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if viewModel.showsCheckInForm {
+                GoatBotCheckInFormView(viewModel: viewModel)
+            }
             routineBody
             if viewModel.routines.count > GoatBotRoutineCopy.collapsedCount {
                 Button {
@@ -133,8 +158,8 @@ struct GoatBotRoutinesContent: View {
                 }
                 .buttonStyle(.plain)
             }
-            if routinesListed {
-                Text(GoatBotRoutineCopy.footnote)
+            if let footnote = viewModel.routinesFootnote {
+                Text(footnote)
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -158,7 +183,7 @@ struct GoatBotRoutinesContent: View {
         } else {
             switch viewModel.homePhase {
             case .failed:
-                Button(action: viewModel.reloadHome) {
+                Button { viewModel.reloadHome() } label: {
                     Text(GoatBotRoutineCopy.loadFailed)
                         .font(.subheadline)
                         .foregroundStyle(palette.danger.color)

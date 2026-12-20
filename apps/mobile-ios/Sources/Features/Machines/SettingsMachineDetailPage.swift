@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// Environment detail (SettingsEnvironmentDetailRouteScreen.tsx:269-400).
+/// Environment detail (SettingsEnvironmentDetailRouteScreen.tsx:269-400, SettingsEnvironmentDetail--default-hub-relay.png).
 /// Title is the machine name (RN :270), falling back to the route title when the id is unknown.
 public struct SettingsMachineDetailPage: View {
     @Environment(\.goatPalette) private var palette
     @Bindable private var model: SettingsMachineDetailViewModel
+    @State private var showPermissions = false
+    @State private var showComputerUseAdvanced = false
 
     public init(model: SettingsMachineDetailViewModel) {
         self.model = model
@@ -14,111 +16,94 @@ public struct SettingsMachineDetailPage: View {
         List {
             if model.isMissing {
                 Section {
-                    Text(model.missingCopy).font(.body).foregroundStyle(palette.foregroundMuted.color)
+                    Text(model.missingCopy)
+                        .font(.body)
+                        .foregroundStyle(palette.foregroundMuted.color)
                         .listRowBackground(Color.clear)
                 }
             } else if let connection = model.connection {
-                Section {
-                    Button(action: model.toggleConnection) {
-                        SettingsMachineRowLabel(row: connection)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(connection.accessibilityLabel)
-                    .listRowBackground(palette.groupedCard.color)
-                    if model.connectionExpanded {
-                        Button { Task { await model.reconnect() } } label: {
-                            Label(model.reconnectTitle, systemImage: "arrow.clockwise")
-                                .font(.body)
-                                .foregroundStyle(palette.foreground.color)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(model.reconnectTitle)
-                        .listRowBackground(palette.groupedCard.color)
-                        Button { model.requestRemove() } label: {
-                            Label("Remove", systemImage: "trash")
-                                .font(.body)
-                                .foregroundStyle(palette.danger.color)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(model.removeAccessibility)
-                        .listRowBackground(palette.groupedCard.color)
-                    }
-                } header: {
-                    Text("Connection")
-                }
+                connectionSection(connection)
+
                 if let role = model.hubRole {
+                    hubRoleSection(role)
+                }
+
+                if model.showsProviders {
                     Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text(role.heading).font(.body.weight(.semibold)).foregroundStyle(palette.foreground.color)
-                                Spacer()
-                                if role.showsBadge {
-                                    Text(SettingsMachineCopy.hubBadge)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(palette.screen.color)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 2)
-                                        .background(palette.foreground.color, in: Capsule())
-                                }
-                            }
-                            Text(role.copy).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                            if let sleep = role.sleepNote {
-                                Text(sleep).font(.caption).foregroundStyle(palette.foregroundMuted.color)
-                            }
-                            if let reason = role.disabledReason {
-                                Text(reason).font(.caption).foregroundStyle(palette.foregroundMuted.color)
-                            }
+                        ForEach(model.providerSignInActions) { action in
+                            SettingsMachineActionRow(title: action.title, systemImage: "person.crop.circle",
+                                                     accessibilityLabel: action.title) { model.openProviderSignIn(action) }
+                                .listRowBackground(palette.card.color)
                         }
-                        .listRowBackground(palette.groupedCard.color)
                     } header: {
-                        Text("Hub role")
+                        sectionHeader("Providers")
                     }
                 }
+
+                if let direct = model.directConnection {
+                    directConnectionSection(direct)
+                    directModeSection(direct)
+                    directAddressesSection(direct)
+                }
+
+                if let computerUse = model.computerUse {
+                    computerUseSection(computerUse)
+                }
+
                 if model.showsRoutes {
+                    routesSection
+                }
+
+                if model.showsMemoryEntry {
                     Section {
-                        ForEach(model.routes) { route in
-                            HStack(spacing: 16) {
-                                Image(systemName: route.symbol)
+                        Button {
+                            model.openMemory()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "book")
                                     .font(.body)
                                     .foregroundStyle(palette.icon.color)
                                     .frame(width: 24)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 8) {
-                                        Text(route.label).font(.body).foregroundStyle(palette.foreground.color).lineLimit(1)
-                                        if route.inUse {
-                                            Text("In use")
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundStyle(palette.statusOnline.color)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(palette.statusOnline.color.opacity(0.14), in: Capsule())
-                                        }
-                                    }
-                                    if let address = route.address {
-                                        Text(address).font(.subheadline).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
-                                    }
-                                }
-                            }
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(route.accessibilityLabel)
-                            .listRowBackground(palette.groupedCard.color)
-                        }
-                        if model.showsAddRoute {
-                            Button(action: model.addRoute) {
-                                Label(model.addRouteTitle, systemImage: "plus")
+                                Text("Memory · \(model.title)")
                                     .font(.body)
                                     .foregroundStyle(palette.foreground.color)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(palette.iconMuted.color)
                             }
-                            .buttonStyle(.plain)
-                            .listRowBackground(palette.groupedCard.color)
+                            .contentShape(Rectangle())
                         }
-                    } header: {
-                        Text("Routes")
+                        .buttonStyle(.plain)
+                        .listRowBackground(palette.card.color)
                     }
                 }
+
+                if let error = model.actionError {
+                    Section {
+                        Text(error)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.danger.color)
+                            .textSelection(.enabled)
+                            .listRowBackground(palette.card.color)
+                    }
+                }
+
+                if let notice = model.notice {
+                    Section {
+                        Text(notice)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .textSelection(.enabled)
+                            .listRowBackground(palette.card.color)
+                    }
+                }
+
                 if let note = model.manageNote {
                     Section {
-                        Text(note).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+                        Text(note)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
                             .listRowBackground(Color.clear)
                     }
                 }
@@ -137,10 +122,442 @@ public struct SettingsMachineDetailPage: View {
         } message: {
             Text(model.removePrompt?.message ?? "")
         }
-        .task { await model.load() }
+        .alert(model.setAsHubPrompt?.title ?? "", isPresented: setAsHubPresented) {
+            Button("Cancel", role: .cancel) { model.cancelSetAsHub() }
+            Button("Set as Hub") { Task { await model.confirmSetAsHub() } }
+        } message: {
+            Text(model.setAsHubPrompt?.message ?? "")
+        }
+        .task(id: model.providerConnected) {
+            await model.load()
+            if !Task.isCancelled { await model.observeProviders() }
+        }
+    }
+
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(palette.foregroundMuted.color)
+            .textCase(nil)
+    }
+
+    private func connectionSection(_ connection: SettingsMachineRowModel) -> some View {
+        Section {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill((connection.statusText == "Connected" ? palette.statusOnline : palette.iconMuted).color)
+                            .frame(width: 8, height: 8)
+                            .accessibilityHidden(true)
+                        Image(systemName: connection.machineSymbol)
+                            .font(.footnote)
+                            .foregroundStyle(palette.iconMuted.color)
+                            .accessibilityHidden(true)
+                        Text(connection.label)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(palette.foreground.color)
+                            .lineLimit(1)
+                        if connection.showsHubBadge {
+                            Text(SettingsMachineCopy.hubBadge)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.screen.color)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(palette.foreground.color, in: Capsule())
+                        }
+                    }
+                    if !connection.address.isEmpty {
+                        Text(connection.address)
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
+                    }
+                    Text(connection.statusText)
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Toggle("", isOn: Binding(
+                    get: { model.isConnectionEnabled },
+                    set: { model.setConnectionEnabled($0) }
+                ))
+                .labelsHidden()
+                .tint(palette.primary.color)
+                .accessibilityLabel("Enable \(connection.label)")
+
+                Button(action: model.toggleConnection) {
+                    Image(systemName: "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .rotationEffect(.degrees(model.connectionExpanded ? 180 : 0))
+                        .frame(width: 32, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.settingsRowAction)
+                .accessibilityLabel(connection.accessibilityLabel)
+            }
+            .listRowBackground(palette.card.color)
+
+            if model.connectionExpanded {
+                SettingsMachineActionRow(
+                    title: model.reconnectTitle,
+                    systemImage: "arrow.clockwise",
+                    accessibilityLabel: model.reconnectTitle
+                ) { Task { await model.reconnect() } }
+                    .listRowBackground(palette.card.color)
+
+                SettingsMachineActionRow(
+                    title: "Remove",
+                    systemImage: "trash",
+                    destructive: true,
+                    accessibilityLabel: model.removeAccessibility
+                ) { model.requestRemove() }
+                    .listRowBackground(palette.card.color)
+            }
+        } header: {
+            sectionHeader("Connection")
+        }
+    }
+
+    private func hubRoleSection(_ role: SettingsHubRolePresentation) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(role.heading)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(palette.foreground.color)
+                    Spacer()
+                    if role.showsBadge {
+                        Text(SettingsMachineCopy.hubBadge)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.screen.color)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 3)
+                            .background(palette.foreground.color, in: Capsule())
+                    }
+                }
+                Text(role.copy)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let sleep = role.sleepNote {
+                    Text(sleep)
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let reason = role.disabledReason {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if role.showsSetAsHubButton {
+                    Button {
+                        model.requestSetAsHub()
+                    } label: {
+                        Text("Set as Hub")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.screen.color)
+                            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                            .background(role.canSetAsHub ? palette.foreground.color : palette.iconMuted.color.opacity(0.4))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.settingsRowAction)
+                    .disabled(!role.canSetAsHub)
+                    .padding(.top, 4)
+                }
+            }
+            .padding(.vertical, 4)
+            .listRowBackground(palette.card.color)
+        } header: {
+            sectionHeader("Hub role")
+        }
+    }
+
+    private func directConnectionSection(_ direct: SettingsDirectConnectionInfo) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: direct.symbol)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(palette.icon.color)
+                    Text(direct.title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(palette.foreground.color)
+                }
+                Text(direct.detail)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let explanation = direct.zeroDirectExplanation {
+                    Text(explanation)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let cause = direct.causeCode {
+                    Text("Cause: \(cause)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .textSelection(.enabled)
+                }
+                Text("Active path: \(direct.activePathLabel)")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foreground.color)
+                if let relays = direct.relaysSummary {
+                    Text("Relays this phone dials: \(relays)")
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .textSelection(.enabled)
+                }
+                Button {
+                    Task { await model.tryDirectConnection() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if model.tryingDirect {
+                            ProgressView().tint(palette.screen.color)
+                        } else {
+                            Image(systemName: "bolt")
+                        }
+                        Text(model.tryingDirect ? "Trying direct connection…" : "Try direct connection")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .foregroundStyle(palette.screen.color)
+                    .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(direct.canTryDirect ? palette.foreground.color : palette.iconMuted.color.opacity(0.65))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.settingsRowAction)
+                .disabled(!direct.canTryDirect || model.tryingDirect)
+                .padding(.top, 2)
+            }
+            .padding(.vertical, 4)
+            .listRowBackground(palette.card.color)
+        } header: {
+            sectionHeader("Direct connection")
+        }
+    }
+
+    private func directModeSection(_ direct: SettingsDirectConnectionInfo) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                if let mode = direct.directMode {
+                    HStack(spacing: 4) {
+                        ForEach(SettingsDirectMode.allCases) { option in
+                            let selected = option == mode
+                            Text(option.label)
+                                .font(.caption.weight(selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? palette.foreground.color : palette.foregroundMuted.color)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                                .padding(.horizontal, 6)
+                                .background(selected ? palette.card.color : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                    .padding(4)
+                    .background(palette.screen.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    ForEach(direct.directModeNotes, id: \.self) { note in
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Text("Change this on \(model.title): Settings › Machines › Direct connections.")
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                } else if let unavailable = direct.directModeUnavailableText {
+                    Text(unavailable)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+            }
+            .padding(.vertical, 4)
+            .listRowBackground(palette.card.color)
+        } header: {
+            sectionHeader("This computer's direct mode")
+        }
+    }
+
+    private func directAddressesSection(_ direct: SettingsDirectConnectionInfo) -> some View {
+        Section {
+            let addresses = model.allDirectAddresses
+            if addresses.isEmpty {
+                Text("No direct addresses saved for \(model.title).")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .listRowBackground(palette.card.color)
+            } else {
+                ForEach(addresses) { entry in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.address)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(palette.foreground.color)
+                            Text(entry.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                        }
+                        Spacer()
+                        if entry.isUserAdded {
+                            Button {
+                                model.removeDirectAddress(entry.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .foregroundStyle(palette.danger.color)
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.settingsRowAction)
+                            .accessibilityLabel("Remove \(entry.address)")
+                        }
+                    }
+                    .listRowBackground(palette.card.color)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                if let error = model.directAddressError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(palette.danger.color)
+                }
+                HStack(spacing: 8) {
+                    TextField("IP address or name.ts.net, with an optional port", text: $model.directAddressInput)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        #endif
+                        .settingsBorderedInput()
+                    Button {
+                        model.addDirectAddress()
+                    } label: {
+                        SettingsPrimaryPillLabel(title: "+ Add", compact: true)
+                    }
+                    .buttonStyle(.settingsRowAction)
+                }
+            }
+            .listRowBackground(palette.card.color)
+        } header: {
+            sectionHeader("Direct addresses")
+        }
+    }
+
+    private func computerUseSection(_ info: SettingsComputerUseReadinessInfo) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(info.summary)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foreground.color)
+                if !info.steps.isEmpty {
+                    Button {
+                        showComputerUseAdvanced.toggle()
+                    } label: {
+                        Text(showComputerUseAdvanced ? "Hide advanced" : "Advanced")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                    }
+                    .buttonStyle(.settingsRowAction)
+                    if showComputerUseAdvanced {
+                        ForEach(Array(info.steps.enumerated()), id: \.offset) { idx, step in
+                            Text("\(idx + 1). \(step)")
+                                .font(.caption)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                        }
+                        Text("Permissions must be granted on this host's desktop.")
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                }
+                if let error = info.error {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(palette.danger.color)
+                }
+            }
+            .padding(.vertical, 4)
+            .listRowBackground(palette.card.color)
+        } header: {
+            sectionHeader("Computer use")
+        }
+    }
+
+    private var routesSection: some View {
+        Section {
+            if !model.permissionScopes.isEmpty {
+                DisclosureGroup("Your permissions", isExpanded: $showPermissions) {
+                    ForEach(model.permissionScopes) { scope in
+                        HStack {
+                            Text(scope.label)
+                                .font(.subheadline)
+                                .foregroundStyle(palette.foreground.color)
+                            Spacer()
+                            Text(scope.granted ? "Allowed" : "Not granted")
+                                .font(.caption)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                        }
+                    }
+                }
+                .listRowBackground(palette.card.color)
+            }
+            ForEach(model.routes) { route in
+                HStack(spacing: 16) {
+                    Image(systemName: route.symbol)
+                        .font(.body)
+                        .foregroundStyle(palette.icon.color)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text(route.label)
+                                .font(.body)
+                                .foregroundStyle(palette.foreground.color)
+                                .lineLimit(1)
+                            if route.inUse {
+                                Text("In use")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(palette.statusOnline.color)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(palette.statusOnline.color.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        if let address = route.address {
+                            Text(address)
+                                .font(.subheadline)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(route.accessibilityLabel)
+                .listRowBackground(palette.card.color)
+            }
+            if model.showsAddRoute {
+                SettingsMachineActionRow(
+                    title: model.addRouteTitle,
+                    systemImage: "plus",
+                    accessibilityLabel: model.addRouteTitle,
+                    action: model.addRoute
+                )
+                .listRowBackground(palette.card.color)
+            }
+        } header: {
+            sectionHeader("Routes")
+        }
     }
 
     private var promptPresented: Binding<Bool> {
         Binding(get: { model.removePrompt != nil }, set: { if !$0 { model.cancelRemove() } })
+    }
+
+    private var setAsHubPresented: Binding<Bool> {
+        Binding(get: { model.setAsHubPrompt != nil }, set: { if !$0 { model.cancelSetAsHub() } })
     }
 }

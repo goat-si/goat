@@ -701,12 +701,15 @@ impl HostClient {
             client_request_id,
         };
         let value = self.send_command(&req_id, &frame, COMMAND_TIMEOUT).await?;
-        value.and_then(|v| v.phone_invite).ok_or_else(|| {
-            CliOutcome::error(
-                "protocol_error",
-                "goat2-host returned an empty phone invite response",
-            )
-        })
+        value
+            .and_then(|v| v.phone_invite)
+            .map(|invite| *invite)
+            .ok_or_else(|| {
+                CliOutcome::error(
+                    "protocol_error",
+                    "goat2-host returned an empty phone invite response",
+                )
+            })
     }
 
     /// Gracefully closes the WebSocket connection.

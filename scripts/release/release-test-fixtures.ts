@@ -4,7 +4,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, GOAT2_SERVER_HELPERS, legacyUpdateCompatEntries, requiredServerArchiveEntries,
+  GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SERVER_HELPERS, legacyUpdateCompatEntries, releaseServerArchiveEntries,
   type CrossArch, type ReleasePlatform,
 } from "./release-types.ts";
 import { buildMinimalElfBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
@@ -58,13 +58,12 @@ export async function seedCrossPlatformRepo(
   await writeFile(join(electronDist, "resources", "default_app.asar"), "default");
   const binBytes = platform === "windows" ? buildMinimalPeBuffer(arch) : buildMinimalElfBuffer(arch);
   await writeFile(join(electronDist, platform === "windows" ? "electron.exe" : "electron"), withElectronFuseWire(binBytes, platform));
-  for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES]) {
     const name = platform === "windows" ? `${bin}.exe` : bin;
     // goat2-host carries its version stamp the way option_env!("GOAT2_BUILD_VERSION") embeds it.
     const bytes = bin === "goat2-host" ? Buffer.concat([binBytes, Buffer.from(TEST_BUILD_VERSION)]) : binBytes;
     await writeFile(join(binDir, name), bytes, { mode: 0o755 });
   }
-  await writeFile(join(binDir, platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY), binBytes, { mode: 0o755 });
   // What scripts/release/fetch-server-runtime.ts lays out: the pinned Node, and hc where the target ships it.
   const serverRuntimeDir = join(baseDir, "server-runtime");
   const nodeRel = platform === "windows" ? join("node", "node.exe") : join("node", "bin", "node");
@@ -112,7 +111,7 @@ export async function seedServerPieces(
   omit: readonly string[] = [],
 ): Promise<void> {
   const seeded = new Set(["LICENSE", "NOTICE", "runtime-manifest.json", ...GOAT2_CLI_BINARIES.flatMap((b) => [b, `${b}.exe`])]);
-  for (const rel of [...requiredServerArchiveEntries(platform, arch), ...legacyUpdateCompatEntries(platform, arch)]) {
+  for (const rel of [...releaseServerArchiveEntries(platform, arch), ...legacyUpdateCompatEntries(platform, arch)]) {
     if (seeded.has(rel) || omit.includes(rel)) continue;
     if (rel.endsWith("/")) {
       await mkdir(join(rootDir, rel), { recursive: true });
@@ -127,6 +126,8 @@ export async function seedServerPieces(
         rel === "onnxruntime.dll" ||
         rel === "goat2-pen" ||
         rel === "goat2-pen.exe" ||
+        rel === "goat2-pen-rust" ||
+        rel === "goat2-pen-rust.exe" ||
         rel === "cua-driver" ||
         rel === "cua-cursor-theme" ||
         rel === "cua-driver.exe" ||

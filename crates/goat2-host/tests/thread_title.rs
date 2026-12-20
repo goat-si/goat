@@ -1227,13 +1227,23 @@ async fn host_title_regeneration_works_with_non_codex_engine_claude() {
             "clientRequestId": "set-1",
             "textGenerationModelSelection": {
                 "instanceId": "claudeAgent",
-                "model": "claude-haiku-4-5-20251001"
+                "model": "claude-haiku-4-5"
             }
         })))
         .await
         .unwrap();
 
     let id = answered_thread(&t, "claude-title").await;
+    // Exercise routing after discovery. Before the catalog arrives, even an unlisted
+    // model can run, so the result would depend on when the background probe finishes.
+    let providers = t
+        .host
+        .providers_ready(goat2_host::providers::FIRST_LIST_WAIT)
+        .await
+        .expect("provider list");
+    assert!(providers.iter().any(|entry| {
+        entry.instance_id.as_str() == "claudeAgent" && !entry.probe.models.is_empty()
+    }));
     t.host
         .command(regenerate_frame("regen-claude", &id))
         .await

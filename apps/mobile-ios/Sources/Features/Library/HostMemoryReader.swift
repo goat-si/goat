@@ -42,7 +42,6 @@ public enum HostMemoryReader {
     }
 
     private static let comment = regex("<!--([\\s\\S]*?)-->")
-    private static let fence = regex("^\\s{0,3}(`{3,}|~{3,})")
     private static let codeSpanOrComment = regex("(`+)[^`]*?\\1|<!--[\\s\\S]*?-->")
     private static let codeSpan = regex("(`+)[^`]*?\\1")
     private static let runOfBlanks = regex("[ \\t]{2,}")
@@ -180,8 +179,8 @@ public enum HostMemoryReader {
                 raw = String(raw[close.upperBound...])
                 if raw.trimmingCharacters(in: .whitespaces).isEmpty { continue }
             }
-            if let marker = firstGroup(fence, 1, in: raw) {
-                openFence = marker
+            if let marker = FenceOpenerScan.parse(raw, indent: .threeWhitespace) {
+                openFence = marker.fence
                 pending = nil
                 continue
             }

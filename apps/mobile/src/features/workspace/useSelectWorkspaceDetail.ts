@@ -90,7 +90,18 @@ export function isWorkspaceDetailTapStillValid(
   snapshot: WorkspaceDetailTapSnapshot,
 ): boolean {
   if (detail.name === "PullRequest") return true;
-  if (snapshot.resolvedTarget.kind === "blocked") return false;
+  const params =
+    detail.name === "GoatBot"
+      ? (detail.params as
+          | { readonly taskId?: string; readonly botId?: string; readonly rosterEnvironmentId?: string }
+          | undefined)
+      : undefined;
+  const isMainBotTap =
+    detail.name === "GoatBot" &&
+    params?.botId === undefined &&
+    params?.taskId === undefined &&
+    params?.rosterEnvironmentId === undefined;
+  if (snapshot.resolvedTarget.kind === "blocked" && !isMainBotTap) return false;
   const context = readPassiveGoatBotTargetContext();
   const catalog = context.catalog;
   if (detail.name === "Thread") {
@@ -100,13 +111,27 @@ export function isWorkspaceDetailTapStillValid(
     if (catalog !== null && catalog.isReady && !catalog.entries.has(envId)) return false;
     return !isEnvironmentConnectionRefused(envId);
   }
-  if (!context.poolRouteLive) return false;
   const nowPoolRoute = context.poolRoute;
   const nowPoolKey = poolRouteKeyOf(nowPoolRoute);
   const nowHome = context.homeEnvironmentId;
   // Both explicit roster taps and normal taps must abort if home computer or Pool owner drifted.
   if (nowPoolKey !== snapshot.poolRouteKey || nowHome !== snapshot.homeEnvironmentId) {
     return false;
+  }
+  const nowTarget: ResolvedGoatBotTarget = resolvePassiveBotTarget(params);
+  // The main GOAT Bot tile stays pressable while offline/reconnecting/refused/unconfigured so
+  // GoatBotScreen can render its availability & recovery UI instead of stranding split view on
+  // WorkspaceEmptyDetail. Still abort if home/pool drifted or if a blocked tap morphed into a
+  // live target while deferred.
+  if (isMainBotTap && snapshot.resolvedTarget.kind === "blocked") {
+    return nowTarget.kind === "blocked";
+  }
+  if (!context.poolRouteLive) {
+    return (
+      isMainBotTap &&
+      snapshot.resolvedTarget.kind === "unresolved" &&
+      nowTarget.kind === "unresolved"
+    );
   }
   if (snapshot.explicitRosterEnvironmentId !== null) {
     const envId = EnvironmentId.make(snapshot.explicitRosterEnvironmentId);
@@ -116,11 +141,13 @@ export function isWorkspaceDetailTapStillValid(
       return false;
     }
   }
-  if (nowHome !== null && isEnvironmentConnectionRefused(nowHome)) return false;
-  const params = detail.params as
-    | { readonly taskId?: string; readonly botId?: string; readonly rosterEnvironmentId?: string }
-    | undefined;
-  const nowTarget: ResolvedGoatBotTarget = resolvePassiveBotTarget(params);
+  if (nowHome !== null && isEnvironmentConnectionRefused(nowHome)) {
+    return (
+      isMainBotTap &&
+      snapshot.resolvedTarget.kind === "unresolved" &&
+      nowTarget.kind === "unresolved"
+    );
+  }
   if (nowTarget.kind === "blocked") return false;
   if (snapshot.resolvedTarget.kind === "resolved") {
     if (nowTarget.kind !== "resolved") return false;

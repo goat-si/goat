@@ -17,7 +17,15 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     public var showGoatBotThreads: Bool?
     public var workingShelfEnabled: Bool?
     public var goatBotLocalAlerts: Bool?
+    /// RN goatBotRef (mobile-preferences.ts:129): the GOAT Bot this device saved, on its computer.
+    public var goatBotRef: SettingsGoatBotRef?
+    /// RN goatBotEnvironmentId (mobile-preferences.ts:130-134): the computer picked by hand for GOAT Bot.
+    public var goatBotEnvironmentId: String?
+    /// What local alerts show on the lock screen (mobile-preferences.ts:143-144); unset means safe_generic.
+    public var goatBotLockScreenPreview: GoatBotLockScreenPreview?
     public var onboardingChecklistDismissed: Bool?
+    public var onboardingCheckpointJson: String?
+    public var voiceTranscriptionEnvironmentId: String?
     public var themeMode: SettingsThemeMode?
     public var themeId: String?
     public var lightThemeId: String?
@@ -56,6 +64,8 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     public var resolvedWorkingShelfEnabled: Bool { workingShelfEnabled ?? true }
     /// RN reads goatBotLocalAlerts !== false.
     public var resolvedGoatBotLocalAlerts: Bool { goatBotLocalAlerts ?? true }
+    /// RN lockScreenPreviewOf (state/preferences.ts:168-174): only an explicit "full" shows content.
+    public var resolvedGoatBotLockScreenPreview: GoatBotLockScreenPreview { goatBotLockScreenPreview ?? .safeGeneric }
     /// RN reads onboardingChecklistDismissed === true.
     public var resolvedOnboardingChecklistDismissed: Bool { onboardingChecklistDismissed ?? false }
     /// RN normalizeMobileThemeMode falls back to system.
@@ -114,7 +124,14 @@ extension SettingsPreferenceDocument {
         showGoatBotThreads = object["showGoatBotThreads"] as? Bool
         workingShelfEnabled = object["workingShelfEnabled"] as? Bool
         goatBotLocalAlerts = object["goatBotLocalAlerts"] as? Bool
+        goatBotRef = SettingsGoatBotRef(jsonObject: object["goatBotRef"])
+        if let picked = object["goatBotEnvironmentId"] as? String, !picked.isEmpty { goatBotEnvironmentId = picked }
+        goatBotLockScreenPreview = (object["goatBotLockScreenPreview"] as? String).flatMap(GoatBotLockScreenPreview.init(rawValue:))
         onboardingChecklistDismissed = object["onboardingChecklistDismissed"] as? Bool
+        onboardingCheckpointJson = object["onboardingCheckpointJson"] as? String
+        if let voiceEnv = object["voiceTranscriptionEnvironmentId"] as? String, !voiceEnv.isEmpty {
+            voiceTranscriptionEnvironmentId = voiceEnv
+        }
         themeMode = (object["themeMode"] as? String).flatMap(SettingsThemeMode.init(rawValue:))
         themeId = SettingsThemeID.canonical(object["themeId"] as? String)
         lightThemeId = SettingsThemeID.canonical(object["lightThemeId"] as? String)
@@ -147,7 +164,12 @@ extension SettingsPreferenceDocument {
         put("showGoatBotThreads", showGoatBotThreads)
         put("workingShelfEnabled", workingShelfEnabled)
         put("goatBotLocalAlerts", goatBotLocalAlerts)
+        put("goatBotRef", goatBotRef?.jsonObject)
+        put("goatBotEnvironmentId", goatBotEnvironmentId)
+        put("goatBotLockScreenPreview", goatBotLockScreenPreview?.rawValue)
         put("onboardingChecklistDismissed", onboardingChecklistDismissed)
+        put("onboardingCheckpointJson", onboardingCheckpointJson)
+        put("voiceTranscriptionEnvironmentId", voiceTranscriptionEnvironmentId)
         put("themeMode", themeMode?.rawValue)
         put("themeId", themeId)
         put("lightThemeId", lightThemeId)
@@ -173,7 +195,8 @@ extension SettingsPreferenceDocument {
         guard let number = value as? NSNumber else { return nil }
         let double = number.doubleValue
         guard double.isFinite else { return nil }
-        return Int(double.rounded())
+        // Int(exactly:) returns nil out of range, where Int(_:) would trap (a migrated RN value such as 1e20).
+        return Int(exactly: double.rounded())
     }
 
     private static func finiteNumber(_ value: Any?) -> Double? {
@@ -208,4 +231,12 @@ public struct SettingsThreadProjectRef: Equatable, Sendable {
         self.environmentId = environmentId
         self.projectId = projectId
     }
+}
+
+/// RN goatBotLockScreenPreview (mobile-preferences.ts:143-144): what this device's local alerts show on the lock screen.
+public enum GoatBotLockScreenPreview: String, Equatable, Sendable {
+    /// "GOAT" and the kind of update only.
+    case safeGeneric = "safe_generic"
+    /// Thread names and message previews.
+    case full
 }

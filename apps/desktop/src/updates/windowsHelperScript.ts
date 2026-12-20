@@ -296,7 +296,7 @@ function Test-OwnedPath([string[]]$Paths, [string]$Path) {
 
 function Stop-OwnedInstallSidecars([string]$Dir) {
   $root = $Dir.TrimEnd('\')
-  $owned = @('resources\bin\goat2-host.exe', 'resources\bin\goat2-screen-cell.exe', 'resources\bin\goat2-acp-mcp-bridge.exe', 'resources\bin\goat2-pen.exe', 'resources\bin\cua-driver.exe', 'resources\bin\cua-driver-uia.exe', 'resources\bin\cua-cursor-theme.exe', 'resources\bin\hc.exe', 'resources\bin\conpty\x64\OpenConsole.exe')
+  $owned = @('resources\bin\goat2-host.exe', 'resources\bin\goat2-screen-cell.exe', 'resources\bin\goat2-acp-mcp-bridge.exe', 'resources\bin\goat2-pen.exe', 'resources\bin\goat2-pen-rust.exe', 'resources\bin\cua-driver.exe', 'resources\bin\cua-driver-uia.exe', 'resources\bin\cua-cursor-theme.exe', 'resources\bin\hc.exe', 'resources\bin\conpty\x64\OpenConsole.exe')
   $paths = @($owned | ForEach-Object { [IO.Path]::Combine($root, $_) })
   foreach ($p in (Get-Process)) {
     $path = $null

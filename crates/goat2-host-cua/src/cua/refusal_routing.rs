@@ -70,6 +70,7 @@ const TIER1_HARD_BLOCK_CODES: &[&str] = &[
     "stopped",
     "stopped_by_person",
     "aborted_by_user",
+    "input_cancelled",
     "user_intervened",
     "user_interacting",
     "user_actively_typing",
@@ -85,6 +86,7 @@ const TIER1_HARD_BLOCK_CODES: &[&str] = &[
     "app_excluded",
     // A protected vault or one-time-code app (password managers, authenticators, wallets).
     "hard_denied_app",
+    "computer_denylist_refused",
     "blocked_url",
     "private",
     "private_mode",
@@ -303,6 +305,13 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: None,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
+        "inter_field_fresh_view_blocked" => PassThroughGuidance {
+            reason: "The window needs a fresh observation before acting on another field; nothing was sent.",
+            next_step: "Call app.observe() to capture a fresh view of the window before acting on the next field.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
         "screenshot_required" => PassThroughGuidance {
             reason: "No cached backing frame matches this window; nothing was sent.",
             next_step: "Take a fresh app.screenshot() before clicking pixels.",
@@ -379,6 +388,13 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         "wm_chord_unavailable" | "modified_pointer_unavailable" => PassThroughGuidance {
             reason: "This shortcut or modified drag cannot be delivered on this desktop route; nothing was sent.",
             next_step: "Use a menu item, an element number, an unmodified gesture, or request foreground control.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "linux_hyprland_plugin_abi" | "linux-hyprland-plugin-abi" => PassThroughGuidance {
+            reason: "The Hyprland agent input plugin is incompatible with Hyprland >= 0.57 (CWindow::getPID vs window->backend().pid()); nothing was sent.",
+            next_step: "Rebuild the Hyprland plugin against Hyprland >= 0.57 (window->backend().pid()), or continue using AT-SPI element actions (app.observe()) or app.bringToFront().",
             next_call: Some("await app.observe()"),
             playbook: None,
             recovery_action: RecoveryAction::UseDifferentTool,
@@ -533,11 +549,15 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "password_field_protected"
             | "private_mode"
             | "private"
-            | "screen_locked",
+            | "screen_locked"
+            | "app_excluded"
+            | "hard_denied_app"
+            | "computer_denylist_refused",
         ) => RecoveryAction::AskUser,
         Some(
             "stopped_by_person"
             | "aborted_by_user"
+            | "input_cancelled"
             | "session_0"
             | "non_interactive_session"
             | "display_unavailable"
@@ -773,6 +793,10 @@ pub fn static_app_error_text(code: &str) -> Option<(&'static str, &'static str)>
         "private_mode" | "private" => Some((
             "Private mode",
             "Nothing was sent. Ask the person to leave private mode before continuing.",
+        )),
+        "app_excluded" => Some((
+            "Application excluded from computer use",
+            "This application is excluded from computer use by safety or denylist policy; nothing was sent. Ask the person to handle this step directly.",
         )),
         "confirmation_required" => Some((
             "Confirmation required",

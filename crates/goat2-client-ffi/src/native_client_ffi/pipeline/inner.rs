@@ -47,6 +47,12 @@ impl MegazordInner {
         .map_err(|e| FfiNativeClientError::InvalidConfig {
             reason: e.to_string(),
         })?;
+        let composer_outbox = ComposerOutboxHandle::from_conversations_path(
+            &config.conversations_db_path,
+        )
+        .map_err(|e| FfiNativeClientError::InvalidConfig {
+            reason: e.to_string(),
+        })?;
         let shell_cache = match config.shell_store_path {
             Some(path) => CacheShellHandle::new(path, config.shell_cache),
             None => CacheShellHandle::from_conversations_path(
@@ -77,7 +83,7 @@ impl MegazordInner {
             engine,
             workspace: WorkspaceHandle::new(),
             thread_session: ThreadSessionHandle::new(),
-            composer_outbox: ComposerOutboxHandle::new(),
+            composer_outbox,
             conversation_cache,
             shell_cache,
             diff_read: DiffReadStoreHandle::new(default_diff_parse_config()),

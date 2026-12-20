@@ -17,7 +17,7 @@ struct ThreadFeedTapRecognizer: UIViewRepresentable {
     static func ignoresTouch(on view: UIView) -> Bool {
         var current: UIView? = view
         while let candidate = current {
-            if candidate is UITextField { return true }
+            if candidate is UINavigationBar || candidate is UITextField { return true }
             if let textView = candidate as? UITextView, textView.isEditable { return true }
             current = candidate.superview
         }

@@ -196,7 +196,17 @@ public enum MermaidThemeVariables {
 /// Preserves chained edges (`A --> B --> C`), mixed XY series (`bar` + `line`), and flow direction,
 /// and falls back cleanly to raw source when unsupported block constructs would otherwise be misrepresented.
 public enum MermaidParser {
+    // Keep the long sequence-message case supported. Check bytes before making
+    // trimmed copies, line arrays or Character buffers, even for comment lines.
+    private static let maxSourceBytes = 640 * 1024
+    private static let maxStatements = 1_024
+    private static let maxFlowNodes = 128
+    private static let maxFlowEdges = 256
+
     public static func parse(_ rawSource: String) -> ParsedMermaidDiagram {
+        guard rawSource.utf8.count <= maxSourceBytes else {
+            return ParsedMermaidDiagram(diagramType: .unknown, rawSource: rawSource, isFallback: true)
+        }
         let trimmed = rawSource.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return ParsedMermaidDiagram(diagramType: .unknown, rawSource: rawSource, isFallback: true)
@@ -208,8 +218,8 @@ public enum MermaidParser {
         }
 
         // Preserve any semicolon-separated statements on the directive header line (e.g. `flowchart LR; A --> B;`).
-        let headerParts = splitTopLevelStatements(rawFirstLine, separator: ";").filter { !$0.isEmpty }
-        guard let firstLine = headerParts.first else {
+        guard let headerParts = splitTopLevelStatements(rawFirstLine, separator: ";", limit: maxStatements + 1),
+              let firstLine = headerParts.first else {
             return ParsedMermaidDiagram(diagramType: .unknown, rawSource: rawSource, isFallback: true)
         }
         let headerLower = firstLine.lowercased()
@@ -346,18 +356,27 @@ public enum MermaidParser {
         var edges: [MermaidEdge] = []
         var hasUnsupportedBlock = false
 
-        func register(_ node: MermaidNode) {
+        func register(_ node: MermaidNode) -> Bool {
             if let existing = nodesByID[node.id] {
                 if existing.label == existing.id && node.label != node.id {
                     nodesByID[node.id] = node
                 }
             } else {
+                guard nodesByID.count < maxFlowNodes else { return false }
                 nodesByID[node.id] = node
                 nodeOrder.append(node.id)
             }
+            return true
         }
 
-        let statements = lines.flatMap { splitTopLevelStatements($0, separator: ";") }
+        // Repeated declarations of one ID consume work but no new nodes.
+        var statements: [String] = []
+        for line in lines {
+            guard let parts = splitTopLevelStatements(line, separator: ";", limit: maxStatements - statements.count) else {
+                return ([], [], true)
+            }
+            statements.append(contentsOf: parts)
+        }
 
         for line in statements {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -371,18 +390,28 @@ public enum MermaidParser {
                 continue
             }
 
-            let tokenized = scanTopLevelArrows(in: trimmed)
+            guard let tokenized = scanTopLevelArrows(in: trimmed, remaining: maxFlowEdges - edges.count) else {
+                return ([], [], true)
+            }
             if !tokenized.ops.isEmpty {
                 guard tokenized.segments.count == tokenized.ops.count + 1 else { continue }
                 for step in 0..<tokenized.ops.count {
-                    let lhsGroup = splitTopLevelStatements(tokenized.segments[step], separator: "&")
-                    let rhsGroup = splitTopLevelStatements(tokenized.segments[step + 1], separator: "&")
-                    for lhsToken in lhsGroup where !lhsToken.isEmpty {
-                        let leftNode = parseNodeToken(lhsToken)
-                        register(leftNode)
-                        for rhsToken in rhsGroup where !rhsToken.isEmpty {
-                            let rightNode = parseNodeToken(rhsToken)
-                            register(rightNode)
+                    // Each occurrence counts, even when IDs repeat. Check the entire
+                    // Cartesian product without multiplying or constructing any edges.
+                    let remaining = maxFlowEdges - edges.count
+                    guard let lhsGroup = splitTopLevelStatements(tokenized.segments[step], separator: "&", limit: remaining),
+                          !lhsGroup.isEmpty,
+                          let rhsGroup = splitTopLevelStatements(tokenized.segments[step + 1], separator: "&", limit: remaining / lhsGroup.count),
+                          !rhsGroup.isEmpty else {
+                        return ([], [], true)
+                    }
+                    // Preserve encounter order: first left, all rights, then the remaining lefts.
+                    let leftNodes = lhsGroup.map(parseNodeToken)
+                    let rightNodes = rhsGroup.map(parseNodeToken)
+                    guard register(leftNodes[0]), rightNodes.allSatisfy(register),
+                          leftNodes.dropFirst().allSatisfy(register) else { return ([], [], true) }
+                    for leftNode in leftNodes {
+                        for rightNode in rightNodes {
                             edges.append(
                                 MermaidEdge(
                                     id: "edge-\(edges.count)",
@@ -397,9 +426,7 @@ public enum MermaidParser {
                 }
             } else if !trimmed.contains(" ") || trimmed.contains("[") || trimmed.contains("(") || trimmed.contains("{") {
                 let node = parseNodeToken(trimmed)
-                if !node.id.isEmpty {
-                    register(node)
-                }
+                if !node.id.isEmpty, !register(node) { return ([], [], true) }
             }
         }
 
@@ -413,7 +440,7 @@ public enum MermaidParser {
     }
 
     /// Scans arrow operators (`-.->`, `-->`, `==>`, `---`) ONLY when outside quotes and node label brackets.
-    private static func scanTopLevelArrows(in line: String) -> (segments: [String], ops: [ScannedArrowOp]) {
+    private static func scanTopLevelArrows(in line: String, remaining: Int) -> (segments: [String], ops: [ScannedArrowOp])? {
         let chars = Array(line)
         let count = chars.count
         var segments: [String] = []
@@ -475,6 +502,7 @@ public enum MermaidParser {
             }
 
             if bracketDepth == 0, let matched = matchOperator(at: idx) {
+                guard ops.count < remaining else { return nil }
                 segments.append(current.trimmingCharacters(in: .whitespaces))
                 current = ""
                 idx += matched.length
@@ -509,9 +537,18 @@ public enum MermaidParser {
         return (segments, ops)
     }
 
-    private static func splitTopLevelStatements(_ raw: String, separator: Character) -> [String] {
+    /// Stop at the first excess nonempty part, before materializing the rest of a wide group.
+    private static func splitTopLevelStatements(_ raw: String, separator: Character, limit: Int) -> [String]? {
         var parts: [String] = []
         var current = ""
+        func finishPart() -> Bool {
+            let part = current.trimmingCharacters(in: .whitespaces)
+            current = ""
+            if part.isEmpty { return true }
+            guard parts.count < limit else { return false }
+            parts.append(part)
+            return true
+        }
         var quote: Character?
         var depth = 0
         let chars = Array(raw)
@@ -540,15 +577,13 @@ public enum MermaidParser {
             else if ch == "]" || ch == ")" || ch == "}" { depth = max(0, depth - 1) }
 
             if ch == separator && depth == 0 {
-                parts.append(current.trimmingCharacters(in: .whitespaces))
-                current = ""
+                guard finishPart() else { return nil }
             } else {
                 current.append(ch)
             }
             idx += 1
         }
-        parts.append(current.trimmingCharacters(in: .whitespaces))
-        return parts
+        return finishPart() ? parts : nil
     }
 
     private static func parseNodeToken(_ raw: String) -> MermaidNode {
@@ -590,9 +625,6 @@ public enum MermaidParser {
             participants.append(trimmed)
         }
 
-        let msgPattern = #"^([^:\-\s]+)\s*(-->>|->>|-->|->)\s*([^:\-\s]+)\s*:\s*(.+)$"#
-        let msgRegex = try? NSRegularExpression(pattern: msgPattern)
-
         for line in lines {
             let lower = line.lowercased()
             if lower.hasPrefix("alt ") || lower.hasPrefix("opt ") || lower.hasPrefix("loop ") || lower.hasPrefix("par ") || lower.hasPrefix("rect ") || lower.hasPrefix("critical ") {
@@ -605,16 +637,14 @@ public enum MermaidParser {
                 addParticipant(aliasParts.first ?? rest)
                 continue
             }
-            if let msgRegex,
-               let match = msgRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-               let senderRange = Range(match.range(at: 1), in: line),
-               let opRange = Range(match.range(at: 2), in: line),
-               let receiverRange = Range(match.range(at: 3), in: line),
-               let labelRange = Range(match.range(at: 4), in: line) {
-                let sender = String(line[senderRange]).trimmingCharacters(in: .whitespaces)
-                let op = String(line[opRange])
-                let receiver = String(line[receiverRange]).trimmingCharacters(in: .whitespaces)
-                let label = String(line[labelRange]).trimmingCharacters(in: .whitespaces)
+            // ^([^:\-\s]+)\s*(-->>|->>|-->|->)\s*([^:\-\s]+)\s*:\s*(.+)$ as a scan: the regex ran out of ICU's
+            // backtracking stack on a long line and dropped the message.
+            var counter = MarkdownScanCounter()
+            if let match = RichLineScanners.sequenceMessage(in: line, counter: &counter) {
+                let sender = match.sender.trimmingCharacters(in: .whitespaces)
+                let op = match.arrow
+                let receiver = match.receiver.trimmingCharacters(in: .whitespaces)
+                let label = match.label.trimmingCharacters(in: .whitespaces)
                 addParticipant(sender)
                 addParticipant(receiver)
                 messages.append(
@@ -829,6 +859,7 @@ public struct MermaidDiagramView: View {
     public let slotID: String?
     public let onExpand: ((MermaidExpandPayload) -> Void)?
 
+    @Environment(\.threadFeedStaticRendering) private var staticRendering
     @State private var showSource: Bool = false
     @State private var didCopy: Bool = false
     @State private var expandedDiagram: URL?
@@ -1226,14 +1257,20 @@ public struct MermaidDiagramView: View {
 
     private func fallbackPreview(parsed: ParsedMermaidDiagram) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Showing Mermaid source (offline preview unavailable for this syntax)")
+            Text("Showing Mermaid source (offline preview unavailable)")
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(parsed.rawSource)
-                    .font(GoatTokens.Typography.mono)
-                    .foregroundStyle(palette.foreground.color)
-                    .textSelection(.enabled)
+            let code = Text(verbatim: parsed.rawSource)
+                .font(GoatTokens.Typography.mono)
+                .foregroundStyle(palette.foreground.color)
+                .textSelection(.enabled)
+            Group {
+                // ImageRenderer cannot draw ScrollView contents. Match ThreadCodeBlockView.
+                if staticRendering {
+                    code.fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) { code }
+                }
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1252,6 +1289,7 @@ public struct MermaidDiagramView: View {
     }
 
     private func accessibilitySummary(for parsed: ParsedMermaidDiagram) -> String {
+        if parsed.isFallback && preRenderedSVG == nil { return "Mermaid diagram source" }
         switch parsed.diagramType {
         case .sequence:
             return "Mermaid sequence diagram with \(parsed.participants.count) participants and \(parsed.sequenceMessages.count) messages"

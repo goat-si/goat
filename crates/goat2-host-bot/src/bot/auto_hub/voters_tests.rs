@@ -401,6 +401,7 @@ pub(crate) async fn issue_6394_voter_policy_demote_and_repromote(hosts: &BTreeMa
     let goat2_control::Response::Desired { generation: w_gen } = w_resp else {
         panic!("expected Desired response");
     };
+    wait_caught_up(owner, &["second", "third"]).await;
     let worker_err = set_voters(
         &hosts["second"],
         SetVotersRequest {
@@ -419,6 +420,7 @@ pub(crate) async fn issue_6394_voter_policy_demote_and_repromote(hosts: &BTreeMa
     })
     .await
     .unwrap();
+    wait_caught_up(owner, &["second", "third"]).await;
 
     let promoted = set_voters(
         &hosts["second"],

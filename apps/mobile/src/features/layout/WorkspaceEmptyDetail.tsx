@@ -14,6 +14,7 @@ export function WorkspaceEmptyDetail(props: {
   readonly onAddConnection?: () => void;
 }) {
   const gt = useSafeGT();
+  const bots = props.tab === "bots";
   const pullRequests = props.tab === "pullRequests";
   const settings = props.tab === "settings";
   if (props.tab === "inbox" || props.tab === "library") return <View className="flex-1 bg-screen" />;
@@ -47,18 +48,22 @@ export function WorkspaceEmptyDetail(props: {
           <Text className="text-center text-xl font-goat-semibold">
             {settings
               ? gt("Select a setting")
-              : pullRequests
-                ? gt("Select a pull request")
-                : gt("Select a thread")}
+              : bots
+                ? gt("Select a bot")
+                : pullRequests
+                  ? gt("Select a pull request")
+                  : gt("Select a thread")}
           </Text>
           <Text className="text-center text-base text-foreground-muted">
             {settings
               ? gt("Choose a page from the sidebar.")
-              : pullRequests
-                ? gt("Choose a pull request from the sidebar to review it.")
-                : gt("Choose a thread from the sidebar or start a new thread.")}
+              : bots
+                ? gt("Choose a bot from the sidebar.")
+                : pullRequests
+                  ? gt("Choose a pull request from the sidebar to review it.")
+                  : gt("Choose a thread from the sidebar or start a new thread.")}
           </Text>
-          {props.onStartNewTask && !pullRequests && !settings ? (
+          {props.onStartNewTask && !bots && !pullRequests && !settings ? (
             Platform.OS === "android" ? (
               <NewThreadButton extended className="mt-2" onPress={props.onStartNewTask} />
             ) : (

@@ -2390,13 +2390,14 @@ async fn native_channel_tools_follow_the_host_switch_and_reject_other_scopes_ove
 
 /// Regression guard for the #6416 stack overflow: `bot.create` over MCP is the deepest command
 /// chain in this file (MCP handler, command admission, bot roster edit, the bot's first thread).
-/// It runs on a thread with an explicit 2 MiB stack, the default test-thread size, so a frame on
-/// that chain that grows past it fails here even where `RUST_MIN_STACK` raises the default.
+/// It runs on a thread with an explicit 1.5 MiB stack, below the 2 MiB default test-thread
+/// size, so a frame on that chain that grows back toward the default fails here first, even
+/// where `RUST_MIN_STACK` raises the default. Linux debug needs about 1.24 MiB today.
 #[test]
-fn bot_create_over_mcp_fits_a_two_mib_stack() {
+fn bot_create_over_mcp_fits_a_one_and_a_half_mib_stack() {
     std::thread::Builder::new()
-        .name("bot-create-2mib".into())
-        .stack_size(2 * 1024 * 1024)
+        .name("bot-create-1536k".into())
+        .stack_size(1536 * 1024)
         .spawn(|| {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -2423,7 +2424,7 @@ fn bot_create_over_mcp_fits_a_two_mib_stack() {
                     env.shutdown().await;
                 });
         })
-        .expect("spawn the 2 MiB thread")
+        .expect("spawn the 1.5 MiB thread")
         .join()
-        .expect("bot.create over MCP failed on a 2 MiB stack");
+        .expect("bot.create over MCP failed on a 1.5 MiB stack");
 }

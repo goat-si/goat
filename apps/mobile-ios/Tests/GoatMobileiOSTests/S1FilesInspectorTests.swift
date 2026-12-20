@@ -145,6 +145,24 @@ final class S1FilesInspectorTests: XCTestCase {
         XCTAssertEqual(workspace.filesInspectorSubtitle(for: unknown), "Files", "RN falls back to Files")
     }
 
+    /// P15B-02: a project's files without a name or a thread take the project's title from the workspace (RN
+    /// `matchedProject?.title`, `ThreadFilesRouteScreen.tsx:299-322`).
+    func testAProjectsFilesWithoutANameTakeTheProjectsTitle() async {
+        let inProject = ThreadSummary(
+            id: "thr-pen", title: "Pen work", projectName: "pen-node", machineName: "mac-studio", previewText: "",
+            runState: .idle, unreadCount: 0, isPinned: false, isArchived: false, isOwnedAgent: true,
+            machineID: "mac-studio", status: .ready, projectID: "proj-pen", projectTitle: "Pen Node",
+            projectWorkspaceRoot: "/srv/pen", updatedAt: nil, providerID: nil
+        )
+        let snapshot = TestGoatCoreClient.sampleSnapshot.replacingThreads(TestGoatCoreClient.sampleSnapshot.threads + [inProject])
+        let workspace = WorkspaceViewModel(client: TestGoatCoreClient(snapshot: snapshot), identity: .preview)
+        await workspace.refresh()
+        let projectOnly = GoatFilesContext(environmentId: "mac-studio", projectId: "proj-pen")
+        XCTAssertEqual(workspace.filesInspectorSubtitle(for: projectOnly), "Pen Node")
+        let elsewhere = GoatFilesContext(environmentId: "macbookpro2", projectId: "proj-pen")
+        XCTAssertEqual(workspace.filesInspectorSubtitle(for: elsewhere), "Files", "a project id names a project on its machine only")
+    }
+
     /// RN at 834 pt portrait (iPad Pro 11-inch): list column 280 (32% clamped to 280), column 334 (40%), page
     /// 834 - 280 - 334 = 220 < 320, so the sidebar steps aside (`lib/layout.ts:193-216,305-319,377-411`).
     func testAt834PointsTheColumnSendsTheSidebarAside() async throws {
@@ -154,6 +172,26 @@ final class S1FilesInspectorTests: XCTestCase {
         try XCTUnwrap(workspace.threadChromeDestinations(for: ref).openFiles)()
         XCTAssertTrue(workspace.inspectorSuppressesSidebar)
         XCTAssertEqual(WorkspaceSidebarChoice.shown(preferred: WorkspaceSidebarChoice.visible, suppressed: true), .detailOnly)
+    }
+
+    /// P14B-04: RN subtracts the horizontal safe area and uses the inspector column's own width, which the person can
+    /// drag, in place of its starting width (`lib/layout.ts:306-320`, `nativeInspectorWidth`).
+    func testTheSidebarRuleCountsTheSafeAreaAndTheColumnsOwnWidth() async throws {
+        let landscape = await padWorkspace(width: 1376)
+        try XCTUnwrap(landscape.threadChromeDestinations(for: ref).openFiles)()
+        XCTAssertFalse(landscape.inspectorSuppressesSidebar, "1376 - 380 - 550 leaves 446")
+        landscape.inspectorColumnWidth = 700
+        XCTAssertTrue(landscape.inspectorSuppressesSidebar, "a column dragged to 700 leaves 296")
+        landscape.inspectorColumnWidth = 650
+        XCTAssertFalse(landscape.inspectorSuppressesSidebar, "650 leaves 346")
+        landscape.inspectorHorizontalSafeArea = 40
+        XCTAssertTrue(landscape.inspectorSuppressesSidebar, "40 points of safe area leave 306")
+
+        let between = await padWorkspace(width: 1100)
+        try XCTUnwrap(between.threadChromeDestinations(for: ref).openFiles)()
+        XCTAssertTrue(between.inspectorSuppressesSidebar, "1100 - 352 - 440 leaves 308")
+        between.inspectorColumnWidth = 400
+        XCTAssertFalse(between.inspectorSuppressesSidebar, "a column narrowed to 400 leaves 348: the sidebar comes back")
     }
 
     /// RN `togglePrimarySidebar` (`AdaptiveWorkspaceLayout.tsx:401-411`): while the inspector suppresses the

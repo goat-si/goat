@@ -48,9 +48,13 @@ public struct WorkspaceShellView: View {
             .onAppear {
                 viewModel.navigator.usesColumns = layout.usesColumns
                 viewModel.inspectorViewportWidth = windowWidth(proxy)
+                viewModel.inspectorHorizontalSafeArea = proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing
             }
             .onChange(of: layout) { _, next in viewModel.navigator.usesColumns = next.usesColumns }
             .onChange(of: windowWidth(proxy)) { _, width in viewModel.inspectorViewportWidth = width }
+            .onChange(of: proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing) { _, inset in
+                viewModel.inspectorHorizontalSafeArea = inset
+            }
         }
         .goatPresentations(viewModel.navigator)
         .environment(viewModel.navigator)
@@ -78,7 +82,8 @@ public struct WorkspaceShellView: View {
             // Pair machine closes Machines first, then opens Add Environment (FleetSwitcherSheet.tsx:135-138).
             if pairAfterMachinesDismiss {
                 pairAfterMachinesDismiss = false
-                viewModel.presentPairing()
+                let hasMachines = !(viewModel.snapshot?.machines.isEmpty ?? true)
+                viewModel.presentPairing(route: AddEnvironmentRoute(intent: hasMachines ? .addServer : .hub))
             }
         }) {
             // Machines sheet (lane S1b). Library lists no "All machines" row (LibraryTabScreen.tsx:711).

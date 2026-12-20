@@ -316,6 +316,8 @@ pub(super) async fn host_status(
     let mut providers = host.watch_providers();
     let mut settings = Some(host.watch_settings());
     let mut lan = host.watch_lan_connections();
+    // Labs (Phase 4a-2): host_status.penImpl.blocked follows the Pen supervisor's health.
+    let mut pen_impl = goat2_mesh::pen::watch_impl_status();
     let mut bots = host.remote_cards().map(|cards| cards.watch_bots());
     let mut revision = 0u32;
     let mut providers_open = true;
@@ -324,6 +326,7 @@ pub(super) async fn host_status(
         Option<goat2_contracts::DevImportStatus>,
         Option<goat2_contracts::LanConnectionsStatus>,
         Vec<goat2_contracts::AccountJoinApprovalRequest>,
+        Option<goat2_contracts::PenImplStatus>,
     );
     let mut last: Option<HostStatusSnapshot> = None;
     loop {
@@ -335,9 +338,18 @@ pub(super) async fn host_status(
             let lan_connections = host.lan_connections_status();
             // Pending account-join requests belong to local desktop UI windows only (never phones).
             let account_join_approvals = visible_account_join_approvals(local, host.as_ref());
-            let current = (value, dev_import, lan_connections, account_join_approvals);
+            // Labs: the Pen implementation and, with Rust, whether it runs (its own watch, so part of the compared value).
+            let pen_impl_status = local.then(goat2_mesh::pen::impl_status);
+            let current = (
+                value,
+                dev_import,
+                lan_connections,
+                account_join_approvals,
+                pen_impl_status,
+            );
             if last.as_ref() != Some(&current) {
-                let (value, dev_import, lan_connections, account_join_approvals) = &current;
+                let (value, dev_import, lan_connections, account_join_approvals, pen_impl_status) =
+                    &current;
                 send(
                     &tx,
                     HostFrame::HostStatus {
@@ -453,8 +465,9 @@ pub(super) async fn host_status(
                         board_resolve: host.board().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
-                        // Labs (Phase 4a-1): the Pen implementation this process runs and why, for a local UI only.
-                        pen_impl: local.then(|| goat2_mesh::pen::impl_resolution().status()),
+                        // Labs (Phase 4a-1): the Pen implementation this process runs and why, for a local UI only;
+                        // with Rust selected, why it is not running (Phase 4a-2).
+                        pen_impl: pen_impl_status.clone(),
                         // C5-47: true when this host runs the real computer-use engine.
                         computer_use_apps: host.serves_computer_use_apps(),
                         // G37: true when this host answers zero-prompt list_desktop_apps.
@@ -605,6 +618,7 @@ pub(super) async fn host_status(
                 }
             }
             change = async { match &mut lan { Some(l) => l.changed().await, None => std::future::pending().await } } => if change.is_err() { lan = None; },
+            _ = pen_impl.changed() => {}
         }
     }
 }

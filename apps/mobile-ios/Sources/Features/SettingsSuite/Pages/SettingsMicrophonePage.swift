@@ -1,10 +1,9 @@
 import SwiftUI
 
 /// Microphone (RN SettingsMicrophoneRouteScreen.tsx). Permission uses AVAudioSession on iOS.
-/// Voice transcription lists no machines because the client has no environment list
-/// (VoiceEnvironmentSettings.tsx). Models stay hidden while the device grant is unset.
 public struct SettingsMicrophonePage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable private var model: SettingsMicrophonePageModel
     private let onOpen: (SettingsRouteRequest) -> Void
 
@@ -18,38 +17,102 @@ public struct SettingsMicrophonePage: View {
     public var body: some View {
         SettingsInsetList(title: SettingsRouteName.settingsMicrophone.title) {
             Section {
-                HStack {
-                    Image(systemName: "iphone")
-                        .foregroundStyle(palette.icon.color)
-                        .frame(width: 24)
-                        .accessibilityHidden(true)
-                    Text(model.voiceInputLabel).font(.body)
-                    Spacer()
-                    if let detail = model.voiceInputDetail {
-                        Text(detail).font(.body).foregroundStyle(palette.foregroundMuted.color)
+                Button {
+                    model.selectVoiceEnvironment(nil)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "iphone")
+                            .foregroundStyle(palette.icon.color)
+                            .frame(width: 24)
+                            .accessibilityHidden(true)
+                        Text(model.voiceInputLabel)
+                            .font(.body)
+                            .foregroundStyle(palette.foreground.color)
+                        Spacer()
+                        if model.selectedVoiceEnvironmentID == nil {
+                            if let detail = model.voiceInputDetail {
+                                Text(detail)
+                                    .font(.body)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                            }
+                            Image(systemName: "checkmark")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(palette.icon.color)
+                                .accessibilityHidden(true)
+                        }
                     }
+                    .contentShape(Rectangle())
                 }
-                .listRowBackground(palette.groupedCard.color)
-                ForEach(model.voiceEnvironmentLabels, id: \.self) { label in
-                    Text(label).font(.body)
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(model.selectedVoiceEnvironmentID == nil ? [.isSelected] : [])
+                .listRowBackground(palette.card.color)
+
+                ForEach(model.voiceEnvironments) { env in
+                    let selected = model.selectedVoiceEnvironmentID == env.id
+                    Button {
+                        model.selectVoiceEnvironment(env.id)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "desktopcomputer")
+                                .foregroundStyle(palette.icon.color)
+                                .frame(width: 24)
+                                .accessibilityHidden(true)
+                            Text("Transcribe on \(env.label)")
+                                .font(.body)
+                                .foregroundStyle(palette.foreground.color)
+                            Spacer()
+                            if selected {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(palette.icon.color)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? [.isSelected] : [])
+                    .listRowBackground(palette.card.color)
                 }
             } header: {
-                Text(model.voiceSectionTitle)
+                sectionHeader(model.voiceSectionTitle)
+            } footer: {
+                if let footer = model.voiceSectionFooter {
+                    Text(footer)
+                        .font(.footnote)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
             }
+
             if let title = model.permissionSectionTitle, let action = model.permissionActionLabel {
                 Section {
                     Button(action: permissionAction) {
-                        Label(action, systemImage: "mic")
-                            .font(.body)
-                            .foregroundStyle(palette.foreground.color)
+                        HStack(spacing: 12) {
+                            Image(systemName: "mic")
+                                .foregroundStyle(palette.icon.color)
+                                .frame(width: 24)
+                                .accessibilityHidden(true)
+                            Text(action)
+                                .font(.body)
+                                .foregroundStyle(palette.foreground.color)
+                            Spacer()
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .listRowBackground(palette.groupedCard.color)
+                    .buttonStyle(.plain)
+                    .listRowBackground(palette.card.color)
                 } header: {
-                    Text(title)
+                    sectionHeader(title)
                 } footer: {
-                    if let footer = model.permissionFooter { Text(footer) }
+                    if let footer = model.permissionFooter {
+                        Text(footer)
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
                 }
             }
+
             Section {
                 ForEach(model.rows) { row in
                     microphoneRow(row)
@@ -57,22 +120,38 @@ public struct SettingsMicrophonePage: View {
                 .onMove(perform: model.move)
             } header: {
                 HStack {
-                    Text("Preferred order")
+                    sectionHeader("Preferred order")
                     Spacer()
                     if model.showsEditControl {
                         Button(model.isEditing ? "Done" : "Edit") { model.toggleEditing() }
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .textCase(nil)
                     }
                 }
             } footer: {
                 Text(model.preferredOrderFooter)
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
             }
         }
         #if os(iOS)
-        // RN rows are always draggable (reorderable={ready}); Edit only reveals Forget
-        // (SettingsMicrophoneRouteScreen.tsx:239-258). Keeping edit mode on shows the system reorder handles.
-        .environment(\.editMode, .constant(.active))
+        .environment(\.editMode, .constant(model.isEditing ? .active : .inactive))
         #endif
         .task { await model.refresh() }
+        // RN refreshes microphone permission on AppState "active" when returning from iOS System Settings.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await model.refresh() }
+            }
+        }
+    }
+
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(palette.foregroundMuted.color)
+            .textCase(nil)
     }
 
     private func permissionAction() {
@@ -86,27 +165,41 @@ public struct SettingsMicrophonePage: View {
     @ViewBuilder
     private func microphoneRow(_ row: SettingsMicrophoneRowState) -> some View {
         HStack(spacing: 12) {
-            if model.isEditing && row.canForget {
-                Button { model.forget(row.id) } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(palette.danger.color)
+            if model.isEditing {
+                if row.canForget {
+                    Button { model.forget(row.id) } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(palette.danger.color)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.settingsRowAction)
+                    .accessibilityLabel("Forget " + row.title)
+                } else {
+                    Color.clear.frame(width: 44, height: 1)
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Forget " + row.title)
             }
-            Image(systemName: row.symbol)
-                .foregroundStyle(palette.icon.color)
-                .frame(width: 24)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.title).font(.body).lineLimit(1)
-                Text(row.subtitle).font(.subheadline).foregroundStyle(palette.foregroundMuted.color).lineLimit(2)
+            HStack(spacing: 12) {
+                Image(systemName: row.symbol)
+                    .foregroundStyle(palette.icon.color)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.title)
+                        .font(.body)
+                        .foregroundStyle(palette.foreground.color)
+                        .lineLimit(1)
+                    Text(row.subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
             }
-            Spacer(minLength: 8)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(row.accessibilityLabel)
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(row.accessibilityLabel)
-        .listRowBackground(palette.groupedCard.color)
+        .listRowBackground(palette.card.color)
     }
 }
-

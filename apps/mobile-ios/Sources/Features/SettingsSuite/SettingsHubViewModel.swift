@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Observation
 #if canImport(UserNotifications)
@@ -33,7 +34,9 @@ public struct SystemNotificationPermissionReader: SettingsNotificationPermission
 public final class SettingsHubViewModel {
     public private(set) var machines: [SettingsHubMachine] = []
     public private(set) var notificationPermission: SettingsNotificationPermission = .checking
-    public private(set) var scope = SettingsScopeSelection()
+    /// The shared Settings scope (pages read the same store).
+    public var scope: SettingsScopeSelection { scopeStore.selection }
+    @ObservationIgnored private let scopeStore: SettingsScopeStore
     public let capabilities: SettingsHostCapabilities
     public let preferences: SettingsPreferences
     /// RN `reviewOpen` (MobileSetupChecklistSection.tsx:92): Show on a finished checklist opens it for this visit.
@@ -48,6 +51,15 @@ public final class SettingsHubViewModel {
     @ObservationIgnored private let probeBotHome: (@MainActor () async throws -> Bool)?
     /// The probe's answer; nil while unknown or when the call fails, so the bot rows stay hidden.
     private var botHomeSupported: Bool?
+    /// Asks which computers' memory is reachable (RN memoryReachability.logic.ts:15-31).
+    @ObservationIgnored private let probeMemoryReachability: (@MainActor () async throws -> [String: Bool])?
+    /// Reachable computer ids; nil while unknown or when the call fails, so no Memory row is drawn.
+    private var memoryReachable: Set<String>?
+    @ObservationIgnored private var hostObservers: Set<AnyCancellable> = []
+    @ObservationIgnored private var hostGeneration = 0
+    @ObservationIgnored private var hostRefresh: Task<Void, Never>?
+    /// Optional reconnect handler for an errored machine shown in the setup checklist banner.
+    @ObservationIgnored private let onReconnectMachine: (@MainActor (String) async -> Void)?
 
     public init(
         loadMachines: @escaping @MainActor () async throws -> [SettingsHubMachine],
@@ -55,15 +67,21 @@ public final class SettingsHubViewModel {
         capabilities: SettingsHostCapabilities = .notExposed,
         permissionReader: any SettingsNotificationPermissionReading,
         probeBotHome: (@MainActor () async throws -> Bool)? = nil,
+        probeMemoryReachability: (@MainActor () async throws -> [String: Bool])? = nil,
         canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
+        scopeStore: SettingsScopeStore = SettingsScopeStore(),
+        onReconnectMachine: (@MainActor (String) async -> Void)? = nil,
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
+        self.scopeStore = scopeStore
         self.canOpen = canOpen
         self.probeBotHome = probeBotHome
+        self.probeMemoryReachability = probeMemoryReachability
         self.loadMachines = loadMachines
         self.preferences = preferences
         self.capabilities = capabilities
         self.permissionReader = permissionReader
+        self.onReconnectMachine = onReconnectMachine
         self.onOpen = onOpen
     }
 
@@ -72,17 +90,60 @@ public final class SettingsHubViewModel {
         { try await client.loadWorkspaceSnapshot().machines.map(SettingsHubMachine.init(summary:)) }
     }
 
-    /// Loads machines and permission. A failed snapshot leaves the paired list empty, which reads "None" like RN
-    /// before its catalog loads.
     public func load() async {
+        // A slow permission prompt or Bot Home read must not block the Memory rows.
+        let hosts = refreshHosts()
         notificationPermission = await permissionReader.currentPermission()
         if let probeBotHome {
             botHomeSupported = try? await probeBotHome()
         }
-        // A failed reload keeps the machines already shown; only a first failure leaves the list empty.
-        if let loaded = try? await loadMachines() {
-            machines = loaded
+        await hosts.value
+    }
+
+    func observeHostChanges(center: NotificationCenter = .default) {
+        guard hostObservers.isEmpty else { return }
+        // LiveMemoryStore posts on the main queue, including for a new hello on the same socket.
+        center.publisher(for: .goatLiveMemoryAccessDidChange)
+            .sink { [weak self] event in
+                guard let id = event.object as? String else { return }
+                self?.refreshHosts(invalidating: id)
+            }
+            .store(in: &hostObservers)
+        // The workspace also reports host additions and connection changes without a Memory session.
+        center.publisher(for: .goatLiveWorkspaceDidChange)
+            .debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshHosts() }
+            .store(in: &hostObservers)
+    }
+
+    func stopObservingHostChanges() {
+        hostObservers.removeAll()
+        hostGeneration += 1
+        hostRefresh?.cancel()
+        hostRefresh = nil
+        if probeMemoryReachability != nil { memoryReachable = [] }
+    }
+
+    @discardableResult
+    private func refreshHosts(invalidating id: String? = nil) -> Task<Void, Never> {
+        hostGeneration += 1
+        let generation = hostGeneration
+        hostRefresh?.cancel()
+        if let id { memoryReachable?.remove(id) }
+        let task = Task { [weak self, loadMachines, probeMemoryReachability] in
+            guard !Task.isCancelled else { return }
+            async let snapshot = try? loadMachines()
+            let reachable = try? await probeMemoryReachability?()
+            let loaded = await snapshot
+            guard let self, !Task.isCancelled, hostGeneration == generation else { return }
+            // Keep the last paired list on error, but never use it to authorize a Memory row.
+            if let loaded { machines = loaded }
+            if probeMemoryReachability != nil {
+                memoryReachable = loaded == nil ? [] : Set((reachable ?? [:]).filter(\.value).keys)
+            }
         }
+        hostRefresh = task
+        return task
     }
 
     public var sections: [SettingsHubSection] {
@@ -103,6 +164,7 @@ public final class SettingsHubViewModel {
     private var resolvedCapabilities: SettingsHostCapabilities {
         var resolved = capabilities
         if let botHomeSupported { resolved.goatBotHomeSupported = botHomeSupported }
+        if probeMemoryReachability != nil { resolved.memoryReachableMachineIDs = memoryReachable }
         return resolved
     }
 
@@ -125,6 +187,28 @@ public final class SettingsHubViewModel {
         checklist.collapsed && !checklistReviewOpen
     }
 
+    public var checklistRecoveryMessage: String? {
+        SettingsChecklistRecoveryAction.derive(checkpointJSON: preferences.document.onboardingCheckpointJson).message
+    }
+
+    public func resetChecklistRecovery() {
+        preferences.update { $0.onboardingCheckpointJson = nil }
+    }
+
+    public var erroredMachine: SettingsHubMachine? {
+        machines.first { $0.hasConnectionError && $0.connectionError != nil }
+    }
+
+    public var canReconnectErroredMachine: Bool {
+        onReconnectMachine != nil && erroredMachine != nil
+    }
+
+    public func reconnectErroredMachine() async {
+        guard let machine = erroredMachine, let onReconnectMachine else { return }
+        await onReconnectMachine(machine.id)
+        await load()
+    }
+
     /// MobileSetupChecklistSection.tsx:218-222.
     public func toggleChecklist() {
         let collapseNext = !isChecklistCollapsed
@@ -140,24 +224,27 @@ public final class SettingsHubViewModel {
     public var connectedMachines: [SettingsHubMachine] { machines.filter(\.isOnline) }
 
     public func toggleEnvironment(_ id: String) {
-        scope.toggleEnvironment(id, connected: connectedMachines.map(\.id), known: machines.map(\.id))
+        scopeStore.selection.toggleEnvironment(id, connected: connectedMachines.map(\.id), known: machines.map(\.id))
     }
 
     public func selectAllEnvironments() {
-        scope.selectAllEnvironments()
+        scopeStore.selection.selectAllEnvironments()
     }
 
     public func selectProject(_ key: String?) {
-        scope.selectProject(key)
+        scopeStore.selection.selectProject(key)
     }
 
     /// The shell calls this when the Settings tab closes.
     public func settingsClosed() {
-        scope.reset()
+        scopeStore.selection.reset()
         checklistReviewOpen = false
     }
 
     public func open(_ request: SettingsRouteRequest) {
+        if request.name == .settingsMemory {
+            guard sections.contains(where: { section in section.rows.contains { $0.request == request } }) else { return }
+        }
         onOpen(request)
     }
 }

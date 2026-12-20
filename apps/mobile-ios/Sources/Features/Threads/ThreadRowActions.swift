@@ -182,6 +182,46 @@ public enum ThreadRowActionResolver {
         return entries.filter { isTriage($0.action) || ($0.action == nil && $0.title == "Snooze") }
     }
 
+    /// Exact port of RN `layoutThreadRowMenu` (`thread-row-menu-layout.ts:1-42`): on iOS (`nested: true`),
+    /// when a row has more than 5 actions, keep the direct actions (`Copy thread`, `New thread on branch`,
+    /// `Copy thread ID`, `Settle`/`Un-settle`/`Wake thread`, `Snooze`, `Pin`/`Unpin`) at top level and fold
+    /// secondary items (with multi-item `Arrange` nested as its own submenu) under `More >` (`ellipsis.circle`).
+    public static func layoutMenu(_ entries: [ThreadRowMenuEntry], nested: Bool = true) -> [ThreadRowMenuEntry] {
+        guard nested, entries.count > 5 else { return entries }
+        let direct = entries.filter(isDirectMenuEntry)
+        let arrange = entries.filter(isArrangementMenuEntry)
+        let secondary = entries.filter { !isDirectMenuEntry($0) && !isArrangementMenuEntry($0) }
+        var more: [ThreadRowMenuEntry] = []
+        if arrange.count > 1 {
+            more.append(ThreadRowMenuEntry("Arrange", nil, image: "arrow.up.arrow.down", children: arrange))
+        } else {
+            more.append(contentsOf: arrange)
+        }
+        more.append(contentsOf: secondary)
+        guard !more.isEmpty else { return direct }
+        return direct + [ThreadRowMenuEntry("More", nil, image: "ellipsis.circle", children: more)]
+    }
+
+    private static func isDirectMenuEntry(_ entry: ThreadRowMenuEntry) -> Bool {
+        if entry.action == nil && entry.title == "Snooze" { return true }
+        switch entry.action {
+        case .copyThread?, .newThreadOnBranch?, .copyThreadID?,
+             .settle?, .unsettle?, .unsnooze?, .pin?, .unpin?:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isArrangementMenuEntry(_ entry: ThreadRowMenuEntry) -> Bool {
+        switch entry.action {
+        case .arrange?, .moveUp?, .moveDown?:
+            return true
+        default:
+            return false
+        }
+    }
+
     private static func fullMenu(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
         // RN leads every row's menu with Copy thread, remote rows included (`thread-list-v2-items.tsx:1373-1374`).
         let copyThread = ThreadRowMenuEntry("Copy thread", .copyThread, image: "doc.on.doc")

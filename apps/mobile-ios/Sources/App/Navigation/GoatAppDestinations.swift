@@ -19,6 +19,10 @@ public enum GoatAppDestinations {
         LiveSurfaceDestinations.register(into: registry, navigator: workspace.navigator, clients: .current)
         // The one app-wide preference document (RN keeps one settings store); the app root reads its appearance.
         let settingsPreferences = SettingsPreferences.app
+        var accountService: (any SettingsAccountServing)? = LiveSettingsAccountService.make(workspace.client)
+        #if DEBUG
+        if GoatPreviewDemoLaunch.isRequested() { accountService = SettingsAccountPreviewFixtures.demoService() }
+        #endif
         let settingsPages = SettingsPageDestinations.live(SettingsPageContext(
             client: workspace.client,
             preferences: settingsPreferences,
@@ -53,7 +57,8 @@ public enum GoatAppDestinations {
             canOpenExternal: { [weak workspace] name in
                 guard let workspace, let route = GoatRouteName(rawValue: name.rawValue) else { return false }
                 return workspace.navigator.canOpen(route)
-            }
+            },
+            accountService: accountService
         ))
         let openRoute: @MainActor (SettingsRouteRequest) -> Void = { [weak workspace] request in
             if let workspace { openSettingsRoute(request, in: workspace.navigator) }
@@ -68,6 +73,7 @@ public enum GoatAppDestinations {
                     client: workspace.client,
                     preferences: settingsPreferences,
                     identity: workspace.identity,
+                    capabilities: SettingsHostCapabilities(account: accountService == nil ? nil : true),
                     destinations: settingsPages,
                     isOpen: workspace.navigator.isSettingsOpen,
                     embedsNavigationStack: false,
@@ -83,14 +89,20 @@ public enum GoatAppDestinations {
         }
         // Every page this lane builds, one registration per RN route; the navigator applies RN's presentation.
         for name in settingsPages.routeNames {
+            if name == .settingsMemory && usesLiveMemory(workspace.client) { continue }
             guard let routeName = GoatRouteName(rawValue: name.rawValue) else { continue }
             registry.registerPartial(routeName) { route in
                 SettingsRouteRequest(route: route).flatMap { settingsPages.page(for: $0, onOpen: openRoute) }
             }
         }
+        registerLiveMemory(into: registry, workspace: workspace)
+        registerLiveProviderAccounts(into: registry, workspace: workspace)
         registerAddEnvironment(into: registry, workspace: workspace)
         registry.registerPartial(.artifactViewer) { [weak workspace] route in
             workspace.flatMap { ArtifactViewerDestination.view(for: route, workspace: $0) }
+        }
+        registry.register(.notes) { [weak workspace] _ in
+            if let workspace { NotesRouteScreen(workspace: workspace) }
         }
         registry.register(.goatBot) { [weak workspace] route in
             if let workspace { GoatBotRouteScreen(route: route, workspace: workspace) }
@@ -180,6 +192,7 @@ public enum GoatAppDestinations {
         }
         // New thread draft and NewTask routes (lane S8c, Stack.tsx:820-891).
         let newTaskFlow = NewTaskDestinations.register(into: registry, workspace: workspace)
+        registerProjectsAndQueue(into: registry, workspace: workspace)
         // The iPad files column beside a draft's file reads the draft project's files.
         workspace.draftFilesContext = { [weak newTaskFlow] in
             newTaskFlow.flatMap { NewTaskFilesRouteSupport.filesContext(for: $0) }
@@ -213,9 +226,9 @@ public enum GoatAppDestinations {
         openSettingsRoute(SettingsRouteRequest(.settingsEnvironmentDetail, params: ["environmentId": environmentID]), in: navigator)
     }
 
-    /// Fleet sheet Pair machine on Settings > Paired hosts: Add Environment with no params (RN navigate("SettingsEnvironmentNew")).
+    /// Fleet sheet Pair machine on Settings > Paired hosts: Add Environment to add another machine without overwriting existing hosts.
     static func openFleetPair(in navigator: GoatNavigator) {
-        openSettingsRoute(SettingsRouteRequest(.settingsEnvironmentNew), in: navigator)
+        openSettingsRoute(SettingsRouteRequest(.settingsEnvironmentNew, params: ["intent": "add-server"]), in: navigator)
     }
 
     static func openSettingsRoute(_ request: SettingsRouteRequest, in navigator: GoatNavigator) {
@@ -233,9 +246,15 @@ public enum GoatAppDestinations {
     ) -> PairingViewModel {
         if presentation == .card, !delivered, route.penDeepLink == nil, let active = workspace.activePairingViewModel,
            AddEnvironmentRoute(settingsParams: active.route.settingsParams) == route {
+            active.onMachinesChanged = { [weak workspace] in await workspace?.refresh() }
+            if active.accountCard == nil { active.accountCard = PairingAccountCard.model(for: workspace.cloudAccountClient) }
             return active
         }
-        return PairingViewModel(client: workspace.client, identity: workspace.identity, route: route)
+        let model = PairingViewModel(client: workspace.client, identity: workspace.identity, route: route)
+        model.onMachinesChanged = { [weak workspace] in await workspace?.refresh() }
+        // RN's account card above the scan card (ConnectionsNewRouteScreen.tsx:900), when the client has account calls.
+        model.accountCard = PairingAccountCard.model(for: workspace.cloudAccountClient)
+        return model
     }
 
     // MARK: - Add Environment (RN `SettingsEnvironmentNew`, lane S1b)
@@ -284,6 +303,8 @@ public enum GoatAppDestinations {
     static func connectionsModel(workspace: WorkspaceViewModel) -> ConnectionsSheetModel {
         let model = ConnectionsSheetModel(
             client: GoatCoreMachinesClient(client: workspace.client),
+            routing: DevicePullRequestRoutingStore(loadedMachines: { [weak workspace] in workspace?.snapshot?.machines }),
+            showsRouting: PullRequestRoutingSwitch.showsSection(for: workspace.client),
             onRemoved: { [weak workspace] in await workspace?.refresh() },
             onAdd: { [weak workspace] in workspace?.navigator.navigate(.connectionsNew(.none)) }
         )

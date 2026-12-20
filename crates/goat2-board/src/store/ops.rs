@@ -400,6 +400,17 @@ impl BoardHandle {
         })
     }
 
+    // Only already queued deliveries reach here. Keep this separate from the emergency
+    // fast path used to decide who wakes, especially for board_only owners.
+    fn delivery_priority(
+        &self,
+        index: &crate::state::EventIndex,
+        recipient: &BoardMemberId,
+    ) -> bool {
+        index.fast_path
+            || (index.direct_owner_update && Some(recipient) != self.owner_member.as_ref())
+    }
+
     /// The deliveries an event made (its queued recipients, plus the owner when the wake policy wakes
     /// it); a receipt only posted to the board wakes nobody.
     fn deliveries_for(&self, event: &BoardEvent, stats: &StatsCounters) -> Vec<DeliveryIntent> {
@@ -421,7 +432,7 @@ impl BoardHandle {
                     event_id: event.event_id.clone(),
                     member_id: member_id.clone(),
                     thread_key: member.thread_key.clone(),
-                    urgent: crate::wake::fast_path(event),
+                    urgent: self.delivery_priority(index, member_id),
                 })
             })
             .collect();
@@ -523,7 +534,7 @@ impl BoardHandle {
                         event_id: event_id.clone(),
                         member_id: member_id.clone(),
                         thread_key: member.thread_key.clone(),
-                        urgent: index.fast_path,
+                        urgent: self.delivery_priority(index, member_id),
                     });
                 }
             }

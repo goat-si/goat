@@ -53,6 +53,10 @@ impl ForegroundUnread {
         });
         let err_slow = match err {
             Some(PhoneError::Busy { .. }) => true,
+            Some(PhoneError::PolicyDenied { code, .. }) => matches!(
+                code.trim().to_ascii_lowercase().as_str(),
+                "ax_timeout" | "accessibility_busy" | "uiautomation_busy" | "app_unresponsive"
+            ),
             Some(PhoneError::Transport(msg)) => {
                 let msg = msg.to_ascii_lowercase();
                 msg.contains("timed out") || msg.contains("timeout")
@@ -75,6 +79,7 @@ pub(crate) fn is_unreadable_foreground_code(code: Option<&str>) -> bool {
         matches!(
             code.trim().to_ascii_lowercase().as_str(),
             "foreground_app_unknown"
+                | "foreground_unknown"
                 | "ax_timeout"
                 | "accessibility_busy"
                 | "uiautomation_busy"
@@ -99,6 +104,7 @@ pub(crate) fn is_accessibility_busy(code: &str) -> bool {
 pub(crate) fn escape_eligible_error(err: &PhoneError) -> bool {
     match err {
         PhoneError::Busy { code, .. } => is_accessibility_busy(code),
+        PhoneError::PolicyDenied { code, .. } => is_unreadable_foreground_code(Some(code)),
         PhoneError::Transport(msg) => {
             msg == crate::sidecar::uds::UDS_TIMEOUT
                 || msg.split_once(':').is_some_and(|(code, _)| {
@@ -107,6 +113,7 @@ pub(crate) fn escape_eligible_error(err: &PhoneError) -> bool {
                         "ax_timeout"
                             | "accessibility_busy"
                             | "foreground_app_unknown"
+                            | "foreground_unknown"
                             | "window_not_ready"
                             | "app_unresponsive"
                     )

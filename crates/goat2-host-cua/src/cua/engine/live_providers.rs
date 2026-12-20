@@ -580,13 +580,16 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
         {
             return match code {
                 // Keep the lease and agent exclusion. Never retry rejected input.
-                "secure_input_active" | "private_mode" | "password_field_protected" => {
-                    Err(LiveViewControlError::new(
-                        "private",
-                        "The driver refused input on this protected surface.",
-                    ))
-                }
-                "aborted_by_user" | "emergency_stopped" | "stopped_by_person" => {
+                "secure_input_active"
+                | "private_mode"
+                | "password_field_protected"
+                | "computer_denylist_refused"
+                | "hard_denied_app" => Err(LiveViewControlError::new(
+                    "private",
+                    "The driver refused input on this protected surface.",
+                )),
+                "aborted_by_user" | "input_cancelled" | "emergency_stopped"
+                | "stopped_by_person" => {
                     engine.live_control_state.revoke_all();
                     Err(LiveViewControlError::new(
                         "stopped",

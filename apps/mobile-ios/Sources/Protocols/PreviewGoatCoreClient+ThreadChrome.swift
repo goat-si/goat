@@ -57,3 +57,62 @@ extension PreviewGoatCoreClient {
         )
     }
 }
+
+extension PreviewGoatCoreClient: ThreadHistorySearchClient {
+    public var supportsHistorySearch: Bool { true }
+
+    public func searchThreadHistory(
+        environmentID: String?,
+        threadID: String,
+        query: String,
+        scope: HistorySearchScope
+    ) async throws -> HistorySearchResult {
+        try checkForcedError()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return .empty }
+        let hits: [HistorySearchHit] = lock.withLock {
+            let candidateThreadIDs: [String]
+            switch scope {
+            case .thread, .subtree:
+                candidateThreadIDs = [threadID]
+            case .all:
+                candidateThreadIDs = Array(messagesByThreadID.keys).sorted()
+            }
+            var results: [HistorySearchHit] = []
+            let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values) + agentChildren.all
+            for tid in candidateThreadIDs {
+                let summary = allThreads.first(where: { $0.id == tid })
+                let title = summary?.title ?? tid
+                if scope == .all, title.localizedCaseInsensitiveContains(trimmed) {
+                    results.append(HistorySearchHit(
+                        threadId: tid,
+                        title: title,
+                        source: .title,
+                        snippet: title,
+                        messageId: nil,
+                        messageCreatedAt: nil,
+                        hostName: summary?.machineName
+                    ))
+                }
+                for message in messagesByThreadID[tid] ?? [] where !message.body.isEmpty {
+                    guard message.body.localizedCaseInsensitiveContains(trimmed) else { continue }
+                    let source: HistorySearchHitSource = message.role == .user ? .user : .assistant
+                    results.append(HistorySearchHit(
+                        threadId: tid,
+                        title: title,
+                        source: source,
+                        snippet: message.body,
+                        messageId: message.id,
+                        messageCreatedAt: nil,
+                        hostName: summary?.machineName
+                    ))
+                    if results.count >= HistorySearchWire.pageSize {
+                        return results
+                    }
+                }
+            }
+            return results
+        }
+        return HistorySearchResult(hits: hits, localOnly: scope != .all, truncated: false, indexComplete: true)
+    }
+}

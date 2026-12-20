@@ -358,6 +358,33 @@ describe("PR actions transport", () => {
     expect(h.sent.filter((frame) => frame.type === "pull_request_run_action")).toHaveLength(0);
     h.stop();
   });
+  it("does not let a stale capability read erase a newer generation's capability entry", async () => {
+    const h = harness();
+    await h.loadCapabilities(scope, 0, "account-123");
+    const staleRead = h.port.getPrCapabilities?.(scope);
+    h.answerProvider(2, "alice"); await h.flush();
+    const staleCap = h.sent.filter((frame) => frame.type === "pull_request_capabilities").at(-1);
+    if (staleCap?.type !== "pull_request_capabilities") throw new Error("missing stale capabilities frame");
+    const comment = h.port.commentPr?.({ ...scope, input: { body: "Posted" } }, "comment-1");
+    h.answerProvider(3, "alice"); await h.flush();
+    const commentFrame = h.sent.find((frame) => frame.type === "pull_request_comment");
+    if (commentFrame?.type !== "pull_request_comment") throw new Error("missing comment frame");
+    h.emit({ type: "command_result", reqId: commentFrame.reqId, ok: true, value: {} });
+    await expect(comment).resolves.toBeUndefined();
+    await h.loadCapabilities(scope, 4, "account-123");
+    h.emit({ type: "command_result", reqId: staleCap.reqId, ok: true, value: { pullRequestCapabilities: { ...permissions, accountId: "account-123" } } });
+    await h.flush();
+    h.answerProvider(6, "alice");
+    await expect(staleRead).rejects.toMatchObject({ code: "failed_precondition" });
+    const edit = h.port.updatePrComment?.({ ...scope, input: { commentId: "posted", kind: "issue-comment", body: "Edited" } }, "edit-1");
+    h.answerProvider(7, "alice"); await h.flush();
+    const editFrame = h.sent.find((frame) => frame.type === "pull_request_update_comment");
+    expect(editFrame).toMatchObject({ threadId: scope.threadId, input: { commentId: "posted", kind: "issue-comment", body: "Edited" } });
+    if (editFrame?.type !== "pull_request_update_comment") throw new Error("missing edit frame");
+    h.emit({ type: "command_result", reqId: editFrame.reqId, ok: true, value: {} });
+    await expect(edit).resolves.toBeUndefined();
+    h.stop();
+  });
   it("drops permissions across forge and advertised-method capability epochs", async () => {
     const h = harness();
     await h.loadCapabilities(scope, 0);

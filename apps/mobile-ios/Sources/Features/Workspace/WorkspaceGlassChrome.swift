@@ -22,6 +22,15 @@ public enum WorkspaceGlassChrome {
         palette.card.color.opacity(RNWorkspaceSurfaces.isDark(palette) ? 0.72 : 0.74)
     }
 
+    /// High-opacity card tint for floating popovers (`AccountMenuPopover`) so rows underneath stay cleanly masked
+    /// (`DESIGN.md` opaque-default overlays; RN `GlassSurface className="border border-border bg-card"`).
+    /// Respects all 6 curated dark palettes via `palette.groupedCard` while keeping Light mode crisp white.
+    public static func popoverTint(for palette: GoatColorPalette) -> Color {
+        let isDark = RNWorkspaceSurfaces.isDark(palette)
+        let surface = isDark ? palette.groupedCard.color : GoatHexColor(hex: 0xFFFFFF).color
+        return surface.opacity(isDark ? 0.94 : 0.96)
+    }
+
     /// Theme tint laid over the frosted material so labels keep their contrast on any content.
     public static func fallbackTint(for palette: GoatColorPalette) -> Color {
         palette.card.color.opacity(RNWorkspaceSurfaces.isDark(palette) ? 0.72 : 0.74)
@@ -69,7 +78,7 @@ public struct WorkspaceGlassGroup<Content: View>: View {
 extension View {
     /// Floating glass surface for chrome that sits above content.
     /// `interactive` marks tappable pills and buttons (iOS 26 `.regular.interactive()`).
-    /// `tint` and `hairline` are for the dock only: a tinted glass with RN's `border-border` hairline.
+    /// `tint` and `hairline` apply a high-opacity surface tint and RN's `border-border` hairline (dock and floating popovers).
     @ViewBuilder
     public func workspaceFloatingGlass<S: InsettableShape>(
         _ palette: GoatColorPalette,
@@ -97,10 +106,10 @@ extension View {
                     y: elevated ? WorkspaceGlassChrome.shadowYOffset : 0
                 )
         } else {
-            modifier(WorkspaceFrostedGlassFallback(palette: palette, shape: shape, elevated: elevated))
+            modifier(WorkspaceFrostedGlassFallback(palette: palette, shape: shape, elevated: elevated, tint: tint))
         }
         #else
-        modifier(WorkspaceFrostedGlassFallback(palette: palette, shape: shape, elevated: elevated))
+        modifier(WorkspaceFrostedGlassFallback(palette: palette, shape: shape, elevated: elevated, tint: tint))
         #endif
     }
 }
@@ -110,13 +119,14 @@ private struct WorkspaceFrostedGlassFallback<S: InsettableShape>: ViewModifier {
     let palette: GoatColorPalette
     let shape: S
     let elevated: Bool
+    let tint: Color?
 
     func body(content: Content) -> some View {
         content
             .background {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
-                    shape.fill(WorkspaceGlassChrome.fallbackTint(for: palette))
+                    shape.fill(tint ?? WorkspaceGlassChrome.fallbackTint(for: palette))
                 }
             }
             .clipShape(shape)

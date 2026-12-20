@@ -332,6 +332,19 @@
     <string name="notifications_bypass_quiet_hours">Needs you bypasses quiet hours</string>
     <string name="notifications_delivery_quiet_hours">Delivery &amp; quiet hours</string>
     <string name="notifications_empty">No notifications</string>
+    <string name="notifications_lock_screen_hide_title">Hide message content on lock screen</string>
+    <string name="notifications_lock_screen_hide_detail">Alerts on this device show only GOAT and the kind of update. Turn off to show thread names and message previews.</string>
+    <string name="notifications_agent_alerts_title">Alerts from agents</string>
+    <string name="notifications_agent_scope_all">All agents</string>
+    <string name="notifications_agent_scope_all_detail">Your threads, your bots and agents others share with you.</string>
+    <string name="notifications_agent_scope_owned">Only my agents</string>
+    <string name="notifications_agent_scope_owned_detail">Only your own threads and your own bots.</string>
+    <string name="notifications_agent_scope_update_host">Update this computer to choose which agents alert you.</string>
+    <string name="notifications_generic_bot_reply">New bot reply</string>
+    <string name="notifications_generic_needs_attention">Needs your attention</string>
+    <string name="notifications_generic_turn_finished">Turn finished</string>
+    <string name="notifications_generic_turn_failed">Turn failed</string>
+    <string name="settings_host_setting_not_saved">The computer did not save the setting.</string>
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">Diagnostics</string>
@@ -389,4 +402,29 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">Webhook signing secret</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">This secret will not be shown again. Copy it now.</string>
+    <string name="scheduled_tasks_copy_secret">Copy secret</string>
+    <string name="scheduled_tasks_rotate_signing_secret">Rotate signing secret</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">Rotate signing secret?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">Senders using the current secret are refused immediately.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">Could not rotate signing secret</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">This rotation already happened. Rotate again for a new secret.</string>
+    <string name="scheduled_tasks_fixed_context_note">Runs with the bound thread\'s model and folder, or this machine\'s default model in the project folder.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">This host supports rotating this webhook\'s URL, but not editing its schedule.</string>
+    <string name="goat_bot_routine_delete_title">Delete routine?</string>
+    <string name="goat_bot_routine_delete_failed">Couldn\'t delete this routine: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Rotate its signing secret from Edit.</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">Preparing</string>
+    <string name="genui_dismissed">Dismissed</string>
+    <string name="genui_restore">Restore</string>
+    <string name="genui_dismiss">Dismiss</string>
+    <string name="genui_copied">Copied</string>
+    <string name="genui_copy">Copy</string>
+    <string name="genui_reset">Reset</string>
+    <string name="genui_show">Show</string>
+    <string name="genui_hide">Hide</string>
 </resources>

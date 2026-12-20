@@ -10,6 +10,7 @@ struct UsageTokensPane: View {
         List {
             Section {
                 UsageTabPicker(viewModel: viewModel)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
                     .listRowBackground(Color.clear)
             }
             Section {
@@ -19,7 +20,12 @@ struct UsageTokensPane: View {
             }
             if viewModel.allMachinesSelected {
                 if let notice = viewModel.fleetLedgerNotice {
-                    Section { Text(notice) }
+                    Section {
+                        Text(notice)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .listRowBackground(palette.card.color)
+                    }
                 }
             }
             switch viewModel.tokensPhase {
@@ -31,6 +37,7 @@ struct UsageTokensPane: View {
                         .frame(maxWidth: .infinity)
                         .multilineTextAlignment(.center)
                         .padding(.vertical, 48)
+                        .listRowBackground(Color.clear)
                 }
             case .diagnostics(let lines):
                 Section {
@@ -40,6 +47,7 @@ struct UsageTokensPane: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                             .frame(maxWidth: .infinity)
                             .multilineTextAlignment(.center)
+                            .listRowBackground(palette.card.color)
                     }
                 }
             case .content:
@@ -49,7 +57,7 @@ struct UsageTokensPane: View {
             }
             if viewModel.allMachinesSelected {
                 if !viewModel.snapshot.fleetLedgerMachines.isEmpty {
-                    Section("By machine") {
+                    Section {
                         ForEach(viewModel.snapshot.fleetLedgerMachines) { machine in
                             Button {
                                 onSelectMachine(machine)
@@ -57,16 +65,19 @@ struct UsageTokensPane: View {
                                 HStack {
                                     VStack(alignment: .leading) {
                                         Text(machine.name.isEmpty ? machine.id : machine.name)
+                                            .foregroundStyle(palette.foreground.color)
                                         if let totals = machine.totals {
                                             Text(viewModel.metric == .tokens
                                                 ? UsageFormatting.formatUsd(totals.costUsd)
                                                 : "\(UsageFormatting.formatTokens(totals.totalTokens)) tokens")
                                                 .font(GoatTokens.Typography.caption)
+                                                .foregroundStyle(palette.foregroundMuted.color)
                                         } else {
                                             Text(machine.status == .unsupported
                                                 ? "Runs an older build that doesn't share its usage"
                                                 : "Didn't answer: it may be offline or asleep")
                                                 .font(GoatTokens.Typography.caption)
+                                                .foregroundStyle(palette.foregroundMuted.color)
                                         }
                                     }
                                     Spacer()
@@ -74,12 +85,24 @@ struct UsageTokensPane: View {
                                         Text(viewModel.metric == .tokens
                                             ? UsageFormatting.formatTokens(totals.totalTokens)
                                             : UsageFormatting.formatUsd(totals.costUsd))
+                                            .foregroundStyle(palette.foreground.color)
+                                            .monospacedDigit()
                                     }
                                     Image(systemName: "chevron.right")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(palette.iconMuted.color)
                                 }
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .listRowBackground(palette.card.color)
                             .accessibilityLabel("Show usage of: \(machine.name.isEmpty ? machine.id : machine.name)")
                         }
+                    } header: {
+                        Text("By machine")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .textCase(nil)
                     }
                 }
             }
@@ -95,21 +118,23 @@ struct UsageTokensPane: View {
     }
 
     private var controls: some View {
-        VStack(spacing: 12) {
+        // RN UsageRouteScreen.tsx:582-610: Range flex-1 + Metric w-36 side-by-side on iOS.
+        HStack(alignment: .center, spacing: 12) {
             if viewModel.showsLiveThreadSnapshots {
                 Text("Live thread snapshots")
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-            Picker("Range", selection: Binding(get: { viewModel.range }, set: { viewModel.selectRange($0) })) {
-                ForEach(UsageRange.allCases) { range in
-                    Text(range.shortLabel)
-                        .tag(range)
-                        .accessibilityLabel(range.accessibilityLabel)
+                Picker("Range", selection: Binding(get: { viewModel.range }, set: { viewModel.selectRange($0) })) {
+                    ForEach(UsageRange.allCases) { range in
+                        Text(range.shortLabel)
+                            .tag(range)
+                            .accessibilityLabel(range.accessibilityLabel)
+                    }
                 }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityLabel("Range")
+                .pickerStyle(.segmented)
+                .accessibilityLabel("Range")
             }
 
             Picker("Metric", selection: Binding(get: { viewModel.metric }, set: { viewModel.selectMetric($0) })) {
@@ -118,6 +143,7 @@ struct UsageTokensPane: View {
                 }
             }
             .pickerStyle(.segmented)
+            .frame(width: 144)
             .accessibilityLabel("Metric")
         }
     }
@@ -126,16 +152,20 @@ struct UsageTokensPane: View {
     private var content: some View {
         if !viewModel.chatGPTUsageAccounts.isEmpty {
             Section {
-                HStack {
+                HStack(spacing: 8) {
+                    GoatProviderGlyph(provider: "codex", size: 18)
                     Text("ChatGPT shared usage")
+                        .foregroundStyle(palette.foreground.color)
                     Spacer()
                     Button("Manage usage", action: onManageChatGPTUsage)
                 }
                 // Only the button opens ChatGPT; a tap on the label does nothing (ChatGptUsageSummary.tsx:27-44).
                 .buttonStyle(.settingsRowAction)
+                .listRowBackground(palette.card.color)
                 Text("\(viewModel.chatGPTUsageAccounts.joined(separator: ", ")). Open ChatGPT with the account you connected.")
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
+                    .listRowBackground(palette.card.color)
             }
         }
         if viewModel.selectedPeer == nil && !viewModel.snapshot.duplicateSources.isEmpty {
@@ -143,6 +173,7 @@ struct UsageTokensPane: View {
                 Text("Counted once across environments sharing a transcript directory: \(viewModel.snapshot.duplicateSources.joined(separator: ", "))")
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
+                    .listRowBackground(palette.card.color)
             }
         }
         if viewModel.selectedPeer == nil && !viewModel.snapshot.sourceMessages.isEmpty {
@@ -151,6 +182,7 @@ struct UsageTokensPane: View {
                     Text(message)
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
+                        .listRowBackground(palette.card.color)
                 }
             }
         }
@@ -175,17 +207,24 @@ struct UsageCostSection: View {
     var body: some View {
         let totals = viewModel.merged.totals
         if viewModel.showsCostBreakdown {
-            Section("Cost") {
+            Section {
                 let category = totals.categoryCost ?? UsageCategoryCost(unsplit: totals.costUsd)
                 if category.input > 0 || category.cacheRead > 0 || category.cacheWrite > 0 || category.output > 0 || category.unsplit >= 0.005 {
                     costRows("By type", [("Input", category.input), ("Cache read", category.cacheRead),
                                          ("Cache write", category.cacheWrite), ("Output", category.output),
                                          ("Other", category.unsplit >= 0.005 ? category.unsplit : 0)])
+                        .listRowBackground(palette.card.color)
                 }
                 if let speed = totals.speedCost, speed.fast + speed.ultrafast > 0 {
                     costRows("By speed", [("Standard", speed.standard), ("Fast", speed.fast), ("Ultrafast", speed.ultrafast)],
                              aside: "\(UsageFormatting.formatUsd(speed.premium)) premium")
+                        .listRowBackground(palette.card.color)
                 }
+            } header: {
+                Text("Cost")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .textCase(nil)
             }
         }
     }
@@ -195,28 +234,50 @@ struct UsageCostSection: View {
         let total = visible.reduce(0.0) { $0 + $1.element.1 }
         let colors = [palette.foreground.color, palette.attention.color, palette.foregroundMuted.color,
                       palette.focus.color, palette.iconMuted.color]
-        return VStack(alignment: .leading) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(title).font(GoatTokens.Typography.caption)
+                Text(title)
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
                 Spacer()
-                if let aside { Text(aside).font(GoatTokens.Typography.caption) }
+                if let aside {
+                    Text(aside)
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
             }
             GeometryReader { geometry in
                 HStack(spacing: 1) {
                     ForEach(visible, id: \.offset) { item in
-                        colors[item.offset % colors.count].frame(width: max(0, geometry.size.width * CGFloat(item.element.1 / total) - 1))
+                        colors[item.offset % colors.count]
+                            .frame(width: max(0, geometry.size.width * CGFloat(item.element.1 / total) - 1))
                     }
                 }
-            }.frame(height: 8)
-            ForEach(visible, id: \.offset) { item in
-                HStack {
-                    Rectangle().fill(colors[item.offset % colors.count]).frame(width: 8, height: 8)
-                    Text(item.element.0)
-                    Spacer()
-                    Text(UsageFormatting.formatUsd(item.element.1)).monospacedDigit()
+                .clipShape(Capsule())
+            }
+            .frame(height: 8)
+            SettingsWrapFlowLayout(spacing: 8, lineSpacing: 8) {
+                ForEach(visible, id: \.offset) { item in
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(colors[item.offset % colors.count])
+                            .frame(width: 8, height: 8)
+                        Text(item.element.0)
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                        Text(UsageFormatting.formatUsd(item.element.1))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .monospacedDigit()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(palette.screen.color)
+                    .clipShape(Capsule())
                 }
             }
         }
+        .padding(.vertical, 4)
     }
 }
 
@@ -229,7 +290,7 @@ struct UsageProvidersSection: View {
         if rows.isEmpty {
             EmptyView()
         } else {
-            Section("Providers") {
+            Section {
                 ForEach(rows) { row in
                     let share = providerShare(row, providers: rows, metric: viewModel.metric)
                     VStack(alignment: .leading, spacing: 6) {
@@ -258,7 +319,13 @@ struct UsageProvidersSection: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
                     .padding(.vertical, 10)
+                    .listRowBackground(palette.card.color)
                 }
+            } header: {
+                Text("Providers")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .textCase(nil)
             }
         }
     }
@@ -279,7 +346,7 @@ struct UsageTotalsSection: View {
         let savingsDetail = totals.costUsd > 0
             ? "\(String(format: "%.1f", totals.cacheSavingsUsd / totals.costUsd))x the raw cost"
             : "vs full input rates"
-        Section("Totals") {
+        Section {
             totalsGrid([
                 ("Processed tokens", UsageFormatting.formatTokens(totals.totalTokens), perPeriod),
                 ("Cache savings", UsageFormatting.formatUsd(totals.cacheSavingsUsd), savingsDetail),
@@ -288,27 +355,38 @@ struct UsageTotalsSection: View {
                 ("Output", UsageFormatting.formatTokens(totals.outputTokens), "incl. \(UsageFormatting.formatTokens(totals.reasoningTokens)) reasoning"),
                 ("Unpriced", UsageFormatting.formatPercent(totals.unpricedShare), "of records, excluded from cost"),
             ])
+            .listRowBackground(palette.card.color)
+        } header: {
+            Text("Totals")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .textCase(nil)
         }
     }
 
     private func totalsGrid(_ rows: [(String, String, String)]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        // RN UsageRouteSections.tsx:422-465: 2-column × 3-row metrics grid with prominent figures.
+        LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)], spacing: 14) {
             ForEach(rows, id: \.0) { row in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.0)
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                     Text(row.1)
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(palette.foreground.color)
                         .monospacedDigit()
                     if !row.2.isEmpty {
                         Text(row.2)
-                            .font(GoatTokens.Typography.caption)
+                            .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .padding(.vertical, 4)
     }
 }
 
@@ -325,9 +403,12 @@ struct UsageModelsSection: View {
         if models.isEmpty {
             EmptyView()
         } else {
-            Section("By model") {
+            Section {
                 ForEach(models) { model in
-                    HStack {
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(usageProviderInk(model.provider, palette: palette))
+                            .frame(width: 8, height: 8)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(model.model)
                                 .foregroundStyle(palette.foreground.color)
@@ -340,7 +421,13 @@ struct UsageModelsSection: View {
                             .foregroundStyle(palette.foreground.color)
                             .monospacedDigit()
                     }
+                    .listRowBackground(palette.card.color)
                 }
+            } header: {
+                Text("By model")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .textCase(nil)
             }
         }
     }
