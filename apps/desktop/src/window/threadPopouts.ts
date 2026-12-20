@@ -16,6 +16,7 @@ import { resolvePopoutWindowChromeOptions, sanitizeDisplayWorkAreas } from "./li
 import { mainWindowWebPreferences } from "./mainWindowWebPreferences.ts";
 import { createRendererRecovery } from "./rendererLoadPolicy.ts";
 import { createSubframeNavigationGuard, isTrustedMainFrameWindowOpen } from "./rendererNavigation.ts";
+import { isAllowedSubframeNavigation } from "./subframeNavigationPolicy.ts";
 import {
   createThreadPopoutManager,
   THREAD_POPOUT_MIN_SIZE,
@@ -45,6 +46,7 @@ export interface ThreadPopoutWindowOptions {
 export interface ThreadPopoutInstallDeps extends ThreadPopoutWindowOptions {
   readonly applicationUrl: string;
   readonly isAppUrl: (url: string | undefined) => boolean;
+  readonly isAllowedSubframeUrl?: (url: string | undefined) => boolean;
   readonly openExternalIfSafe: (url: unknown) => Promise<boolean>;
   /** Opens a page of the app in the main window (mainIpcHandlers openAppLink). */
   readonly openAppUrl: (url: string) => void;
@@ -137,8 +139,18 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
       else if (target === "main-window") deps.openAppUrl(url);
       else void deps.openExternalIfSafe(url);
     };
+  const isAllowedSubframeUrl =
+    deps.isAllowedSubframeUrl ??
+    ((url: string) => isAllowedSubframeNavigation({ applicationUrl: deps.applicationUrl, navigationUrl: url }));
   contents.on("will-navigate", guard("navigate"));
-  contents.on("will-frame-navigate", createSubframeNavigationGuard({ isAppUrl: deps.isAppUrl, log: (m) => deps.log(`thread popout: ${m}`) }));
+  contents.on(
+    "will-frame-navigate",
+    createSubframeNavigationGuard({
+      isAppUrl: deps.isAppUrl,
+      isAllowedSubframeUrl,
+      log: (m) => deps.log(`thread popout: ${m}`),
+    }),
+  );
   contents.on("will-redirect", guard("redirect"));
   // #5630: trackpad scroll end, the update quit past beforeunload, wheel zoom and its traffic lights, as the main window.
   attachAppWindowLifecycle(win, {

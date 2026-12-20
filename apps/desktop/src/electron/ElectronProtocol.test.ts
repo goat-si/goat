@@ -59,6 +59,11 @@ describe("makeDesktopContentSecurityPolicy", () => {
       "//live-visual-shell.html",
       "/%6cive-visual-shell.html",
       "/live-visual-shell.html/",
+      "/live-visual-shell.html/extra",
+      "/artifact-shell.html",
+      "/ARTIFACT-SHELL.HTML",
+      "/%61rtifact-shell.html",
+      "/artifact-shell.html/",
     ]) {
       assert.equal(
         contentSecurityPolicyForDesktopPath("goat2", variant),
