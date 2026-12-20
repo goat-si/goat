@@ -9,7 +9,8 @@
 use super::*;
 use goat2_host_peer::peer::{MESH_CAP_REMOTE_PROJECTS, MESH_CAP_REMOTE_QUEUE};
 use goat2_host_ports::remote_symmetry::{
-    RemoteQueueCall, remote_command_key, remote_project_summary, with_call_ceiling,
+    RemoteQueueCall, RemoteRepoMapTarget, remote_command_key, remote_project_summary,
+    with_call_ceiling,
 };
 
 /// `path` (a queue path, `args` without `host`, already decoded here) sent to `peer_host`. A write
@@ -56,17 +57,15 @@ pub async fn queue_remote(
     .await
 }
 
-async fn check_remote_repo_map(
-    host: &Host,
-    caller: &Caller,
-    target: &Option<goat2_host_ports::remote_symmetry::RemoteRepoMapTarget>,
+async fn check_repo_map(
+    h: &Host,
+    c: &Caller,
+    t: Option<&RemoteRepoMapTarget>,
 ) -> Result<(), SurfaceResult> {
-    if let Some(target) = target {
-        host.mcp_tools()?
-            .authorize_remote_repo_map(caller, target)
-            .await?;
+    match t {
+        Some(t) => h.mcp_tools()?.authorize_remote_repo_map(c, t).await,
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// How one caller operation sent to another machine names itself in its refusals.
@@ -84,7 +83,7 @@ pub(super) struct CallerOp<'a> {
     /// Re-verify cross-thread history capability right before writing the RPC frame (#5975).
     pub recheck_history: bool,
     /// Re-verify remote `repo.map` project/external-path authorization right before send.
-    pub recheck_repo_map: Option<goat2_host_ports::remote_symmetry::RemoteRepoMapTarget>,
+    pub recheck_repo_map: Option<RemoteRepoMapTarget>,
 }
 
 /// One caller operation on `peer_host`: a live caller; a write takes the caller's runtime mode,
@@ -102,7 +101,7 @@ pub(super) async fn caller_op_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
-    if let Err(e) = check_remote_repo_map(host, caller, &op.recheck_repo_map).await {
+    if let Err(e) = check_repo_map(host, caller, op.recheck_repo_map.as_ref()).await {
         return e;
     }
     let mode = if write {
@@ -152,7 +151,7 @@ pub(super) async fn caller_op_remote(
     if let Err(e) = client.stamp(stamp).await {
         return e;
     }
-    if let Err(e) = check_remote_repo_map(host, caller, &op.recheck_repo_map).await {
+    if let Err(e) = check_repo_map(host, caller, op.recheck_repo_map.as_ref()).await {
         return e;
     }
     let capability_fence = if op.recheck_history {

@@ -10,7 +10,8 @@ use super::remote_queue::{CallerOp, caller_op_remote};
 use super::*;
 use goat2_host_peer::remote_surface::{machine_arg, surface_path};
 use goat2_host_ports::remote_symmetry::{
-    decode_surface_call, surface_args, surface_capability_and_repo_target, surface_op_labels,
+    decode_surface_call, dispatch_thread_read, surface_args, surface_capability_and_repo_target,
+    surface_op_labels,
 };
 
 /// Calling machine: `path` whose machine argument (`host`; `machine` on `pull_request.list`) names
@@ -27,13 +28,11 @@ pub async fn surface_with_host(
         Err(e) => return Some(e),
     };
     let sent = surface_args(path, args.clone());
-    // What the owning machine would refuse is refused here, before anything is sent.
-    if let Err(message) = decode_surface_call(path, entry.write, &sent) {
-        let invalid = ErrorCode::InvalidRequest;
+    if let Err(m) = decode_surface_call(path, entry.write, &sent) {
         return Some(SurfaceResult::err(
-            invalid,
+            ErrorCode::InvalidRequest,
             "invalid_params",
-            message,
+            m,
             false,
         ));
     }
@@ -165,7 +164,10 @@ pub async fn handle_remote_surface(
                 process_generation: 0,
                 kind: card.kind,
             };
-            thread_read_as(host, &as_thread, &path, args).await
+            match host.mcp_tools() {
+                Ok(tools) => dispatch_thread_read(tools.as_ref(), &as_thread, &path, args).await,
+                Err(refused) => refused,
+            }
         }
         (None, None)
             if path == "repo.map"
@@ -196,48 +198,4 @@ pub async fn handle_remote_surface(
         crate::control::redact_host_value(host, value);
     }
     result
-}
-
-/// The local read of `path` for `caller` (the thread being read).
-async fn thread_read_as(host: &Host, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
-    let tools = match host.mcp_tools() {
-        Ok(t) => t,
-        Err(e) => return e,
-    };
-    let bad = |e: serde_json::Error| {
-        SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            e.to_string(),
-            false,
-        )
-    };
-    match path {
-        "thread.diff" | "worktree.status" => tools.dispatch_part5(caller, path, args).await,
-        "thread.turn_diff" => match serde_json::from_value(args) {
-            Ok(a) => Some(tools.thread_turn_diff(caller, a).await),
-            Err(e) => Some(bad(e)),
-        },
-        "workspace.list" => match serde_json::from_value(args) {
-            Ok(a) => Some(tools.workspace_list(caller, a).await),
-            Err(e) => Some(bad(e)),
-        },
-        "workspace.read" => match serde_json::from_value(args) {
-            Ok(a) => Some(tools.workspace_read(caller, a).await),
-            Err(e) => Some(bad(e)),
-        },
-        "workspace.search" => match serde_json::from_value(args) {
-            Ok(a) => Some(tools.workspace_search(caller, a).await),
-            Err(e) => Some(bad(e)),
-        },
-        _ => tools.dispatch_extra(caller, path, args).await,
-    }
-    .unwrap_or_else(|| {
-        SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            format!("{path} is not a thread read"),
-            false,
-        )
-    })
 }

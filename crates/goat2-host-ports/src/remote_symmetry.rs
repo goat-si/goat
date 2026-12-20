@@ -256,6 +256,53 @@ pub fn surface_op_labels(path: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// Dispatches a local thread-scoped read for `caller` through `tools` (used by owning-machine
+/// remote surface handling so `goat2-host-core` delegates pure `McpHost` routing here).
+pub async fn dispatch_thread_read(
+    tools: &dyn crate::api::McpHost,
+    caller: &crate::api::Caller,
+    path: &str,
+    args: Value,
+) -> crate::api::SurfaceResult {
+    use crate::api::{ErrorCode, SurfaceResult};
+    let bad = |e: serde_json::Error| {
+        SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            e.to_string(),
+            false,
+        )
+    };
+    match path {
+        "thread.diff" | "worktree.status" => tools.dispatch_part5(caller, path, args).await,
+        "thread.turn_diff" => match serde_json::from_value(args) {
+            Ok(a) => Some(tools.thread_turn_diff(caller, a).await),
+            Err(e) => Some(bad(e)),
+        },
+        "workspace.list" => match serde_json::from_value(args) {
+            Ok(a) => Some(tools.workspace_list(caller, a).await),
+            Err(e) => Some(bad(e)),
+        },
+        "workspace.read" => match serde_json::from_value(args) {
+            Ok(a) => Some(tools.workspace_read(caller, a).await),
+            Err(e) => Some(bad(e)),
+        },
+        "workspace.search" => match serde_json::from_value(args) {
+            Ok(a) => Some(tools.workspace_search(caller, a).await),
+            Err(e) => Some(bad(e)),
+        },
+        _ => tools.dispatch_extra(caller, path, args).await,
+    }
+    .unwrap_or_else(|| {
+        SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            format!("{path} is not a thread read"),
+            false,
+        )
+    })
+}
+
 /// Checks a remote surface call (`PeerRpcBody::SurfaceRead`/`SurfaceWrite`) as the owning machine
 /// gets it, with the path's own argument type, and answers the thread a thread-scoped path names.
 /// Refused: an unknown path, a read sent as a write or the reverse, a machine argument inside (a
