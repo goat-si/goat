@@ -474,11 +474,21 @@ async fn live_fallback_stale_pin_and_exhaustion_are_bounded() {
         *runner.calls.lock().unwrap(),
         ["codex/gpt-6-luna", "claudeAgent/claude-haiku-5-5"]
     );
-    assert_eq!(out.executed_mode, "deterministic");
+    assert_eq!(out.report.status, MemoryDreamStatus::Failed);
+    assert_eq!(out.executed_mode, "agentic");
     assert!(out.resolved_model.is_none());
     assert!(out.fallback_reason.unwrap().contains("model_failure"));
-    assert!(!out.file_changes.is_empty());
-    assert_eq!(out.entries_consumed, 1);
+    assert!(out.file_changes.is_empty());
+    assert!(out.pending_l1_approvals.is_empty());
+    assert!(
+        svc.dream_engine()
+            .cursor_store()
+            .load()
+            .unwrap()
+            .consumed_entry_ids
+            .is_empty()
+    );
+    assert_eq!(out.entries_consumed, 0);
     assert!(svc.current_dream_stage().is_none());
 }
 
@@ -792,14 +802,16 @@ async fn live_denial_survives_failed_policy_save_and_stale_file() {
         .await
         .unwrap();
     assert!(runner.calls.lock().unwrap().is_empty());
-    assert_eq!(out.executed_mode, "deterministic");
+    assert_eq!(out.report.status, MemoryDreamStatus::Failed);
+    assert_eq!(out.entries_consumed, 0);
+    assert_eq!(out.executed_mode, "agentic");
     assert_eq!(
         svc.refresh_status_now()
             .await
             .unwrap()
             .dream_resolved_mode
             .as_deref(),
-        Some("deterministic")
+        Some("agentic")
     );
 }
 
@@ -823,5 +835,6 @@ async fn live_denial_blank_policy_is_not_a_fresh_install() {
         Some("memory_policy_unavailable")
     );
     assert!(runner.calls.lock().unwrap().is_empty());
-    assert_eq!(out.entries_consumed, 1);
+    assert_eq!(out.report.status, MemoryDreamStatus::Failed);
+    assert_eq!(out.entries_consumed, 0);
 }

@@ -69,6 +69,7 @@ async fn lane_d_project_dream_never_becomes_a_global_rule() {
         let outcome = service
             .run_transactional_dream_now(TransactionalDreamOptions {
                 force: true,
+                model_policy: Some(DreamModelPolicy::DeterministicOnly),
                 require_l1_approval,
                 episodic_retention: MemoryEpisodicRetention::Never,
                 ..Default::default()
@@ -142,4 +143,228 @@ fn legacy_project_records_require_a_validated_page_binding() {
     }
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].project_key.as_deref(), Some("alpha"));
+}
+
+struct ScopedRun;
+
+#[async_trait]
+impl DreamAgenticRunner for ScopedRun {
+    async fn run_agentic_dream(
+        &self,
+        req: AgenticDreamRequest,
+    ) -> Result<AgenticDreamOutput, DreamSemanticError> {
+        assert_eq!(req.entries.len(), 1);
+        let entry = &req.entries[0];
+        let sandbox = &req.sandbox;
+        let (path, fact) = match entry.scope.as_str() {
+            "project" => {
+                let key = entry.project_key.as_deref().unwrap();
+                let other = if key == "alpha" { "beta" } else { "alpha" };
+                assert_eq!((req.user_l1_chars, req.rules_l1_chars), (0, 0));
+                assert!(!req.cleanup_migration_mode && req.cleanup_flagged_pages.is_empty());
+                let main = format!("projects/{key}.md");
+                let part = format!("projects/{key}/part-2.md");
+                assert!(
+                    sandbox.read_file(part.clone()).await.unwrap()["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains(key)
+                );
+                let list = sandbox.list_files(None).await.unwrap();
+                assert_eq!(list["total"], 1);
+                assert_eq!(list["files"][0]["path"], part);
+                let results = sandbox.search("marker".into(), None).await.unwrap();
+                assert_eq!(results["hits"].as_array().unwrap().len(), 1);
+                assert_eq!(results["hits"][0]["path"], part);
+                for denied in [
+                    "USER.md".into(),
+                    "MEMORY.md".into(),
+                    "TAXONOMY.md".into(),
+                    "concepts/tools.md".into(),
+                    format!("projects/{other}.md"),
+                    format!("projects/{other}/part-2.md"),
+                    format!("projects/{key}/history.md"),
+                    format!("projects/{key}/../{other}.md"),
+                    format!("projects/{key}/part-02.md"),
+                ] {
+                    assert!(sandbox.read_file(denied.clone()).await.is_err());
+                    assert!(
+                        sandbox
+                            .propose_edit(denied.clone(), "# Invalid\n".into(), None)
+                            .await
+                            .is_err()
+                    );
+                    assert!(
+                        sandbox
+                            .propose_patch(
+                                denied,
+                                MemoryPatchRequest {
+                                    append_current: vec!["invalid rule".into()],
+                                    ..Default::default()
+                                },
+                                None
+                            )
+                            .await
+                            .is_err()
+                    );
+                }
+                (main, format!("Use cargo fmt for {key} releases."))
+            }
+            "shared" => {
+                assert!(
+                    sandbox
+                        .read_file("projects/alpha/part-2.md".into())
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    sandbox
+                        .propose_edit("projects/alpha.md".into(), "# Invalid\n".into(), None)
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    !sandbox
+                        .list_files(None)
+                        .await
+                        .unwrap()
+                        .to_string()
+                        .contains("projects/")
+                );
+                (
+                    "concepts/releases.md".into(),
+                    "Use signed tags for shared releases.".into(),
+                )
+            }
+            _ => panic!("unexpected scope"),
+        };
+        assert_eq!(entry.bullets, [fact.clone()]);
+        sandbox
+            .propose_edit(
+                path.clone(),
+                format!("# Releases\n\n## Current\n- {fact} (2026-12-12, thread:t1)\n"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            sandbox.read_file(path).await.unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains(&fact)
+        );
+        Ok(AgenticDreamOutput {
+            turns: 1,
+            ..Default::default()
+        })
+    }
+}
+
+#[tokio::test]
+async fn project_and_mixed_batches_use_isolated_agentic_sessions() {
+    for mixed in [false, true] {
+        for require_l1_approval in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let service =
+                MemoryService::open(dir.path().to_path_buf(), "home", true, false).unwrap();
+            let engine = service.dream_engine();
+            engine.set_provider_pool(Arc::new(AgentPool));
+            engine.set_agentic_runner(Arc::new(ScopedRun));
+            let root = service.memory_root();
+            for path in [
+                "USER.md",
+                "MEMORY.md",
+                "concepts/tools.md",
+                "projects/alpha/part-2.md",
+                "projects/beta/part-2.md",
+            ] {
+                fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+                fs::write(root.join(path), format!("# marker {path}\n")).unwrap();
+            }
+            let shard = root.join("episodic/2026-12-12/home.md");
+            fs::create_dir_all(shard.parent().unwrap()).unwrap();
+            let mut raw = "## 10:00 UTC · thread:t1 · project:alpha\n<!-- e:example01 src:user observed:2026-12-12 scope:project -->\n- Use cargo fmt for alpha releases.\n".to_owned();
+            if mixed {
+                raw.push_str("## 11:00 UTC · thread:t2\n<!-- e:example02 src:user observed:2026-12-12 scope:shared -->\n- Use signed tags for shared releases.\n## 12:00 UTC · thread:t3 · project:beta\n<!-- e:example03 src:user observed:2026-12-12 scope:project -->\n- Use cargo fmt for beta releases.\n");
+            }
+            fs::write(shard, raw).unwrap();
+            let outcome = service
+                .run_transactional_dream_now(TransactionalDreamOptions {
+                    force: true,
+                    require_l1_approval,
+                    episodic_retention: MemoryEpisodicRetention::Never,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                outcome.executed_mode, "agentic",
+                "{:?}",
+                outcome.fallback_reason
+            );
+            assert_eq!(outcome.fallback_reason, None);
+            assert!(outcome.pending_l1_approvals.is_empty());
+            assert_eq!(outcome.entries_consumed, if mixed { 3 } else { 1 });
+            for path in [
+                "USER.md",
+                "MEMORY.md",
+                "concepts/tools.md",
+                "projects/alpha/part-2.md",
+                "projects/beta/part-2.md",
+            ] {
+                assert_eq!(
+                    fs::read_to_string(root.join(path)).unwrap(),
+                    format!("# marker {path}\n")
+                );
+            }
+            assert!(
+                fs::read_to_string(root.join("projects/alpha.md"))
+                    .unwrap()
+                    .contains("alpha releases")
+            );
+            assert_eq!(root.join("projects/beta.md").exists(), mixed);
+            assert_eq!(root.join("concepts/releases.md").exists(), mixed);
+            if mixed {
+                assert!(
+                    fs::read_to_string(root.join("projects/beta.md"))
+                        .unwrap()
+                        .contains("beta releases")
+                );
+                let shared = fs::read_to_string(root.join("concepts/releases.md")).unwrap();
+                assert!(shared.contains("signed tags") && !shared.contains("cargo fmt"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn wildcard_revocation_keeps_only_explicit_codex_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = MemoryService::open(dir.path().to_path_buf(), "home", true, false).unwrap();
+    let engine = service.dream_engine();
+    engine.sync_egress(&["codex".into()]).unwrap();
+    let consent = engine.current_consent().unwrap();
+    assert_eq!(consent.revoked_providers, BTreeSet::from(["*".into()]));
+    assert_eq!(
+        consent.authorized_providers,
+        BTreeSet::from(["codex".into()])
+    );
+    assert!(!consent.is_provider_authorized("other"));
+    let mut candidates = AgentPool.list_candidates();
+    candidates[0].provider_instance_id = "codex".into();
+    candidates[0].driver_kind = "codex".into();
+    candidates[0].models[0].id = "gpt-6-luna".into();
+    let policy = DreamModelPolicy::Pinned {
+        provider_instance_id: "codex".into(),
+        model_id: "gpt-6-luna".into(),
+    };
+    assert!(matches!(
+        resolve_agentic_dream_model(&policy, &consent, &candidates).tier,
+        DreamExecutionTier::Tier2PinnedOverride { .. }
+    ));
+    engine.sync_egress(&["other".into()]).unwrap();
+    assert!(matches!(
+        resolve_agentic_dream_model(&policy, &engine.current_consent().unwrap(), &candidates).tier,
+        DreamExecutionTier::Tier0Deterministic
+    ));
 }
