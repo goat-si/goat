@@ -65,4 +65,16 @@ NOT RUN: macOS/Windows host tests, iOS Simulator / Android emulator (`apps/mobil
   - `cargo test -p goat2-host-bot --lib bot::chat_tabs`: 11 passed, 0 failed; `bot::auto_hub::archive`: 28 passed, 0 failed; `bot::waits`: 41 passed, 0 failed.
   - `cargo clippy -p goat2-contracts -p goat2-host-core -p goat2-host-bot --all-targets -- -D warnings`: clean.
   - `cargo fmt --all --check`, `pnpm check:ratchets`, `git diff --check`: clean.
+- **Round 2** on `5f268d9726dfe27b3e757925a2c6bfec16658bb4`: **FAIL** (2 P1, 2 P2, 2 P3 on the new soft-delete restore integration):
+  1. **P1-1 (misclassifying external channel / unlinked / child `ThreadKind::Bot` threads as chat tabs)**: Added explicit `was_bot_chat_tab: bool` provenance to `ThreadRestoreBundle` (`crates/goat2-host-ports/src/thread_actions/mod.rs`) set during `delete_thread_with_receipt_inner` iff the thread was actually in `BotProfile.chat_tabs` (with `parent.is_none()`, `side_chat_of.is_none()`, and `!is_external_channel_thread_id` / `!is_unlinked_external_channel_thread_id`). Restoring channel threads, unlinked channel threads, session threads, and child/side-chats no longer touches `bot.chat_tabs` or hits `BOT_CHAT_TABS_MAX`. Added `restore_deleted_channel_and_unlinked_bot_threads_never_pollutes_chat_tabs`.
+  2. **P1-2 (`RestoreDeletedThread` Hub write protection & `roster_bot`)**: Added `Command::RestoreDeletedThread { receipt_id, .. } => host.receipt_targets_bot_thread(receipt_id)` in `crates/goat2-host-core/src/core/commands/bot_writes.rs` and switched `validate_bot_tab_restore` to `self.roster_bot(bot_id)`.
+  3. **P2-3 (startup crash reconciliation)**: Added `reconcile_delete_receipts_locked_with` so `Host::open` preserves crashed mid-restore bot-tab receipts until `Host::start` runs `self.reconcile_restored_bot_tab_receipts()` immediately after `load_bots`, re-attaching `bot.chat_tabs` before finalizing & purging the snapshot.
+  4. **P2-4, P3-5, P3-6**: Prune `chat_tabs_locks` entries on unlock when `Arc::strong_count == 1`; tightened cap refusal wording to `"delete an old chat first"`; switched post-`create_thread` rollback in `chat_tabs.rs` to `host.delete_thread_hard` so failed creation emits no spurious soft-delete receipt.
+- **Post-R2 verification**:
+  - `cargo test -p goat2-contracts`: all unit, integration (incl. `bot_lifecycle` 7 passed & `generated` drift check), and doc tests passed.
+  - `cargo test -p goat2-host-core --lib thread_actions`: 42 passed, 0 failed.
+  - `cargo test -p goat2-host-bot --lib bot::chat_tabs`: 11 passed, 0 failed; `bot::auto_hub::archive`: 28 passed, 0 failed; `bot::waits`: 41 passed, 0 failed.
+  - `cargo clippy -p goat2-contracts -p goat2-host-ports -p goat2-host-core -p goat2-host-bot --all-targets -- -D warnings`: clean.
+  - `cargo fmt --all --check`, `pnpm check:ratchets`, `git diff --check`: clean.
+
 

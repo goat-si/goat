@@ -708,6 +708,42 @@ pub struct ThreadRestoreBundle {
     pub version: u32,
     pub card: ThreadCard,
     pub events: Vec<LogEvent>,
+    /// True iff this thread was listed in its bot's `BotProfile.chat_tabs` when soft-deleted.
+    /// Distinguishes genuine bot chat tabs from external channel conversations, unlinked channel
+    /// threads, child/side-chat threads, and a bot's primary session thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub was_bot_chat_tab: bool,
+}
+
+/// Whether `bundle` represents a bot chat tab (and not a channel, unlinked, child, side-chat,
+/// or session thread) that must be validated against `BOT_CHAT_TABS_MAX` and re-attached to
+/// `BotProfile.chat_tabs` upon restore.
+pub fn is_bot_chat_tab_bundle(bundle: &ThreadRestoreBundle) -> bool {
+    bundle.was_bot_chat_tab
+        && bundle.card.kind == goat2_contracts::ThreadKind::Bot
+        && bundle.card.parent.is_none()
+        && bundle.card.side_chat_of.is_none()
+        && !goat2_contracts::is_external_channel_thread_id(bundle.card.id.as_str())
+        && !goat2_contracts::is_unlinked_external_channel_thread_id(bundle.card.id.as_str())
+}
+
+/// Reads a receipt's contained restore bundle and returns the owning `BotId` iff it represents
+/// a genuine bot chat tab ([is_bot_chat_tab_bundle]).
+pub fn bundle_restored_bot_tab(
+    data_dir: &Path,
+    snapshot_dir: &str,
+) -> Option<goat2_contracts::BotId> {
+    let dir = validate_snapshot_dir(data_dir, snapshot_dir).ok()?;
+    let bundle_path = dir.join(RESTORE_BUNDLE_FILE);
+    let real_bundle = std::fs::canonicalize(&bundle_path).ok()?;
+    if !real_bundle.starts_with(&dir) {
+        return None;
+    }
+    let bytes = std::fs::read(&real_bundle).ok()?;
+    let bundle: ThreadRestoreBundle = serde_json::from_slice(&bytes).ok()?;
+    is_bot_chat_tab_bundle(&bundle)
+        .then_some(bundle.card.bot_id)
+        .flatten()
 }
 
 /// Reads persisted soft-delete recovery receipts from `<data_dir>/thread-delete-receipts.json`.
@@ -1046,6 +1082,18 @@ pub fn reconcile_delete_receipts_locked(
     store: &dyn crate::store::ThreadStore,
     cell_journals: &crate::screen::journal::CellJournalStore,
 ) -> std::io::Result<()> {
+    reconcile_delete_receipts_locked_with(data_dir, store, cell_journals, |_, _| false)
+}
+
+/// Like [reconcile_delete_receipts_locked], invoking `on_restored_bot_tab` before finalizing a
+/// crashed mid-restore bot chat tab receipt so the caller can re-attach it to `BotProfile.chat_tabs`
+/// (returning `false` defers finalization and preserves the snapshot until bots are loaded).
+pub fn reconcile_delete_receipts_locked_with(
+    data_dir: &Path,
+    store: &dyn crate::store::ThreadStore,
+    cell_journals: &crate::screen::journal::CellJournalStore,
+    mut on_restored_bot_tab: impl FnMut(&goat2_contracts::BotId, &ThreadId) -> bool,
+) -> std::io::Result<()> {
     let receipts = read_delete_receipts(data_dir)?;
     if receipts.is_empty() {
         return Ok(());
@@ -1082,8 +1130,14 @@ pub fn reconcile_delete_receipts_locked(
                 kept.push(receipt);
                 continue;
             }
-            receipt.restore_in_progress = false;
             if store.card(&receipt.thread_id).is_some() {
+                if let Some(bot_id) = bundle_restored_bot_tab(data_dir, &receipt.snapshot_dir)
+                    && !on_restored_bot_tab(&bot_id, &receipt.thread_id)
+                {
+                    kept.push(receipt);
+                    continue;
+                }
+                receipt.restore_in_progress = false;
                 if receipt.restored_at.is_none() {
                     receipt.restored_at = Some(format_ms(now));
                 }
@@ -1094,6 +1148,8 @@ pub fn reconcile_delete_receipts_locked(
                 {
                     receipt.snapshot_purged = true;
                 }
+            } else {
+                receipt.restore_in_progress = false;
             }
             changed = true;
         } else if receipt.restored_at.is_some()

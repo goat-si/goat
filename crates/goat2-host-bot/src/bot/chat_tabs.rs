@@ -22,14 +22,32 @@ use crate::api::{CommandReply, CommandValue, Reason, command_error};
 use crate::core::Host;
 use crate::core::commands::{NewThread, create_thread, engine_config, start_runtime_mode};
 
-fn bot_tab_lock(host: &Host, bot_id: &BotId) -> Arc<tokio::sync::Mutex<()>> {
-    host.bot_services()
+async fn lock_bot_tabs(host: &Host, bot_id: &BotId) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = {
+        let mut map = host
+            .bot_services()
+            .chat_tabs_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.entry(bot_id.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+    lock.lock_owned().await
+}
+
+fn unlock_bot_tabs(host: &Host, bot_id: &BotId, guard: tokio::sync::OwnedMutexGuard<()>) {
+    let mut map = host
+        .bot_services()
         .chat_tabs_locks
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry(bot_id.clone())
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    drop(guard);
+    if let Some(entry) = map.get(bot_id)
+        && Arc::strong_count(entry) == 1
+    {
+        map.remove(bot_id);
+    }
 }
 
 /// `bot_chat_tab`: open, close or reopen one of a bot's chat tabs. Answers with the tab's thread
@@ -39,8 +57,17 @@ pub(crate) async fn bot_chat_tab(
     bot_id: &BotId,
     action: BotChatTabAction,
 ) -> CommandReply {
-    let lock = bot_tab_lock(host, bot_id);
-    let _tabs_guard = lock.lock().await;
+    let tabs_guard = lock_bot_tabs(host, bot_id).await;
+    let result = bot_chat_tab_locked(host, bot_id, action).await;
+    unlock_bot_tabs(host, bot_id, tabs_guard);
+    result
+}
+
+async fn bot_chat_tab_locked(
+    host: &Host,
+    bot_id: &BotId,
+    action: BotChatTabAction,
+) -> CommandReply {
     let bot = host
         .roster_bot(bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
@@ -351,7 +378,7 @@ async fn open_with_max(
             }))],
         )
     {
-        let _ = host.delete_thread(&thread_id).await;
+        let _ = host.delete_thread_hard(&thread_id).await;
         return Err(command_error(Reason::Internal, e.to_string()));
     }
     let updated = match update_tabs(host, &current_bot.bot_id, |tabs| {
@@ -364,7 +391,7 @@ async fn open_with_max(
     }) {
         Ok(updated) => updated,
         Err(err) => {
-            let _ = host.delete_thread(&thread_id).await;
+            let _ = host.delete_thread_hard(&thread_id).await;
             return Err(err);
         }
     };
