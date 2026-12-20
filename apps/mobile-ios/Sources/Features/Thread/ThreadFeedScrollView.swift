@@ -330,6 +330,7 @@ private extension String {
 
 /// One feed row (RN `renderFeedEntry`, `features/threads/thread-feed/renderFeedEntry.tsx:34-345`).
 public struct ThreadFeedRowView: View {
+    @Environment(\.goatOpenFeedFile) private var openFeedFile
     public let row: ThreadFeedRow
     @Bindable public var viewModel: ThreadDetailViewModel
     public let disclose: (() -> Void) -> Void
@@ -398,16 +399,15 @@ public struct ThreadFeedRowView: View {
             ThreadFeedScrollBox(maxHeight: ThreadWorkLogMetrics.reasoningGroupMaxHeight) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(model.rows) { row in
-                        if let detail = row.activity.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !detail.isEmpty {
+                        if let detail = row.activity.detail,
+                           !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             ThreadMarkdownRendererView(
                                 blocks: MarkdownBlockParser.parseCached(detail),
                                 isMutedProse: true,
-                                trailingFenceOpen: row.activity.isStreaming || row.activity.lifecycle == .inProgress
-                                    ? ThreadRichFenceRoute.endsInsideOpenFence(detail)
-                                    : false
+                                trailingFenceOpen: (row.activity.isStreaming || row.activity.lifecycle == .inProgress)
+                                    && ThreadRichFenceRoute.endsInsideOpenFence(detail)
                             )
-                            .environment(\.genUiHost, GenUiHostActions(openFile: viewModel.openFeedFile))
+                            .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
                         }
                     }
                 }
