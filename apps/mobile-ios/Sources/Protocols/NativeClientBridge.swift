@@ -417,6 +417,7 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
         clientRequestID: String?,
         timeoutMs: UInt64?
     ) throws -> String
+    func cancelRpcRequest(requestID: String)
     func subscribeTopic(
         socketID: String,
         environmentID: String,
@@ -500,6 +501,7 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
 
 public extension NativeClientBridgeProtocol {
     var publishesPendingOutboxChanges: Bool { false }
+    func cancelRpcRequest(requestID: String) {}
     func compiledRelays() -> [String] { PairingLinkParser.defaultPenRelays }
     func shellSummary() -> NativeShellSummaryRecord? { nil }
     func setInboundFrameHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?) {}

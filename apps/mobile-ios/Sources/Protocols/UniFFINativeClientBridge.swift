@@ -533,6 +533,10 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         return outbound.requestId ?? UUID().uuidString
     }
 
+    public func cancelRpcRequest(requestID: String) {
+        _ = try? handle.cancelRpcRequest(requestId: requestID)
+    }
+
     public func subscribeTopic(
         socketID: String,
         environmentID: String,

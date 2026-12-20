@@ -76,6 +76,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var lastClearedLabel: String?
     var reviewedDiffKeys: Set<String> = []
     var cachedTerminals: [String: TerminalSessionItem] = [:]
+    var terminalRosterScanInFlight: Bool = false
+    var terminalRosterLastScanAt: Date?
+    var botsRefreshInFlightByEnv: Set<String> = []
+    var botsRefreshLastAttemptByEnv: [String: Date] = [:]
+    var remotePoolBotsRefreshInFlight: Bool = false
     var cachedPullRequests: [String: PrSummaryItem] = [:]
     var cachedReviewCommentsList: [PrReviewCommentItem] = []
 
@@ -124,9 +129,6 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.onThreadChanged = { [weak self] envID, rawThreadID in
             self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawThreadID)
-        }
-        frames.onCardsCaughtUp = { [weak self] _ in
-            self?.notifyTerminalsChanged()
         }
         frames.botSettings.onTerminalStateChanged = { [weak self] envID, termID, status, exitCode in
             guard let self else { return }
@@ -199,36 +201,95 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
         let shellCards = (try? bridge.queryShellCards(environmentID: nil, limit: 200)) ?? []
 
-        if let activeID = lock.withLock({ activeMachineID }),
-           lock.withLock({ socketIDByEnv[activeID] != nil }) {
-            let botSnap = frames.botSettings.snapshot(for: activeID)
-            let hasLiveCardBots = botSnap.botsSnapshotReady || !botSnap.botsByID.isEmpty
-            let cachedRaw = lock.withLock { cachedBotsRawJSONByEnv[activeID] }
-            let hasCachedBots = cachedRaw.map { !LiveGoatCoreClientProjections.projectBots(json: $0, environmentID: activeID).isEmpty } ?? false
-            if !hasLiveCardBots && !hasCachedBots {
-                let gen = lock.withLock { () -> UInt64 in
-                    let next = (botsCacheGenerationByEnv[activeID] ?? 0) &+ 1
-                    botsCacheGenerationByEnv[activeID] = next
-                    return next
+        // Hydrate bots asynchronously in bounded background tasks so `loadWorkspaceSnapshot()`
+        // returns immediately (<5ms) instead of stalling 3-6s per refresh across 19+ machines.
+        scheduleBackgroundBotHydrationIfNeeded()
+
+        return buildWorkspaceSnapshot(shellCards: shellCards)
+    }
+
+    private func scheduleBackgroundBotHydrationIfNeeded() {
+        let now = Date()
+        let missingEnvs: [(envID: String, gen: UInt64)] = lock.withLock {
+            let connected = machineOrder.filter { socketIDByEnv[$0] != nil }
+            var out: [(String, UInt64)] = []
+            for envID in connected {
+                guard !botsRefreshInFlightByEnv.contains(envID) else { continue }
+                if let lastAttempt = botsRefreshLastAttemptByEnv[envID], now.timeIntervalSince(lastAttempt) < 10.0 {
+                    continue
                 }
-                if let raw = try? await performCanonicalRPC(
-                    environmentID: activeID,
-                    method: "list_bots",
-                    paramsJSON: "{}",
-                    clientRequestID: UUID().uuidString,
-                    timeoutMs: 3_000
-                ) {
-                    lock.withLock {
-                        if botsCacheGenerationByEnv[activeID] == gen {
-                            cachedBotsRawJSONByEnv[activeID] = raw
+                let botSnap = frames.botSettings.snapshot(for: envID)
+                let hasLiveCardBots = botSnap.botsSnapshotReady || !botSnap.botsByID.isEmpty
+                let hasCachedBots = cachedBotsRawJSONByEnv[envID].map {
+                    !LiveGoatCoreClientProjections.projectBots(json: $0, environmentID: envID).isEmpty
+                } ?? false
+                if !hasLiveCardBots && !hasCachedBots {
+                    botsRefreshInFlightByEnv.insert(envID)
+                    botsRefreshLastAttemptByEnv[envID] = now
+                    let next = (botsCacheGenerationByEnv[envID] ?? 0) &+ 1
+                    botsCacheGenerationByEnv[envID] = next
+                    out.append((envID, next))
+                }
+            }
+            return out
+        }
+        if !missingEnvs.isEmpty {
+            Task.detached(priority: .utility) { [weak self] in
+                guard let self else { return }
+                var anyUpdated = false
+                await withTaskGroup(of: Bool.self) { group in
+                    var idx = 0
+                    func enqueue() {
+                        guard idx < missingEnvs.count else { return }
+                        let item = missingEnvs[idx]
+                        idx += 1
+                        group.addTask { [weak self] in
+                            guard let self else { return false }
+                            defer {
+                                self.lock.withLock { _ = self.botsRefreshInFlightByEnv.remove(item.envID) }
+                            }
+                            guard let raw = try? await self.performCanonicalRPC(
+                                environmentID: item.envID,
+                                method: "list_bots",
+                                paramsJSON: "{}",
+                                clientRequestID: UUID().uuidString,
+                                timeoutMs: 3_000
+                            ) else { return false }
+                            return self.lock.withLock {
+                                guard self.botsCacheGenerationByEnv[item.envID] == item.gen else { return false }
+                                self.cachedBotsRawJSONByEnv[item.envID] = raw
+                                return true
+                            }
                         }
                     }
+                    for _ in 0..<min(3, missingEnvs.count) { enqueue() }
+                    for await updated in group {
+                        if updated { anyUpdated = true }
+                        enqueue()
+                    }
+                }
+                if anyUpdated {
+                    self.notifyWorkspaceChanged()
                 }
             }
         }
-        await fetchRemotePoolHubBotsIfNeeded()
-
-        return buildWorkspaceSnapshot(shellCards: shellCards)
+        let shouldFetchPoolHub: Bool = lock.withLock {
+            guard !remotePoolBotsRefreshInFlight else { return false }
+            remotePoolBotsRefreshInFlight = true
+            return true
+        }
+        if shouldFetchPoolHub {
+            Task.detached(priority: .utility) { [weak self] in
+                guard let self else { return }
+                defer { self.lock.withLock { self.remotePoolBotsRefreshInFlight = false } }
+                let beforeCount = self.lock.withLock { self.cachedRemotePoolBotsByHub.count }
+                await self.fetchRemotePoolHubBotsIfNeeded()
+                let afterCount = self.lock.withLock { self.cachedRemotePoolBotsByHub.count }
+                if afterCount != beforeCount {
+                    self.notifyWorkspaceChanged()
+                }
+            }
+        }
     }
 
     public func selectMachine(id: String) async throws -> WorkspaceSnapshot {

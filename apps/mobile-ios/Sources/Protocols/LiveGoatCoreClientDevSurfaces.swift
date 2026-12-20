@@ -283,18 +283,39 @@ extension LiveGoatCoreClient {
             )
         }
 
-        // Global roster (Threads tab `Terminals` chip & list): mirror RN `subscribeGoat2TerminalMetadata`
-        // by querying `terminal_list` across known threads on every connected machine, reconciled with cached sessions.
+        // Global roster (Threads tab `Terminals` chip & list): strictly bounded + single-flight + cooldown
+        // so connecting 19+ machines never floods `rpc_pending_requests` with hundreds of `terminal_list` RPCs.
         let connectedEnvs = connectedEnvironmentIDs()
         guard !connectedEnvs.isEmpty else {
             let cached = allCachedTerminalSessions()
             return TerminalSnapshot(revision: 1, activeSessionID: cached.first?.sessionID, sessions: cached)
         }
 
+        let now = Date()
+        let shouldScan: Bool = lock.withLock {
+            if terminalRosterScanInFlight { return false }
+            if let last = terminalRosterLastScanAt, now.timeIntervalSince(last) < 15.0 {
+                return false
+            }
+            terminalRosterScanInFlight = true
+            terminalRosterLastScanAt = now
+            return true
+        }
+        guard shouldScan else {
+            let connectedSet = Set(connectedEnvs)
+            let cached = allCachedTerminalSessions().filter { connectedSet.contains($0.environmentID) }
+            return TerminalSnapshot(revision: 1, activeSessionID: cached.first?.sessionID, sessions: cached)
+        }
+        defer {
+            lock.withLock { terminalRosterScanInFlight = false }
+        }
+
         var targets: [(envID: String, rawThreadID: String)] = []
         var seenTargets = Set<String>()
+        let maxTotalTargets = 12
         let cachedSessions = allCachedTerminalSessions()
         for session in cachedSessions where connectedEnvs.contains(session.environmentID) {
+            guard targets.count < maxTotalTargets else { break }
             let raw = HostScopedThreadID.rawThreadID(from: session.threadID)
             guard !raw.isEmpty else { continue }
             let key = "\(session.environmentID)::\(raw)"
@@ -302,11 +323,25 @@ extension LiveGoatCoreClient {
                 targets.append((envID: session.environmentID, rawThreadID: raw))
             }
         }
-        let maxThreadsPerMachine = 50
-        for envID in connectedEnvs {
+        let activeEnv = lock.withLock { activeMachineID }
+        let orderedEnvs: [String] = if let activeEnv, connectedEnvs.contains(activeEnv) {
+            [activeEnv] + connectedEnvs.filter { $0 != activeEnv }
+        } else {
+            connectedEnvs
+        }
+        for envID in orderedEnvs {
+            guard targets.count < maxTotalTargets else { break }
+            let capForEnv = (envID == activeEnv) ? 4 : 1
             var countForEnv = 0
-            for thread in frames.liveThreads(environmentID: envID) where !thread.isArchived && thread.machineID == envID {
-                guard countForEnv < maxThreadsPerMachine else { break }
+            let envThreads = frames.liveThreads(environmentID: envID)
+                .filter { !$0.isArchived && $0.machineID == envID }
+                .sorted { lhs, rhs in
+                    if lhs.runState == .running, rhs.runState != .running { return true }
+                    if lhs.runState != .running, rhs.runState == .running { return false }
+                    return lhs.updatedAt > rhs.updatedAt
+                }
+            for thread in envThreads {
+                guard countForEnv < capForEnv, targets.count < maxTotalTargets else { break }
                 let raw = HostScopedThreadID.rawThreadID(from: thread.id)
                 guard !raw.isEmpty else { continue }
                 let key = "\(envID)::\(raw)"
@@ -317,7 +352,7 @@ extension LiveGoatCoreClient {
             }
         }
 
-        let maxConcurrentRPCs = 6
+        let maxConcurrentRPCs = 2
         await withTaskGroup(of: (String, String, [TerminalSessionItem]?).self) { group in
             var nextIndex = 0
             func enqueueNext() {

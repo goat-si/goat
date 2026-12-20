@@ -79,6 +79,7 @@ extension LiveGoatCoreClient {
                 // Task cancelled on normal completion: exit cleanly without touching pending/early caches.
                 return
             }
+            self?.bridge.cancelRpcRequest(requestID: requestID)
             self?.resolvePendingRPCOnly(
                 requestID: requestID,
                 result: .failure(GoatCoreError.rpcFailure(message: "RPC '\(method)' timed out after \(timeoutMs)ms."))
@@ -113,6 +114,7 @@ extension LiveGoatCoreClient {
                     }
                 }
             } onCancel: { [weak self] in
+                self?.bridge.cancelRpcRequest(requestID: requestID)
                 self?.resolvePendingRPCOnly(requestID: requestID, result: .failure(CancellationError()))
             }
         } catch let err as LiveStructuredRPCError where !preserveStructuredReason {
@@ -648,6 +650,9 @@ extension LiveGoatCoreClient {
             (bridge.shellSummary()?.machines ?? []).map { ($0.machineID, $0) },
             uniquingKeysWith: { first, _ in first }
         )
+        let threadCountByMachine: [String: Int] = threads.reduce(into: [:]) { counts, thread in
+            counts[thread.machineID, default: 0] += 1
+        }
         let (pairedMachinesList, pairedIDsAndNodes, connectedEnvs, activeID, envOrder, rawBotsByEnv, remotePoolBots) = lock.withLock {
             () -> ([MachineSummary], Set<String>, Set<String>, String?, [String], [String: String], [(hubNodeID: String, rawJSON: String)]) in
             var seenPaired = Set<String>()
@@ -657,7 +662,7 @@ extension LiveGoatCoreClient {
                 seenPaired.insert(envID)
                 seenPaired.insert(rec.nodeID)
                 let status = connectionStatusByEnv[envID] ?? .offline
-                let count = threads.filter { $0.machineID == envID }.count
+                let count = threadCountByMachine[envID] ?? 0
                 let isLiveMachine = (status == .online && socketIDByEnv[envID] != nil)
                 if isLiveMachine { connected.insert(envID) }
                 let cached = isLiveMachine ? nil : (cachedCountsByMachine[envID] ?? cachedCountsByMachine[rec.nodeID])
@@ -688,7 +693,7 @@ extension LiveGoatCoreClient {
             guard !peer.isHidden, seenFleetNodeIDs.insert(peer.nodeID).inserted else { return nil }
             let transportOnline = connectedEnvs.contains(peer.transportEnvironmentID)
             let peerStatus: MachineConnectionStatus = (transportOnline && peer.isEnabled && peer.isOnline) ? .online : .offline
-            let threadCount = threads.filter { $0.machineID == peer.nodeID }.count
+            let threadCount = threadCountByMachine[peer.nodeID] ?? 0
             let cached = (peerStatus == .online) ? nil : cachedCountsByMachine[peer.nodeID]
             let hubName = machineDisplayName(for: peer.transportEnvironmentID)
             let address = peer.hostAddress.isEmpty ? (peer.isHub ? "Hub" : "via \(hubName)") : peer.hostAddress
