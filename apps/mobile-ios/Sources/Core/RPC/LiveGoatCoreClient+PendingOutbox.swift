@@ -6,11 +6,29 @@ extension LiveGoatCoreClient {
     /// The message cache also contains online starts that already succeeded. Only the native
     /// outbox can tell us which creations still belong in Unsent after draft cleanup.
     public func pendingNewThreadCreations() async throws -> [NewTaskPendingCreation] {
-        let environments = lock.withLock { machineOrder }
+        try Task.checkCancellation()
+        let envsToQuery: [(envID: String, generation: UInt64)] = lock.withLock {
+            machineOrder.compactMap { envID -> (String, UInt64)? in
+                guard !outboxEmptyConfirmedEnvs.contains(envID) else { return nil }
+                return (envID, outboxGenerationByEnv[envID] ?? 0)
+            }
+        }
+        guard !envsToQuery.isEmpty else { return [] }
         var result: [NewTaskPendingCreation] = []
         var seen = Set<String>()
-        for environmentID in environments {
+        var confirmedEmpty: [(envID: String, generation: UInt64)] = []
+        for item in envsToQuery {
+            try Task.checkCancellation()
+            let environmentID = item.envID
             let records = try bridge.listOutbox(environmentID: environmentID, scopeID: "")
+            hydrateOutboxScopesFromRecords(records)
+            let hasAnyPending = records.contains { rec in
+                let lower = rec.status.lowercased()
+                return lower != "delivered" && lower != "cancelled"
+            }
+            if !hasAnyPending {
+                confirmedEmpty.append(item)
+            }
             let projects = frames.catalog.liveProjects(environmentID: environmentID)
             for record in records where record.environmentID == environmentID && record.kind == .threadMessage {
                 guard let messageID = Self.newThreadMessageID(entryID: record.entryID),
@@ -18,7 +36,67 @@ extension LiveGoatCoreClient {
                 result.append(try record.pendingCreation(messageID: messageID, projects: projects))
             }
         }
+        if !confirmedEmpty.isEmpty {
+            lock.withLock {
+                for item in confirmedEmpty {
+                    if (outboxGenerationByEnv[item.envID] ?? 0) == item.generation {
+                        outboxEmptyConfirmedEnvs.insert(item.envID)
+                    }
+                }
+            }
+        }
         return result
+    }
+
+    /// On-demand SQLite lookup populating `outboxScopeByEntryID` for `entryID` if a cold restart
+    /// cleared in-memory tracking before `drainPendingOutbox` or `pendingNewThreadCreations` ran.
+    func hydrateOutboxScopeFromStoreIfNeeded(
+        entryID: String
+    ) -> (environmentID: String, threadID: String, clientRequestID: String, payloadJSON: String)? {
+        if let existing = lock.withLock({ outboxScopeByEntryID[entryID] }) {
+            return existing
+        }
+        let environments = lock.withLock { machineOrder }
+        for envID in environments {
+            do {
+                let records = try bridge.listOutbox(environmentID: envID, scopeID: "")
+                hydrateOutboxScopesFromRecords(records)
+                if let matched = lock.withLock({ outboxScopeByEntryID[entryID] }) {
+                    return matched
+                }
+            } catch {
+                GoatCoreLog.warning("hydrateOutboxScopeFromStoreIfNeeded listOutbox failed env=\(envID): \(error)")
+            }
+        }
+        return nil
+    }
+
+    /// Re-populates `outboxScopeByEntryID` from persisted SQLite outbox entries so
+    /// `retryOutboxMessage(entryID:)` works seamlessly after an app cold restart.
+    func hydrateOutboxScopesFromRecords(_ records: [NativeOutboxEntryRecord]) {
+        guard !records.isEmpty else { return }
+        lock.withLock {
+            for record in records where record.kind == .threadMessage {
+                let lower = record.status.lowercased()
+                guard lower != "delivered", lower != "cancelled",
+                      Self.newThreadMessageID(entryID: record.entryID) == nil,
+                      outboxScopeByEntryID[record.entryID] == nil else {
+                    continue
+                }
+                outboxScopeByEntryID[record.entryID] = (
+                    environmentID: record.environmentID,
+                    threadID: record.scopeID,
+                    clientRequestID: record.clientRequestID,
+                    payloadJSON: record.payloadJSON
+                )
+            }
+            if outboxScopeByEntryID.count > Self.maxCachedScopedThreads {
+                let excess = outboxScopeByEntryID.count - Self.maxCachedScopedThreads
+                for key in outboxScopeByEntryID.keys.prefix(excess) {
+                    outboxScopeByEntryID.removeValue(forKey: key)
+                }
+            }
+        }
     }
 
     static func newThreadMessageID(entryID: String) -> String? {
@@ -72,6 +150,7 @@ extension LiveGoatCoreClient {
             }
             lastDrainedSocketIDByEnv[envID] = resolvedSocket
             outboxEmptyConfirmedEnvs.remove(envID)
+            outboxGenerationByEnv[envID] = (outboxGenerationByEnv[envID] ?? 0) &+ 1
             return true
         }
         guard shouldLaunch else { return }
@@ -107,9 +186,15 @@ extension LiveGoatCoreClient {
         guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else {
             return
         }
-        guard let rawEntries = try? bridge.listOutbox(environmentID: envID, scopeID: "") else {
+        let rawEntries: [NativeOutboxEntryRecord]
+        do {
+            rawEntries = try bridge.listOutbox(environmentID: envID, scopeID: "")
+        } catch {
+            GoatCoreLog.warning("drainPendingOutbox listOutbox failed env=\(envID): \(error)")
             return
         }
+        hydrateOutboxScopesFromRecords(rawEntries)
+
         let drainableStatuses: Set<String> = ["queued", "retry_scheduled", "pending", "ready"]
         let pending = rawEntries
             .filter { drainableStatuses.contains($0.status.lowercased()) }
@@ -119,9 +204,15 @@ extension LiveGoatCoreClient {
             }
 
         if pending.isEmpty {
-            lock.withLock {
-                if (outboxGenerationByEnv[envID] ?? 0) == startGen {
-                    outboxEmptyConfirmedEnvs.insert(envID)
+            let hasAnyPending = rawEntries.contains { rec in
+                let lower = rec.status.lowercased()
+                return lower != "delivered" && lower != "cancelled"
+            }
+            if !hasAnyPending {
+                lock.withLock {
+                    if (outboxGenerationByEnv[envID] ?? 0) == startGen {
+                        outboxEmptyConfirmedEnvs.insert(envID)
+                    }
                 }
             }
             return
@@ -146,10 +237,32 @@ extension LiveGoatCoreClient {
             }
 
             do {
+                let dispatchPayloadJSON: String
+                if record.kind == .threadMessage {
+                    if let payloadObj = LiveGoatCoreClientProjections.parseJSONObject(record.payloadJSON) {
+                        let threadIDForUpload: String? = (method == "send_input" && !record.scopeID.isEmpty) ? record.scopeID : nil
+                        dispatchPayloadJSON = try await prepareOutboxPayloadForSend(
+                            environmentID: envID,
+                            threadID: threadIDForUpload,
+                            payloadObj: payloadObj,
+                            fallbackPayloadJSON: record.payloadJSON,
+                            entryID: record.entryID,
+                            expectedAttachmentPathCount: record.attachmentPathCount
+                        ).paramsJSON
+                    } else if record.attachmentPathCount > 0 {
+                        throw GoatCoreError.rpcFailure(
+                            message: "Queued message attachments could not be recovered after restart."
+                        )
+                    } else {
+                        dispatchPayloadJSON = record.payloadJSON
+                    }
+                } else {
+                    dispatchPayloadJSON = record.payloadJSON
+                }
                 let rpcJSON = try await performCanonicalRPC(
                     environmentID: envID,
                     method: method,
-                    paramsJSON: record.payloadJSON,
+                    paramsJSON: dispatchPayloadJSON,
                     clientRequestID: record.clientRequestID
                 )
                 // On cold-restart SQLite entries, `lifetime_attempts == 0` causes Rust `ack_delivered`
@@ -159,6 +272,7 @@ extension LiveGoatCoreClient {
                 } catch {
                     _ = try? bridge.cancelOutbox(entryID: record.entryID)
                 }
+                Self.removeLocalOutboxAttachmentPaths(for: record.entryID)
                 anyDelivered = true
                 if let msgID = newThreadMsgID {
                     let obj = LiveGoatCoreClientProjections.parseJSONObject(rpcJSON)
@@ -177,6 +291,7 @@ extension LiveGoatCoreClient {
             } catch GoatCoreError.environmentOffline {
                 break
             } catch {
+                GoatCoreLog.warning("drainPendingOutbox entry=\(record.entryID) failed env=\(envID): \(error)")
                 // Preserve per-scope FIFO order: do not send later messages in the same thread behind a failed head.
                 if !record.scopeID.isEmpty {
                     blockedScopes.insert(record.scopeID)
@@ -187,12 +302,22 @@ extension LiveGoatCoreClient {
         if anyDelivered {
             notifyWorkspaceChanged()
         }
-        if let remaining = try? bridge.listOutbox(environmentID: envID, scopeID: ""), remaining.isEmpty {
-            lock.withLock {
-                if (outboxGenerationByEnv[envID] ?? 0) == startGen {
-                    outboxEmptyConfirmedEnvs.insert(envID)
+        do {
+            let remaining = try bridge.listOutbox(environmentID: envID, scopeID: "")
+            hydrateOutboxScopesFromRecords(remaining)
+            let hasAnyPending = remaining.contains { rec in
+                let lower = rec.status.lowercased()
+                return lower != "delivered" && lower != "cancelled"
+            }
+            if !hasAnyPending {
+                lock.withLock {
+                    if (outboxGenerationByEnv[envID] ?? 0) == startGen {
+                        outboxEmptyConfirmedEnvs.insert(envID)
+                    }
                 }
             }
+        } catch {
+            GoatCoreLog.warning("drainPendingOutbox post-drain listOutbox failed env=\(envID): \(error)")
         }
     }
 }

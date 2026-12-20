@@ -150,36 +150,29 @@ extension LiveGoatCoreClient {
     }
 
     func notifyWorkspaceChanged() {
-        let (shouldPostNow, cancelledBurst) = lock.withLock { () -> (Bool, DispatchWorkItem?) in
-            let pendingBurst = workspaceBurstWorkItem
-            workspaceBurstWorkItem = nil
-            workspaceBurstGeneration &+= 1
-            if drainBatchActive {
-                drainPendingWorkspaceNotification = true
-                return (false, pendingBurst)
-            }
-            perfWorkspaceNotificationCount &+= 1
-            return (true, pendingBurst)
-        }
-        cancelledBurst?.cancel()
-        if shouldPostNow {
-            NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
-        }
+        notifyWorkspaceChangedCoalesced()
     }
 
-    /// Coalesces high-frequency `card_changed`/`cards_changed`/`card_removed` frames within a short
-    /// burst window (default 60ms) so 20-host initial card streams trigger a handful of UI refreshes
-    /// instead of hundreds/thousands of synchronous `NotificationCenter.post` storms.
+    /// Coalesces workspace change notifications within a short burst window (default 60ms) so
+    /// 20-host connect bursts across all 13+ frame types trigger a bounded handful of UI refreshes
+    /// instead of hundreds of synchronous `NotificationCenter.post` storms.
     func notifyWorkspaceChangedCoalesced() {
-        let workToSchedule: (item: DispatchWorkItem, delayNs: UInt64)? = lock.withLock {
+        let (postImmediateNow, cancelledBurst, workToSchedule): (Bool, DispatchWorkItem?, (item: DispatchWorkItem, delayNs: UInt64)?) = lock.withLock {
             if drainBatchActive {
                 drainPendingWorkspaceNotification = true
-                return nil
-            }
-            if workspaceBurstWorkItem != nil {
-                return nil
+                return (false, nil, nil)
             }
             let delay = workspaceBurstCoalesceNanoseconds
+            if delay == 0 {
+                let pendingBurst = workspaceBurstWorkItem
+                workspaceBurstWorkItem = nil
+                workspaceBurstGeneration &+= 1
+                perfWorkspaceNotificationCount &+= 1
+                return (true, pendingBurst, nil)
+            }
+            if workspaceBurstWorkItem != nil {
+                return (false, nil, nil)
+            }
             workspaceBurstGeneration &+= 1
             let token = workspaceBurstGeneration
             let item = DispatchWorkItem { [weak self] in
@@ -201,9 +194,12 @@ extension LiveGoatCoreClient {
                 }
             }
             workspaceBurstWorkItem = item
-            return (item, delay)
+            return (false, nil, (item, delay))
         }
-        if let work = workToSchedule {
+        cancelledBurst?.cancel()
+        if postImmediateNow {
+            NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
+        } else if let work = workToSchedule {
             workspaceNotifyQueue.asyncAfter(
                 deadline: .now() + .nanoseconds(Int(min(work.delayNs, UInt64(Int.max)))),
                 execute: work.item
@@ -381,7 +377,11 @@ extension LiveGoatCoreClient {
         _ = try? frames.rpcSession.attachSocket(environmentID: environmentID, socketID: sock)
         emitInitialHostSubscriptions(environmentID: environmentID, socketID: sock)
         resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
-        _ = enqueueBotHydration(envIDs: [environmentID], fromConnect: true)
+        // Local bots stream via `subscribe_cards` (`bot_changed` / `cards_caught_up`); local `list_bots {}`
+        // is `LocalUiOnly` on paired Pen sockets (`phone_policy.rs:178`). Only hydrate remote Pool Hubs if known.
+        if hasRemotePoolHubBotsToFetch() {
+            scheduleRemotePoolHubBotHydrationInBackground()
+        }
         scheduleOutboxDrainOnReconnect(environmentID: environmentID, socketID: sock)
         return true
     }
@@ -445,21 +445,34 @@ extension LiveGoatCoreClient {
                 payload["machine"] = remoteMachineWire
             }
             let params = LiveGoatCoreClientProjections.encodeJSON(payload)
-            _ = try? frames.rpcSession.registerSubscription(
-                scopeID: "\(LiveHostRpcSessionCoordinator.threadScopePrefix)\(environmentID)::\(subscriptionKey)",
-                environmentID: environmentID,
-                socketID: socketID,
-                topic: "subscribe_thread",
-                paramsJSON: params,
-                cursor: nil
-            )
-            try? bridge.subscribeTopic(
-                socketID: socketID,
-                environmentID: environmentID,
-                topic: "subscribe_thread",
-                paramsJSON: params,
-                cursor: nil
-            )
+            do {
+                try bridge.subscribeTopic(
+                    socketID: socketID,
+                    environmentID: environmentID,
+                    topic: "subscribe_thread",
+                    paramsJSON: params,
+                    cursor: nil
+                )
+                do {
+                    _ = try frames.rpcSession.registerSubscription(
+                        scopeID: "\(LiveHostRpcSessionCoordinator.threadScopePrefix)\(environmentID)::\(subscriptionKey)",
+                        environmentID: environmentID,
+                        socketID: socketID,
+                        topic: "subscribe_thread",
+                        paramsJSON: params,
+                        cursor: nil
+                    )
+                } catch {
+                    GoatCoreLog.warning("registerSubscription failed env=\(environmentID) thread=\(subscriptionKey): \(error)")
+                }
+            } catch {
+                GoatCoreLog.warning("subscribe_thread failed env=\(environmentID) thread=\(subscriptionKey): \(error)")
+                lock.withLock {
+                    if socketIDByEnv[environmentID] == socketID {
+                        _ = subscribedThreadsByEnv[environmentID]?.remove(subscriptionKey)
+                    }
+                }
+            }
         }
     }
 

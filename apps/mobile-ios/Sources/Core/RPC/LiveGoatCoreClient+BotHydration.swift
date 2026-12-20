@@ -75,146 +75,48 @@ extension LiveGoatCoreClient {
         }
     }
 
-    /// Shared cap-3 / 10s-cooldown bot hydration scheduler used by connect-triggered
-    /// `refreshBotsAsync` so 21-host connects never fire 21 concurrent `list_bots` RPCs.
+    /// Pen-safe bot hydration entrypoint.
+    ///
+    /// Local `list_bots {}` (without `machine`) is always `PhoneFramePolicy::LocalUiOnly` on paired
+    /// phone Pen sockets (`crates/goat2-host-ws/src/ws/phone_policy.rs:178`); local host bots arrive
+    /// over `subscribe_cards` (`bot_changed` / `bot_removed` / `cards_caught_up`). This scheduler
+    /// therefore never dispatches local `list_bots {}` RPCs and only hydrates valid remote Pool Hub
+    /// bots (`list_bots { "machine": ... }`, exempted in `phone.rs:964-969`).
     func enqueueBotHydration(
         envIDs: [String],
         fromConnect: Bool,
         completionSignal: SingleShotSignal? = nil
     ) -> Bool {
+        _ = fromConnect
         guard !envIDs.isEmpty else { return false }
-        let now = Date()
-        // Check live/cached bot presence OUTSIDE `self.lock` (never parse JSON under lock).
-        let cachedRawByEnv: [String: String] = lock.withLock {
-            var map: [String: String] = [:]
-            for envID in envIDs {
-                if let raw = cachedBotsRawJSONByEnv[envID] { map[envID] = raw }
-            }
-            return map
-        }
-        var filtered: [String] = []
-        for envID in envIDs {
-            let botSnap = frames.botSettings.snapshot(for: envID)
-            let hasLiveCardBots = botSnap.botsSnapshotReady || !botSnap.botsByID.isEmpty
-            if hasLiveCardBots { continue }
-            if !fromConnect, let raw = cachedRawByEnv[envID],
-               !frames.parsedBotBundle(bundleKey: "env:\(envID)", rawJSON: raw).isEmpty {
-                continue
-            }
-            filtered.append(envID)
-        }
-        guard !filtered.isEmpty else { return false }
-
-        let (startedItems, didEnqueue): ([BotRefreshQueueItem], Bool) = lock.withLock {
-            let activeID = activeMachineID
-            var enqueuedOrAttached = false
-            for envID in filtered {
-                guard socketIDByEnv[envID] != nil else { continue }
-                let isActiveHost = (envID == activeID)
-                if fromConnect {
-                    guard !connectBotsRefreshInFlightByEnv.contains(envID),
-                          !botsRefreshInFlightByEnv.contains(envID) else { continue }
-                    if let lastAttempt = connectBotsRefreshLastAttemptByEnv[envID] ?? botsRefreshLastAttemptByEnv[envID],
-                       now.timeIntervalSince(lastAttempt) < Self.botRefreshCooldownSeconds {
-                        continue
-                    }
-                    connectBotsRefreshInFlightByEnv.insert(envID)
-                    connectBotsRefreshLastAttemptByEnv[envID] = now
-                } else {
-                    if let queuedIdx = botRefreshPendingQueue.firstIndex(where: { $0.envID == envID }) {
-                        if let completionSignal {
-                            botRefreshPendingQueue[queuedIdx].completions.append(completionSignal)
-                        }
-                        if isActiveHost && queuedIdx > 0 {
-                            let prioritized = botRefreshPendingQueue.remove(at: queuedIdx)
-                            botRefreshPendingQueue.insert(prioritized, at: 0)
-                        }
-                        enqueuedOrAttached = true
-                        continue
-                    }
-                    guard !botsRefreshInFlightByEnv.contains(envID) else { continue }
-                    if let lastAttempt = botsRefreshLastAttemptByEnv[envID],
-                       now.timeIntervalSince(lastAttempt) < Self.botRefreshCooldownSeconds {
-                        continue
-                    }
-                    botsRefreshInFlightByEnv.insert(envID)
-                    botsRefreshLastAttemptByEnv[envID] = now
-                }
-                let nextGen = (botsCacheGenerationByEnv[envID] ?? 0) &+ 1
-                botsCacheGenerationByEnv[envID] = nextGen
-                let item = BotRefreshQueueItem(
-                    envID: envID,
-                    gen: nextGen,
-                    fromConnect: fromConnect,
-                    completions: completionSignal.map { [$0] } ?? []
-                )
-                if isActiveHost {
-                    botRefreshPendingQueue.insert(item, at: 0)
-                } else {
-                    botRefreshPendingQueue.append(item)
-                }
-                enqueuedOrAttached = true
-            }
-            guard enqueuedOrAttached else { return ([], false) }
-            return (dequeueBotRefreshItemsLocked(), true)
-        }
-        for item in startedItems {
-            launchBotRefreshWorker(item)
-        }
-        return didEnqueue
+        pruneStaleRemotePoolBots()
+        guard hasRemotePoolHubBotsToFetch() else { return false }
+        return scheduleRemotePoolHubBotHydrationInBackground(completionSignal: completionSignal)
     }
 
-    private func dequeueBotRefreshItemsLocked() -> [BotRefreshQueueItem] {
-        var ready: [BotRefreshQueueItem] = []
-        while botRefreshActiveCount < Self.maxConcurrentBotRefreshes, !botRefreshPendingQueue.isEmpty {
-            let next = botRefreshPendingQueue.removeFirst()
-            botRefreshActiveCount += 1
-            ready.append(next)
-        }
-        return ready
+    func scheduleRemotePoolHubBotHydrationInBackground() {
+        _ = scheduleRemotePoolHubBotHydrationInBackground(completionSignal: nil)
     }
 
-    private func launchBotRefreshWorker(_ item: BotRefreshQueueItem) {
+    private func scheduleRemotePoolHubBotHydrationInBackground(
+        completionSignal: SingleShotSignal?
+    ) -> Bool {
+        let shouldFetchPoolHub: Bool = lock.withLock {
+            guard !remotePoolBotsRefreshInFlight else { return false }
+            remotePoolBotsRefreshInFlight = true
+            return true
+        }
+        guard shouldFetchPoolHub else { return false }
         Task.detached(priority: .utility) { [weak self] in
-            guard let self else {
-                for sig in item.completions { sig.signal() }
-                return
-            }
-            let raw = try? await self.performCanonicalRPC(
-                environmentID: item.envID,
-                method: "list_bots",
-                paramsJSON: "{}",
-                clientRequestID: UUID().uuidString,
-                timeoutMs: 3_000
-            )
-            let (updated, nextItems) = self.lock.withLock { () -> (Bool, [BotRefreshQueueItem]) in
-                if item.fromConnect {
-                    self.connectBotsRefreshInFlightByEnv.remove(item.envID)
-                    if let raw, raw.contains("\"bots\"") {
-                        self.botsRefreshLastAttemptByEnv[item.envID] = Date()
-                    } else if raw == nil {
-                        self.botsRefreshLastAttemptByEnv[item.envID] = Date()
-                    }
-                } else {
-                    self.botsRefreshInFlightByEnv.remove(item.envID)
-                }
-                var didUpdate = false
-                if let raw, self.botsCacheGenerationByEnv[item.envID] == item.gen {
-                    self.cachedBotsRawJSONByEnv[item.envID] = raw
-                    didUpdate = true
-                }
-                self.botRefreshActiveCount = max(0, self.botRefreshActiveCount - 1)
-                let more = self.dequeueBotRefreshItemsLocked()
-                return (didUpdate, more)
-            }
-            if updated {
+            defer { completionSignal?.signal() }
+            guard let self else { return }
+            defer { self.lock.withLock { self.remotePoolBotsRefreshInFlight = false } }
+            let changed = await self.fetchRemotePoolHubBotsIfNeeded()
+            if changed {
                 self.notifyWorkspaceChanged()
             }
-            for sig in item.completions { sig.signal() }
-            for nextItem in nextItems {
-                self.launchBotRefreshWorker(nextItem)
-            }
         }
+        return true
     }
 
     func scheduleBackgroundBotHydrationIfNeeded() async {

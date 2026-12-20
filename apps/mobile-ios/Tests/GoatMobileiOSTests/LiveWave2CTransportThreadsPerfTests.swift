@@ -580,56 +580,50 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
 
     func testRefreshBotsAsyncCappedAt3AndCooldown10sAcross21Hosts() async throws {
         let (client, bridge, envIDs) = try Self.makePairedClient(machineCount: 21)
-        // Leave rpcResponder nil so we can measure peak concurrent in-flight `list_bots` RPCs
+        // Build 11 P1-1: Connecting 21 remote Pen hosts must NEVER spam LocalUiOnly `list_bots {}`.
         bridge.rpcResponder = nil
-        // Simulate all 21 sockets transitioning to connected simultaneously
         let connectedChanges: [NativeClientChange] = envIDs.enumerated().map { idx, envID in
             .socketStateChanged(environmentID: envID, socketID: "sock-21-\(idx)", state: "connected", detail: nil)
         }
         bridge.triggerWake(with: NativeChangeBatch(changes: connectedChanges, hasMore: false))
         await client.waitForDrainIdle()
-        // Yield briefly to let async worker tasks start
-        for _ in 0..<40 where bridge.recordedRPCs.filter({ $0.method == "list_bots" }).isEmpty {
-            await Task.yield()
-        }
+        for _ in 0..<20 { await Task.yield() }
 
-        let initialInFlight = bridge.recordedRPCs.filter { $0.method == "list_bots" }
-        XCTAssertLessThanOrEqual(
-            initialInFlight.count,
-            3,
-            "Connecting 21 hosts must cap concurrent list_bots RPCs to <= 3 (got \(initialInFlight.count))"
+        let localListBots = bridge.recordedRPCs.filter { $0.method == "list_bots" && !$0.paramsJSON.contains("\"machine\"") }
+        XCTAssertEqual(
+            localListBots.count,
+            0,
+            "Connecting 21 hosts must send 0 LocalUiOnly list_bots {} RPCs (got \(localListBots.count))"
         )
-        XCTAssertGreaterThan(initialInFlight.count, 0, "At least 1 list_bots RPC should start")
 
-        // Complete all responses as they arrive and verify cooldown prevents re-firing within 10s
-        bridge.rpcResponder = { method, _ in
-            if method == "list_bots" { return (true, #"{"bots":[]}"#, nil) }
+        // Triggering loadWorkspaceSnapshot across 21 hosts must also send 0 LocalUiOnly list_bots {} RPCs.
+        _ = try await client.loadWorkspaceSnapshot()
+        let localAfterSnapshot = bridge.recordedRPCs.filter { $0.method == "list_bots" && !$0.paramsJSON.contains("\"machine\"") }
+        XCTAssertEqual(localAfterSnapshot.count, 0, "loadWorkspaceSnapshot must not send LocalUiOnly list_bots {}")
+
+        // Advertising a remote Pool Hub hydrates via a single Pen-safe `list_bots { machine }` RPC and caches revision.
+        bridge.rpcResponder = { method, params in
+            if method == "list_bots", params.contains("\"machine\"") {
+                return (true, #"{"bots":[{"botId":"hub-bot-21","name":"Hub Bot","role":"main"}]}"#, nil)
+            }
             return (true, "{}", nil)
         }
-        for reqIndex in 0..<bridge.recordedRPCs.count where bridge.recordedRPCs[reqIndex].method == "list_bots" {
-            let rpc = bridge.recordedRPCs[reqIndex]
-            bridge.triggerWake(with: NativeChangeBatch(
-                changes: [.rpcResponseReceived(
-                    environmentID: rpc.environmentID,
-                    requestID: "req-\(reqIndex + 1)",
-                    ok: true,
-                    resultJSON: #"{"bots":[]}"#,
-                    errorCode: nil,
-                    errorMessage: nil
-                )],
-                hasMore: false
-            ))
-        }
-        await client.waitForDrainIdle()
-        for _ in 0..<200 where bridge.recordedRPCs.filter({ $0.method == "list_bots" }).count < 21 {
-            await Task.yield()
-        }
-        let countAfterFirstWave = bridge.recordedRPCs.filter { $0.method == "list_bots" }.count
-        XCTAssertEqual(countAfterFirstWave, 21, "All 21 hosts should drain through the cap-3 queue")
-        // Triggering loadWorkspaceSnapshot within 10s cooldown should not fire a second wave of 21 list_bots
+        bridge.emitInboundFrame(
+            environmentID: envIDs[0],
+            socketID: "sock-21-0",
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "host_status",
+                "poolOwner": ["v": 1, "phase": "ready", "nodeId": "hub-21", "generation": 1, "rosterRevision": 1],
+                "poolMain": ["nodeId": "hub-21", "botId": "hub-bot-21"],
+            ])
+        )
+        let snap1 = try await client.loadWorkspaceSnapshot()
+        XCTAssertTrue(snap1.bots.contains(where: { $0.id == "hub-bot-21" }))
+        let remoteAfterFirst = bridge.recordedRPCs.filter { $0.method == "list_bots" && $0.paramsJSON.contains("\"machine\"") }.count
+        XCTAssertEqual(remoteAfterFirst, 1, "Remote Pool Hub revision should fetch once")
         _ = try await client.loadWorkspaceSnapshot()
-        let countAfterCooldown = bridge.recordedRPCs.filter { $0.method == "list_bots" }.count
-        XCTAssertEqual(countAfterCooldown, countAfterFirstWave, "10s cooldown must suppress duplicate list_bots wave")
+        let remoteAfterSecond = bridge.recordedRPCs.filter { $0.method == "list_bots" && $0.paramsJSON.contains("\"machine\"") }.count
+        XCTAssertEqual(remoteAfterSecond, 1, "Cached remote Pool Hub revision must suppress duplicate list_bots RPC")
     }
 
     func testGlobalSingleFlightReadRPCDedupAndPerWaiterCancellation() async throws {
@@ -1166,6 +1160,27 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
                 ],
             ])
         )
+        bridge1.emitInboundFrame(
+            environmentID: env1,
+            socketID: sock1,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "bot_changed",
+                "bot": [
+                    "botId": "bot-chief",
+                    "name": "Chief Bot",
+                    "purpose": "Ops",
+                    "sessionThreadId": "thr-bot-1",
+                ],
+            ])
+        )
+        bridge1.emitInboundFrame(
+            environmentID: env1,
+            socketID: sock1,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "cards_caught_up",
+                "subId": "sub-cards-hot",
+            ])
+        )
         let liveSnap = try await client1.loadWorkspaceSnapshot()
         XCTAssertEqual(liveSnap.threads.count, 1)
         XCTAssertEqual(liveSnap.bots.map(\.id), ["bot-chief"])
@@ -1280,62 +1295,68 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
 
     func testCGateP0BotHydrationSignalNeverLeaksAndDeduplicatesQueuedConnectItems() async throws {
         let (client, bridge, envIDs) = try Self.makePairedClient(machineCount: 5)
-        // Leave `bridge.rpcResponder = nil` so list_bots stays pending until resolved via `triggerWake`.
+        // Leave `bridge.rpcResponder = nil` so remote Pool Hub list_bots stays pending until resolved via `triggerWake`.
         bridge.rpcResponder = nil
         _ = try await client.loadWorkspaceSnapshot()
         for (i, envID) in envIDs.enumerated() {
             Self.connectEnv(envID, label: "Host \(i + 1)", bridge: bridge)
         }
-        // Wait until first 3 connect-triggered list_bots are active on wire (envs 4 & 5 still in botRefreshPendingQueue).
-        for _ in 0..<200 {
-            if bridge.recordedRPCs.filter({ $0.method == "list_bots" }).count >= 3 { break }
-            await Task.yield()
-        }
-        let initialSent = bridge.recordedRPCs.filter { $0.method == "list_bots" }
-        XCTAssertEqual(initialSent.count, 3, "Global cap-3 must keep envs 4 & 5 queued")
+        // Build 11 P1-1: connect must NEVER send LocalUiOnly `list_bots {}`.
+        XCTAssertEqual(
+            bridge.recordedRPCs.filter { $0.method == "list_bots" }.count,
+            0,
+            "Connecting 5 hosts without remote Pool Hub must send 0 LocalUiOnly list_bots {} RPCs"
+        )
 
-        // Enqueue non-connect hydration for queued env4: must attach signal to existing queued item (not double-enqueue)
-        let env4 = envIDs[3]
-        let sig4 = LiveGoatCoreClient.SingleShotSignal()
-        let attached = client.enqueueBotHydration(envIDs: [env4], fromConnect: false, completionSignal: sig4)
-        XCTAssertTrue(attached, "Queued env4 must attach completion signal to existing queue entry")
+        // Without any remote Pool Hub bots to fetch, enqueueBotHydration returns false so callers never wait on an orphaned signal.
+        let sigNone = LiveGoatCoreClient.SingleShotSignal()
+        XCTAssertFalse(client.enqueueBotHydration(envIDs: envIDs, fromConnect: false, completionSignal: sigNone))
 
-        // Enqueue non-connect hydration for active env1 that is already in-flight:
-        // must return false when rejected (never leaving an orphaned SingleShotSignal).
+        // Advertise a remote Pool Hub so enqueueBotHydration schedules one Pen-safe `list_bots { machine }` RPC.
         let env1 = envIDs[0]
-        client.lock.withLock { _ = client.botsRefreshInFlightByEnv.insert(env1) }
-        let sig1 = LiveGoatCoreClient.SingleShotSignal()
-        let rejected = client.enqueueBotHydration(envIDs: [env1], fromConnect: false, completionSignal: sig1)
-        XCTAssertFalse(rejected, "Rejected env must return false so caller never awaits an unattached SingleShotSignal")
-        client.lock.withLock { _ = client.botsRefreshInFlightByEnv.remove(env1) }
+        let sock1 = Self.socketID(for: env1, bridge: bridge)
+        client.frames.handleInboundFrame(
+            environmentID: env1,
+            socketID: sock1,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "host_status",
+                "poolOwner": ["v": 1, "phase": "ready", "nodeId": "hub-remote-dedup", "generation": 1, "rosterRevision": 1],
+                "poolMain": ["nodeId": "hub-remote-dedup", "botId": "bot-hub-dedup"],
+            ]),
+            machineNameLookup: { $0 }
+        )
 
-        // Resolve first wave (3 RPCs) and then second wave (envs 4 & 5), then await sig4.
-        let sig4Wait = Task { await sig4.wait() }
-        var resolvedReqIndices = Set<Int>()
-        for _ in 0..<400 {
-            let rpcs = bridge.recordedRPCs
-            var newlyResolved: [NativeClientChange] = []
-            for (idx, rpc) in rpcs.enumerated() where rpc.method == "list_bots" && !resolvedReqIndices.contains(idx) {
-                resolvedReqIndices.insert(idx)
-                newlyResolved.append(.rpcResponseReceived(
-                    environmentID: rpc.environmentID,
-                    requestID: "req-\(idx + 1)",
-                    ok: true,
-                    resultJSON: #"{"bots":[]}"#,
-                    errorCode: nil,
-                    errorMessage: nil
-                ))
-            }
-            if !newlyResolved.isEmpty {
-                bridge.triggerWake(with: NativeChangeBatch(changes: newlyResolved, hasMore: false))
-                await client.waitForDrainIdle()
-            }
-            if resolvedReqIndices.count >= 5 { break }
+        let sig1 = LiveGoatCoreClient.SingleShotSignal()
+        let started = client.enqueueBotHydration(envIDs: [env1], fromConnect: false, completionSignal: sig1)
+        XCTAssertTrue(started, "Pending remote Pool Hub revision must start background hydration with completion signal")
+
+        // A second overlapping enqueue while in-flight must return false (never leaving an orphaned SingleShotSignal).
+        let sigDup = LiveGoatCoreClient.SingleShotSignal()
+        let rejected = client.enqueueBotHydration(envIDs: [env1], fromConnect: false, completionSignal: sigDup)
+        XCTAssertFalse(rejected, "In-flight remote Pool Hub hydration must reject duplicate enqueue without leaking signal")
+
+        // Wait for the single remote Pool Hub `list_bots { machine }` RPC to hit the wire, then resolve it.
+        let sig1Wait = Task { await sig1.wait() }
+        for _ in 0..<200 {
+            if bridge.recordedRPCs.contains(where: { $0.method == "list_bots" }) { break }
             await Task.yield()
         }
-        await sig4Wait.value
-        let env4Calls = bridge.recordedRPCs.filter { $0.method == "list_bots" && $0.environmentID == env4 }.count
-        XCTAssertEqual(env4Calls, 1, "Queued env4 must share single list_bots RPC instead of queuing duplicate")
+        let remoteIdx = try XCTUnwrap(bridge.recordedRPCs.firstIndex(where: { $0.method == "list_bots" }))
+        XCTAssertTrue(bridge.recordedRPCs[remoteIdx].paramsJSON.contains("\"machine\""))
+        bridge.triggerWake(with: NativeChangeBatch(
+            changes: [.rpcResponseReceived(
+                environmentID: bridge.recordedRPCs[remoteIdx].environmentID,
+                requestID: "req-\(remoteIdx + 1)",
+                ok: true,
+                resultJSON: #"{"bots":[{"botId":"bot-hub-dedup","name":"Hub Bot","role":"main"}]}"#,
+                errorCode: nil,
+                errorMessage: nil
+            )],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        await sig1Wait.value
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "list_bots" }.count, 1)
     }
 
     func testCGateP0SingleFlightReadRPCErrorAndEarlyCancelSafety() async throws {
@@ -1632,6 +1653,15 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
                     "status": "idle",
                     "updatedAt": "2026-12-20T12:00:00Z",
                 ],
+            ])
+        )
+        // Host 1 finishes initial subscribe_cards catch-up with 0 local bots (authoritative empty roster).
+        bridge.emitInboundFrame(
+            environmentID: env1,
+            socketID: sock1,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "cards_caught_up",
+                "subId": "sub-cards-1",
             ])
         )
 

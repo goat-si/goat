@@ -31,7 +31,7 @@ public struct BotsTabView: View {
             tabMounted = true
             syncComputer()
             if let liveBots = workspace.snapshot?.bots, !liveBots.isEmpty {
-                viewModel.recordLiveRoster(liveBots)
+                viewModel.recordLiveRosterAsync(liveBots)
             }
             armRecovery()
         }
@@ -41,8 +41,15 @@ public struct BotsTabView: View {
         }
         .onChange(of: workspace.snapshot?.bots) { _, liveBots in
             if let liveBots, !liveBots.isEmpty {
-                viewModel.recordLiveRoster(liveBots)
+                viewModel.recordLiveRosterAsync(liveBots)
             }
+        }
+        .task(id: offlinePreloadTaskID) {
+            let liveBots = workspace.snapshot?.bots ?? []
+            guard liveBots.isEmpty else { return }
+            let machines = workspace.snapshot?.machines ?? []
+            guard !machines.isEmpty else { return }
+            await viewModel.preloadOfflineBotsIfNeeded(for: machines)
         }
         .onChange(of: workspace.snapshot?.activeMachine?.id) { _, machineID in
             viewModel.computerID = machineID ?? ""
@@ -179,11 +186,17 @@ public struct BotsTabView: View {
         }
     }
 
+    private var offlinePreloadTaskID: String {
+        let machineIDs = (workspace.snapshot?.machines ?? []).map(\.id).joined(separator: ",")
+        let hasLive = !(workspace.snapshot?.bots ?? []).isEmpty
+        return "\(viewModel.computerID)|\(hasLive)|\(machineIDs)"
+    }
+
     private func resolvedEffectiveBots(machines: [MachineSummary]) -> [BotRosterItem] {
         let liveBots = workspace.snapshot?.bots ?? []
-        return liveBots.isEmpty
-            ? viewModel.cachedOfflineBots(for: machines)
-            : liveBots
+        guard liveBots.isEmpty else { return liveBots }
+        let pairedIDs = Set(machines.map(\.id))
+        return viewModel.preloadedOfflineBots.filter { pairedIDs.contains($0.machineID) }
     }
 
     var bodyState: BotsBodyState {

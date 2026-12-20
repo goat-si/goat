@@ -44,8 +44,12 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
 
     public init() {}
 
-    /// RN DEFAULT_LOCALE "en" (I18nProvider.tsx:92). A stored "system" stays "system".
-    public var resolvedLanguage: String { language ?? "en" }
+    /// Defaults to `"system"` when unset or blank so devices (including Korean `"ko"`) inherit the system locale.
+    public var resolvedLanguage: String {
+        guard let language else { return "system" }
+        let trimmed = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "system" : trimmed
+    }
     /// RN DEFAULT_COMPOSER_ENTER_BEHAVIOR (composerEnterBehavior.ts:3).
     public var resolvedComposerEnterBehavior: ComposerEnterBehavior { composerEnterBehavior ?? .send }
     /// RN DEFAULT_FOLLOW_UP_BEHAVIOR (followUpBehavior.ts:5).

@@ -1,6 +1,100 @@
 import Foundation
 
 extension LiveGoatCoreClient {
+    private static let shellSnapshotIOQueue = DispatchQueue(
+        label: "si.goat.native.live-client.shell-snapshot-io",
+        qos: .userInitiated
+    )
+
+    /// Off-MainActor helper reading cached per-machine offline waiting/running counts from Rust
+    /// `shell_summary` (with 5s TTL + generation guard) so MainActor callers never block on 21+ SQLite FFI reads.
+    func fetchOfflineShellSummaryAsync() async -> [String: NativeShellMachineCountRecord] {
+        let now = Date()
+        let (cached, startGen) = lock.withLock { (cachedOfflineShellSummary, offlineShellSummaryGeneration) }
+        if let cached,
+           now.timeIntervalSince(cached.fetchedAt) < Self.offlineShellSummaryTTLSeconds {
+            return cached.byMachine
+        }
+        let bridgeRef = bridge
+        let fetched: [String: NativeShellMachineCountRecord] = await withCheckedContinuation { continuation in
+            Self.shellSnapshotIOQueue.async {
+                let machines = bridgeRef.shellSummary()?.machines ?? []
+                let map = Dictionary(
+                    machines.map { ($0.machineID, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                continuation.resume(returning: map)
+            }
+        }
+        lock.withLock {
+            perfShellSummaryQueryCount &+= 1
+            if offlineShellSummaryGeneration == startGen {
+                cachedOfflineShellSummary = (fetchedAt: now, byMachine: fetched)
+            }
+        }
+        return fetched
+    }
+
+    /// Off-MainActor helper querying cached SQLite shell cards without blocking MainActor.
+    func queryShellCardsAsync(environmentID: String? = nil, limit: UInt32 = 200) async -> [NativeShellCardRecord] {
+        let bridgeRef = bridge
+        return await withCheckedContinuation { continuation in
+            Self.shellSnapshotIOQueue.async {
+                do {
+                    let cards = try bridgeRef.queryShellCards(environmentID: environmentID, limit: limit)
+                    continuation.resume(returning: cards)
+                } catch {
+                    GoatCoreLog.warning("queryShellCardsAsync failed env=\(environmentID ?? "all"): \(error)")
+                    continuation.resume(returning: [])
+                }
+            }
+        }
+    }
+
+    /// Non-blocking async workspace snapshot builder that prefetches SQLite shell cards and offline
+    /// `shellSummary()` off-MainActor before projecting the snapshot.
+    func buildWorkspaceSnapshotAsync(
+        shellCards: [NativeShellCardRecord]? = nil
+    ) async -> WorkspaceSnapshot {
+        let resolvedShellCards: [NativeShellCardRecord]?
+        if let shellCards {
+            resolvedShellCards = shellCards
+        } else if frames.liveThreads().isEmpty {
+            lock.withLock { perfShellCardsQueryCount &+= 1 }
+            resolvedShellCards = await queryShellCardsAsync(environmentID: nil, limit: 200)
+        } else {
+            resolvedShellCards = nil
+        }
+        let (connectedEnvs, anyPairedOffline) = lock.withLock { () -> (Set<String>, Bool) in
+            var connected = Set<String>()
+            var offlineFound = false
+            for envID in machineOrder {
+                guard pairedMachines[envID] != nil else { continue }
+                let status = connectionStatusByEnv[envID] ?? .offline
+                if status == .online && socketIDByEnv[envID] != nil {
+                    connected.insert(envID)
+                } else {
+                    offlineFound = true
+                }
+            }
+            return (connected, offlineFound)
+        }
+        let anyFleetOffline = frames.catalog.liveFleetPeers(connectedTransports: connectedEnvs).contains { peer in
+            guard !peer.isHidden else { return false }
+            let transportOnline = connectedEnvs.contains(peer.transportEnvironmentID)
+            return !(transportOnline && peer.isEnabled && peer.isOnline)
+        }
+        let prefetchedSummary: [String: NativeShellMachineCountRecord]? = (anyPairedOffline || anyFleetOffline)
+            ? await fetchOfflineShellSummaryAsync()
+            : [:]
+        return buildWorkspaceSnapshot(
+            shellCards: resolvedShellCards,
+            allowSyncShellCardsFFI: false,
+            allowSyncShellSummaryFFI: false,
+            prefetchedOfflineShellSummary: prefetchedSummary
+        )
+    }
+
     func fetchThreadSummary(
         environmentID: String,
         rawThreadID: String,
@@ -38,7 +132,10 @@ extension LiveGoatCoreClient {
     }
 
     func buildWorkspaceSnapshot(
-        shellCards: [NativeShellCardRecord]? = nil
+        shellCards: [NativeShellCardRecord]? = nil,
+        allowSyncShellCardsFFI: Bool = true,
+        allowSyncShellSummaryFFI: Bool = true,
+        prefetchedOfflineShellSummary: [String: NativeShellMachineCountRecord]? = nil
     ) -> WorkspaceSnapshot {
         let hotShell = lock.withLock { cachedHotShellSnapshot }
         let liveThreads = frames.liveThreads()
@@ -58,9 +155,11 @@ extension LiveGoatCoreClient {
             let fallbackCards: [NativeShellCardRecord]
             if let provided = shellCards {
                 fallbackCards = provided
-            } else {
+            } else if allowSyncShellCardsFFI {
                 lock.withLock { perfShellCardsQueryCount &+= 1 }
                 fallbackCards = (try? bridge.queryShellCards(environmentID: nil, limit: 200)) ?? []
+            } else {
+                fallbackCards = []
             }
             let sqliteThreads = fallbackCards.map { card in
                 LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
@@ -122,13 +221,15 @@ extension LiveGoatCoreClient {
         // are online and cache with a 5s TTL (invalidated on socket state changes) so a single offline
         // host in a 20/21 fleet never triggers 22x SQLite reads on every workspace refresh.
         let cachedCountsByMachine: [String: NativeShellMachineCountRecord]
-        if anyPairedOffline || anyFleetOffline {
+        if let prefetchedOfflineShellSummary {
+            cachedCountsByMachine = prefetchedOfflineShellSummary
+        } else if anyPairedOffline || anyFleetOffline {
             let now = Date()
             let (cached, startGen) = lock.withLock { (cachedOfflineShellSummary, offlineShellSummaryGeneration) }
             if let cached,
                now.timeIntervalSince(cached.fetchedAt) < Self.offlineShellSummaryTTLSeconds {
                 cachedCountsByMachine = cached.byMachine
-            } else {
+            } else if allowSyncShellSummaryFFI {
                 lock.withLock { perfShellSummaryQueryCount &+= 1 }
                 let fetched = Dictionary(
                     (bridge.shellSummary()?.machines ?? []).map { ($0.machineID, $0) },
@@ -140,6 +241,8 @@ extension LiveGoatCoreClient {
                     }
                 }
                 cachedCountsByMachine = fetched
+            } else {
+                cachedCountsByMachine = cached?.byMachine ?? [:]
             }
         } else {
             cachedCountsByMachine = [:]
@@ -255,14 +358,39 @@ extension LiveGoatCoreClient {
         return snapshot
     }
 
-    /// Returns an immediate synchronous cached workspace snapshot hydrated from disk hot-shell cache
-    /// (plus paired machine records) for Frame 0 cold-launch rendering before 0/21 sockets finish dialing.
+    /// Returns an immediate synchronous cached workspace snapshot hydrated from in-memory hot-shell
+    /// cache (plus paired machine records) for Frame 0 cold-launch rendering without blocking MainActor
+    /// on synchronous SQLite `shellSummary()` FFI reads.
     func cachedHotShellWorkspaceSnapshot() -> WorkspaceSnapshot? {
         let (hasPaired, hotShell) = lock.withLock { (!machineOrder.isEmpty, cachedHotShellSnapshot) }
         guard hasPaired, let hotShell, (!hotShell.cards.isEmpty || !hotShell.bots.isEmpty) else {
             return nil
         }
-        return buildWorkspaceSnapshot(shellCards: [])
+        return buildWorkspaceSnapshot(shellCards: [], allowSyncShellSummaryFFI: false)
+    }
+
+    /// Off-MainActor async variant of `cachedHotShellWorkspaceSnapshot()` that warms `hotShellStore`
+    /// on its background I/O queue before projecting the cached workspace snapshot.
+    func cachedHotShellWorkspaceSnapshotAsync() async -> WorkspaceSnapshot? {
+        let (hasPaired, existing) = lock.withLock { (!machineOrder.isEmpty, cachedHotShellSnapshot) }
+        guard hasPaired else { return nil }
+        let hotShell: NativeHotShellSnapshot?
+        if let existing {
+            hotShell = existing
+        } else if let loaded = await hotShellStore.readAsync() {
+            lock.withLock {
+                if cachedHotShellSnapshot == nil {
+                    cachedHotShellSnapshot = loaded
+                }
+            }
+            hotShell = loaded
+        } else {
+            hotShell = nil
+        }
+        guard let hotShell, (!hotShell.cards.isEmpty || !hotShell.bots.isEmpty) else {
+            return nil
+        }
+        return buildWorkspaceSnapshot(shellCards: [], allowSyncShellSummaryFFI: false)
     }
 
     func hydratedHotShellThreads(machineIDFilter: String?) -> [ThreadSummary] {

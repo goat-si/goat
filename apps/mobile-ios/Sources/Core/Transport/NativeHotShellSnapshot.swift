@@ -328,6 +328,34 @@ public final class NativeHotShellSnapshotStore: @unchecked Sendable {
         return NativeHotShellSnapshotStore(fileURL: url)
     }
 
+    /// Returns the already-loaded in-memory snapshot without performing disk I/O.
+    public func readCached() -> NativeHotShellSnapshot? {
+        lock.withLock { memorySnapshot }
+    }
+
+    /// Reads and decodes `hot-shell-v1.json` off-MainActor on the store's utility I/O queue,
+    /// returning immediately from memory when already warmed.
+    public func readAsync() async -> NativeHotShellSnapshot? {
+        if let cached = lock.withLock({ memorySnapshot }) {
+            return cached
+        }
+        guard fileURL != nil else { return nil }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<NativeHotShellSnapshot?, Never>) in
+            ioQueue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: self.readSync())
+            }
+        }
+    }
+
+    /// Off-MainActor convenience helper projecting a cold-start `WorkspaceSnapshot` from disk.
+    public func loadColdWorkspaceSnapshotAsync() async -> WorkspaceSnapshot? {
+        await readAsync()?.toColdWorkspaceSnapshot()
+    }
+
     public func readSync() -> NativeHotShellSnapshot? {
         if let cached = lock.withLock({ memorySnapshot }) {
             return cached
