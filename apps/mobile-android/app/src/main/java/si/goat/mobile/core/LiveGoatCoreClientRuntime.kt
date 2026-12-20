@@ -98,6 +98,10 @@ internal class LiveGoatCoreClientRuntime(
         clockMs = clockMs,
     )
 
+    internal val rpcCoordinator = LiveHostRpcSessionCoordinator(
+        maxPendingPerEnv = LiveHostRpcSessionCoordinator.DEFAULT_MAX_PENDING_PER_ENV,
+    )
+
     val frames = LiveGoatCoreClientFrames(
         workspaceFlow = workspaceFlow,
         threadFlows = threadFlows,
@@ -131,6 +135,12 @@ internal class LiveGoatCoreClientRuntime(
     )
 
     init {
+        frames.onCardsCursorUpdated = { envId, cursorJson ->
+            rpcCoordinator.updateSubscriptionCursor(envId, "ws:cards:$envId", cursorJson)
+        }
+        frames.onThreadCursorUpdated = { transportEnvId, scopedId, cursorJson ->
+            rpcCoordinator.updateSubscriptionCursor(transportEnvId, "thread:$scopedId", cursorJson)
+        }
         bridge.setInboundFrameListener { envId, socketId, rawJson ->
             if (isCurrentOrPendingSocket(envId, socketId)) {
                 lastInboundFrameMsByEnv[envId] = clockMs()
@@ -164,11 +174,21 @@ internal class LiveGoatCoreClientRuntime(
         reconnect.markUserDisconnected(environmentId)
         managedHosts.add(environmentId)
         val attached = removeAttachedSocket(environmentId)
+        rpcCoordinator.onSocketClosed(
+            environmentId = environmentId,
+            socketId = attached?.socketId.orEmpty(),
+            attachmentEpoch = attached?.attachmentEpoch ?: 0L,
+            closeCode = 1000,
+        )
+        rpcCoordinator.clearEnvironmentSubscriptions(environmentId)
         pendingSockets.remove(environmentId)?.let { bridge.closePenSocket(it, 1000, "user_disconnect") }
         attached
     }
 
-    fun clearUserDisconnected(environmentId: String) = reconnect.clearUserDisconnected(environmentId)
+    fun clearUserDisconnected(environmentId: String) {
+        reconnect.clearUserDisconnected(environmentId)
+        rpcCoordinator.clearRevocation(environmentId)
+    }
 
     fun retryOfflineHostsImmediately(reason: String) = reconnect.retryOfflineHostsImmediately(reason)
 
@@ -466,6 +486,7 @@ internal class LiveGoatCoreClientRuntime(
     private fun unsubscribeThreadScoped(scopedId: String) {
         subscribedThreads.remove(scopedId)
         val subEntry = threadSubIdsByScopedId.remove(scopedId) ?: return
+        rpcCoordinator.removeScope(subEntry.first, "thread:$scopedId")
         unsubscribeOnHost(subEntry.first, subEntry.second)
     }
 
@@ -519,9 +540,8 @@ internal class LiveGoatCoreClientRuntime(
                 )
             }
         }
-        val directOnly = host.direct.isNotEmpty() && host.relays.isEmpty()
-        val effectiveRelays = if (directOnly) emptyList() else host.relays.ifEmpty { fallbackRelays }
-        val effectiveFallbackRelays = if (directOnly) emptyList() else fallbackRelays
+        val effectiveRelays = MobileWireFfi.resolvePenRelays(host.relays, host.direct, fallbackRelays)
+        val effectiveFallbackRelays = if (host.direct.isNotEmpty() && host.relays.isEmpty()) emptyList() else fallbackRelays
         try {
             bridge.openManagedSocket(
                 environmentId = host.environmentId,
@@ -722,6 +742,12 @@ internal class LiveGoatCoreClientRuntime(
             }
         }
         rpc.failPendingRpcsForEnvironment(envId, "Host connection closed (${closeCode ?: 1006}).")
+        rpcCoordinator.onSocketClosed(
+            environmentId = envId,
+            socketId = socketId.ifBlank { active?.socketId.orEmpty() },
+            attachmentEpoch = if (attachmentEpoch > 0L) attachmentEpoch else (active?.attachmentEpoch ?: 0L),
+            closeCode = closeCode,
+        )
         frames.onEnvironmentDisconnected(envId)
         frames.fleetState.markHubDisconnected(envId)
         frames.notifyPreviewEnvironmentDisconnected(envId)
@@ -824,39 +850,79 @@ internal class LiveGoatCoreClientRuntime(
 
     fun onHostConnected(attached: AttachedSocket) {
         val id = attached.environmentId
+        val rpcEpoch = rpcCoordinator.attachSocketOrNull(id, attached.socketId) ?: return
         reportPresence(attached)
         frames.botRoster.connect(id, attached.socketId, hostLookup(id)?.label ?: id)
-        val cardsParams = JSONObject().put("includeRemote", true)
-        val savedCardsCursor = frames.cardsCursorFor(id)
-        if (!subscribeOnHost("ws:cards:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS, cardsParams, cursor = savedCardsCursor)) {
-            frames.botRoster.fail(id, attached.socketId)
-        } else scope.launch {
-            kotlinx.coroutines.delay(45_000)
-            frames.botRoster.fail(id, attached.socketId)
-        }
-        subscribeOnHost("ws:projects:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS, null)
-        subscribeOnHost("ws:providers:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS, null)
-        subscribeOnHost("ws:usage:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_USAGE, null)
-        subscribeOnHost("ws:inbox:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_INBOX, null)
-        subscribeOnHost("ws:fleet:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_FLEET, null)
-        subscribeOnHost("ws:fleet_summary:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_FLEET_SUMMARY, null)
-        subscribeOnHost("ws:settings:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_SETTINGS, null)
-        subscribeOnHost("ws:status:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS, null)
-        for ((scopedKey, flow) in threadFlows) {
-            val parsed = HostScopedThreadId.parse(scopedKey, activeEnvironmentId.orEmpty())
-            val isActive = (parsed.environmentId.isNotEmpty() && activeThreadIdsByEnv[parsed.environmentId] == parsed.threadId) ||
-                flow.subscriptionCount.value > 0
-            if (!isActive) continue
-            val routesThroughHub = parsed.environmentId == attached.environmentId ||
-                resolveRouteTarget(parsed.environmentId)?.transportEnvironmentId == attached.environmentId
-            if (routesThroughHub && parsed.threadId.isNotEmpty()) {
-                ensureThreadSubscribed(parsed)
+
+        // Sync latest cursors before calling Rust RS-6 `replaySubscriptionsForEnvironment`.
+        frames.cardsCursorFor(id)?.let { rpcCoordinator.updateSubscriptionCursor(id, "ws:cards:$id", it) }
+        for ((scopedKey, _) in threadFlows) {
+            frames.threadCursorFor(scopedKey)?.let {
+                rpcCoordinator.updateSubscriptionCursor(id, "thread:$scopedKey", it)
             }
         }
-        val outboxGen = monotonicOutboxGeneration(attached.environmentId, attached.attachmentEpoch)
+        val replayed = rpcCoordinator.replaySubscriptionsForEnvironment(id, attached.socketId, rpcEpoch)
+        val cardsSubOk = if (replayed.isNotEmpty()) {
+            var cardsOk = false
+            for (sub in replayed) {
+                val dispatchedSubId = if (sub.fromRustFfi && !sub.payloadJson.isNullOrBlank()) {
+                    runCatching {
+                        bridge.sendRawTextFrame(attached.socketId, sub.payloadJson)
+                        sub.subscriptionId ?: sub.scopeId
+                    }.getOrNull()
+                } else {
+                    runCatching {
+                        bridge.subscribeStream(
+                            scopeId = sub.scopeId,
+                            environmentId = id,
+                            socketId = attached.socketId,
+                            attachmentEpoch = attached.attachmentEpoch,
+                            topic = sub.topic,
+                            paramsJson = sub.paramsJson,
+                            cursor = sub.cursor,
+                            sendViaPen = true,
+                        ).subscriptionId?.takeIf { it.isNotBlank() } ?: sub.scopeId
+                    }.getOrNull()
+                }
+                if (dispatchedSubId != null) {
+                    if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS) cardsOk = true
+                    if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && sub.scopeId.startsWith("thread:")) {
+                        val scopedId = sub.scopeId.removePrefix("thread:")
+                        subscribedThreads.add(scopedId)
+                        threadSubIdsByScopedId[scopedId] = id to dispatchedSubId
+                    }
+                }
+            }
+            cardsOk
+        } else {
+            val cardsOk = subscribeOnHost(
+                scopeId = "ws:cards:$id",
+                environmentId = id,
+                topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
+                params = JSONObject().put("includeRemote", true),
+                cursor = frames.cardsCursorFor(id),
+            )
+            for ((prefix, topic) in INITIAL_HOST_TOPICS) {
+                subscribeOnHost("$prefix:$id", id, topic, null)
+            }
+            activeThreadIdsByEnv[id]?.takeIf { it.isNotBlank() }?.let { activeRawTid ->
+                ensureThreadSubscribed(HostScopedThreadId(id, activeRawTid))
+            }
+            cardsOk
+        }
+
+        if (!cardsSubOk) {
+            frames.botRoster.fail(id, attached.socketId)
+        } else {
+            scope.launch {
+                kotlinx.coroutines.delay(45_000)
+                frames.botRoster.fail(id, attached.socketId)
+            }
+        }
+        val outboxGen = monotonicOutboxGeneration(id, attached.attachmentEpoch)
         scope.launch {
             outboxSync.refreshInboxItems()
-            bridge.onOutboxSocketReconnected(attached.environmentId, outboxGen, clockMs())
+            bridge.onOutboxSocketReconnected(id, outboxGen, clockMs())
             outboxSync.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = null)
         }
     }
@@ -868,10 +934,7 @@ internal class LiveGoatCoreClientRuntime(
     }
 
     private fun handleVisibleThreadDelta(change: NativeClientChange) {
-        val streamKind = change.streamKind?.trim()?.lowercase(java.util.Locale.US)
-        if (streamKind != null && streamKind !in setOf("assistant", "assistant_text", "text", "message")) {
-            return
-        }
+        if (!MobileWireFfi.isAssistantMarkdownStream(change.streamKind)) return
         if (frames.isNonAssistantStreamItem(change.environmentId, change.threadId, change.itemId)) return
         // Single-writer guard (`P0-08`): when raw `text_append` frames are driving this thread/item
         // in `LiveGoatCoreClientFrames.handleTextAppend`, skip non-final `VISIBLE_THREAD_DELTA`
@@ -899,7 +962,7 @@ internal class LiveGoatCoreClientRuntime(
             }
             deltaFlow.value = ""
             frames.clearRawStreamBuffer(scopedId)
-            if (assembled.isNotBlank()) {
+            if (assembled.isNotBlank() && !MobileWireFfi.isNoReplySuppressed(assembled)) {
                 val flow = threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }
                 flow.update { current ->
                     val base = current ?: defaultThreadSnapshot(scopedId)
@@ -1060,10 +1123,19 @@ internal class LiveGoatCoreClientRuntime(
         val paired = hostLookup(trimmed)
         val summary = workspaceFlow.value.hosts.firstOrNull { it.id == trimmed || it.name == trimmed }
         // P0-01: MachineRef.nodeId MUST be the host device_id UUID (`environmentId`), NEVER `paired.nodeId`
-        // (which is the 26-char base32 Pen QR transport identity).
+        // (which is the 26-char base32 Pen QR transport identity). Delegate first to RS-9 `wire_resolve_machine_ref`.
         val rawNodeId = paired?.environmentId?.trim()?.takeIf { it.isNotEmpty() }
             ?: summary?.id?.trim()?.takeIf { it.isNotEmpty() }
             ?: trimmed
+        val ffiHosts = allHostsProvider().map {
+            MobileWireFfi.PairedHost(it.environmentId, it.nodeId, it.label)
+        }
+        MobileWireFfi.resolveMachineRef(rawNodeId, ffiHosts)?.let { resolved ->
+            val resolvedName = paired?.label?.trim()?.takeIf { it.isNotEmpty() }
+                ?: summary?.name?.trim()?.takeIf { it.isNotEmpty() }
+                ?: resolved.name
+            return JSONObject().put("nodeId", resolved.nodeId).put("name", resolvedName.take(256))
+        }
         val safeNodeId = buildString(rawNodeId.length) {
             for (ch in rawNodeId) {
                 val ok = ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '.' || ch == '_' || ch == '-'
@@ -1104,6 +1176,16 @@ internal class LiveGoatCoreClientRuntime(
         cursor: String? = null,
     ): String? {
         val attached = resolveAttachedSocket(environmentId) ?: return null
+        val paramsStr = params?.toString()
+        val registered = rpcCoordinator.registerSubscription(
+            scopeId = scopeId,
+            environmentId = attached.environmentId,
+            socketId = attached.socketId,
+            attachmentEpoch = attached.attachmentEpoch,
+            topic = topic,
+            paramsJson = paramsStr,
+            cursor = cursor,
+        )
         return runCatching {
             val outbound = bridge.subscribeStream(
                 scopeId = scopeId,
@@ -1111,11 +1193,15 @@ internal class LiveGoatCoreClientRuntime(
                 socketId = attached.socketId,
                 attachmentEpoch = attached.attachmentEpoch,
                 topic = topic,
-                paramsJson = params?.toString(),
+                paramsJson = paramsStr,
                 cursor = cursor,
                 sendViaPen = true,
             )
-            outbound.subscriptionId?.takeIf { it.isNotBlank() }
+            val assigned = outbound.subscriptionId?.takeIf { it.isNotBlank() } ?: registered?.subscriptionId
+            if (!assigned.isNullOrBlank()) {
+                rpcCoordinator.bindSubscriptionId(attached.environmentId, scopeId, assigned)
+            }
+            assigned
         }.getOrNull()
     }
 
@@ -1125,26 +1211,13 @@ internal class LiveGoatCoreClientRuntime(
         topic: String,
         params: JSONObject?,
         cursor: String? = null,
-    ): String? {
-        val attached = resolveAttachedSocket(environmentId) ?: return null
-        return runCatching {
-            val outbound = bridge.subscribeStream(
-                scopeId = scopeId,
-                environmentId = attached.environmentId,
-                socketId = attached.socketId,
-                attachmentEpoch = attached.attachmentEpoch,
-                topic = topic,
-                paramsJson = params?.toString(),
-                cursor = cursor,
-                sendViaPen = true,
-            )
-            outbound.subscriptionId?.takeIf { it.isNotBlank() } ?: scopeId
-        }.getOrNull()
-    }
+    ): String? = subscribeOnHostWithId(scopeId, environmentId, topic, params, cursor)
+        ?: if (resolveAttachedSocket(environmentId) != null) scopeId else null
 
     fun unsubscribeOnHost(environmentId: String?, subId: String) {
         if (subId.isBlank()) return
         val attached = resolveAttachedSocket(environmentId)
+        rpcCoordinator.unregisterSubscription(attached?.environmentId ?: environmentId.orEmpty(), subId)
         val removedByRust = runCatching {
             bridge.unsubscribeStream(
                 socketId = attached?.socketId.orEmpty(),
@@ -1163,8 +1236,27 @@ internal class LiveGoatCoreClientRuntime(
         params: JSONObject,
         clientRequestId: String?,
         timeoutMs: Long = LiveGoatCoreClientRpc.DEFAULT_RPC_TIMEOUT_MS,
-    ): CoreValueResult<String> =
-        rpc.performCanonicalRpc(explicitEnvironmentId, method, params, clientRequestId, timeoutMs)
+    ): CoreValueResult<String> {
+        val quotaEnv = resolveAttachedSocket(explicitEnvironmentId)?.environmentId
+            ?: explicitEnvironmentId?.takeIf { it.isNotBlank() }
+        val quotaToken = if (quotaEnv != null) {
+            rpcCoordinator.tryAcquirePendingQuota(quotaEnv)
+                ?: return CoreValueResult.Failure(
+                    message = LiveGoatCoreClientRpc.localizedBackpressureMessage(),
+                    errorCode = "pending_limit_exceeded",
+                    isUnavailable = true,
+                )
+        } else {
+            null
+        }
+        return try {
+            rpc.performCanonicalRpc(explicitEnvironmentId, method, params, clientRequestId, timeoutMs)
+        } finally {
+            if (quotaEnv != null && quotaToken != null) {
+                rpcCoordinator.releasePendingQuota(quotaEnv, quotaToken)
+            }
+        }
+    }
 
     /**
      * Fleet-aware canonical RPC (`S1-01`): resolves direct hub OR fleet-relayed peer via
@@ -1211,7 +1303,403 @@ internal class LiveGoatCoreClientRuntime(
         const val DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS: Long = 5_000L
         const val MAX_CACHED_THREAD_FLOWS: Int = 16
 
+        private val INITIAL_HOST_TOPICS: List<Pair<String, String>> = listOf(
+            "ws:projects" to LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS,
+            "ws:providers" to LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS,
+            "ws:usage" to LiveGoatCoreClient.TOPIC_SUBSCRIBE_USAGE,
+            "ws:inbox" to LiveGoatCoreClient.TOPIC_SUBSCRIBE_INBOX,
+            "ws:fleet" to LiveGoatCoreClient.TOPIC_SUBSCRIBE_FLEET,
+            "ws:fleet_summary" to LiveGoatCoreClient.TOPIC_SUBSCRIBE_FLEET_SUMMARY,
+            "ws:settings" to LiveGoatCoreClient.TOPIC_SUBSCRIBE_SETTINGS,
+            "ws:status" to LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS,
+        )
+
         private fun isTestDispatcher(dispatcher: CoroutineDispatcher): Boolean =
             dispatcher.javaClass.name.contains("TestDispatcher")
+    }
+}
+
+/** Replayed or registered host stream subscription emitted by `RS-6` [LiveHostRpcSessionCoordinator]. */
+internal data class ReplayedHostSubscription(
+    val subscriptionId: String?,
+    val scopeId: String,
+    val environmentId: String,
+    val topic: String,
+    val paramsJson: String?,
+    val cursor: String?,
+    val payloadJson: String?,
+    val fromRustFfi: Boolean = false,
+)
+
+/**
+ * Seam over Rust `HostRpcClientHandle` (`LANE-RS-6`: `maxPendingPerEnv: 128`,
+ * `replaySubscriptionsForEnvironment`, `4401` revocation fencing) so JVM unit tests can exercise
+ * both Rust-bound and fallback paths without a native `.so`.
+ */
+internal interface RustRpcFfiAdapter {
+    fun configuredMaxPendingPerEnv(): Int
+    fun attachSocket(environmentId: String, socketId: String): Long
+    fun clearRevocation(environmentId: String): Boolean
+    fun onSocketClosed(environmentId: String, socketId: String, attachmentEpoch: Long, closeCode: Int?): Boolean
+    fun subscribe(
+        scopeId: String,
+        environmentId: String,
+        socketId: String,
+        attachmentEpoch: Long,
+        topic: String,
+        paramsJson: String?,
+        cursor: String?,
+    ): ReplayedHostSubscription?
+    fun unsubscribe(subscriptionId: String): String?
+    fun replaySubscriptionsForEnvironment(
+        environmentId: String,
+        socketId: String,
+        attachmentEpoch: Long,
+    ): List<ReplayedHostSubscription>
+}
+
+private class UniFFIHostRpcAdapter(
+    private val handle: Any,
+    private val maxPendingPerEnv: Int,
+) : RustRpcFfiAdapter {
+    private val pkg = UniFFINativeClientBridge.PKG
+
+    override fun configuredMaxPendingPerEnv(): Int = maxPendingPerEnv
+
+    override fun attachSocket(environmentId: String, socketId: String): Long {
+        val outcome = UniFFIReflectionSupport.invokeInstance(handle, "attachSocket", environmentId, socketId)
+            ?: error("HostRpcClientHandle.attachSocket returned null")
+        return UniFFIReflectionSupport.readLong(outcome, "attachmentEpoch")
+    }
+
+    override fun clearRevocation(environmentId: String): Boolean =
+        UniFFIReflectionSupport.invokeInstance(handle, "clearRevocation", environmentId) as? Boolean ?: false
+
+    override fun onSocketClosed(
+        environmentId: String,
+        socketId: String,
+        attachmentEpoch: Long,
+        closeCode: Int?,
+    ): Boolean {
+        val report = UniFFIReflectionSupport.invokeInstance(
+            handle,
+            "onSocketClosed",
+            environmentId,
+            socketId,
+            attachmentEpoch,
+            closeCode?.toUShort(),
+        ) ?: return closeCode == 4401
+        return UniFFIReflectionSupport.readBoolean(report, "revoked", closeCode == 4401)
+    }
+
+    override fun subscribe(
+        scopeId: String,
+        environmentId: String,
+        socketId: String,
+        attachmentEpoch: Long,
+        topic: String,
+        paramsJson: String?,
+        cursor: String?,
+    ): ReplayedHostSubscription? {
+        val topicClass = UniFFIReflectionSupport.loadClassOrNull("$pkg.FfiStreamTopic") ?: return null
+        val ffiTopic = UniFFIReflectionSupport.constructRecord(topicClass, environmentId, topic, cursor)
+        val raw = UniFFIReflectionSupport.invokeInstance(
+            handle,
+            "subscribe",
+            scopeId,
+            socketId,
+            attachmentEpoch,
+            ffiTopic,
+            paramsJson,
+        ) ?: return null
+        return ReplayedHostSubscription(
+            subscriptionId = UniFFIReflectionSupport.readNullableString(raw, "subscriptionId"),
+            scopeId = scopeId,
+            environmentId = environmentId,
+            topic = topic,
+            paramsJson = paramsJson,
+            cursor = cursor,
+            payloadJson = UniFFIReflectionSupport.readString(raw, "payloadJson"),
+            fromRustFfi = true,
+        )
+    }
+
+    override fun unsubscribe(subscriptionId: String): String? {
+        val raw = UniFFIReflectionSupport.invokeInstance(handle, "unsubscribe", subscriptionId) ?: return null
+        return UniFFIReflectionSupport.readNullableString(raw, "payloadJson")
+    }
+
+    override fun replaySubscriptionsForEnvironment(
+        environmentId: String,
+        socketId: String,
+        attachmentEpoch: Long,
+    ): List<ReplayedHostSubscription> {
+        val list = UniFFIReflectionSupport.invokeInstance(
+            handle,
+            "replaySubscriptionsForEnvironment",
+            environmentId,
+            socketId,
+            attachmentEpoch,
+        ) as? List<*> ?: return emptyList()
+        return list.filterNotNull().map { raw ->
+            val payload = UniFFIReflectionSupport.readString(raw, "payloadJson")
+            val parsed = runCatching { JSONObject(payload) }.getOrNull()
+            val topic = parsed?.optString("type", "").orEmpty()
+            ReplayedHostSubscription(
+                subscriptionId = UniFFIReflectionSupport.readNullableString(raw, "subscriptionId"),
+                scopeId = "",
+                environmentId = UniFFIReflectionSupport.readString(raw, "environmentId", environmentId),
+                topic = topic,
+                paramsJson = null,
+                cursor = null,
+                payloadJson = payload,
+                fromRustFfi = true,
+            )
+        }
+    }
+
+    companion object {
+        fun tryCreate(maxPendingPerEnv: Int): UniFFIHostRpcAdapter? {
+            if (!UniFFINativeClientBridge.isAvailable()) return null
+            val pkg = UniFFINativeClientBridge.PKG
+            val topLevel = UniFFIReflectionSupport.loadClassOrNull("$pkg.Goat_client_coreKt") ?: return null
+            val handleClass = UniFFIReflectionSupport.loadClassOrNull("$pkg.HostRpcClientHandle") ?: return null
+            return runCatching {
+                val defaults = UniFFIReflectionSupport.invokeStatic(topLevel, "defaultRpcSessionConfig")
+                val handle = if (defaults != null) {
+                    val configured = configureMaxPendingPerEnv(defaults, maxPendingPerEnv)
+                    val companion = handleClass.getDeclaredField("Companion").get(null)
+                    companion?.let { UniFFIReflectionSupport.invokeInstance(it, "withConfig", configured) }
+                        ?: UniFFIReflectionSupport.constructRecord(handleClass)
+                } else {
+                    UniFFIReflectionSupport.constructRecord(handleClass)
+                }
+                UniFFIHostRpcAdapter(handle, maxPendingPerEnv)
+            }.getOrNull()
+        }
+
+        private fun configureMaxPendingPerEnv(defaults: Any, maxPendingPerEnv: Int): Any {
+            if (UniFFIReflectionSupport.writeProperty(defaults, "maxPendingPerEnv", maxPendingPerEnv.toUInt())) {
+                return defaults
+            }
+            return runCatching {
+                UniFFIReflectionSupport.constructRecord(
+                    defaults.javaClass,
+                    UniFFIReflectionSupport.readProperty(defaults, "wireProtocol"),
+                    UniFFIReflectionSupport.readLong(defaults, "maxFrameBytes"),
+                    UniFFIReflectionSupport.readInt(defaults, "maxPendingRequests"),
+                    maxPendingPerEnv,
+                    UniFFIReflectionSupport.readInt(defaults, "maxActiveSubscriptions"),
+                    UniFFIReflectionSupport.readLong(defaults, "defaultTimeoutMs"),
+                    UniFFIReflectionSupport.readLong(defaults, "maxTimeoutMs"),
+                )
+            }.getOrDefault(defaults)
+        }
+    }
+}
+
+/**
+ * Thread-safe `RS-6` Host RPC coordinator enforcing fair per-environment pending RPC quota
+ * (`maxPendingPerEnv = 128`), `4401` revocation latching, epoch-fenced socket attachment, and
+ * reconnect subscription replay via Rust `HostRpcClientHandle::replay_subscriptions_for_environment`.
+ */
+internal class LiveHostRpcSessionCoordinator(
+    val maxPendingPerEnv: Int = DEFAULT_MAX_PENDING_PER_ENV,
+    ffiAdapter: RustRpcFfiAdapter? = UniFFIHostRpcAdapter.tryCreate(maxPendingPerEnv.coerceAtLeast(1)),
+) {
+    private data class DesiredSubscription(
+        val scopeId: String,
+        val environmentId: String,
+        val topic: String,
+        val paramsJson: String?,
+        var cursor: String?,
+        var subscriptionId: String? = null,
+    )
+
+    private val lock = Any()
+    private val effectiveMaxPending = maxPendingPerEnv.coerceAtLeast(1)
+    private val ffi: RustRpcFfiAdapter? = ffiAdapter
+    private val epochByEnv = HashMap<String, Long>()
+    private val socketByEnv = HashMap<String, String>()
+    private val revokedEnvs = HashSet<String>()
+    private val pendingQuotaByEnv = HashMap<String, MutableSet<String>>()
+    private val desiredByEnv = HashMap<String, LinkedHashMap<String, DesiredSubscription>>()
+    private var quotaSeq = 0L
+
+    fun isRevoked(environmentId: String): Boolean = synchronized(lock) {
+        environmentId in revokedEnvs
+    }
+
+    fun clearRevocation(environmentId: String): Boolean = synchronized(lock) {
+        val clearedLocal = revokedEnvs.remove(environmentId)
+        val clearedRust = runCatching { ffi?.clearRevocation(environmentId) ?: false }.getOrDefault(false)
+        clearedLocal || clearedRust
+    }
+
+    fun attachSocket(environmentId: String, socketId: String): Long =
+        attachSocketOrNull(environmentId, socketId)
+            ?: error("Cannot attach revoked or invalid RPC socket for env=$environmentId")
+
+    fun attachSocketOrNull(environmentId: String, socketId: String): Long? = synchronized(lock) {
+        if (environmentId.isBlank() || socketId.isBlank()) return@synchronized null
+        if (environmentId in revokedEnvs) return@synchronized null
+        val previousSocket = socketByEnv[environmentId]
+        val localFfi = ffi
+        val nextEpoch = if (localFfi != null) {
+            runCatching { localFfi.attachSocket(environmentId, socketId) }.getOrNull() ?: return@synchronized null
+        } else {
+            (epochByEnv[environmentId] ?: 0L) + 1L
+        }
+        epochByEnv[environmentId] = nextEpoch
+        socketByEnv[environmentId] = socketId
+        if (previousSocket != socketId) {
+            pendingQuotaByEnv.remove(environmentId)
+        }
+        nextEpoch
+    }
+
+    fun onSocketClosed(
+        environmentId: String,
+        socketId: String,
+        attachmentEpoch: Long,
+        closeCode: Int?,
+    ) = synchronized(lock) {
+        if (environmentId.isBlank()) return@synchronized
+        val activeSocket = socketByEnv[environmentId]
+        if (socketId.isNotBlank() && activeSocket != null && activeSocket != socketId) return@synchronized
+        socketByEnv.remove(environmentId)
+        pendingQuotaByEnv.remove(environmentId)
+        val rustRevoked = runCatching {
+            ffi?.onSocketClosed(environmentId, socketId, attachmentEpoch, closeCode) ?: false
+        }.getOrDefault(false)
+        if (closeCode == WS_CLOSE_REVOKED || rustRevoked) {
+            revokedEnvs.add(environmentId)
+            desiredByEnv.remove(environmentId)
+        }
+    }
+
+    fun tryAcquirePendingQuota(environmentId: String): String? = synchronized(lock) {
+        if (environmentId.isBlank() || environmentId in revokedEnvs) return@synchronized null
+        val bucket = pendingQuotaByEnv.getOrPut(environmentId) { HashSet() }
+        if (bucket.size >= effectiveMaxPending) return@synchronized null
+        val token = "q-${++quotaSeq}"
+        bucket.add(token)
+        token
+    }
+
+    fun releasePendingQuota(environmentId: String, token: String) = synchronized(lock) {
+        val bucket = pendingQuotaByEnv[environmentId] ?: return@synchronized
+        bucket.remove(token)
+        if (bucket.isEmpty()) pendingQuotaByEnv.remove(environmentId)
+    }
+
+    fun registerSubscription(
+        scopeId: String,
+        environmentId: String,
+        socketId: String,
+        attachmentEpoch: Long,
+        topic: String,
+        paramsJson: String?,
+        cursor: String?,
+    ): ReplayedHostSubscription? = synchronized(lock) {
+        if (environmentId.isBlank() || environmentId in revokedEnvs) return@synchronized null
+        val bucket = desiredByEnv.getOrPut(environmentId) { LinkedHashMap() }
+        if (scopeId.startsWith("thread:") && !bucket.containsKey(scopeId)) {
+            val threadKeys = bucket.keys.filter { it.startsWith("thread:") }
+            if (threadKeys.size >= MAX_RETAINED_THREAD_SUBSCRIPTIONS_PER_ENV) {
+                bucket.remove(threadKeys.first())
+            }
+        }
+        val desired = DesiredSubscription(scopeId, environmentId, topic, paramsJson, cursor)
+        val rustSub = runCatching {
+            ffi?.subscribe(scopeId, environmentId, socketId, attachmentEpoch, topic, paramsJson, cursor)
+        }.getOrNull()
+        desired.subscriptionId = rustSub?.subscriptionId
+        bucket[scopeId] = desired
+        rustSub ?: ReplayedHostSubscription(
+            subscriptionId = null,
+            scopeId = scopeId,
+            environmentId = environmentId,
+            topic = topic,
+            paramsJson = paramsJson,
+            cursor = cursor,
+            payloadJson = null,
+            fromRustFfi = false,
+        )
+    }
+
+    fun bindSubscriptionId(environmentId: String, scopeId: String, subscriptionId: String) = synchronized(lock) {
+        desiredByEnv[environmentId]?.get(scopeId)?.subscriptionId = subscriptionId
+    }
+
+    fun updateSubscriptionCursor(environmentId: String, scopeId: String, cursor: String) = synchronized(lock) {
+        desiredByEnv[environmentId]?.get(scopeId)?.cursor = cursor
+    }
+
+    fun unregisterSubscription(environmentId: String, subscriptionId: String) = synchronized(lock) {
+        runCatching { ffi?.unsubscribe(subscriptionId) }
+        desiredByEnv[environmentId]?.entries?.removeAll { (_, v) -> v.subscriptionId == subscriptionId }
+    }
+
+    fun removeScope(environmentId: String, scopeId: String) = synchronized(lock) {
+        val removed = desiredByEnv[environmentId]?.remove(scopeId)
+        removed?.subscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
+    }
+
+    fun clearEnvironmentSubscriptions(environmentId: String) {
+        synchronized(lock) {
+            desiredByEnv.remove(environmentId)
+        }
+    }
+
+    fun replaySubscriptionsForEnvironment(
+        environmentId: String,
+        socketId: String,
+        attachmentEpoch: Long,
+    ): List<ReplayedHostSubscription> = synchronized(lock) {
+        if (environmentId.isBlank() || environmentId in revokedEnvs) return@synchronized emptyList()
+        if (socketByEnv[environmentId] != socketId) return@synchronized emptyList()
+        val expectedEpoch = epochByEnv[environmentId] ?: return@synchronized emptyList()
+        if (attachmentEpoch != expectedEpoch) return@synchronized emptyList()
+        val retained = desiredByEnv[environmentId]?.values?.toList().orEmpty()
+        val localFfi = ffi
+        if (localFfi != null) {
+            val fromRust = runCatching {
+                localFfi.replaySubscriptionsForEnvironment(environmentId, socketId, attachmentEpoch)
+            }.getOrNull().orEmpty()
+            if (fromRust.isNotEmpty()) {
+                return@synchronized fromRust.mapIndexed { idx, frame ->
+                    val meta = retained.firstOrNull { it.topic == frame.topic && it.scopeId.isNotEmpty() }
+                        ?: retained.getOrNull(idx)
+                    if (frame.scopeId.isEmpty() && meta != null) {
+                        frame.copy(
+                            scopeId = meta.scopeId,
+                            paramsJson = frame.paramsJson ?: meta.paramsJson,
+                            cursor = frame.cursor ?: meta.cursor,
+                        )
+                    } else {
+                        frame
+                    }
+                }
+            }
+        }
+        retained.map { sub ->
+            ReplayedHostSubscription(
+                subscriptionId = sub.subscriptionId,
+                scopeId = sub.scopeId,
+                environmentId = sub.environmentId,
+                topic = sub.topic,
+                paramsJson = sub.paramsJson,
+                cursor = sub.cursor,
+                payloadJson = null,
+                fromRustFfi = false,
+            )
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_PENDING_PER_ENV: Int = 128
+        const val MAX_RETAINED_THREAD_SUBSCRIPTIONS_PER_ENV: Int = 8
+        private const val WS_CLOSE_REVOKED: Int = 4401
     }
 }

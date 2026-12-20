@@ -62,6 +62,26 @@ import si.goat.mobile.features.remotebrowser.RemoteBrowserSource
 import si.goat.mobile.features.remotebrowser.RemoteBrowserSurface
 import si.goat.mobile.features.remotebrowser.RemoteBrowserViewModel
 import si.goat.mobile.features.remotebrowser.normalizeRemoteBrowserController
+import si.goat.mobile.features.threadboard.BOARD_PLAN_CONFLICT_CODE
+import si.goat.mobile.features.threadboard.BoardChannel
+import si.goat.mobile.features.threadboard.BoardEvent
+import si.goat.mobile.features.threadboard.BoardMembership
+import si.goat.mobile.features.threadboard.BoardPlanInput
+import si.goat.mobile.features.threadboard.BoardPlanView
+import si.goat.mobile.features.threadboard.BoardPostInput
+import si.goat.mobile.features.threadboard.BoardPostKind
+import si.goat.mobile.features.threadboard.BoardReceiptState
+import si.goat.mobile.features.threadboard.BoardRescueClient
+import si.goat.mobile.features.threadboard.BoardRescueResult
+import si.goat.mobile.features.threadboard.BoardSummaryMeta
+import si.goat.mobile.features.threadboard.BoardWriteResult
+import si.goat.mobile.features.threadboard.MobileWireBoardProjector
+import si.goat.mobile.features.threadboard.ProjectedBoardUpdate
+import si.goat.mobile.features.threadboard.ThreadBoardClient
+import si.goat.mobile.features.threadboard.ThreadBoardViewModel
+import si.goat.mobile.features.threadboard.advanceBoardReceipt
+import si.goat.mobile.features.threadboard.boardNeedsYouCount
+import si.goat.mobile.features.threadboard.projectBoardAttention
 import si.goat.mobile.features.voiceinput.HostVoiceWavTranscriber
 import si.goat.mobile.features.voiceinput.VoiceTranscriber
 import java.util.concurrent.ConcurrentHashMap
@@ -322,7 +342,8 @@ private class LiveRemoteBrowserSource(
 
         fun subscribeForTab(tabId: String?): Boolean {
             val cleanTabId = if (surface == RemoteBrowserSurface.BROWSER) tabId?.trim()?.ifEmpty { null } else null
-            val scopeId = "preview:$surfaceName:${target.transportEnvironmentId.orEmpty()}::${target.rawThreadId}:${cleanTabId.orEmpty()}"
+            val tabSuffix = cleanTabId?.let { ":$it" }.orEmpty()
+            val scopeId = "preview:$surfaceName:${target.transportEnvironmentId.orEmpty()}::${target.rawThreadId}$tabSuffix"
             val params = JSONObject().apply {
                 put("threadId", target.rawThreadId)
                 put("surface", surfaceName)
@@ -1052,7 +1073,7 @@ internal class LiveWave11FThreadServices(
     private val automationWatchStarted = ConcurrentHashMap.newKeySet<String>()
     private val computerUseEmergencyStoppedByEnv = ConcurrentHashMap<String, Boolean>()
     private val boardFlows = ConcurrentHashMap<String, MutableStateFlow<Wave11FBoardBinding?>>()
-    private val boardBindingsById = ConcurrentHashMap<String, LiveThreadBoardBinding>()
+    private val boardBindingsById = ConcurrentHashMap<String, RustProjectedThreadBoardBinding>()
     private val boardDiscoveryStarted = ConcurrentHashMap.newKeySet<String>()
     private val frameListenerHandles = mutableListOf<AutoCloseable>()
 
@@ -1166,11 +1187,14 @@ internal class LiveWave11FThreadServices(
         automationFlows[key]?.value = emptyList()
     }
 
-    /** Dispatches an inbound `board_update` frame to the matching live board binding. */
+    /** Dispatches an inbound `board_update` frame projected via Rust `mobile_wire_ffi` (`RS-9`). */
     internal fun onBoardUpdateFrame(frame: JSONObject) {
-        val boardId = frame.optString("boardId", "").trim()
+        val rawJson = frame.toString()
+        val projected = MobileWireBoardProjector.projectBoardUpdate(rawJson)
+        val boardId = projected?.boardId?.takeIf { it.isNotEmpty() }
+            ?: frame.optString("boardId", "").trim()
         if (boardId.isEmpty()) return
-        boardBindingsById[boardId]?.onBoardUpdateFrame(frame)
+        boardBindingsById[boardId]?.onBoardUpdateFrame(rawJson)
     }
 
     override val computerUseStop: ComputerUseStopClient = ComputerUseStopClient { environmentId, machine, threadId, reason ->
@@ -1233,7 +1257,7 @@ internal class LiveWave11FThreadServices(
         flowKey: String,
         target: Wave11FRemoteTarget,
         flow: MutableStateFlow<Wave11FBoardBinding?>,
-    ): LiveThreadBoardBinding? {
+    ): Wave11FBoardBinding? {
         val rpc = liveRpc ?: return null
         val action = JSONObject()
             .put("action", "list_for_thread")
@@ -1260,14 +1284,14 @@ internal class LiveWave11FThreadServices(
         val boardsArr = resultObj.optJSONArray("boards")
         val firstBoard = boardsArr?.optJSONObject(0)
         val summaryObj = firstBoard?.optJSONObject("summary") ?: firstBoard
-        val summaryMeta = parseBoardSummaryMeta(summaryObj)
+        val summaryMeta = MobileWireBoardProjector.decodeSummaryMeta(summaryObj)
         val boardId = summaryMeta?.boardId.orEmpty()
         if (boardId.isEmpty()) {
             boardDiscoveryStarted.remove(flowKey)
             return null
         }
         val binding = boardBindingsById.computeIfAbsent(boardId) {
-            LiveThreadBoardBinding(
+            RustProjectedThreadBoardBinding(
                 boardId = boardId,
                 coreClient = coreClient,
                 target = target,
@@ -1500,4 +1524,428 @@ internal fun projectThreadAutomationFeed(
         )
     }
     return if (running.isEmpty()) emptyList() else listOf(AutomationFeedEntry(activities = running))
+}
+
+private const val BOARD_RECONCILE_INTERVAL_MS = 4_000L
+
+/**
+ * Live `PAR-04` + `RS-9` [Wave11FBoardBinding] wired to `subscribe_board`, `unsubscribe_board`,
+ * `board_action`, and Rust `mobile_wire_ffi` (`MobileWireBoardProjector.projectBoardReadResult` /
+ * `projectBoardUpdate`).
+ */
+internal class RustProjectedThreadBoardBinding(
+    override val boardId: String,
+    private val coreClient: GoatCoreClient,
+    private val target: Wave11FRemoteTarget,
+    initialSummary: BoardSummaryMeta? = null,
+    private val canWriteOverride: Boolean = true,
+) : Wave11FBoardBinding {
+    private data class Snapshot(
+        val epoch: String? = null,
+        val highWater: Long = 0L,
+        val events: List<BoardEvent> = emptyList(),
+        val receipts: Map<String, BoardReceiptState> = emptyMap(),
+        val memberships: List<BoardMembership> = emptyList(),
+        val channels: List<BoardChannel> = emptyList(),
+        val plan: BoardPlanView = BoardPlanView(),
+        val activeCount: Int = 0,
+    ) {
+        fun summary(): Wave11FBoardSummary {
+            val attention = projectBoardAttention(events, receipts)
+            return Wave11FBoardSummary(
+                needsYou = boardNeedsYouCount(attention, events, memberships),
+                active = activeCount.coerceAtLeast(memberships.count { it.active }),
+            )
+        }
+    }
+
+    private val liveRpc: LiveViewHostRpc? get() = coreClient as? LiveViewHostRpc
+    private val lock = Any()
+    private var snapshot = Snapshot(
+        epoch = initialSummary?.epoch,
+        highWater = initialSummary?.highWater ?: 0L,
+        plan = BoardPlanView(
+            readOnly = initialSummary?.readOnly ?: false,
+            tombstoned = initialSummary?.tombstoned ?: false,
+        ),
+        activeCount = initialSummary?.activeMemberCount ?: 0,
+    )
+    @Volatile
+    private var lastPushFrameAtMs: Long = 0L
+    private val connectedViewModels = ConcurrentHashMap.newKeySet<ThreadBoardViewModel>()
+    private val activeScopes = ConcurrentHashMap.newKeySet<CoroutineScope>()
+
+    override val canWrite: Boolean
+        get() = canWriteOverride && synchronized(lock) { !snapshot.plan.readOnly && !snapshot.plan.tombstoned }
+
+    private val _summary = MutableStateFlow(snapshot.summary())
+    override val summary: StateFlow<Wave11FBoardSummary> = _summary.asStateFlow()
+
+    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
+
+    private fun boardActionParams(actionBody: JSONObject): JSONObject = JSONObject().apply {
+        put("action", actionBody)
+        target.machineRefJson?.let { put("machine", it) }
+    }
+
+    private fun extractActionResult(rawJson: String): JSONObject {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: JSONObject()
+        val boardAction = root.optJSONObject("boardAction")
+            ?: root.optJSONObject("value")?.optJSONObject("boardAction")
+            ?: root
+        return boardAction.optJSONObject("result") ?: boardAction
+    }
+
+    private fun mapFailureToRefused(message: String): BoardWriteResult.Refused {
+        val lower = message.lowercase(Locale.US)
+        val code = when {
+            lower.contains("plan_conflict") -> BOARD_PLAN_CONFLICT_CODE
+            lower.contains("forbidden") || lower.contains("permission_denied") || lower.contains("not_authorized") -> "forbidden"
+            lower.contains("read_only") || lower.contains("tombstoned") -> "read_only"
+            else -> "unavailable"
+        }
+        return BoardWriteResult.Refused(code = code, message = message)
+    }
+
+    override val client: ThreadBoardClient = object : ThreadBoardClient {
+        override suspend fun ack(boardId: String, eventId: String, state: BoardReceiptState): BoardWriteResult {
+            val rpc = liveRpc ?: return BoardWriteResult.Refused("unavailable", "Host is not connected.")
+            val action = JSONObject()
+                .put("action", "ack")
+                .put("input", JSONObject().put("boardId", boardId).put("eventId", eventId).put("state", state.name.lowercase(Locale.US)))
+            return when (val res = rpc.performLiveViewRpc(target.transportEnvironmentId, "board_action", boardActionParams(action), freshCid())) {
+                is CoreValueResult.Success -> {
+                    synchronized(lock) {
+                        val adv = advanceBoardReceipt(snapshot.receipts[eventId], state)
+                        snapshot = snapshot.copy(receipts = snapshot.receipts + (eventId to adv))
+                    }
+                    pushSnapshotToViewModels()
+                    BoardWriteResult.Ok
+                }
+                is CoreValueResult.Failure -> mapFailureToRefused(res.message)
+            }
+        }
+
+        override suspend fun post(boardId: String, input: BoardPostInput, clientRequestId: String): BoardWriteResult {
+            val rpc = liveRpc ?: return BoardWriteResult.Refused("unavailable", "Host is not connected.")
+            val wireInput = JSONObject().apply {
+                put("boardId", boardId)
+                put("kind", if (input.kind == BoardPostKind.ANSWER) "answer" else "instruction")
+                put("text", input.text)
+                if (input.to.isNotEmpty()) put("to", JSONArray(input.to))
+                input.replyTo?.takeIf { it.isNotBlank() }?.let { put("replyTo", it) }
+                if (input.urgent) put("urgent", true)
+                put("clientRequestId", clientRequestId)
+                input.channel?.takeIf { it.isNotBlank() }?.let { put("channel", it) }
+                input.outcomeId?.takeIf { it.isNotBlank() }?.let { put("outcomeId", it) }
+            }
+            val action = JSONObject().put("action", "post").put("input", wireInput)
+            return when (val res = rpc.performLiveViewRpc(target.transportEnvironmentId, "board_action", boardActionParams(action), clientRequestId)) {
+                is CoreValueResult.Success -> {
+                    extractActionResult(res.value).optJSONObject("event")
+                        ?.let(MobileWireBoardProjector::decodeEvent)
+                        ?.let { posted ->
+                            synchronized(lock) {
+                                val nextEvents = (snapshot.events.filterNot { it.eventId == posted.eventId } + posted).sortedBy { it.seq }
+                                snapshot = snapshot.copy(events = nextEvents, highWater = maxOf(snapshot.highWater, posted.seq))
+                            }
+                            pushSnapshotToViewModels()
+                        }
+                    BoardWriteResult.Ok
+                }
+                is CoreValueResult.Failure -> mapFailureToRefused(res.message)
+            }
+        }
+
+        override suspend fun updatePlan(boardId: String, input: BoardPlanInput): BoardWriteResult {
+            val rpc = liveRpc ?: return BoardWriteResult.Refused("unavailable", "Host is not connected.")
+            val outcomesArr = JSONArray().apply {
+                for (o in input.outcomes) {
+                    put(JSONObject().apply {
+                        put("id", o.id)
+                        put("text", o.text)
+                        o.channel?.takeIf { it.isNotBlank() }?.let { put("channel", it) }
+                        if (o.members.isNotEmpty()) put("members", JSONArray(o.members))
+                    })
+                }
+            }
+            val wireInput = JSONObject().apply {
+                put("boardId", boardId)
+                put("expectedRevision", input.expectedRevision)
+                input.goal?.let { g -> put("goal", JSONObject().put("title", g.title).put("line", g.line)) }
+                put("outcomes", outcomesArr)
+            }
+            val action = JSONObject().put("action", "plan_update").put("input", wireInput)
+            return when (val res = rpc.performLiveViewRpc(target.transportEnvironmentId, "board_action", boardActionParams(action), freshCid())) {
+                is CoreValueResult.Success -> {
+                    extractActionResult(res.value).optJSONObject("plan")?.let { updatedPlan ->
+                        synchronized(lock) {
+                            snapshot = snapshot.copy(
+                                plan = MobileWireBoardProjector.decodePlan(
+                                    updatedPlan,
+                                    readOnly = snapshot.plan.readOnly,
+                                    tombstoned = snapshot.plan.tombstoned,
+                                ),
+                            )
+                        }
+                        pushSnapshotToViewModels()
+                    }
+                    BoardWriteResult.Ok
+                }
+                is CoreValueResult.Failure -> mapFailureToRefused(res.message)
+            }
+        }
+
+        override fun reload(boardId: String) {
+            val scope = activeScopes.firstOrNull() ?: return
+            scope.launch { loadAndSubscribe(connectedViewModels.toList()) }
+        }
+    }
+
+    override val rescueClient: BoardRescueClient = object : BoardRescueClient {
+        override suspend fun stop(threadId: String, runId: String): BoardRescueResult {
+            val rawOrRemote = if (target.remoteNodeId != null && !threadId.startsWith("goat2-remote:")) {
+                si.goat.mobile.features.threadboard.encodeRemoteMachineThreadId(target.remoteNodeId, threadId)
+            } else {
+                threadId
+            }
+            val scopedKey = target.transportEnvironmentId?.let { coreClient.threadKey(it, rawOrRemote) } ?: rawOrRemote
+            return when (val res = coreClient.stopThreadRun(scopedKey)) {
+                si.goat.mobile.core.CoreActionResult.Accepted -> BoardRescueResult.Ok
+                is si.goat.mobile.core.CoreActionResult.QueuedOffline -> BoardRescueResult.Ok
+                is si.goat.mobile.core.CoreActionResult.Unavailable -> BoardRescueResult.Failure(res.reason)
+                is si.goat.mobile.core.CoreActionResult.Rejected -> BoardRescueResult.Failure(res.message)
+            }
+        }
+
+        override suspend fun forceStop(threadId: String, runId: String): BoardRescueResult = stop(threadId, runId)
+    }
+
+    fun onBoardUpdateFrame(rawJson: String) {
+        val update = MobileWireBoardProjector.projectBoardUpdate(rawJson, target.remoteNodeId) ?: return
+        if (update.boardId.isNotEmpty() && update.boardId != boardId) return
+        lastPushFrameAtMs = System.currentTimeMillis()
+        var needsReload = false
+        synchronized(lock) {
+            when (update) {
+                is ProjectedBoardUpdate.Event -> {
+                    val nextEvents = (snapshot.events.filterNot { it.eventId == update.event.eventId } + update.event).sortedBy { it.seq }
+                    val nextReceipts = if (update.isResolved) {
+                        snapshot.receipts + (update.event.eventId to advanceBoardReceipt(snapshot.receipts[update.event.eventId], BoardReceiptState.RESOLVED))
+                    } else {
+                        snapshot.receipts
+                    }
+                    snapshot = snapshot.copy(
+                        events = nextEvents,
+                        receipts = nextReceipts,
+                        highWater = maxOf(snapshot.highWater, update.event.seq),
+                    )
+                }
+                is ProjectedBoardUpdate.Member -> {
+                    val nextMembers = snapshot.memberships.filterNot { it.memberId == update.membership.memberId } + update.membership
+                    snapshot = snapshot.copy(memberships = nextMembers, activeCount = nextMembers.count { it.active })
+                }
+                is ProjectedBoardUpdate.Receipt -> {
+                    val adv = advanceBoardReceipt(snapshot.receipts[update.eventId], update.state)
+                    snapshot = snapshot.copy(receipts = snapshot.receipts + (update.eventId to adv))
+                }
+                is ProjectedBoardUpdate.Plan -> {
+                    snapshot = snapshot.copy(
+                        plan = update.plan.copy(
+                            readOnly = snapshot.plan.readOnly || update.plan.readOnly,
+                            tombstoned = snapshot.plan.tombstoned || update.plan.tombstoned,
+                        ),
+                    )
+                }
+                is ProjectedBoardUpdate.Channels -> {
+                    snapshot = snapshot.copy(channels = update.channels)
+                }
+                is ProjectedBoardUpdate.Summary -> {
+                    snapshot = snapshot.copy(
+                        epoch = update.epoch ?: snapshot.epoch,
+                        highWater = maxOf(snapshot.highWater, update.highWater ?: 0L),
+                        activeCount = update.activeMemberCount ?: snapshot.activeCount,
+                        plan = snapshot.plan.copy(
+                            readOnly = update.readOnly ?: snapshot.plan.readOnly,
+                            tombstoned = update.tombstoned ?: snapshot.plan.tombstoned,
+                        ),
+                    )
+                }
+                is ProjectedBoardUpdate.Resync -> {
+                    if (update.currentEpoch != null) snapshot = snapshot.copy(epoch = update.currentEpoch)
+                    needsReload = update.requiresFullReload
+                }
+                is ProjectedBoardUpdate.Unknown -> Unit
+            }
+        }
+        if (needsReload) {
+            activeScopes.firstOrNull()?.launch { loadAndSubscribe(connectedViewModels.toList()) }
+        } else {
+            pushSnapshotToViewModels()
+        }
+    }
+
+    internal fun applySummaryMeta(meta: BoardSummaryMeta) {
+        synchronized(lock) {
+            snapshot = snapshot.copy(
+                epoch = meta.epoch ?: snapshot.epoch,
+                highWater = maxOf(snapshot.highWater, meta.highWater),
+                activeCount = meta.activeMemberCount.coerceAtLeast(snapshot.memberships.count { it.active }),
+                plan = snapshot.plan.copy(readOnly = meta.readOnly, tombstoned = meta.tombstoned),
+            )
+        }
+        pushSnapshotToViewModels()
+    }
+
+    suspend fun loadSnapshotOnce(): Boolean {
+        val rpc = liveRpc ?: return false
+        val readAction = JSONObject().put("action", "read").put("input", JSONObject().put("boardId", boardId))
+        val readRes = rpc.performLiveViewRpc(target.transportEnvironmentId, "board_action", boardActionParams(readAction), freshCid())
+        if (readRes !is CoreValueResult.Success) {
+            val errMsg = (readRes as? CoreValueResult.Failure)?.message ?: "Could not load board."
+            connectedViewModels.forEach { it.applyError(message = errMsg, boardKnown = true) }
+            return false
+        }
+        val readObj = extractActionResult(readRes.value)
+        val projectedRead = MobileWireBoardProjector.projectBoardReadResult(readObj.toString())
+
+        val membersAction = JSONObject().put("action", "members").put("input", JSONObject().put("boardId", boardId).put("includeInactive", true))
+        val membersRes = rpc.performLiveViewRpc(target.transportEnvironmentId, "board_action", boardActionParams(membersAction), freshCid())
+        val memberships = if (membersRes is CoreValueResult.Success) {
+            val mObj = extractActionResult(membersRes.value)
+            MobileWireBoardProjector.decodeMemberships(mObj.optJSONArray("memberships") ?: mObj.optJSONArray("members"))
+        } else {
+            projectedRead?.members.orEmpty()
+        }
+
+        val existingFlags = synchronized(lock) { Triple(snapshot.plan.readOnly, snapshot.plan.tombstoned, snapshot.activeCount) }
+        val planAction = JSONObject().put("action", "plan_read").put("input", JSONObject().put("boardId", boardId))
+        val planRes = rpc.performLiveViewRpc(target.transportEnvironmentId, "board_action", boardActionParams(planAction), freshCid())
+        val plan = if (planRes is CoreValueResult.Success) {
+            val pObj = extractActionResult(planRes.value)
+            MobileWireBoardProjector.decodePlan(pObj.optJSONObject("plan") ?: pObj, existingFlags.first, existingFlags.second)
+        } else {
+            BoardPlanView(readOnly = existingFlags.first, tombstoned = existingFlags.second)
+        }
+
+        val channelsAction = JSONObject().put("action", "channel").put("input", JSONObject().put("boardId", boardId).put("op", "list"))
+        val channelsRes = rpc.performLiveViewRpc(target.transportEnvironmentId, "board_action", boardActionParams(channelsAction), freshCid())
+        val channels = if (channelsRes is CoreValueResult.Success) {
+            MobileWireBoardProjector.decodeChannels(extractActionResult(channelsRes.value).optJSONArray("channels"))
+        } else {
+            emptyList()
+        }
+
+        synchronized(lock) {
+            val liveActive = memberships.count { it.active }
+            snapshot = Snapshot(
+                epoch = projectedRead?.epoch ?: snapshot.epoch,
+                highWater = maxOf(projectedRead?.highWater ?: 0L, snapshot.highWater),
+                events = projectedRead?.events.orEmpty(),
+                receipts = projectedRead?.receipts.orEmpty(),
+                memberships = memberships,
+                channels = channels,
+                plan = plan.copy(
+                    readOnly = snapshot.plan.readOnly || plan.readOnly,
+                    tombstoned = snapshot.plan.tombstoned || plan.tombstoned,
+                ),
+                activeCount = if (memberships.isNotEmpty()) liveActive else existingFlags.third,
+            )
+        }
+        pushSnapshotToViewModels()
+        return true
+    }
+
+    private suspend fun subscribeBoardOnHost() {
+        val rpc = liveRpc ?: return
+        val current = synchronized(lock) { snapshot }
+        val params = JSONObject().apply {
+            put("boardId", boardId)
+            put("v2", true)
+            if (current.epoch != null && current.highWater > 0L) {
+                put("afterSeq", current.highWater)
+                put("epoch", current.epoch)
+            }
+            target.machineRefJson?.let { put("machine", it) }
+        }
+        val res = rpc.performLiveViewRpc(target.transportEnvironmentId, "subscribe_board", params, null)
+        if (res is CoreValueResult.Success) {
+            val root = runCatching { JSONObject(res.value) }.getOrNull()
+            val subObj = root?.optJSONObject("boardSubscription")
+                ?: root?.optJSONObject("value")?.optJSONObject("boardSubscription")
+                ?: root
+            MobileWireBoardProjector.decodeSummaryMeta(subObj?.optJSONObject("summary"))?.let(::applySummaryMeta)
+        }
+    }
+
+    private suspend fun unsubscribeBoardOnHost() {
+        val rpc = liveRpc ?: return
+        val params = JSONObject().apply {
+            put("boardId", boardId)
+            target.machineRefJson?.let { put("machine", it) }
+        }
+        rpc.performLiveViewRpc(target.transportEnvironmentId, "unsubscribe_board", params, null)
+    }
+
+    private suspend fun loadAndSubscribe(targets: List<ThreadBoardViewModel>) {
+        targets.forEach { it.applyLoading() }
+        val ok = try {
+            loadSnapshotOnce()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            targets.forEach { it.applyError(message = t.message ?: "Could not load board.", boardKnown = true) }
+            false
+        }
+        if (ok) runCatching { subscribeBoardOnHost() }
+    }
+
+    private fun pushSnapshotToViewModels() {
+        val snap = synchronized(lock) { snapshot }
+        _summary.value = snap.summary()
+        val titles = coreClient.workspace.value.threads.associate { t ->
+            HostScopedThreadId.parse(t.id, t.environmentId).threadId to t.title
+        }
+        for (vm in connectedViewModels) {
+            vm.applySnapshot(
+                events = snap.events,
+                receipts = snap.receipts,
+                memberships = snap.memberships,
+                activeCount = snap.activeCount,
+                channels = snap.channels,
+                threadTitles = titles,
+                plan = snap.plan,
+            )
+        }
+    }
+
+    override fun connect(viewModel: ThreadBoardViewModel): AutoCloseable {
+        connectedViewModels.add(viewModel)
+        val dispatcher = liveRpc?.liveViewDispatcher ?: Dispatchers.IO
+        val connScope = CoroutineScope(SupervisorJob() + dispatcher)
+        activeScopes.add(connScope)
+        val job: Job = connScope.launch {
+            loadAndSubscribe(listOf(viewModel))
+            while (isActive && connectedViewModels.isNotEmpty()) {
+                delay(BOARD_RECONCILE_INTERVAL_MS)
+                if (System.currentTimeMillis() - lastPushFrameAtMs >= BOARD_RECONCILE_INTERVAL_MS) {
+                    runCatching { loadSnapshotOnce() }
+                }
+            }
+        }
+        return AutoCloseable {
+            connectedViewModels.remove(viewModel)
+            activeScopes.remove(connScope)
+            job.cancel()
+            val cleanupScope = CoroutineScope(SupervisorJob() + dispatcher)
+            cleanupScope.launch {
+                try {
+                    if (connectedViewModels.isEmpty()) runCatching { unsubscribeBoardOnHost() }
+                } finally {
+                    cleanupScope.cancel()
+                }
+            }
+            connScope.cancel()
+        }
+    }
 }
