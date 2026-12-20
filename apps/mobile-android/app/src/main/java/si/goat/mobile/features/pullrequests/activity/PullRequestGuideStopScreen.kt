@@ -33,7 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -121,9 +121,9 @@ internal fun PullRequestGuideStopRoute(
         onDispose { guideHolder.setPollingActive(false) }
     }
 
-    val guideState by guideHolder.uiState.collectAsState()
-    val diffState by stopLoader.state.collectAsState()
-    val wordWrap by GuideWordWrapPreference.enabled.collectAsState()
+    val guideState by guideHolder.uiState.collectAsStateWithLifecycle()
+    val diffState by stopLoader.state.collectAsStateWithLifecycle()
+    val wordWrap by GuideWordWrapPreference.enabled.collectAsStateWithLifecycle()
 
     val guide = guideState.derived.guide
     val clampedPosition = if (guide != null && guide.stops.isNotEmpty()) {

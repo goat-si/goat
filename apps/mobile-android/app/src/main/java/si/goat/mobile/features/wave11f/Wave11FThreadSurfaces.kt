@@ -34,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -573,7 +572,7 @@ fun Wave11FDictationControl(
 @Composable
 fun wave11fDictationActive(surfaces: Wave11FThreadSurfaces): Boolean {
     if (surfaces.dictationTranscriber == null) return false
-    val snapshot by LocalGlobalVoiceInputRegistry.current.snapshot.collectAsState()
+    val snapshot by LocalGlobalVoiceInputRegistry.current.snapshot.collectAsStateWithLifecycle()
     return snapshot.ownerKey == wave11fDictationOwnerKey(surfaces.environmentId, surfaces.threadId) &&
         snapshot.state.phase != si.goat.mobile.features.voiceinput.VoicePhase.IDLE
 }

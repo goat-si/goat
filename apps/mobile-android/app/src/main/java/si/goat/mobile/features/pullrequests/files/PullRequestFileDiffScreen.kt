@@ -34,7 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,7 +94,7 @@ fun PullRequestFileDiffScreen(
     }
     LaunchedEffect(holder) { holder.load() }
     LaunchedEffect(path) { holder.jumpToPath(path) }
-    val state by holder.uiState.collectAsState()
+    val state by holder.uiState.collectAsStateWithLifecycle()
 
     val reviewRoute = PullRequestRoutes.review(target, PullRequestReviewMode.REVIEW)
     val commentRoute = PullRequestRoutes.review(target, PullRequestReviewMode.COMMENT)

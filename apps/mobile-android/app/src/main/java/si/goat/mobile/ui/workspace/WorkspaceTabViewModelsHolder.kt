@@ -8,6 +8,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
@@ -25,22 +26,50 @@ import si.goat.mobile.ui.features.inbox.InboxViewModel
 import si.goat.mobile.ui.features.library.LibraryViewModel
 import si.goat.mobile.ui.features.threads.ThreadsViewModel
 
-/** The four tab view models, held at shell scope so tab switches and overlays never reset them. */
+/**
+ * The four tab view models, held at shell scope so tab switches and overlays never reset them.
+ * Non-default tabs (`threads`, `inbox`, `library`) are constructed lazily on first access so
+ * cold start on Bots never instantiates or subscribes unvisited tab ViewModels.
+ */
 internal class WorkspaceTabViewModels(
     val bots: BotsTabState,
-    val threads: ThreadsViewModel,
-    val inbox: InboxViewModel,
-    val library: LibraryViewModel,
-)
+    threadsFactory: () -> ThreadsViewModel,
+    inboxFactory: () -> InboxViewModel,
+    libraryFactory: (Boolean) -> LibraryViewModel,
+    initialPreviewDemoActive: Boolean,
+) {
+    @Volatile
+    private var previewDemoActive: Boolean = initialPreviewDemoActive
+    private val threadsLazy = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { threadsFactory() }
+    private val inboxLazy = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { inboxFactory() }
+    private val libraryLazy = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { libraryFactory(previewDemoActive) }
+
+    val threads: ThreadsViewModel get() = threadsLazy.value
+    val inbox: InboxViewModel get() = inboxLazy.value
+    val library: LibraryViewModel get() = libraryLazy.value
+
+    internal val isThreadsInitialized: Boolean get() = threadsLazy.isInitialized()
+    internal val isInboxInitialized: Boolean get() = inboxLazy.isInitialized()
+    internal val isLibraryInitialized: Boolean get() = libraryLazy.isInitialized()
+
+    fun updatePreviewDemoActive(active: Boolean) {
+        previewDemoActive = active
+        if (libraryLazy.isInitialized()) {
+            libraryLazy.value.setPreviewDemoActive(active)
+        }
+    }
+}
 
 /**
  * Keeps the tab view models above activity recreation, so the Threads filter and search survive rotation and a
  * system dark-mode switch (pass-2 U1-37); they die with the process, as RN's tab state does (U1-38). The models
- * run on this holder's scope, cancelled in [onCleared]. Callbacks into the composition go through fields the
+ * run on this holder's scopes, cancelled in [onCleared]. Callbacks into the composition go through fields the
  * shell rebinds on every composition, so a recreated activity never receives calls meant for the old one.
  */
 internal class WorkspaceTabViewModelsHolder : ViewModel() {
-    private var scope: CoroutineScope? = null
+    private var rootJob: Job? = null
+    private var uiScope: CoroutineScope? = null
+    private var computeScope: CoroutineScope? = null
     private var client: GoatCoreClient? = null
     private var cutoverFlow: StateFlow<CutoverMigrationState>? = null
     private var models: WorkspaceTabViewModels? = null
@@ -95,16 +124,20 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
         }?.let { return it }
         boundNavigator = navigator
         boundFleet = fleet
-        scope?.cancel()
-        val modelScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        scope = modelScope
+        rootJob?.cancel()
+        val supervisor = SupervisorJob()
+        val mainScope = CoroutineScope(SupervisorJob(supervisor) + Dispatchers.Main.immediate)
+        val backgroundScope = CoroutineScope(SupervisorJob(supervisor) + Dispatchers.Default)
+        rootJob = supervisor
+        uiScope = mainScope
+        computeScope = backgroundScope
         client = coreClient
         cutoverFlow = cutoverStateFlow
         return WorkspaceTabViewModels(
             bots = BotsTabState(
                 client = coreClient,
                 storage = storage,
-                scope = modelScope,
+                scope = mainScope,
                 fleet = fleet,
                 appIsActive = { appIsActive() },
                 canPair = { pairingEntry(navigator) != null },
@@ -116,27 +149,38 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
                     navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(machine, id))))
                 },
             ),
-            threads = ThreadsViewModel(coreClient = coreClient, scope = modelScope),
-            inbox = InboxViewModel(
-                coreClient = coreClient,
-                scope = modelScope,
-                biometricAuthorizer = { reason ->
-                    checkNotNull(biometricAuthorizer) { "No biometric authorizer bound" }.authorizeApproval(reason)
-                },
-            ),
-            library = LibraryViewModel(
-                coreClient = coreClient,
-                cutoverStateFlow = cutoverStateFlow,
-                onRetryCutover = { retryCutover() },
-                isPreviewDemoActive = isPreviewDemoActive,
-                scope = modelScope,
-            ),
+            threadsFactory = {
+                ThreadsViewModel(coreClient = coreClient, scope = mainScope)
+            },
+            inboxFactory = {
+                InboxViewModel(
+                    coreClient = coreClient,
+                    scope = mainScope,
+                    biometricAuthorizer = { reason ->
+                        checkNotNull(biometricAuthorizer) { "No biometric authorizer bound" }.authorizeApproval(reason)
+                    },
+                    computeDispatcher = Dispatchers.Default,
+                )
+            },
+            libraryFactory = { previewActive ->
+                LibraryViewModel(
+                    coreClient = coreClient,
+                    cutoverStateFlow = cutoverStateFlow,
+                    onRetryCutover = { retryCutover() },
+                    isPreviewDemoActive = previewActive,
+                    scope = backgroundScope,
+                    computeDispatcher = Dispatchers.Default,
+                )
+            },
+            initialPreviewDemoActive = isPreviewDemoActive,
         ).also { models = it }
     }
 
     internal val currentModels: WorkspaceTabViewModels get() = checkNotNull(models)
 
     override fun onCleared() {
-        scope?.cancel()
+        rootJob?.cancel()
+        uiScope?.cancel()
+        computeScope?.cancel()
     }
 }

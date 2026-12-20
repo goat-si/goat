@@ -24,7 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -87,7 +87,7 @@ fun VoiceInputBar(
             registry = registry,
         )
     }
-    val globalSnapshot by registry.snapshot.collectAsState()
+    val globalSnapshot by registry.snapshot.collectAsStateWithLifecycle()
     val state = if (globalSnapshot.ownerKey == ownerKey) globalSnapshot.state else VoiceInputState()
     val effectiveAvailable = isAvailable ?: run {
         @Suppress("UNUSED_VARIABLE")
@@ -150,8 +150,8 @@ fun VoiceInputBar(
     isFocused: Boolean = true,
     registry: GlobalVoiceInputRegistry = LocalGlobalVoiceInputRegistry.current,
 ) {
-    val state by viewModel.state.collectAsState()
-    val globalSnapshot by registry.snapshot.collectAsState()
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val globalSnapshot by registry.snapshot.collectAsStateWithLifecycle()
     val effectiveAvailable = isAvailable ?: run {
         @Suppress("UNUSED_VARIABLE")
         val observeGlobalOwner = globalSnapshot.activeOwnerId

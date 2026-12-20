@@ -30,7 +30,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,7 +72,7 @@ internal fun PullRequestReviewersScreen(
             scope = retainedScope,
         )
     }
-    val state by holder.uiState.collectAsState()
+    val state by holder.uiState.collectAsStateWithLifecycle()
 
     PullRequestReviewersBody(
         state = state,

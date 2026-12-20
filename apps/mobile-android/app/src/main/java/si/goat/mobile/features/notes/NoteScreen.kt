@@ -23,7 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,10 +78,10 @@ fun NoteDestination(
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val uriHandler = LocalUriHandler.current
-    val workspace by coreClient.workspace.collectAsState()
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val outboxController = remember(coreClient) { NotesOutboxRegistry.controllerFor(coreClient) }
-    val outboxRows by outboxController.rows.collectAsState()
-    val outboxErrors by outboxController.errors.collectAsState()
+    val outboxRows by outboxController.rows.collectAsStateWithLifecycle()
+    val outboxErrors by outboxController.errors.collectAsStateWithLifecycle()
 
     val environmentId = route.environmentId
     val path = route.path

@@ -1,17 +1,24 @@
 package si.goat.mobile.ui.features.inbox
 
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
@@ -25,6 +32,11 @@ class InboxViewModel(
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
     private val biometricAuthorizer: InboxBiometricAuthorizer = FailClosedInboxBiometricAuthorizer(),
+    internal val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val sharingStarted: SharingStarted = SharingStarted.WhileSubscribed(
+        stopTimeoutMillis = 5_000,
+        replayExpirationMillis = 0,
+    ),
 ) {
     /** RN InboxTabScreen.tsx:329-342, 399-405 keeps the decision session across tab switches. */
     val queueViewModel: InboxQueueViewModel? by lazy {
@@ -60,11 +72,16 @@ class InboxViewModel(
 
     private val local = MutableStateFlow(LocalInboxState())
     private val inFlightLock = Any()
+    private val activeCollectors = AtomicInteger(0)
+    private val snapshotLock = Any()
+    private var lastSnapshotWorkspace: WorkspaceSnapshot? = null
+    private var lastSnapshotLocal: LocalInboxState? = null
+    private var lastSnapshotState: InboxUiState? = null
 
-    val uiState: StateFlow<InboxUiState> = combine(
-        coreClient.workspace,
-        local,
-    ) { workspace, localState ->
+    private fun projectUiState(
+        workspace: WorkspaceSnapshot,
+        localState: LocalInboxState,
+    ): InboxUiState {
         val items = workspace.inboxItems
         val machineNames = (items.map { it.environmentName } + workspace.hosts.map { it.name })
             .filter { it.isNotBlank() }
@@ -84,7 +101,7 @@ class InboxViewModel(
         val effectiveExpanded = localState.expandedItemId?.takeIf { id -> waiting.any { it.id == id } }
         val sections = buildInboxSections(items, localState.selectedBucketFilter)
         val threadTitles = workspace.threads.associate { it.id to it.title }
-        InboxUiState(
+        return InboxUiState(
             connectionState = workspace.connectionState,
             isLoading = workspace.isLoading,
             viewMode = localState.viewMode,
@@ -112,16 +129,71 @@ class InboxViewModel(
             selectedOptions = localState.selectedOptions,
             feedbackMessage = localState.feedbackMessage,
         )
-    }.stateIn(
-        scope = scope,
-        started = SharingStarted.Eagerly,
-        initialValue = InboxUiState(
-            connectionState = coreClient.workspace.value.connectionState,
-            isLoading = coreClient.workspace.value.isLoading,
-            hosts = coreClient.workspace.value.hosts,
-            allItems = coreClient.workspace.value.inboxItems,
-        ),
-    )
+    }
+
+    private fun snapshotNow(): InboxUiState {
+        val workspace = coreClient.workspace.value
+        val localState = local.value
+        synchronized(snapshotLock) {
+            val cached = lastSnapshotState
+            if (cached != null && lastSnapshotWorkspace === workspace && lastSnapshotLocal === localState) {
+                return cached
+            }
+            return projectUiState(workspace, localState).also {
+                lastSnapshotWorkspace = workspace
+                lastSnapshotLocal = localState
+                lastSnapshotState = it
+            }
+        }
+    }
+
+    private val sharedUiState: SharedFlow<InboxUiState> = combine(
+        coreClient.workspace,
+        local,
+    ) { workspace, localState ->
+        projectUiState(workspace, localState)
+    }
+        .distinctUntilChanged()
+        .flowOn(computeDispatcher)
+        .shareIn(
+            scope = scope,
+            started = sharingStarted,
+            replay = 1,
+        )
+
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    val uiState: StateFlow<InboxUiState> = object : StateFlow<InboxUiState> {
+        override val replayCache: List<InboxUiState> get() = listOf(value)
+        override val value: InboxUiState
+            get() = if (activeCollectors.get() > 0) {
+                sharedUiState.replayCache.firstOrNull() ?: snapshotNow()
+            } else {
+                snapshotNow()
+            }
+
+        override suspend fun collect(collector: FlowCollector<InboxUiState>): Nothing {
+            activeCollectors.incrementAndGet()
+            try {
+                var hasLast = false
+                var lastEmitted: InboxUiState? = null
+                if (sharedUiState.replayCache.isEmpty()) {
+                    val initial = snapshotNow()
+                    lastEmitted = initial
+                    hasLast = true
+                    collector.emit(initial)
+                }
+                sharedUiState.collect { next ->
+                    if (!hasLast || next != lastEmitted) {
+                        lastEmitted = next
+                        hasLast = true
+                        collector.emit(next)
+                    }
+                }
+            } finally {
+                activeCollectors.decrementAndGet()
+            }
+        }
+    }
 
     fun setViewMode(mode: InboxViewMode) {
         local.update { it.copy(viewMode = mode) }
