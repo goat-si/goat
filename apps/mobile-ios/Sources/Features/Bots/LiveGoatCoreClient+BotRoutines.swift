@@ -85,6 +85,10 @@ extension LiveGoatCoreClient {
         let target = try confirmedBotTarget(botID, thread: nil)
         let env = target.transportEnvironmentID
         let rows = try await routineRows(env)
+        _ = frames.botSettings.sessionStore.ingestRoutinesJSON(
+            environmentID: env,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["tasks": rows])
+        )
         // RN botRoutines.ts:38-40: only include routines bound to this bot's session thread.
         let matchingRows = rows.filter { row in
             guard let bound = (row["boundThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),

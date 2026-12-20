@@ -36,6 +36,10 @@ public final class FilesBrowserViewModel {
     private var previewGeneration: UInt64 = 0
     private var searchGeneration: UInt64 = 0
     private var activePreviewRange: (path: String, startLine: Int, endLine: Int)?
+    @ObservationIgnored let filesStore = RustFilesStoreBridge(
+        maxPreviewBytes: 2 * 1024 * 1024,
+        maxSliceLines: UInt32(FilesBrowserViewModel.maxPreviewWindowLines)
+    )
 
     public init(threadID: String? = nil, client: any GoatCoreClientProtocol) {
         self.scope = .thread(threadID)
@@ -118,6 +122,7 @@ public final class FilesBrowserViewModel {
         do {
             let next = try await client.loadFilesSnapshot(scope: scope, dirPath: targetDir)
             guard gen == treeGeneration else { return }
+            filesStore.syncSnapshot(next)
             treeState = .loaded(next)
         } catch {
             guard gen == treeGeneration else { return }
@@ -131,8 +136,10 @@ public final class FilesBrowserViewModel {
         let targetDir = currentDirectoryPath
         actionErrorMessage = nil
         do {
+            _ = filesStore.invalidatePath(targetDir)
             let next = try await client.invalidateFilePath(scope: scope, path: targetDir)
             guard gen == treeGeneration else { return }
+            filesStore.syncSnapshot(next)
             treeState = .loaded(next)
             if let filePath = selectedFilePath {
                 if let range = activePreviewRange, range.path == filePath {
@@ -207,6 +214,8 @@ public final class FilesBrowserViewModel {
                 expanded: expanding
             )
             guard gen == treeGeneration else { return }
+            _ = filesStore.setDirExpanded(dirPath: entry.path, expanded: expanding)
+            filesStore.syncSnapshot(updated)
             treeState = .loaded(updated)
         } catch {
             guard gen == treeGeneration else { return }
@@ -241,6 +250,10 @@ public final class FilesBrowserViewModel {
                 endLine: clampedEnd
             )
             guard gen == previewGeneration else { return }
+            if let slice = result.slice, slice.startLine == 1, !slice.hasMore, !result.isBinaryBlocked {
+                let text = slice.lines.map(\.text).joined(separator: "\n")
+                _ = filesStore.cacheFilePreview(path: path, content: text, isBinary: false, totalBytes: result.meta.totalBytes)
+            }
             previewState = .loaded(result)
         } catch {
             guard gen == previewGeneration else { return }

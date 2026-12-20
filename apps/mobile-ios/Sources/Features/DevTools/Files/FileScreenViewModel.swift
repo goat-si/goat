@@ -23,6 +23,7 @@ final class FileScreenViewModel {
         didSet { preferences.update { $0.codeWordBreak = wordWrap } }
     }
     @ObservationIgnored private let preferences: SettingsPreferences
+    @ObservationIgnored let filesStore = RustFilesStoreBridge()
     var selectingText = false
     var imageRevision = 0
     var imagePresented = false
@@ -273,6 +274,12 @@ final class FileScreenViewModel {
                 }
                 guard current() else { return }
                 let language = SourceSyntaxLanguage.detect(path: path)
+                _ = filesStore.cacheFilePreview(
+                    path: path,
+                    content: content.contents,
+                    isBinary: false,
+                    totalBytes: UInt64(content.contents.utf8.count)
+                )
                 cachedSourceTokens = SourceCodeSyntaxHighlighter.tokenizeLines(content.contents, language: language)
                 state = .content(content)
                 if let url = await asset?.value {
