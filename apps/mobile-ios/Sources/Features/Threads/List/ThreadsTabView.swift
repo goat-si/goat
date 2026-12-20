@@ -518,7 +518,8 @@ public struct ThreadsTabView: View {
     /// Re-runs terminal roster loading when machines come online, when returning from a Terminal/sheet,
     /// or when live terminal events (`terminal_open`, `terminal_status`, `terminal_exited`, `terminal_close`) arrive.
     private var terminalsRefreshKey: String {
-        "\(connectedMachineIDs.sorted().joined(separator: ","))|\(viewModel.rowDataToken)|\(viewModel.terminalsRevision)"
+        let hasThreads = !workspace.threads.isEmpty
+        return "\(connectedMachineIDs.sorted().joined(separator: ","))|\(hasThreads)|\(viewModel.rowDataToken)|\(viewModel.terminalsRevision)"
     }
 
     /// Refreshes outbox-backed creations when machine connectivity changes; outbox, workspace, and draft live-state

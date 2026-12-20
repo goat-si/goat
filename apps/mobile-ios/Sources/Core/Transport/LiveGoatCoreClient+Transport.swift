@@ -60,7 +60,17 @@ extension LiveGoatCoreClient {
     }
 
     private static let initialHostSubscriptionTopics: [(topic: String, paramsJSON: String?)] = [
-        ("subscribe_cards", LiveGoatCoreClientProjections.encodeJSON(["includeRemote": true])),
+        (
+            "subscribe_cards",
+            LiveGoatCoreClientProjections.encodeJSON([
+                "includeRemote": true,
+                "projectPage": [
+                    "kind": "initial",
+                    "sort": "settled",
+                    "launchChildren": true,
+                ],
+            ])
+        ),
         ("subscribe_projects", nil),
         ("subscribe_providers", nil),
         ("subscribe_inbox", nil),
@@ -69,6 +79,23 @@ extension LiveGoatCoreClient {
         ("subscribe_host_status", nil),
         ("subscribe_settings", nil),
     ]
+
+    /// Enforces `crates/goat2-host-ws/src/ws/connection/dispatch.rs:39`:
+    /// `subscribe_cards` MUST NEVER combine `projectPage` with a non-empty `cursor` (`after`).
+    static func sanitizedSubscriptionParamsJSON(
+        topic: String,
+        paramsJSON: String?,
+        cursor: String?
+    ) -> String? {
+        let hasCursor = !(cursor?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        guard topic == "subscribe_cards", hasCursor,
+              let paramsJSON,
+              var obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON),
+              obj.removeValue(forKey: "projectPage") != nil else {
+            return paramsJSON
+        }
+        return obj.isEmpty ? nil : LiveGoatCoreClientProjections.encodeJSON(obj)
+    }
 
     /// Registers initial host topics (first connect) or replays all retained host + thread
     /// subscriptions via Rust `HostRpcClientHandle.replaySubscriptionsForEnvironment` (reconnect).
@@ -121,12 +148,17 @@ extension LiveGoatCoreClient {
     ) -> [(topic: String, paramsJSON: String?, cursor: String?)] {
         var failed: [(topic: String, paramsJSON: String?, cursor: String?)] = []
         for entry in entries {
+            let effectiveParamsJSON = Self.sanitizedSubscriptionParamsJSON(
+                topic: entry.topic,
+                paramsJSON: entry.paramsJSON,
+                cursor: entry.cursor
+            )
             do {
                 try bridge.subscribeTopic(
                     socketID: socketID,
                     environmentID: environmentID,
                     topic: entry.topic,
-                    paramsJSON: entry.paramsJSON,
+                    paramsJSON: effectiveParamsJSON,
                     cursor: entry.cursor
                 )
                 if entry.topic == "subscribe_thread",

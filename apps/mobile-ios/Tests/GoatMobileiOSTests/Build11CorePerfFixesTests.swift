@@ -703,7 +703,7 @@ final class Build11CorePerfFixesTests: XCTestCase {
         XCTAssertEqual(hydrated?.clientRequestID, "creq-cold-ondemand")
     }
 
-    // MARK: - P1-6: `NSNull` Handling in `+CardParsing.swift`
+    // MARK: - P1-6: `NSNull` Handling in `+CardParsing.swift` (aligned with RN `threadSort.ts:34-43`)
 
     func testP1_6_CardParsingFallsThroughNSNullLatestUserAuthoredMessageAt() throws {
         let frames = LiveGoatCoreClientFrames()
@@ -730,15 +730,15 @@ final class Build11CorePerfFixesTests: XCTestCase {
             machineNameLookup: { $0 }
         )
         let card = try XCTUnwrap(frames.liveThreads().first(where: { $0.id == "env-1::thr-nsnull-1" }))
-        let expectedPromptMs = try XCTUnwrap(LiveGoatCoreClientFrames.parseRFC3339Ms("2026-12-20T12:34:56Z"))
+        let expectedCreatedMs = try XCTUnwrap(LiveGoatCoreClientFrames.parseRFC3339Ms("2026-12-20T10:00:00Z"))
         let actualPromptMs = Int64(((card.lastPromptAt?.timeIntervalSince1970 ?? 0) * 1000.0).rounded())
         XCTAssertEqual(
             actualPromptMs,
-            expectedPromptMs,
-            "JSON null for latestUserAuthoredMessageAt (NSNull) must fall through to latestUserMessageAt"
+            expectedCreatedMs,
+            "Explicit JSON null for latestUserAuthoredMessageAt must safely yield createdAt (never latestUserMessageAt or lastActivityAt)"
         )
 
-        // When BOTH latestUserAuthoredMessageAt and latestUserMessageAt are JSON null, fall through to lastActivityAt.
+        // When BOTH latestUserAuthoredMessageAt and latestUserMessageAt are JSON null, use createdAt (never lastActivityAt).
         let bothNullJSON = """
         {
           "type": "card_changed",
@@ -762,20 +762,20 @@ final class Build11CorePerfFixesTests: XCTestCase {
             machineNameLookup: { $0 }
         )
         let card2 = try XCTUnwrap(frames.liveThreads().first(where: { $0.id == "env-1::thr-nsnull-2" }))
-        let expectedActivityMs = try XCTUnwrap(LiveGoatCoreClientFrames.parseRFC3339Ms("2026-12-20T13:45:00Z"))
         let actualPrompt2Ms = Int64(((card2.lastPromptAt?.timeIntervalSince1970 ?? 0) * 1000.0).rounded())
         XCTAssertEqual(
             actualPrompt2Ms,
-            expectedActivityMs,
-            "JSON null for both latestUserAuthoredMessageAt and latestUserMessageAt must fall through to lastActivityAt"
+            expectedCreatedMs,
+            "JSON null for both latestUserAuthoredMessageAt and latestUserMessageAt must use createdAt (never lastActivityAt)"
         )
 
-        // Empty string "" for latestUserAuthoredMessageAt must also fall through to latestUserMessageAt.
-        let emptyAuthoredJSON = """
-        {"type":"card_changed","card":{"id":"thr-nsnull-3","title":"Empty","status":"idle","createdAt":"2026-12-20T10:00:00Z","latestUserAuthoredMessageAt":"","latestUserMessageAt":"2026-12-20T12:34:56Z","lastActivityAt":"2026-12-20T13:00:00Z","appliedSeq":7}}
+        // When latestUserAuthoredMessageAt key is omitted (older host), fall through to latestUserMessageAt (never lastActivityAt).
+        let omittedAuthoredJSON = """
+        {"type":"card_changed","card":{"id":"thr-nsnull-3","title":"Omitted","status":"idle","createdAt":"2026-12-20T10:00:00Z","latestUserMessageAt":"2026-12-20T12:34:56Z","lastActivityAt":"2026-12-20T13:00:00Z","appliedSeq":7}}
         """
-        frames.handleInboundFrame(environmentID: "env-1", socketID: "sock-1", rawJSON: emptyAuthoredJSON, machineNameLookup: { $0 })
+        frames.handleInboundFrame(environmentID: "env-1", socketID: "sock-1", rawJSON: omittedAuthoredJSON, machineNameLookup: { $0 })
         let card3 = try XCTUnwrap(frames.liveThreads().first(where: { $0.id == "env-1::thr-nsnull-3" }))
-        XCTAssertEqual(Int64(((card3.lastPromptAt?.timeIntervalSince1970 ?? 0) * 1000.0).rounded()), expectedPromptMs)
+        let expectedUserMsgMs = try XCTUnwrap(LiveGoatCoreClientFrames.parseRFC3339Ms("2026-12-20T12:34:56Z"))
+        XCTAssertEqual(Int64(((card3.lastPromptAt?.timeIntervalSince1970 ?? 0) * 1000.0).rounded()), expectedUserMsgMs)
     }
 }

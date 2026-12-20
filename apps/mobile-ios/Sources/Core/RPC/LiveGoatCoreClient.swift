@@ -402,9 +402,77 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                     || $0.previewText.lowercased().contains(needle)
                     || $0.projectName.lowercased().contains(needle)
             }
+        } else {
+            threads = sortBrowsePageThreads(threads)
         }
         let page = Array(threads.prefix(max(1, query.limit)))
         return ThreadPageResult(items: page, nextCursor: nil, hasMore: threads.count > page.count, totalCount: threads.count)
+    }
+
+    /// Orders browse-mode candidates so Priority (needs-you / working / waiting / unread) + Pinned
+    /// unsettled rows + newest-`lastPromptAt` unsettled roots ALWAYS precede snoozed and old settled
+    /// rows before `prefix(limit)` truncation.
+    private func sortBrowsePageThreads(_ threads: [ThreadSummary]) -> [ThreadSummary] {
+        guard threads.count > 1 else { return threads }
+        let now = Date()
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
+        let lifecycles = frames.threadList.allLifecycleRecords()
+        let pinOrderKeys = frames.allPinOrderKeysByScopedID()
+
+        func browseTier(_ thread: ThreadSummary) -> Int {
+            let rec = lifecycles[thread.id]
+            let raisedHand = rec.map { LiveThreadListCatalogStore.raisedHandWhileSnoozed($0) } ?? false
+            let snoozed = !raisedHand && (rec?.snoozedUntil.map { $0 > now } ?? false)
+            if snoozed { return 5 }
+            let settled = rec?.settled ?? false
+            if thread.status == .approval || thread.status == .input
+                || rec?.needsInput == true || rec?.hasChildAttention == true {
+                return 0
+            }
+            if thread.status == .working || thread.status == .waiting
+                || rec?.isWorking == true || rec?.isWaiting == true {
+                return 1
+            }
+            let woke = rec.map {
+                LiveThreadListCatalogStore.isWoke($0, localVisitedMs: nil, raisedHand: raisedHand, nowMs: nowMs)
+            } ?? false
+            if thread.unreadCount > 0 || woke {
+                return 2
+            }
+            if settled { return 6 }
+            if thread.isPinned { return 3 }
+            return 4
+        }
+
+        let keyed = threads.enumerated().map { (offset: $0.offset, thread: $0.element, tier: browseTier($0.element)) }
+        return keyed.sorted { lhs, rhs in
+            if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
+            switch lhs.tier {
+            case 3:
+                let lKey = pinOrderKeys[lhs.thread.id]
+                let rKey = pinOrderKeys[rhs.thread.id]
+                switch (lKey, rKey) {
+                case let (l?, r?) where l != r: return l < r
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: break
+                }
+            case 5:
+                let lWake = lifecycles[lhs.thread.id]?.snoozedUntil ?? .distantFuture
+                let rWake = lifecycles[rhs.thread.id]?.snoozedUntil ?? .distantFuture
+                if lWake != rWake { return lWake < rWake }
+            case 6:
+                let lUpd = lhs.thread.updatedAt?.timeIntervalSince1970 ?? 0
+                let rUpd = rhs.thread.updatedAt?.timeIntervalSince1970 ?? 0
+                if lUpd != rUpd { return lUpd > rUpd }
+            default:
+                break
+            }
+            let lPrompt = (lhs.thread.lastPromptAt ?? lhs.thread.updatedAt)?.timeIntervalSince1970 ?? 0
+            let rPrompt = (rhs.thread.lastPromptAt ?? rhs.thread.updatedAt)?.timeIntervalSince1970 ?? 0
+            if lPrompt != rPrompt { return lPrompt > rPrompt }
+            return lhs.offset < rhs.offset
+        }.map(\.thread)
     }
 
     public func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary {

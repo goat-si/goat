@@ -61,7 +61,6 @@ extension LiveGoatCoreClient {
                 return false
             }
             terminalRosterScanInFlight = true
-            terminalRosterLastScanAt = now
             return true
         }
         guard shouldScan else {
@@ -80,7 +79,7 @@ extension LiveGoatCoreClient {
 
         var targets: [LiveTerminalRouteTarget] = []
         var seenTargets = Set<String>()
-        let maxTotalTargets = 12
+        let maxTotalTargets = 24
         let storedEntries = frames.botSettings.terminalSessions.allEntries()
         for entry in storedEntries where connectedEnvs.contains(entry.transportEnvironmentID) {
             guard targets.count < maxTotalTargets else { break }
@@ -103,14 +102,16 @@ extension LiveGoatCoreClient {
         }
         for envID in orderedEnvs {
             guard targets.count < maxTotalTargets else { break }
-            let capForEnv = (envID == activeEnv) ? 4 : 1
+            let capForEnv = (envID == activeEnv) ? 12 : 3
             var countForEnv = 0
             let envThreads = frames.liveThreads(environmentID: envID)
                 .filter { !$0.isArchived && $0.machineID == envID }
                 .sorted { lhs, rhs in
-                    if lhs.runState == .running, rhs.runState != .running { return true }
-                    if lhs.runState != .running, rhs.runState == .running { return false }
-                    return (lhs.updatedAt ?? .distantPast) > (rhs.updatedAt ?? .distantPast)
+                    let lLive = lhs.runState == .running || lhs.status == .working || lhs.status == .approval || lhs.status == .input
+                    let rLive = rhs.runState == .running || rhs.status == .working || rhs.status == .approval || rhs.status == .input
+                    if lLive != rLive { return lLive }
+                    if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+                    return (lhs.lastPromptAt ?? lhs.updatedAt ?? .distantPast) > (rhs.lastPromptAt ?? rhs.updatedAt ?? .distantPast)
                 }
             for thread in envThreads {
                 guard countForEnv < capForEnv, targets.count < maxTotalTargets else { break }
@@ -126,7 +127,13 @@ extension LiveGoatCoreClient {
             }
         }
 
-        let maxConcurrentRPCs = 2
+        // Do NOT arm the 15s cooldown when `targets.isEmpty` (cold start before cards arrive),
+        // so the first scan once live cards arrive discovers running terminals immediately.
+        if !targets.isEmpty {
+            lock.withLock { terminalRosterLastScanAt = now }
+        }
+
+        let maxConcurrentRPCs = 3
         await withTaskGroup(of: (LiveTerminalRouteTarget, [LiveStoredTerminalSession]?).self) { group in
             var nextIndex = 0
             func enqueueNext() {

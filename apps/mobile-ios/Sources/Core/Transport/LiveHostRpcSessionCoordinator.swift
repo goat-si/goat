@@ -188,18 +188,34 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
             if activeSocketByEnv[environmentID] != socketID {
                 _ = try attachSocketLocked(environmentID: environmentID, socketID: socketID)
             }
-            let desired = DesiredSubscription(
-                scopeID: scopeID,
-                environmentID: environmentID,
+            let effectiveParams = LiveGoatCoreClient.sanitizedSubscriptionParamsJSON(
                 topic: topic,
                 paramsJSON: paramsJSON,
                 cursor: cursor
             )
+            let desired = DesiredSubscription(
+                scopeID: scopeID,
+                environmentID: environmentID,
+                topic: topic,
+                paramsJSON: effectiveParams,
+                cursor: cursor
+            )
             var list = desiredSubscriptionsByEnv[environmentID] ?? []
-            if let idx = list.firstIndex(where: { $0.scopeID == scopeID && $0.topic == topic && $0.paramsJSON == paramsJSON }) {
-                var existing = list.remove(at: idx)
-                existing.cursor = cursor ?? existing.cursor
-                list.append(existing)
+            if let idx = list.firstIndex(where: { $0.scopeID == scopeID && $0.topic == topic && ($0.paramsJSON == effectiveParams || topic == "subscribe_cards") }) {
+                let existing = list.remove(at: idx)
+                let nextCursor = cursor ?? existing.cursor
+                let nextParams = LiveGoatCoreClient.sanitizedSubscriptionParamsJSON(
+                    topic: topic,
+                    paramsJSON: effectiveParams ?? existing.paramsJSON,
+                    cursor: nextCursor
+                )
+                list.append(DesiredSubscription(
+                    scopeID: existing.scopeID,
+                    environmentID: existing.environmentID,
+                    topic: existing.topic,
+                    paramsJSON: nextParams,
+                    cursor: nextCursor
+                ))
             } else {
                 if scopeID.hasPrefix(Self.threadScopePrefix) {
                     var threadIndices = list.indices.filter { list[$0].scopeID.hasPrefix(Self.threadScopePrefix) }
@@ -224,7 +240,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                     socketId: socketID,
                     attachmentEpoch: epoch,
                     topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: cursor),
-                    paramsJson: paramsJSON
+                    paramsJson: effectiveParams
                 )
                 if let subID = frame.subscriptionId {
                     desiredBySubID[subID] = desired
@@ -234,7 +250,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                     scopeID: scopeID,
                     environmentID: environmentID,
                     topic: topic,
-                    paramsJSON: paramsJSON,
+                    paramsJSON: effectiveParams,
                     cursor: cursor,
                     payloadJSON: frame.payloadJson
                 )
@@ -301,12 +317,17 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                     }
                     let topic = !wireTopic.isEmpty ? wireTopic : (meta?.topic ?? "")
                     guard !topic.isEmpty else { continue }
+                    let replayedParams = LiveGoatCoreClient.sanitizedSubscriptionParamsJSON(
+                        topic: topic,
+                        paramsJSON: meta?.paramsJSON,
+                        cursor: meta?.cursor
+                    )
                     out.append(ReplayedHostSubscription(
                         subscriptionID: frame.subscriptionId,
                         scopeID: meta?.scopeID ?? "\(Self.initialHostScopePrefix)\(environmentID)",
                         environmentID: environmentID,
                         topic: topic,
-                        paramsJSON: meta?.paramsJSON,
+                        paramsJSON: replayedParams,
                         cursor: meta?.cursor,
                         payloadJSON: frame.payloadJson
                     ))

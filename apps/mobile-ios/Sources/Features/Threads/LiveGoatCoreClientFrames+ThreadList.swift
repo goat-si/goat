@@ -386,6 +386,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         raisedHand: Bool,
         nowMs: Int64
     ) -> Bool {
+        // RN `resolveThreadListV2WokeAt` (`threadListV2LaunchFold.ts:72`): settled threads are never woke.
+        guard !rec.settled else { return false }
         let candidateWakeMs: Int64?
         if let snoozedUntil = rec.snoozedUntil {
             let wakeAtMs = Int64(snoozedUntil.timeIntervalSince1970 * 1000.0)

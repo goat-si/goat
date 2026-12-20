@@ -283,6 +283,22 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         }.map(\.summary)
     }
 
+    func allPinOrderKeysByScopedID() -> [String: String] {
+        lock.withLock {
+            var bestByScoped: [String: CardEntry] = [:]
+            for envCards in cardsByEnv.values {
+                for (scopedID, entry) in envCards where entry.pinOrderKey != nil {
+                    if let current = bestByScoped[scopedID] {
+                        if Self.shouldPreferCard(entry, over: current) { bestByScoped[scopedID] = entry }
+                    } else {
+                        bestByScoped[scopedID] = entry
+                    }
+                }
+            }
+            return bestByScoped.compactMapValues(\.pinOrderKey)
+        }
+    }
+
     func pinOrderKey(forScopedID scopedID: String) -> String? {
         lock.withLock {
             var best: CardEntry?
