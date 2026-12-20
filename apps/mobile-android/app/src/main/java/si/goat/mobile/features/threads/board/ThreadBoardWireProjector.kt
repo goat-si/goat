@@ -2,9 +2,8 @@ package si.goat.mobile.features.threads.board
 
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.MobileWireFfi
-import java.time.Instant
-import java.time.OffsetDateTime
 import java.util.Locale
 
 internal data class BoardSummaryMeta(
@@ -482,14 +481,7 @@ internal object MobileWireBoardProjector {
             val v = obj.optLong(msKeySnake, 0L)
             if (v > 0L) return v
         }
-        return parseIsoMs(obj.nonBlank(isoKeyCamel, isoKeySnake))
-    }
-
-    private fun parseIsoMs(raw: String?): Long {
-        if (raw.isNullOrBlank()) return 0L
-        return runCatching { Instant.parse(raw).toEpochMilli() }.getOrElse {
-            runCatching { OffsetDateTime.parse(raw).toInstant().toEpochMilli() }.getOrDefault(0L)
-        }
+        return LiveGoatCoreClientProjections.parseRfc3339Ms(obj.nonBlank(isoKeyCamel, isoKeySnake)) ?: 0L
     }
 
     private fun JSONObject.nonBlank(vararg keys: String): String? {
