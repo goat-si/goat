@@ -115,7 +115,7 @@ final class LiveTF3GoogleAuthTests: XCTestCase {
             contentsOf: Self.mobileIOSRoot.appendingPathComponent("project.yml"),
             encoding: .utf8
         )
-        XCTAssertTrue(projectYML.contains(#"CURRENT_PROJECT_VERSION: "2""#), "Keep TestFlight build number untouched")
+        XCTAssertTrue(projectYML.contains(#"CURRENT_PROJECT_VERSION: "5""#), "Keep TestFlight build 5 version in project.yml")
         XCTAssertTrue(projectYML.contains("INFOPLIST_FILE: SupportingFiles/Info.plist"))
         XCTAssertTrue(projectYML.contains("CODE_SIGN_ENTITLEMENTS: SupportingFiles/GOAT2Native.entitlements"))
 

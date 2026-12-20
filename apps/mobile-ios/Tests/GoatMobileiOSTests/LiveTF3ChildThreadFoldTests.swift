@@ -843,7 +843,7 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
     }
 
     @MainActor
-    func testP1_4CardsCaughtUpTriggersTerminalDiscoveryNotification() async throws {
+    func testP1_4CardsCaughtUpDoesNotBlastTerminalDiscoveryNotification() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
         store.savePairedMachines([PersistedPairedMachineRecord(
@@ -868,7 +868,10 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         defer { NotificationCenter.default.removeObserver(obs) }
 
         bridge.emitInboundFrame(environmentID: "env-cold", socketID: socket, rawJSON: #"{"type":"cards_caught_up"}"#)
-        XCTAssertEqual(counter.value, 1, "cards_caught_up must trigger terminal discovery so cold-start host terminals are never missed")
+        XCTAssertEqual(counter.value, 0, "cards_caught_up must not trigger global terminal_list fan-out across 19+ machines (c533cc7356)")
+
+        bridge.emitInboundFrame(environmentID: "env-cold", socketID: socket, rawJSON: #"{"type":"terminal_status","terminalId":"term-cold-1","status":"running"}"#)
+        XCTAssertEqual(counter.value, 1, "Explicit terminal_status updates must still notify terminal observers")
     }
 
     @MainActor
