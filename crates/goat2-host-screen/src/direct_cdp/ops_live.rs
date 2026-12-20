@@ -63,6 +63,19 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
     }
 }
 
+/// The CSS viewport size for live frames: fails closed with `unpainted_tab` when layout metrics
+/// explicitly report a collapsed zero-width or zero-height viewport instead of substituting
+/// `DEFAULT_VIEWPORT`.
+async fn checked_viewport(handle: &TabHandle) -> Result<(u64, u64), Value> {
+    let metrics = handle.cdp("Page.getLayoutMetrics", json!({})).await.ok();
+    if let Some((w, h)) =
+        super::paint_guard::check_and_record_layout_viewport(handle, metrics.as_ref())?
+    {
+        return Ok((u64::from(w), u64::from(h)));
+    }
+    Ok((u64::from(DEFAULT_VIEWPORT.0), u64::from(DEFAULT_VIEWPORT.1)))
+}
+
 /// The CSS viewport size (the context viewport unless emulation changed it).
 async fn viewport(handle: &TabHandle) -> (u64, u64) {
     let metrics = handle.cdp("Page.getLayoutMetrics", json!({})).await.ok();
@@ -84,6 +97,9 @@ async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     let Some(params) = frame_cap::parse_live_frame_params(request) else {
         return refused("params_not_allowed");
     };
+    if let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await {
+        return refusal;
+    }
     let captured_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
@@ -106,10 +122,16 @@ async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     else {
         return refused("unavailable");
     };
-    let (viewport_width, viewport_height) = viewport(handle).await;
+    let (viewport_width, viewport_height) = match checked_viewport(handle).await {
+        Ok(dims) => dims,
+        Err(refusal) => return refusal,
+    };
     let Ok(image) = image::load_from_memory_with_format(&captured, image::ImageFormat::Jpeg) else {
         return refused("unavailable");
     };
+    if image.width() == 0 || image.height() == 0 {
+        return refused(super::paint_guard::UNPAINTED_TAB_CODE);
+    }
     let Some(frame) = encode_live_jpeg_with_cap(
         &image,
         viewport_width,
@@ -313,6 +335,24 @@ async fn human_input(handle: &TabHandle, request: &Map<String, Value>) -> Value 
         && is_ime_placeholder_key(key, *key_code)
     {
         return ok_value(json!({ "ignored": "ime_preedit" }), false);
+    }
+    // Always allow releasing held mouse buttons/keys and recovery navigation (Reload/History) even
+    // on an unpainted or discarded tab; gate all other interactive input on paint readiness.
+    let exempt_from_paint_guard = matches!(
+        event,
+        LiveViewInputEvent::Mouse {
+            action: LiveViewMouseAction::Up,
+            ..
+        } | LiveViewInputEvent::Key {
+            action: LiveViewKeyAction::Up,
+            ..
+        } | LiveViewInputEvent::Reload { .. }
+            | LiveViewInputEvent::History { .. }
+    );
+    if !exempt_from_paint_guard
+        && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await
+    {
+        return refusal;
     }
     match dispatch_input(handle, event).await {
         Ok(value) => ok_value(value, false),

@@ -132,6 +132,8 @@ pub(crate) struct TabEntry {
     pub(crate) screenshot_scale: Option<(f64, f64, f64, f64)>,
     /// Serializes ops on this tab.
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Backend-reported paint, visibility, discard, and viewport readiness (paint_guard.rs).
+    pub(crate) paint_state: super::paint_guard::TabPaintState,
     /// Woken on lifecycle and navigation events.
     pub(crate) changed: Arc<Notify>,
     pub(crate) load_fired: bool,

@@ -126,7 +126,8 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
             url,
             title,
             status,
-            ..
+            discarded,
+            minimized,
         } => {
             let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(tab) = state
@@ -142,6 +143,7 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                 }
                 if let Some(status) = status {
                     tab.nav_phase = if status == "loading" {
+                        tab.paint_state.mark_unpainted();
                         "loading"
                     } else {
                         "loaded"
@@ -150,6 +152,7 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                         tab.load_fired = true;
                     }
                 }
+                tab.paint_state.update_external_flags(discarded, minimized);
                 tab.changed.notify_waiters();
             }
         }
