@@ -160,7 +160,11 @@ pub struct AgentRowModel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum AgentStopTarget {
     Workflow {
         thread_id: String,
@@ -422,9 +426,12 @@ fn subagent_detail_preview(
     if source.is_empty() {
         return None;
     }
-    if source
-        .to_ascii_lowercase()
-        .starts_with("child task ended with status")
+    let lowered = source.to_ascii_lowercase();
+    if let Some(after) = lowered.strip_prefix("child task ended with status")
+        && after
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
     {
         return None;
     }
@@ -483,13 +490,13 @@ pub fn format_agent_duration(milliseconds: i64) -> String {
         return format!("{}ms", milliseconds.max(1));
     }
     if milliseconds < 10_000 {
-        let scaled = (milliseconds + 50) / 100;
+        let scaled = milliseconds.saturating_add(50) / 100;
         if scaled >= 100 {
             return "10s".into();
         }
         return format!("{}.{}s", scaled / 10, scaled % 10);
     }
-    let total_seconds = (milliseconds + 500) / 1_000;
+    let total_seconds = milliseconds.saturating_add(500) / 1_000;
     if total_seconds < 60 {
         return format!("{total_seconds}s");
     }
@@ -625,7 +632,7 @@ pub fn resolve_agent_sheet_row(
         } else {
             agent.completed_at_ms
         }?;
-        Some((end - start).max(0))
+        Some(end.saturating_sub(start).max(0))
     });
     let elapsed_label = elapsed_ms.filter(|&ms| ms > 0).map(format_agent_duration);
 

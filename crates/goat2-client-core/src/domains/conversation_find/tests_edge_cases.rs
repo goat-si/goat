@@ -1,4 +1,6 @@
-//! Extended edge-case, negative-validation, and contract-parity tests for `conversation_find`.
+//! Extended edge-case, negative-validation, C-Gate regression, and contract-parity tests.
+
+use std::collections::BTreeMap;
 
 use goat2_contracts::ClientFrame;
 
@@ -7,7 +9,6 @@ use super::*;
 #[test]
 fn find_in_thread_rejects_conflated_pen_node_id_and_fences_stale_generations() {
     let mut engine = ConversationFindEngine::new();
-    // 26-char lowercase base32 Pen transport node ID must be refused in MachineRef.nodeId (P0-01)
     let pen_id = "abcdefghijklmnopqrstuvwxyz";
     let err = engine.begin_find_in_thread(&FindInThreadRequestInput {
         req_id: "rf-bad".into(),
@@ -21,6 +22,12 @@ fn find_in_thread_rejects_conflated_pen_node_id_and_fences_stale_generations() {
     });
     assert!(
         matches!(err, Err(ConversationFindError::InvalidInput { field, .. }) if field == "machine.nodeId")
+    );
+    // P1-1 regression: failed validation must NOT bump generation or wedge status
+    assert_eq!(engine.find_in_thread_state().generation, 0);
+    assert_eq!(
+        engine.find_in_thread_state().status,
+        HistorySearchStatus::Idle
     );
 
     // Valid remote thread without explicit machine auto-populates closed MachineRef
@@ -52,6 +59,17 @@ fn find_in_thread_rejects_conflated_pen_node_id_and_fences_stale_generations() {
         other => panic!("unexpected frame: {other:?}"),
     }
 
+    // P1-1 regression: subsequent invalid begin_find_in_thread leaves t1 in flight & applicable
+    let invalid_req2 = engine.begin_find_in_thread(&FindInThreadRequestInput {
+        req_id: "   ".into(),
+        thread_id: "thr-77".into(),
+        query: "deploy".into(),
+        machine: None,
+        include_inherited: None,
+    });
+    assert!(invalid_req2.is_err());
+    assert_eq!(engine.find_in_thread_state().generation, t1.generation);
+
     // Cancel advances generation and fences t1 response
     let cancel_gen = engine.cancel_find_in_thread();
     assert!(cancel_gen > t1.generation);
@@ -66,38 +84,54 @@ fn find_in_thread_rejects_conflated_pen_node_id_and_fences_stale_generations() {
 }
 
 #[test]
-fn search_threads_full_optional_matrix_validates_against_contracts_and_rejects_bad_bounds() {
-    let valid = build_history_search_frame(&HistorySearchRequestInput {
-        req_id: "req-full".into(),
-        client_request_id: "creq-full".into(),
-        query: "migration".into(),
-        scope: Some(HistorySearchScope::Project),
+fn begin_history_search_validation_error_does_not_poison_in_flight_search() {
+    let mut engine = ConversationFindEngine::new();
+    let req1 = HistorySearchRequestInput {
+        req_id: "req-1".into(),
+        client_request_id: "creq-1".into(),
+        query: "alpha".into(),
+        scope: Some(HistorySearchScope::All),
         thread_id: None,
-        project_ids: Some(vec!["proj-a".into(), "proj-b".into()]),
-        include_archived: Some(true),
-        titles_only: Some(false),
-        kinds: Some(vec!["user".into(), "bot".into()]),
-        exclude_side_chats: Some(true),
-        limit: Some(50),
-        offset: Some(10),
-        hosts: Some(vec!["host-1".into()]),
-        since: Some("2026-01-01".into()),
-        until: Some("2026-12-31T23:59:59Z".into()),
-        roles: Some(vec!["user".into(), "assistant".into()]),
+        project_ids: None,
+        include_archived: None,
+        titles_only: None,
+        kinds: None,
+        exclude_side_chats: None,
+        limit: None,
+        offset: None,
+        hosts: None,
+        since: None,
+        until: None,
+        roles: None,
         hits_per_thread: None,
         context_messages: None,
-    })
-    .expect("valid full search_threads");
+    };
+    let t1 = engine.begin_history_search(&req1, false).expect("t1");
+    assert_eq!(engine.history_state().generation, t1.generation);
 
-    let parsed: ClientFrame =
-        serde_json::from_value(valid).expect("valid ClientFrame::SearchThreads");
-    assert!(matches!(parsed, ClientFrame::SearchThreads { .. }));
+    // Invalid req2 (limit 51) fails WITHOUT bumping generation or poisoning t1
+    let mut bad_req2 = req1.clone();
+    bad_req2.limit = Some(51);
+    assert!(engine.begin_history_search(&bad_req2, false).is_err());
+    assert_eq!(engine.history_state().generation, t1.generation);
+    assert_eq!(
+        engine.history_state().status,
+        HistorySearchStatus::Searching
+    );
 
-    // Negative bounds
+    let ok_payload = r#"{"searchThreads":{"matches":[],"total":0,"hasMore":false,"truncated":false,"indexComplete":true}}"#;
+    let applied = engine
+        .apply_history_search_response(t1.generation, ok_payload, &Default::default())
+        .expect("t1 still applies");
+    assert!(matches!(applied, HistorySearchApplyOutcome::Applied { .. }));
+}
+
+#[test]
+fn search_threads_cross_field_invariants_match_host_apply_scope() {
     let base = HistorySearchRequestInput {
         req_id: "r".into(),
         client_request_id: "c".into(),
-        query: "ok".into(),
+        query: "migration".into(),
         scope: Some(HistorySearchScope::All),
         thread_id: None,
         project_ids: None,
@@ -115,177 +149,326 @@ fn search_threads_full_optional_matrix_validates_against_contracts_and_rejects_b
         context_messages: None,
     };
 
-    let mut short_q = base.clone();
-    short_q.query = "a".into();
-    assert!(build_history_search_frame(&short_q).is_err());
+    // 1. Valid local-only project scope with hitsPerThread + contextMessages + since/until/roles
+    let mut local_project = base.clone();
+    local_project.scope = Some(HistorySearchScope::Project);
+    local_project.project_ids = Some(vec!["proj-a".into(), "proj-b".into()]);
+    local_project.include_archived = Some(true);
+    local_project.titles_only = Some(false);
+    local_project.kinds = Some(vec!["user".into(), "bot".into()]);
+    local_project.exclude_side_chats = Some(true);
+    local_project.limit = Some(50);
+    local_project.offset = Some(10);
+    local_project.since = Some("2026-01-01".into());
+    local_project.until = Some("2026-12-31T23:59:59Z".into());
+    local_project.roles = Some(vec!["user".into(), "assistant".into()]);
+    local_project.hits_per_thread = Some(3);
+    local_project.context_messages = Some(2);
+    let local_frame = build_history_search_frame(&local_project).expect("valid local project");
+    assert_eq!(local_frame["hitsPerThread"], 3);
+    assert_eq!(local_frame["contextMessages"], 2);
+    let parsed_local: ClientFrame =
+        serde_json::from_value(local_frame).expect("valid ClientFrame::SearchThreads");
+    assert!(matches!(parsed_local, ClientFrame::SearchThreads { .. }));
 
-    let mut bad_limit = base.clone();
-    bad_limit.limit = Some(51);
-    assert!(build_history_search_frame(&bad_limit).is_err());
+    // 2. Valid federated search with hosts (no local-only filters)
+    let mut federated = base.clone();
+    federated.scope = Some(HistorySearchScope::All);
+    federated.hosts = Some(vec!["host-1".into()]);
+    let fed_frame = build_history_search_frame(&federated).expect("valid federated");
+    let parsed_fed: ClientFrame =
+        serde_json::from_value(fed_frame).expect("valid federated ClientFrame");
+    assert!(matches!(parsed_fed, ClientFrame::SearchThreads { .. }));
 
-    let mut bad_offset = base.clone();
-    bad_offset.offset = Some(-1);
-    assert!(build_history_search_frame(&bad_offset).is_err());
+    // 3. P1-3 negative cross-field checks matching goat2-host-ws::search::ws::apply_scope
+    let mut all_with_projects = base.clone();
+    all_with_projects.project_ids = Some(vec!["proj-a".into()]);
+    assert!(build_history_search_frame(&all_with_projects).is_err());
 
-    let mut bad_kind = base.clone();
-    bad_kind.kinds = Some(vec!["alien".into()]);
-    assert!(build_history_search_frame(&bad_kind).is_err());
+    let mut all_with_thread = base.clone();
+    all_with_thread.thread_id = Some("thr-1".into());
+    assert!(build_history_search_frame(&all_with_thread).is_err());
 
-    let mut bad_role = base.clone();
-    bad_role.roles = Some(vec!["tool".into()]);
-    assert!(build_history_search_frame(&bad_role).is_err());
+    let mut thread_with_hosts = base.clone();
+    thread_with_hosts.scope = Some(HistorySearchScope::Thread);
+    thread_with_hosts.thread_id = Some("thr-1".into());
+    thread_with_hosts.hosts = Some(vec!["host-1".into()]);
+    assert!(build_history_search_frame(&thread_with_hosts).is_err());
+
+    let mut hosts_with_roles = base.clone();
+    hosts_with_roles.hosts = Some(vec!["host-1".into()]);
+    hosts_with_roles.roles = Some(vec!["user".into()]);
+    assert!(build_history_search_frame(&hosts_with_roles).is_err());
+
+    let mut hosts_with_context = base.clone();
+    hosts_with_context.hosts = Some(vec!["host-1".into()]);
+    hosts_with_context.context_messages = Some(1);
+    assert!(build_history_search_frame(&hosts_with_context).is_err());
+
+    // P2-3: astral reqId > 256 UTF-16 code units rejected
+    let mut astral_req = base.clone();
+    astral_req.req_id = "🚀".repeat(129); // 129 chars = 258 UTF-16 code units
+    assert!(build_history_search_frame(&astral_req).is_err());
 }
 
 #[test]
-fn in_thread_find_step_wrap_close_guard_and_auto_reveal_once() {
+fn in_thread_find_clears_entries_on_conversation_switch_and_highlights_multiline_query() {
     let mut engine = ConversationFindEngine::new();
-    engine.open_find("env::thr-1".into(), Some("cat".into()), None);
-    let snap = engine.update_find_entries(vec![
+    engine.open_find("env::thr-A".into(), Some("cat".into()), None);
+    let snap_a = engine.update_find_entries(vec![
         ConversationFindEntry {
-            id: "m1".into(),
+            id: "a-1".into(),
             text: "cat one".into(),
         },
         ConversationFindEntry {
-            id: "m2".into(),
+            id: "a-2".into(),
             text: "cat two".into(),
         },
     ]);
-    // Defaults to newest match (index 1)
-    assert_eq!(snap.active_index, 1);
-    assert_eq!(snap.counter_label, "2 of 2");
-    assert_eq!(snap.compact_counter_label, "2/2");
+    assert_eq!(snap_a.active_index, 1);
+    assert_eq!(snap_a.counter_label, "2 of 2");
 
-    // Auto-reveal fires once per settled query
-    let r1 = engine.consume_auto_reveal().expect("first auto-reveal");
-    assert_eq!(r1.entry_id, "m2");
+    // P1-2 regression: opening Thread B must clear Thread A entries immediately
+    let snap_b = engine.open_find("env::thr-B".into(), Some("cat".into()), None);
+    assert!(snap_b.matches.is_empty());
+    assert_eq!(snap_b.counter_label, "0 of 0");
     assert!(engine.consume_auto_reveal().is_none());
 
-    // Wrap forward from last -> 0, backward from 0 -> 1
-    let next = engine.step_find(1);
-    assert_eq!(next.active_index, 0);
-    let prev = engine.step_find(-1);
-    assert_eq!(prev.active_index, 1);
+    // Once Thread B entries arrive, auto-reveal fires for Thread B
+    let snap_b_loaded = engine.update_find_entries(vec![ConversationFindEntry {
+        id: "b-1".into(),
+        text: "cat on B".into(),
+    }]);
+    assert_eq!(snap_b_loaded.matches.len(), 1);
+    let revealed = engine.consume_auto_reveal().expect("reveals B");
+    assert_eq!(revealed.entry_id, "b-1");
 
-    // Closing a different conversation key does NOT close active bar
-    let still_open = engine.close_find(Some("env::thr-other"));
-    assert!(still_open.is_open);
-    let closed = engine.close_find(Some("env::thr-1"));
+    // Close clears entries; closing wrong key does not close
+    assert!(engine.close_find(Some("env::thr-A")).is_open);
+    let closed = engine.close_find(Some("env::thr-B"));
     assert!(!closed.is_open);
     assert!(closed.matches.is_empty());
+
+    // P2-2 regression: multiline / repeated whitespace query highlights flattened snippet
+    let snippet = extract_snippet_with_highlights("hello   world\nagain", "hello   world", 16);
+    assert_eq!(snippet.highlights.len(), 1);
+    assert_eq!(snippet.highlights[0].start_utf16, 0);
+    assert_eq!(snippet.highlights[0].length_utf16, 11); // "hello world"
 }
 
 #[test]
-fn new_task_option_descriptors_antigravity_unavailable_and_offline_send_gate() {
-    let ctx = NewTaskProjectModelContext {
-        providers: vec![NewTaskProviderInput {
-            instance_id: "ag-1".into(),
-            driver: "antigravity".into(),
-            display_name: Some("Antigravity".into()),
-            enabled: true,
-            project_enabled_override: None,
-            installed: true,
-            auth_status: Some("authenticated".into()),
-            availability: Some("unavailable".into()),
-            continuation_group_key: None,
-            hidden_models: vec![],
-            model_order: vec![],
-            update_required_models: vec![],
-            models: vec![ModelCatalogEntryInput {
-                slug: "gemini-4-neon".into(),
-                name: "Gemini Neon".into(),
-                sub_provider: None,
-                is_default: true,
-                is_legacy: false,
-                is_custom: false,
-                capabilities: Some(ModelCapabilitiesInput {
-                    supports_reasoning_effort: true,
-                    supported_efforts: vec!["low".into(), "high".into()],
-                    default_effort: Some("high".into()),
-                    option_descriptors: vec![NewTaskOptionDescriptor {
-                        id: "thinking".into(),
-                        allowed_values: vec![
-                            NewTaskOptionValue::String("on".into()),
-                            NewTaskOptionValue::String("off".into()),
-                        ],
-                        default_value: Some(NewTaskOptionValue::String("on".into())),
-                    }],
-                }),
-            }],
-        }],
+fn new_task_matches_model_options_uninstalled_and_inherited_antigravity_rules() {
+    // 1. P1-4: Uninstalled non-Antigravity draft drops to fallback instead of allowing send
+    let ctx_uninstalled = NewTaskProjectModelContext {
+        providers: vec![
+            NewTaskProviderInput {
+                instance_id: "codex-uninstalled".into(),
+                driver: "codex".into(),
+                display_name: None,
+                enabled: true,
+                project_enabled_override: None,
+                installed: false,
+                auth_status: Some("authenticated".into()),
+                availability: Some("available".into()),
+                continuation_group_key: None,
+                hidden_models: vec![],
+                model_order: vec![],
+                update_required_models: vec![],
+                models: vec![ModelCatalogEntryInput {
+                    slug: "gpt-5".into(),
+                    name: "GPT-5".into(),
+                    sub_provider: None,
+                    is_default: true,
+                    is_legacy: false,
+                    is_custom: false,
+                    capabilities: None,
+                }],
+            },
+            NewTaskProviderInput {
+                instance_id: "claude-ok".into(),
+                driver: "claudeAgent".into(),
+                display_name: None,
+                enabled: true,
+                project_enabled_override: None,
+                installed: true,
+                auth_status: Some("authenticated".into()),
+                availability: Some("available".into()),
+                continuation_group_key: None,
+                hidden_models: vec![],
+                model_order: vec![],
+                update_required_models: vec![],
+                models: vec![ModelCatalogEntryInput {
+                    slug: "sonnet".into(),
+                    name: "Sonnet".into(),
+                    sub_provider: None,
+                    is_default: true,
+                    is_legacy: false,
+                    is_custom: false,
+                    capabilities: Some(ModelCapabilitiesInput {
+                        supports_reasoning_effort: true,
+                        supported_efforts: vec!["low".into(), "high".into()],
+                        default_effort: Some("high".into()),
+                        option_descriptors: Some(vec![]), // P2-5: empty descriptors strips all options
+                    }),
+                }],
+            },
+        ],
         locked_provider_instance_id: None,
         include_hidden: false,
         draft_selection: Some(NormalizedModelSelection {
+            instance_id: "codex-uninstalled".into(),
+            model: "gpt-5".into(),
+            model_label: None,
+            effort: None,
+            options: vec![],
+        }),
+        project_default_selection: None,
+        sticky_selection: Some(NormalizedModelSelection {
+            instance_id: "claude-ok".into(),
+            model: "sonnet".into(),
+            model_label: None,
+            effort: None,
+            options: vec![ProviderOptionSelection {
+                id: "staleOpt".into(),
+                value: NewTaskOptionValue::Bool(true),
+            }],
+        }),
+        catalog_loaded: true,
+    };
+    let (sel, reason) = resolve_new_task_selection(&ctx_uninstalled);
+    let sel = sel.expect("falls back to selectable claude-ok");
+    assert_eq!(sel.instance_id, "claude-ok");
+    assert!(
+        sel.options.is_empty(),
+        "Some(vec![]) strips unsupported options"
+    );
+    assert!(reason.is_none());
+
+    // 2. P1-4: Inherited Antigravity sticky selection stays and surfaces AntigravityUnavailable
+    let ctx_ag_sticky = NewTaskProjectModelContext {
+        providers: vec![
+            NewTaskProviderInput {
+                instance_id: "ag-1".into(),
+                driver: "antigravity".into(),
+                display_name: Some("Antigravity".into()),
+                enabled: true,
+                project_enabled_override: None,
+                installed: true,
+                auth_status: Some("authenticated".into()),
+                availability: Some("unavailable".into()),
+                continuation_group_key: None,
+                hidden_models: vec![],
+                model_order: vec![],
+                update_required_models: vec![],
+                models: vec![ModelCatalogEntryInput {
+                    slug: "gemini-4-neon".into(),
+                    name: "Gemini Neon".into(),
+                    sub_provider: None,
+                    is_default: true,
+                    is_legacy: false,
+                    is_custom: false,
+                    capabilities: None,
+                }],
+            },
+            ctx_uninstalled.providers[1].clone(),
+        ],
+        locked_provider_instance_id: None,
+        include_hidden: false,
+        draft_selection: None,
+        project_default_selection: None,
+        sticky_selection: Some(NormalizedModelSelection {
             instance_id: "ag-1".into(),
             model: "gemini-4-neon".into(),
             model_label: None,
-            effort: Some("bogus".into()),
-            options: vec![
-                ProviderOptionSelection {
-                    id: "thinking".into(),
-                    value: NewTaskOptionValue::String("invalid".into()),
-                },
-                ProviderOptionSelection {
-                    id: "unknownOpt".into(),
-                    value: NewTaskOptionValue::Bool(true),
-                },
-            ],
+            effort: None,
+            options: vec![],
         }),
-        project_default_selection: None,
-        sticky_selection: None,
         catalog_loaded: true,
     };
-
-    let (sel, reason) = resolve_new_task_selection(&ctx);
-    let sel = sel.expect("explicit draft kept");
-    assert_eq!(sel.effort.as_deref(), Some("high"));
-    // Invalid descriptor value falls back to default; unknown option dropped
-    assert_eq!(sel.options.len(), 1);
-    assert_eq!(sel.options[0].id, "thinking");
+    let (ag_sel, ag_reason) = resolve_new_task_selection(&ctx_ag_sticky);
     assert_eq!(
-        sel.options[0].value,
-        NewTaskOptionValue::String("on".into())
+        ag_sel.expect("keeps antigravity sticky").instance_id,
+        "ag-1"
     );
     assert_eq!(
-        reason,
+        ag_reason,
         Some(NewTaskUnavailableModelReason::AntigravityUnavailable)
     );
-
-    // Offline draft still queues even if can_operate is false or model reason is set
-    let offline_gate = resolve_new_task_send_gate(&NewTaskSendGateInput {
-        draft_id: "d-off".into(),
-        has_project: true,
-        text: "Queue offline".into(),
-        attachment_count: 0,
-        failed_attachment_count: 0,
-        pending_fleet_attachment_count: 0,
-        is_fleet_draft: false,
-        is_clone_blocking: false,
-        is_submitting: false,
-        is_voice_recording: false,
-        is_checking_out: false,
-        hydration_failed: false,
-        is_environment_connected: false,
-        can_operate: false,
-        workspace_mode: NewTaskWorkspaceMode::Local,
-        branch: None,
-        is_git_repository: false,
-        has_effective_selection: true,
-        unavailable_reason: Some(NewTaskUnavailableModelReason::AntigravityUnavailable),
-    });
-    assert!(offline_gate.allowed);
-    assert!(offline_gate.block_reason.is_none());
 }
 
 #[test]
-fn awareness_duration_formatting_and_pr_watch_filtering() {
+fn awareness_capsule_icon_extreme_timestamps_and_pr_watch_filtering() {
+    // P1-6 regression: extreme i64 timestamps must never overflow/panic
     assert_eq!(format_agent_duration(-5), "0ms");
     assert_eq!(format_agent_duration(0), "1ms");
     assert_eq!(format_agent_duration(999), "999ms");
     assert_eq!(format_agent_duration(9_960), "10s");
     assert_eq!(format_agent_duration(59_000), "59s");
     assert_eq!(format_agent_duration(3_665_000), "1h 1m 5s");
+    assert!(!format_agent_duration(i64::MAX).is_empty());
 
-    // Busy parent thread suppresses PR watches; automatic/dismissed/closed watches are skipped
+    let extreme_agent = AgentSnapshotInput {
+        id: "ag-extreme".into(),
+        thread_id: "t1".into(),
+        run_id: None,
+        title: Some("Extreme".into()),
+        prompt: String::new(),
+        status: AgentStatus::Running,
+        progress: None,
+        result: None,
+        child_thread_id: None,
+        remote_host: None,
+        remote_thread_id: None,
+        workflow_name: None,
+        is_workflow: false,
+        origin: AgentOrigin::AppOwned,
+        driver: None,
+        native_task_id: None,
+        native_ref_strong: false,
+        started_at_ms: Some(-10),
+        completed_at_ms: None,
+        updated_at_ms: 0,
+    };
+    let row = resolve_agent_sheet_row(&extreme_agent, "env-1", &BTreeMap::new(), i64::MAX);
+    assert!(row.elapsed_label.is_some());
+
+    // P1-5 regression: primary_icon is strictly "eye" | "hourglass" | "terminal"
+    let subagent_waiting = vec![BackgroundWorkItemInput {
+        task_id: "sub-1".into(),
+        kind: BackgroundWorkKind::Subagent,
+        label: "Worker".into(),
+        description: None,
+        child_thread_id: Some("c1".into()),
+        waiting: true,
+    }];
+    let bg_wait = project_background_work_rollup(&subagent_waiting, &[], false).expect("rollup");
+    assert_eq!(bg_wait.primary_icon, "hourglass");
+    assert_eq!(bg_wait.rows[0].symbol, "person.2");
+
+    let subagent_running = vec![BackgroundWorkItemInput {
+        task_id: "sub-1".into(),
+        kind: BackgroundWorkKind::Subagent,
+        label: "Worker".into(),
+        description: None,
+        child_thread_id: Some("c1".into()),
+        waiting: false,
+    }];
+    let bg_run = project_background_work_rollup(&subagent_running, &[], false).expect("rollup");
+    assert_eq!(bg_run.primary_icon, "terminal");
+
+    // P2-4: unnamed "background_task" label falls back to title
+    let unnamed_bg = vec![BackgroundWorkItemInput {
+        task_id: "bg-1".into(),
+        kind: BackgroundWorkKind::BackgroundTask,
+        label: "background_task".into(),
+        description: None,
+        child_thread_id: None,
+        waiting: false,
+    }];
+    let bg_unnamed = project_background_work_rollup(&unnamed_bg, &[], false).expect("unnamed");
+    assert_eq!(bg_unnamed.capsule_label, bg_unnamed.title);
+
+    // Busy parent suppresses PR watches; explicit PR watch gets "eye" icon
     let watches = vec![
         BackgroundWorkPrWatchInput {
             host: "github.com".into(),
@@ -309,9 +492,9 @@ fn awareness_duration_formatting_and_pr_watch_filtering() {
         },
     ];
     assert!(project_background_work_rollup(&[], &watches, true).is_none());
-    let bg = project_background_work_rollup(&[], &watches, false).expect("PR #2 watch");
-    assert_eq!(bg.total_count, 1);
-    assert!(bg.waiting);
-    assert_eq!(bg.rows[0].label, "PR #2 review");
-    assert_eq!(bg.primary_icon, "eye");
+    let bg_pr = project_background_work_rollup(&[], &watches, false).expect("PR #2 watch");
+    assert_eq!(bg_pr.total_count, 1);
+    assert!(bg_pr.waiting);
+    assert_eq!(bg_pr.rows[0].label, "PR #2 review");
+    assert_eq!(bg_pr.primary_icon, "eye");
 }

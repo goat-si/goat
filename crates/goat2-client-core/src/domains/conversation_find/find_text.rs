@@ -409,7 +409,12 @@ pub fn extract_snippet_with_highlights(text: &str, query: &str, radius_utf16: i3
         snippet.push('…');
     }
 
-    let highlights = find_utf16_highlight_spans(&snippet, query);
+    let flattened_query = flatten_whitespace(query);
+    let highlights = if flattened_query.trim().is_empty() {
+        Vec::new()
+    } else {
+        find_utf16_highlight_spans(&snippet, &flattened_query)
+    };
     MatchSnippet {
         text: snippet,
         highlights,

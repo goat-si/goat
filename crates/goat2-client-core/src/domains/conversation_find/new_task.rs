@@ -42,8 +42,10 @@ pub struct ModelCapabilitiesInput {
     pub supported_efforts: Vec<String>,
     #[serde(default)]
     pub default_effort: Option<String>,
+    /// `None` = option descriptors omitted (preserve existing options);
+    /// `Some(vec)` = filter/normalize against declared descriptors (`Some(vec![])` strips all).
     #[serde(default)]
-    pub option_descriptors: Vec<NewTaskOptionDescriptor>,
+    pub option_descriptors: Option<Vec<NewTaskOptionDescriptor>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,13 +345,13 @@ fn normalize_effort_and_options(
         normalized.effort = capabilities.default_effort.clone();
     }
 
-    if !capabilities.option_descriptors.is_empty() {
+    if let Some(descriptors) = &capabilities.option_descriptors {
         let mut by_id: HashMap<&str, &NewTaskOptionValue> = HashMap::new();
         for opt in &normalized.options {
             by_id.insert(opt.id.as_str(), &opt.value);
         }
         let mut filtered = Vec::new();
-        for desc in &capabilities.option_descriptors {
+        for desc in descriptors {
             if let Some(&val) = by_id.get(desc.id.as_str()) {
                 let allowed = desc.allowed_values.is_empty() || desc.allowed_values.contains(val);
                 if allowed {
@@ -462,6 +464,28 @@ pub fn build_normalized_model_options(
     options
 }
 
+fn is_antigravity_selection(
+    ctx: &NewTaskProjectModelContext,
+    selection: &NormalizedModelSelection,
+) -> bool {
+    if let Some(p) = ctx
+        .providers
+        .iter()
+        .find(|p| p.instance_id == selection.instance_id)
+    {
+        return p.driver == "antigravity";
+    }
+    selection
+        .instance_id
+        .to_ascii_lowercase()
+        .contains("antigravity")
+        || selection.model.to_ascii_lowercase().contains("antigravity")
+        || selection
+            .model_label
+            .as_deref()
+            .is_some_and(|l| l.to_ascii_lowercase().contains("antigravity"))
+}
+
 fn evaluate_unavailable_reason(
     ctx: &NewTaskProjectModelContext,
     selection: &NormalizedModelSelection,
@@ -485,21 +509,18 @@ fn evaluate_unavailable_reason(
         {
             return Some(NewTaskUnavailableModelReason::AntigravityUnavailable);
         }
-        if !p.models.iter().any(|m| m.slug == selection.model) {
+        if !p.installed
+            || p.auth_status.as_deref() == Some("unauthenticated")
+            || p.update_required_models
+                .iter()
+                .any(|u| u == &selection.model)
+            || !p.models.iter().any(|m| m.slug == selection.model)
+        {
             return Some(NewTaskUnavailableModelReason::DisabledForProject);
         }
         return None;
     }
-    if selection
-        .instance_id
-        .to_ascii_lowercase()
-        .contains("antigravity")
-        || selection.model.to_ascii_lowercase().contains("antigravity")
-        || selection
-            .model_label
-            .as_deref()
-            .is_some_and(|l| l.to_ascii_lowercase().contains("antigravity"))
-    {
+    if is_antigravity_selection(ctx, selection) {
         return Some(NewTaskUnavailableModelReason::AntigravityUnavailable);
     }
     Some(NewTaskUnavailableModelReason::DisabledForProject)
@@ -517,11 +538,53 @@ fn find_catalog_entry<'a>(
     Some((provider, model))
 }
 
+fn is_selectable_draft(
+    ctx: &NewTaskProjectModelContext,
+    selection: &NormalizedModelSelection,
+) -> bool {
+    if !ctx.catalog_loaded {
+        return true;
+    }
+    if is_antigravity_selection(ctx, selection) {
+        return true;
+    }
+    let Some(provider) = ctx
+        .providers
+        .iter()
+        .find(|p| p.instance_id == selection.instance_id)
+    else {
+        return false;
+    };
+    if !is_provider_enabled_for_project(provider) {
+        // Retain disabled-for-project draft so UI surfaces `DisabledForProject` and blocks send.
+        return true;
+    }
+    provider.installed
+        && provider.auth_status.as_deref() != Some("unauthenticated")
+        && provider.models.iter().any(|m| m.slug == selection.model)
+        && !provider
+            .update_required_models
+            .iter()
+            .any(|u| u == &selection.model)
+}
+
 fn is_selectable_inherited(
     ctx: &NewTaskProjectModelContext,
     selection: &NormalizedModelSelection,
 ) -> bool {
     if !ctx.catalog_loaded {
+        return true;
+    }
+    // Parity with RN `modelOptions.ts:224-226`: keep Antigravity selections unless disabled for
+    // the project so UI surfaces `AntigravityUnavailable` rather than silently switching providers.
+    if is_antigravity_selection(ctx, selection) {
+        if let Some(provider) = ctx
+            .providers
+            .iter()
+            .find(|p| p.instance_id == selection.instance_id)
+        {
+            return is_provider_enabled_for_project(provider);
+        }
         return true;
     }
     let Some((provider, model)) = find_catalog_entry(ctx, selection) else {
@@ -530,7 +593,7 @@ fn is_selectable_inherited(
     if !is_provider_selectable(provider) {
         return false;
     }
-    if provider.driver != "antigravity" && model.is_legacy {
+    if model.is_legacy {
         return false;
     }
     if !model.is_custom && provider.hidden_models.iter().any(|h| h == &model.slug) {
@@ -559,7 +622,9 @@ pub fn resolve_new_task_selection(
         }
     };
 
-    if let Some(draft) = &ctx.draft_selection {
+    if let Some(draft) = &ctx.draft_selection
+        && is_selectable_draft(ctx, draft)
+    {
         let resolved = normalize_against_catalog(draft);
         let unavailable = evaluate_unavailable_reason(ctx, &resolved);
         return (Some(resolved), unavailable);
@@ -569,7 +634,8 @@ pub fn resolve_new_task_selection(
         let stripped = strip_persistence_option(project_default);
         if is_selectable_inherited(ctx, &stripped) {
             let resolved = normalize_against_catalog(&stripped);
-            return (Some(resolved), None);
+            let unavailable = evaluate_unavailable_reason(ctx, &resolved);
+            return (Some(resolved), unavailable);
         }
     }
 
@@ -577,7 +643,8 @@ pub fn resolve_new_task_selection(
         let stripped = strip_persistence_option(sticky);
         if is_selectable_inherited(ctx, &stripped) {
             let resolved = normalize_against_catalog(&stripped);
-            return (Some(resolved), None);
+            let unavailable = evaluate_unavailable_reason(ctx, &resolved);
+            return (Some(resolved), unavailable);
         }
     }
 

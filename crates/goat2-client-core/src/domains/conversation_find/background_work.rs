@@ -180,13 +180,23 @@ pub fn project_background_work_rollup(
         })
         .or_else(|| ordered.first());
 
-    let primary_icon = primary
-        .map_or("terminal", background_item_symbol)
-        .to_owned();
+    // RN `floating-working-status.ts:251-258` & iOS `FloatingWorkingStatus.swift:158`:
+    // floating capsule icon is strictly `"eye"` (PR watch), else `"hourglass"` (waiting), else `"terminal"`.
+    let primary_icon = if primary.is_some_and(|i| i.task_id.starts_with(PULL_REQUEST_WATCH_PREFIX))
+    {
+        "eye"
+    } else if waiting {
+        "hourglass"
+    } else {
+        "terminal"
+    }
+    .to_owned();
     let capsule_label = match primary {
         Some(item) => {
             let compact_label = compact_pr_watch_label(&item.label);
-            let unnamed = compact_label.eq_ignore_ascii_case(item.kind.singular_noun());
+            let unnamed = compact_label.eq_ignore_ascii_case(item.kind.singular_noun())
+                || (item.kind == BackgroundWorkKind::BackgroundTask
+                    && compact_label.eq_ignore_ascii_case("background_task"));
             if unnamed {
                 title.clone()
             } else {

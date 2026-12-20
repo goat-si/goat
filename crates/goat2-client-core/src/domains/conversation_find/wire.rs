@@ -220,7 +220,7 @@ pub fn strip_host_scoped_prefix(id: &str) -> (Option<&str>, &str) {
     if let Some((env, rest)) = trimmed.split_once("::") {
         let env_t = env.trim();
         let rest_t = rest.trim();
-        if !env_t.is_empty() && !rest_t.is_empty() {
+        if !env_t.is_empty() {
             return (Some(env_t), rest_t);
         }
     }
@@ -258,14 +258,15 @@ pub fn normalize_history_query(raw: &str) -> Option<String> {
     Some(final_trimmed.to_owned())
 }
 
-/// Normalizes an in-thread find query (`1..=200` UTF-16 units after trim).
+/// Normalizes an in-thread find query (`1..=200` UTF-16 units after Unicode whitespace trim,
+/// matching host `dispatch.rs:166`).
 pub fn normalize_find_in_thread_query(raw: &str) -> Option<String> {
-    let trimmed = js_trim(raw);
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     let clamped = clamp_utf16_safely(trimmed, HISTORY_QUERY_MAX_UTF16);
-    let final_trimmed = js_trim(&clamped);
+    let final_trimmed = clamped.trim();
     if final_trimmed.is_empty() {
         return None;
     }
@@ -274,10 +275,10 @@ pub fn normalize_find_in_thread_query(raw: &str) -> Option<String> {
 
 fn validate_frame_id(field: &'static str, raw: &str) -> Result<String, ConversationFindError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > CLIENT_FRAME_ID_MAX_CHARS {
+    if trimmed.is_empty() || trimmed.encode_utf16().count() > CLIENT_FRAME_ID_MAX_CHARS {
         return Err(ConversationFindError::InvalidInput {
             field: field.into(),
-            reason: "must be 1..=256 non-blank characters".into(),
+            reason: "must be 1..=256 non-blank UTF-16 code units".into(),
         });
     }
     Ok(trimmed.to_owned())
@@ -390,8 +391,23 @@ pub fn build_history_search_params(
         params.insert("scope".into(), Value::String(s.as_wire().into()));
     }
 
+    let mut effective_hits_per_thread: i32 = 1;
+    let mut effective_context_messages: i32 = 0;
+
     match scope {
         Some(HistorySearchScope::Thread | HistorySearchScope::Subtree) => {
+            if input.project_ids.is_some() {
+                return Err(ConversationFindError::InvalidInput {
+                    field: "projectIds".into(),
+                    reason: "scope thread and subtree take no projectIds".into(),
+                });
+            }
+            if input.hosts.is_some() {
+                return Err(ConversationFindError::InvalidInput {
+                    field: "hosts".into(),
+                    reason: "scope thread and subtree take no hosts".into(),
+                });
+            }
             let raw_tid = input.thread_id.as_deref().unwrap_or_default().trim();
             if raw_tid.is_empty() || decode_remote_thread_id(raw_tid).is_some() {
                 return Err(ConversationFindError::InvalidInput {
@@ -400,60 +416,80 @@ pub fn build_history_search_params(
                 });
             }
             let (_, stripped_tid) = strip_host_scoped_prefix(raw_tid);
+            if stripped_tid.is_empty() {
+                return Err(ConversationFindError::InvalidInput {
+                    field: "threadId".into(),
+                    reason: "thread/subtree scope requires a local non-empty threadId".into(),
+                });
+            }
             params.insert("threadId".into(), Value::String(stripped_tid.to_owned()));
 
             let hits_per_thread = input.hits_per_thread.unwrap_or(HISTORY_HITS_PER_THREAD);
-            if !(1..=SEARCH_HITS_PER_THREAD_MAX).contains(&hits_per_thread) {
-                return Err(ConversationFindError::InvalidInput {
-                    field: "hitsPerThread".into(),
-                    reason: "must be in 1..=20".into(),
-                });
-            }
-            params.insert("hitsPerThread".into(), Value::from(hits_per_thread));
+            insert_hits_per_thread(&mut params, hits_per_thread)?;
+            effective_hits_per_thread = hits_per_thread;
 
             let context_messages = input.context_messages.unwrap_or(HISTORY_CONTEXT_MESSAGES);
-            if !(0..=SEARCH_CONTEXT_MAX).contains(&context_messages) {
+            insert_context_messages(&mut params, context_messages)?;
+            effective_context_messages = context_messages;
+        }
+        other => {
+            if input.thread_id.is_some() {
                 return Err(ConversationFindError::InvalidInput {
-                    field: "contextMessages".into(),
-                    reason: "must be in 0..=3".into(),
+                    field: "threadId".into(),
+                    reason: "threadId needs scope thread or subtree".into(),
                 });
             }
-            params.insert("contextMessages".into(), Value::from(context_messages));
-        }
-        Some(HistorySearchScope::Project) => {
-            let pids = input
-                .project_ids
-                .as_ref()
-                .filter(|v| !v.is_empty())
-                .ok_or_else(|| ConversationFindError::InvalidInput {
-                    field: "projectIds".into(),
-                    reason: "project scope requires at least one projectId".into(),
-                })?;
-            insert_project_ids(&mut params, pids)?;
-        }
-        Some(HistorySearchScope::All) | None => {
-            if let Some(pids) = &input.project_ids {
-                insert_project_ids(&mut params, pids)?;
+            match other {
+                Some(HistorySearchScope::Project) => {
+                    let pids = input
+                        .project_ids
+                        .as_ref()
+                        .filter(|v| !v.is_empty())
+                        .ok_or_else(|| ConversationFindError::InvalidInput {
+                            field: "projectIds".into(),
+                            reason: "project scope requires at least one projectId".into(),
+                        })?;
+                    insert_project_ids(&mut params, pids)?;
+                }
+                Some(HistorySearchScope::All) => {
+                    if input.project_ids.is_some() {
+                        return Err(ConversationFindError::InvalidInput {
+                            field: "projectIds".into(),
+                            reason: "scope all takes no projectIds".into(),
+                        });
+                    }
+                }
+                None => {
+                    if let Some(pids) = &input.project_ids {
+                        insert_project_ids(&mut params, pids)?;
+                    }
+                }
+                Some(HistorySearchScope::Thread | HistorySearchScope::Subtree) => {}
             }
             if let Some(hpt) = input.hits_per_thread {
-                if !(1..=SEARCH_HITS_PER_THREAD_MAX).contains(&hpt) {
-                    return Err(ConversationFindError::InvalidInput {
-                        field: "hitsPerThread".into(),
-                        reason: "must be in 1..=20".into(),
-                    });
-                }
-                params.insert("hitsPerThread".into(), Value::from(hpt));
+                insert_hits_per_thread(&mut params, hpt)?;
+                effective_hits_per_thread = hpt;
             }
             if let Some(ctx) = input.context_messages {
-                if !(0..=SEARCH_CONTEXT_MAX).contains(&ctx) {
-                    return Err(ConversationFindError::InvalidInput {
-                        field: "contextMessages".into(),
-                        reason: "must be in 0..=3".into(),
-                    });
-                }
-                params.insert("contextMessages".into(), Value::from(ctx));
+                insert_context_messages(&mut params, ctx)?;
+                effective_context_messages = ctx;
             }
         }
+    }
+
+    if input.hosts.is_some()
+        && (input.since.is_some()
+            || input.until.is_some()
+            || input.roles.is_some()
+            || effective_hits_per_thread > 1
+            || effective_context_messages > 0)
+    {
+        return Err(ConversationFindError::InvalidInput {
+            field: "hosts".into(),
+            reason:
+                "since, until, roles, hitsPerThread (>1) and contextMessages (>0) search this machine only: no hosts"
+                    .into(),
+        });
     }
 
     let limit = input.limit.unwrap_or(HISTORY_PAGE_SIZE);
@@ -551,6 +587,34 @@ pub fn build_history_search_params(
     }
 
     Ok(Value::Object(params))
+}
+
+fn insert_hits_per_thread(
+    params: &mut Map<String, Value>,
+    hits_per_thread: i32,
+) -> Result<(), ConversationFindError> {
+    if !(1..=SEARCH_HITS_PER_THREAD_MAX).contains(&hits_per_thread) {
+        return Err(ConversationFindError::InvalidInput {
+            field: "hitsPerThread".into(),
+            reason: "must be in 1..=20".into(),
+        });
+    }
+    params.insert("hitsPerThread".into(), Value::from(hits_per_thread));
+    Ok(())
+}
+
+fn insert_context_messages(
+    params: &mut Map<String, Value>,
+    context_messages: i32,
+) -> Result<(), ConversationFindError> {
+    if !(0..=SEARCH_CONTEXT_MAX).contains(&context_messages) {
+        return Err(ConversationFindError::InvalidInput {
+            field: "contextMessages".into(),
+            reason: "must be in 0..=3".into(),
+        });
+    }
+    params.insert("contextMessages".into(), Value::from(context_messages));
+    Ok(())
 }
 
 fn insert_project_ids(

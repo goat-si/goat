@@ -473,11 +473,14 @@ mod tests {
         })
         .to_string();
 
+        // Stale gen1 response is ignored (and camelCase envelope fields verified)
         let stale_raw = handle
             .apply_history_search_response_json(gen1, host_resp.clone(), None)
             .expect("stale ok");
         let stale_env: Value = serde_json::from_str(&stale_raw).expect("json");
         assert_eq!(stale_env["payload"]["outcome"], "stale_ignored");
+        assert_eq!(stale_env["payload"]["expectedGeneration"], gen2);
+        assert_eq!(stale_env["payload"]["receivedGeneration"], gen1);
 
         // Current gen2 response applies with filter + UTF-16 highlights + fractional timestamp
         let filter_json = json!({

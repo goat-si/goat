@@ -58,7 +58,11 @@ pub struct HistorySearchTicket {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
+#[serde(
+    tag = "outcome",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum HistorySearchApplyOutcome {
     Applied {
         generation: i64,
@@ -94,7 +98,11 @@ pub struct FindInThreadTicket {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
+#[serde(
+    tag = "outcome",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum FindInThreadApplyOutcome {
     Applied {
         generation: i64,
@@ -229,17 +237,13 @@ impl ConversationFindEngine {
     /// Starts a new generation-fenced cross-thread / scoped history search request.
     /// Returns `should_dispatch: false` (and resets to `Idle`) when the trimmed query is below
     /// 2 UTF-16 units or when `thread`/`subtree` scope targets a remote/empty thread.
+    /// Validates and builds wire frames BEFORE advancing `generation` or mutating state so
+    /// invalid inputs never poison an in-flight search.
     pub fn begin_history_search(
         &mut self,
         input: &HistorySearchRequestInput,
         immediate: bool,
     ) -> Result<HistorySearchTicket, ConversationFindError> {
-        self.history.generation = self.history.generation.saturating_add(1);
-        let generation = self.history.generation;
-        self.history.query = clamp_utf16_safely(&input.query, HISTORY_QUERY_MAX_UTF16);
-        self.history.scope = input.scope.unwrap_or(HistorySearchScope::All);
-        self.history.error_message = None;
-
         let scope_blocks_dispatch = matches!(
             input.scope,
             Some(HistorySearchScope::Thread | HistorySearchScope::Subtree)
@@ -249,6 +253,11 @@ impl ConversationFindEngine {
         };
 
         if normalize_history_query(&input.query).is_none() || scope_blocks_dispatch {
+            self.history.generation = self.history.generation.saturating_add(1);
+            let generation = self.history.generation;
+            self.history.query = clamp_utf16_safely(&input.query, HISTORY_QUERY_MAX_UTF16);
+            self.history.scope = input.scope.unwrap_or(HistorySearchScope::All);
+            self.history.error_message = None;
             self.history.status = HistorySearchStatus::Idle;
             self.history.hits.clear();
             self.history.total_count = 0;
@@ -265,8 +274,15 @@ impl ConversationFindEngine {
             });
         }
 
+        // Validate and build wire payloads BEFORE mutating generation/state.
         let frame = build_history_search_frame(input)?;
         let params = build_history_search_params(input)?;
+
+        self.history.generation = self.history.generation.saturating_add(1);
+        let generation = self.history.generation;
+        self.history.query = clamp_utf16_safely(&input.query, HISTORY_QUERY_MAX_UTF16);
+        self.history.scope = input.scope.unwrap_or(HistorySearchScope::All);
+        self.history.error_message = None;
         self.history.status = HistorySearchStatus::Searching;
 
         Ok(HistorySearchTicket {
@@ -340,6 +356,7 @@ impl ConversationFindEngine {
         self.history.has_more = false;
         self.history.next_offset = None;
         self.history.local_only = false;
+        self.history.truncated = false;
         self.history.error_message = Some(message.clone());
         HistorySearchApplyOutcome::FailedApplied {
             generation,
@@ -361,15 +378,15 @@ impl ConversationFindEngine {
     }
 
     /// Starts a generation-fenced host-side `find_in_thread` scan.
+    /// Validates and builds wire frames BEFORE advancing `generation` or mutating state.
     pub fn begin_find_in_thread(
         &mut self,
         input: &FindInThreadRequestInput,
     ) -> Result<FindInThreadTicket, ConversationFindError> {
-        self.find_in_thread.generation = self.find_in_thread.generation.saturating_add(1);
-        let generation = self.find_in_thread.generation;
-        self.find_in_thread.error_message = None;
-
         if normalize_find_in_thread_query(&input.query).is_none() {
+            self.find_in_thread.generation = self.find_in_thread.generation.saturating_add(1);
+            let generation = self.find_in_thread.generation;
+            self.find_in_thread.error_message = None;
             self.find_in_thread.status = HistorySearchStatus::Idle;
             self.find_in_thread.result = None;
             return Ok(FindInThreadTicket {
@@ -382,6 +399,10 @@ impl ConversationFindEngine {
 
         let frame = build_find_in_thread_frame(input)?;
         let params = build_find_in_thread_params(input)?;
+
+        self.find_in_thread.generation = self.find_in_thread.generation.saturating_add(1);
+        let generation = self.find_in_thread.generation;
+        self.find_in_thread.error_message = None;
         self.find_in_thread.status = HistorySearchStatus::Searching;
         Ok(FindInThreadTicket {
             generation,
@@ -468,14 +489,19 @@ impl ConversationFindEngine {
         self.is_open = true;
         self.open_generation = self.open_generation.saturating_add(1);
         self.conversation_key = Some(conversation_key);
+        if !same_conversation {
+            self.entries.clear();
+            self.matches.clear();
+            self.active_index = 0;
+            self.explicit_selection = None;
+            self.revealed_query = None;
+        }
         if let Some(q) = initial_query {
-            self.query = q;
+            self.query = clamp_utf16_safely(&q, HISTORY_QUERY_MAX_UTF16);
             self.explicit_selection = None;
             self.revealed_query = None;
         } else if !same_conversation {
             self.query.clear();
-            self.explicit_selection = None;
-            self.revealed_query = None;
         }
         self.pending_start_entry_id = start_entry_id;
         if self.pending_start_entry_id.is_some() {
@@ -494,6 +520,7 @@ impl ConversationFindEngine {
         self.is_open = false;
         self.conversation_key = None;
         self.query.clear();
+        self.entries.clear();
         self.explicit_selection = None;
         self.pending_start_entry_id = None;
         self.revealed_query = None;
@@ -503,8 +530,9 @@ impl ConversationFindEngine {
     }
 
     pub fn update_find_query(&mut self, query: String) -> InThreadFindSnapshot {
-        if query != self.query {
-            self.query = query;
+        let clamped = clamp_utf16_safely(&query, HISTORY_QUERY_MAX_UTF16);
+        if clamped != self.query {
+            self.query = clamped;
             self.pending_start_entry_id = None;
             self.explicit_selection = None;
             self.revealed_query = None;

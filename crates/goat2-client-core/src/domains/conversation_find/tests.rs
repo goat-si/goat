@@ -425,7 +425,7 @@ fn new_task_normalizer_resolves_sticky_fallback_effort_and_send_gate() {
                         supports_reasoning_effort: true,
                         supported_efforts: vec!["low".into(), "medium".into(), "high".into()],
                         default_effort: Some("high".into()),
-                        option_descriptors: vec![],
+                        option_descriptors: None,
                     }),
                 },
                 ModelCatalogEntryInput {
@@ -439,7 +439,7 @@ fn new_task_normalizer_resolves_sticky_fallback_effort_and_send_gate() {
                         supports_reasoning_effort: true,
                         supported_efforts: vec!["low".into(), "medium".into()],
                         default_effort: Some("medium".into()),
-                        option_descriptors: vec![],
+                        option_descriptors: None,
                     }),
                 },
                 ModelCatalogEntryInput {
