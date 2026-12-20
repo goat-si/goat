@@ -14,16 +14,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
@@ -114,7 +110,6 @@ fun PullRequestsScreen(
     val uiState by holder.uiState.collectAsState()
     val listState = rememberLazyListState()
 
-    var headerFilterExpanded by remember { mutableStateOf(false) }
     var nameDialogTarget by remember { mutableStateOf<SavedViewNameDialogState?>(null) }
     var validationErrorMessage by remember { mutableStateOf<String?>(null) }
     var confirmClearUnreadable by remember { mutableStateOf(false) }
@@ -159,41 +154,6 @@ fun PullRequestsScreen(
             PullRequestRoutes.filterSearch(PullRequestFilterOptionKind.LABELS, null, emptyList(), emptyList())
         },
     )
-
-    val headerFilterMenu = remember(
-        uiState.environments,
-        uiState.selectedEnvironmentId,
-        uiState.menuControls,
-        uiState.knownAuthors,
-        uiState.knownLabels,
-        uiState.labelColors,
-        uiState.projects,
-        canOpenFilterSearch,
-    ) {
-        buildPullRequestHeaderFilterMenu(
-            environments = uiState.environments,
-            environmentId = uiState.selectedEnvironmentId,
-            value = uiState.menuControls,
-            authors = uiState.knownAuthors,
-            labels = uiState.knownLabels,
-            labelColors = uiState.labelColors,
-            projects = uiState.projects,
-            canOpenFilterSearch = canOpenFilterSearch,
-            onEnvironmentChange = { env ->
-                holder.setEnvironmentId(env)
-                scope.launch { listState.scrollToItem(0) }
-            },
-            onChange = { next ->
-                holder.updateControls(next)
-                scope.launch { listState.scrollToItem(0) }
-            },
-            onReset = { includeEnv ->
-                holder.resetFilters(includeEnvironment = includeEnv)
-                scope.launch { listState.scrollToItem(0) }
-            },
-            onSearch = openFilterSearch,
-        )
-    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -264,6 +224,7 @@ fun PullRequestsScreen(
         Column(modifier = Modifier.fillMaxSize().imePadding()) {
             PullRequestCardHeader(
                 title = "Pull requests",
+                titleAlignedStart = true,
                 onBack = if (pushed) {
                     {
                         if (uiState.searchOpen) {
@@ -277,45 +238,23 @@ fun PullRequestsScreen(
                     null
                 },
                 actions = {
-                    PullRequestCircleButton(
-                        icon = if (uiState.searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                        contentDescription = if (uiState.searchOpen) "Cancel search" else "Search pull requests",
-                        onClick = {
-                            if (uiState.searchOpen) {
-                                keyboard?.hide()
-                                holder.closeSearch()
-                            } else {
-                                holder.openSearch()
-                            }
-                        },
+                    val emptyNoRepoOrOffline = uiState.emptyState?.title in setOf(
+                        "No repositories found",
+                        "Connect an environment",
+                        "Environment offline",
                     )
-                    Box {
-                        val filterLabel = if (headerFilterMenu.activeCount > 0) {
-                            "Filters, ${headerFilterMenu.activeCount} active"
-                        } else {
-                            "Filters"
-                        }
+                    if (uiState.searchOpen || uiState.entries.isNotEmpty() || !emptyNoRepoOrOffline) {
                         PullRequestCircleButton(
-                            icon = Icons.Rounded.FilterList,
-                            contentDescription = filterLabel,
-                            onClick = { headerFilterExpanded = true },
-                        )
-                        if (headerFilterMenu.customized) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = (-8).dp, y = 8.dp)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(GoatTheme.colors.focus),
-                            )
-                        }
-                        PullRequestNestedMenu(
-                            expanded = headerFilterExpanded,
-                            title = "Filters",
-                            nodes = headerFilterMenu.nodes,
-                            onDismiss = { headerFilterExpanded = false },
-                            onSelect = headerFilterMenu.onSelect,
+                            icon = if (uiState.searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = if (uiState.searchOpen) "Cancel search" else "Search pull requests",
+                            onClick = {
+                                if (uiState.searchOpen) {
+                                    keyboard?.hide()
+                                    holder.closeSearch()
+                                } else {
+                                    holder.openSearch()
+                                }
+                            },
                         )
                     }
                 },

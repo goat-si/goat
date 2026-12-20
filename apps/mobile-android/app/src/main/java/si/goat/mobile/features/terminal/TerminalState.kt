@@ -588,6 +588,7 @@ data class TerminalUiState(
     val isReconnecting: Boolean = false,
     val ctrlModifierActive: Boolean = false,
     val softWrapEnabled: Boolean = true,
+    val browseMode: Boolean = false,
     val pendingScrollToBottomSessionId: String? = null,
     val failedQueuedInputsBySession: Map<String, Int> = emptyMap(),
     val failedQueueErrorBySession: Map<String, String> = emptyMap(),

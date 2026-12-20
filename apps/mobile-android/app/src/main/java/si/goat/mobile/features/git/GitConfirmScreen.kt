@@ -35,7 +35,6 @@ import si.goat.mobile.core.GitStackedActionRequest
 import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.domainkit.DomainButtonTone
-import si.goat.mobile.features.domainkit.DomainHeader
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -151,19 +150,18 @@ fun GitConfirmDestination(
             .fillMaxWidth()
             .background(colors.card),
     ) {
-        DomainHeader(
+        GitModalSheetHeader(
             title = stringResource(R.string.a8_git_confirm_action),
-            onBack = { navigator.goBack() },
-            showBottomBorder = false,
+            onClose = { navigator.goBack() },
         )
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = 16.dp)
                 .padding(top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             GitActionFailureCard(
                 notification = notification,

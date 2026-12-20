@@ -1,13 +1,12 @@
 package si.goat.mobile.features.pullrequests.list
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Search
@@ -25,14 +23,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -50,6 +46,7 @@ import si.goat.mobile.ui.components.GoatMenuItem
 import si.goat.mobile.features.pullrequests.data.PullRequestActor
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.theme.GoatType
 
 /**
  * Parses a validated 6-hex label color string (e.g. `"#3DDC84"` or `"3DDC84"`) into a Compose [Color].
@@ -208,7 +205,8 @@ fun PullRequestConflictBadge(
 }
 
 /**
- * Capsule filter pill matching RN `ListFilterMenu.tsx` + iOS pill geometry with a 48dp touch target.
+ * Capsule filter pill matching RN `PullRequests--empty-no-remote.png` (`Views v`, `≡ Filters`,
+ * `Open v`, `All PRs v`, `Labels v`) with elevated bordered pill chrome and a 48dp touch target.
  */
 @Composable
 fun PullRequestFilterChip(
@@ -217,11 +215,13 @@ fun PullRequestFilterChip(
     accessibilityLabel: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
     trailingChevron: Boolean = true,
 ) {
     val colors = GoatTheme.colors
-    val container = if (selected) colors.primary else colors.groupedCard
+    val container = if (selected) colors.primary else colors.card
     val content = if (selected) colors.onPrimary else colors.foreground
+    val border = if (selected) null else BorderStroke(GoatTokens.BorderWidth, colors.border)
 
     Box(
         modifier = modifier
@@ -234,17 +234,27 @@ fun PullRequestFilterChip(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(50),
+            shape = CircleShape,
             color = container,
+            border = border,
+            shadowElevation = if (selected) 0.dp else 1.dp,
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (leadingIcon != null) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = content,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = GoatType.Chip,
                     color = content,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -253,7 +263,7 @@ fun PullRequestFilterChip(
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
                         contentDescription = null,
-                        tint = content,
+                        tint = if (selected) content else colors.foregroundMuted,
                         modifier = Modifier.size(16.dp),
                     )
                 }

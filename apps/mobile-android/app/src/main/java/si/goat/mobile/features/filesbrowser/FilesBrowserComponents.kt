@@ -16,14 +16,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,28 +42,160 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import si.goat.mobile.core.FileEntryKind
 import si.goat.mobile.core.FilePreviewResult
 import si.goat.mobile.core.FileTreeEntryItem
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
+import si.goat.mobile.ui.components.goatFloatingSurface
+import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.theme.GoatType
+import si.goat.mobile.ui.theme.icon
+
+/**
+ * RN `FilesBrowserHeader` (`ThreadFiles--default-fixture-repo.png`) 1:1 header chrome:
+ * floating circular `<` back button, left-aligned `"Files"` + project/repo subtitle,
+ * and a trailing circular `folder-plus` (`New folder`) button with zero bottom divider.
+ */
+@Composable
+fun FilesBrowserHeader(
+    subtitle: String?,
+    onBack: () -> Unit,
+    onNewFolder: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = GoatLayout.HeaderHeight)
+            .padding(horizontal = 11.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        GoatHeaderCircleButton(
+            icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+            contentDescription = "Back",
+            onClick = onBack,
+        )
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = "Files",
+                style = GoatType.HeaderTitle,
+                color = colors.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = GoatType.Caption,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (onNewFolder != null) {
+            GoatHeaderCircleButton(
+                icon = Icons.Outlined.CreateNewFolder,
+                contentDescription = "New folder",
+                onClick = onNewFolder,
+            )
+        }
+    }
+}
+
+/**
+ * Bottom floating pill search bar matching `ThreadFiles--default-fixture-repo.png`:
+ * elevated pill surface with leading magnifying glass icon and `"Search files"` placeholder.
+ * Preserves `"Search workspace files"` contentDescription for accessibility & walk checks.
+ */
+@Composable
+fun FilesFloatingBottomSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .goatFloatingSurface(colors = colors, shape = CircleShape)
+                .padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
+                .semantics { contentDescription = "Search workspace files" },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = colors.icon,
+                modifier = Modifier.size(20.dp),
+            )
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = GoatType.Input.copy(color = colors.foreground),
+                cursorBrush = SolidColor(colors.focus),
+                modifier = Modifier.weight(1f),
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = "Search files",
+                                style = GoatType.Input,
+                                color = colors.foregroundTertiary,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+            if (query.isNotEmpty()) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Clear file search",
+                        tint = colors.foregroundMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun FileBreadcrumbBar(
@@ -103,8 +241,9 @@ fun FileBreadcrumbBar(
 }
 
 /**
- * Flat borderless directory/file row inside a single grouped container (PHIL-01 single selection
- * mark, PHIL-03 pure monochrome icons).
+ * Airy borderless file/directory tree row matching RN `FileTreeBrowser.tsx` and
+ * `ThreadFiles--default-fixture-repo.png` 1:1 (leading disclosure chevron + outline folder for
+ * directories; leading spacer + semantic file-type glyph like green `M↓` for Markdown files).
  */
 @Composable
 fun FileTreeRowCard(
@@ -118,86 +257,120 @@ fun FileTreeRowCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val indentDp = (maxOf(0, entry.depth - baseDepth) * 14).dp
-    val rowShape = fileGroupedRowShape(isFirst = isFirst, isLast = isLast, radius = GoatTokens.CardRadius)
-    val rowBg = if (selected) colors.groupedCard else colors.card
+    val indentDp = (maxOf(0, entry.depth - baseDepth) * 18).dp
     val isDir = entry.kind == FileEntryKind.DIRECTORY
+    val rowBg = if (selected) colors.navSelectedIndicator else Color.Transparent
 
-    Column(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(rowShape)
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
             .background(rowBg)
-            .drawFileGroupedFrameOverlay(
-                borderColor = colors.border,
-                drawTop = isFirst,
-                drawBottom = isLast,
-                radius = GoatTokens.CardRadius,
-            ),
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .semantics {
+                this.selected = selected
+                if (isDir) {
+                    stateDescription = if (entry.expanded) "Expanded folder" else "Collapsed folder"
+                }
+            }
+            .clickable(onClick = onTap)
+            .padding(start = 8.dp + indentDp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = GoatTokens.MinTouchTarget)
-                .semantics {
-                    this.selected = selected
-                    if (isDir) {
-                        stateDescription = if (entry.expanded) "Expanded folder" else "Collapsed folder"
-                    }
-                }
-                .clickable(onClick = onTap)
-                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (indentDp > 0.dp) {
-                Spacer(modifier = Modifier.width(indentDp))
-            }
+        if (isDir) {
             Icon(
-                imageVector = if (isDir) Icons.Rounded.Folder else Icons.Rounded.Description,
+                imageVector = if (entry.expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = if (isDir) colors.foreground else colors.foregroundMuted,
-                modifier = Modifier.size(20.dp),
+                tint = colors.foregroundTertiary,
+                modifier = Modifier.size(16.dp),
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entry.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (entry.ignored) colors.foregroundMuted else colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                entry.sizeBytes?.let { bytes ->
-                    Text(
-                        text = formatByteSize(bytes),
-                        style = GoatTokens.TabularNumericStyle,
-                        color = colors.foregroundMuted,
-                    )
-                }
-            }
-            if (isDir) {
+            Icon(
+                imageVector = if (entry.expanded) Icons.Outlined.FolderOpen else Icons.Outlined.Folder,
+                contentDescription = null,
+                tint = colors.foregroundMuted,
+                modifier = Modifier.size(19.dp),
+            )
+        } else {
+            Spacer(modifier = Modifier.width(16.dp))
+            FileEntryTypeGlyph(name = entry.name)
+        }
+
+        Text(
+            text = entry.name,
+            style = GoatType.RowTitle.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = when {
+                selected -> colors.foreground
+                entry.ignored -> colors.foregroundTertiary
+                else -> colors.foreground
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+
+        if (isDir && onNavigateIntoDirectory != null && entry.expanded) {
+            IconButton(
+                onClick = onNavigateIntoDirectory,
+                modifier = Modifier.size(36.dp),
+            ) {
                 Icon(
-                    imageVector = if (entry.expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = colors.foregroundMuted,
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Open ${entry.name} folder",
+                    tint = colors.foregroundTertiary,
                     modifier = Modifier.size(18.dp),
                 )
-                if (onNavigateIntoDirectory != null) {
-                    IconButton(
-                        onClick = onNavigateIntoDirectory,
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "Open ${entry.name} folder",
-                            tint = colors.foregroundMuted,
-                        )
-                    }
-                }
             }
         }
-        if (!isLast) {
-            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+    }
+}
+
+/**
+ * Semantic file-type glyph matching RN `PierreEntryIcon` (e.g. green `M↓` for Markdown in
+ * `ThreadFiles--default-fixture-repo.png`, concise monochrome/semantic badges for source files).
+ */
+@Composable
+fun FileEntryTypeGlyph(
+    name: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val ext = name.substringAfterLast('.', "").lowercase()
+    val badge: Pair<String, Color>? = when (ext) {
+        "md", "mdx", "markdown" -> "M↓" to colors.diffAddForeground
+        "kt", "kts" -> "K" to colors.prMerged
+        "ts", "tsx" -> "TS" to colors.focus
+        "js", "jsx", "mjs", "cjs" -> "JS" to colors.warning
+        "rs" -> "RS" to colors.warning
+        "swift" -> "SW" to colors.attention
+        "json", "yaml", "yml", "toml" -> "{}" to colors.foregroundMuted
+        else -> null
+    }
+    Box(
+        modifier = modifier.width(20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (badge != null) {
+            Text(
+                text = badge.first,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
+                ),
+                color = badge.second,
+                maxLines = 1,
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.Description,
+                contentDescription = null,
+                tint = colors.foregroundMuted,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }
@@ -369,63 +542,4 @@ private fun FailClosedPreviewNotice(title: String, detail: String) {
         }
         Text(text = detail, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
     }
-}
-
-private fun fileGroupedRowShape(isFirst: Boolean, isLast: Boolean, radius: Dp): Shape =
-    RoundedCornerShape(
-        topStart = if (isFirst) radius else 0.dp,
-        topEnd = if (isFirst) radius else 0.dp,
-        bottomStart = if (isLast) radius else 0.dp,
-        bottomEnd = if (isLast) radius else 0.dp,
-    )
-
-private fun Modifier.drawFileGroupedFrameOverlay(
-    borderColor: Color,
-    drawTop: Boolean,
-    drawBottom: Boolean,
-    radius: Dp,
-): Modifier = drawWithContent {
-    drawContent()
-    val stroke = GoatTokens.BorderWidth.toPx()
-    val half = stroke / 2f
-    val r = radius.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
-    val left = half
-    val right = size.width - half
-    val top = half
-    val bottom = size.height - half
-    val style = Stroke(width = stroke)
-
-    if (drawTop && drawBottom) {
-        val path = Path().apply {
-            addRoundRect(RoundRect(left, top, right, bottom, r, r))
-        }
-        drawPath(path, color = borderColor, style = style)
-        return@drawWithContent
-    }
-
-    val topOffset = if (drawTop) r else 0f
-    val bottomOffset = if (drawBottom) r else 0f
-
-    if (drawTop) {
-        val topPath = Path().apply {
-            moveTo(left, top + r)
-            arcTo(Rect(left, top, left + 2f * r, top + 2f * r), 180f, 90f, false)
-            lineTo(right - r, top)
-            arcTo(Rect(right - 2f * r, top, right, top + 2f * r), 270f, 90f, false)
-        }
-        drawPath(topPath, color = borderColor, style = style)
-    }
-
-    if (drawBottom) {
-        val bottomPath = Path().apply {
-            moveTo(right, bottom - r)
-            arcTo(Rect(right - 2f * r, bottom - 2f * r, right, bottom), 0f, 90f, false)
-            lineTo(left + r, bottom)
-            arcTo(Rect(left, bottom - 2f * r, left + 2f * r, bottom), 90f, 90f, false)
-        }
-        drawPath(bottomPath, color = borderColor, style = style)
-    }
-
-    drawLine(borderColor, Offset(left, topOffset), Offset(left, size.height - bottomOffset), strokeWidth = stroke)
-    drawLine(borderColor, Offset(right, topOffset), Offset(right, size.height - bottomOffset), strokeWidth = stroke)
 }

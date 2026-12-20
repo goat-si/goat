@@ -4,26 +4,26 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.WrapText
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -33,25 +33,29 @@ import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -63,6 +67,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.ui.components.GoatFeedbackBanner
+import si.goat.mobile.ui.components.GoatMenuAction
+import si.goat.mobile.ui.components.GoatMenuGroup
+import si.goat.mobile.ui.components.GoatMenuItem
 import si.goat.mobile.ui.components.GoatStateCard
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -93,9 +100,13 @@ fun TerminalScreen(
     coreClient: GoatCoreClient,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
+    projectSubtitle: String? = null,
 ) {
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val inputFocusRequester = remember { FocusRequester() }
+    var pendingFocusAfterBrowse by remember { mutableStateOf(false) }
     val storeHolder: TerminalDestinationStoreHolder = viewModel()
     val destinationKey = "terminal:${coreClient::class.java.name}:${threadId.orEmpty()}"
     val viewModel = remember(storeHolder, destinationKey) {
@@ -146,7 +157,93 @@ fun TerminalScreen(
         )
     }
 
-    val hasActiveSession = state.activeSession != null
+    val activeSession = state.activeSession
+    val hasActiveSession = activeSession != null
+    val headerSubtitle = projectSubtitle?.takeIf { it.isNotBlank() }
+        ?: activeSession?.cwd?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+
+    val optionsMenuItems = remember(
+        state.sessions,
+        activeSession?.sessionId,
+        state.softWrapEnabled,
+        hasActiveSession,
+    ) {
+        buildList<GoatMenuItem> {
+            if (state.sessions.isNotEmpty()) {
+                add(
+                    GoatMenuGroup(
+                        id = "terminal-sessions",
+                        inline = true,
+                        items = state.sessions.map { session ->
+                            val folder = session.cwd.trimEnd('/').substringAfterLast('/').ifBlank { session.cwd }
+                            GoatMenuAction(
+                                id = "session:${session.sessionId}",
+                                title = session.metadata.title,
+                                subtitle = "${session.status.label} · $folder",
+                                icon = Icons.Outlined.Terminal,
+                                selected = session.sessionId == activeSession?.sessionId,
+                                onClick = { viewModel.selectSession(session.sessionId) },
+                            )
+                        },
+                    ),
+                )
+            }
+            add(
+                GoatMenuAction(
+                    id = "terminal-new",
+                    title = "Open new terminal",
+                    subtitle = headerSubtitle?.let { "Start another shell in $it" } ?: "Start another shell",
+                    icon = Icons.Rounded.Add,
+                    onClick = { viewModel.createSession() },
+                ),
+            )
+            add(
+                GoatMenuGroup(
+                    id = "terminal-tools",
+                    inline = true,
+                    items = listOf(
+                        GoatMenuAction(
+                            id = "terminal-copy",
+                            title = "Copy output",
+                            icon = Icons.Rounded.ContentCopy,
+                            enabled = hasActiveSession,
+                            onClick = {
+                                viewModel.copyActiveSessionOutput()?.let { text ->
+                                    clipboard.setText(AnnotatedString(text))
+                                }
+                            },
+                        ),
+                        GoatMenuAction(
+                            id = "terminal-wrap",
+                            title = if (state.softWrapEnabled) "Disable line wrap" else "Enable line wrap",
+                            icon = Icons.AutoMirrored.Rounded.WrapText,
+                            enabled = hasActiveSession,
+                            selected = state.softWrapEnabled,
+                            onClick = viewModel::toggleSoftWrap,
+                        ),
+                        GoatMenuAction(
+                            id = "terminal-clear",
+                            title = "Clear scrollback",
+                            icon = Icons.Rounded.DeleteOutline,
+                            enabled = hasActiveSession,
+                            onClick = viewModel::clearScrollback,
+                        ),
+                    ),
+                ),
+            )
+            add(
+                GoatMenuAction(
+                    id = "terminal-close",
+                    title = "Close terminal",
+                    subtitle = "Stops its shell and clears its history",
+                    icon = Icons.Rounded.Close,
+                    enabled = hasActiveSession,
+                    destructive = true,
+                    onClick = viewModel::requestKillActiveSession,
+                ),
+            )
+        }
+    }
 
     Column(
         modifier = modifier
@@ -156,85 +253,21 @@ fun TerminalScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        // PHIL-04 invariant header silhouette: all action slots stay fixed, dimmed in place when unavailable.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(GoatTokens.HeaderRowHeight)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = dismissDestination, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.foreground)
-            }
-            Text(
-                text = "Terminal",
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.foreground,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-            )
-            IconButton(
-                onClick = viewModel::toggleSoftWrap,
-                enabled = hasActiveSession,
-                modifier = Modifier
-                    .size(GoatTokens.MinTouchTarget)
-                    .semantics {
-                        stateDescription = if (state.softWrapEnabled) "Wrapped" else "Horizontal scroll"
-                    },
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.WrapText,
-                    contentDescription = if (state.softWrapEnabled) {
-                        "Disable line wrap"
-                    } else {
-                        "Enable line wrap"
-                    },
-                    tint = when {
-                        !hasActiveSession -> colors.foregroundTertiary
-                        state.softWrapEnabled -> colors.foreground
-                        else -> colors.foregroundMuted
-                    },
-                )
-            }
-            IconButton(
-                onClick = {
-                    viewModel.copyActiveSessionOutput()?.let { text ->
-                        clipboard.setText(AnnotatedString(text))
-                    }
-                },
-                enabled = hasActiveSession,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ContentCopy,
-                    contentDescription = "Copy terminal output",
-                    tint = if (hasActiveSession) colors.foreground else colors.foregroundTertiary,
-                )
-            }
-            IconButton(
-                onClick = viewModel::clearScrollback,
-                enabled = hasActiveSession,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Clear scrollback",
-                    tint = if (hasActiveSession) colors.foreground else colors.foregroundTertiary,
-                )
-            }
-            IconButton(
-                onClick = viewModel::requestKillActiveSession,
-                enabled = hasActiveSession,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Kill session",
-                    tint = if (hasActiveSession) colors.danger else colors.foregroundTertiary,
-                )
-            }
-        }
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+        TerminalScreenHeader(
+            subtitle = headerSubtitle,
+            browseMode = state.browseMode,
+            hasActiveSession = hasActiveSession,
+            optionsMenuItems = optionsMenuItems,
+            onBack = dismissDestination,
+            onToggleBrowseMode = {
+                if (!state.browseMode) {
+                    keyboard?.hide()
+                } else {
+                    pendingFocusAfterBrowse = true
+                }
+                viewModel.toggleBrowseMode()
+            },
+        )
 
         when (val load = state.loadState) {
             is TerminalLoadState.Idle, is TerminalLoadState.Loading -> Column(modifier = Modifier.padding(16.dp)) {
@@ -266,25 +299,16 @@ fun TerminalScreen(
                         )
                     }
                 } else {
-                    TerminalSessionTabsBar(
-                        sessions = state.sessions,
-                        activeSessionId = state.activeSession?.sessionId,
-                        onSelect = viewModel::selectSession,
-                        onCreate = { viewModel.createSession() },
-                    )
-                    HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-
-                    Column(
-                        modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        val active = state.activeSession
+                    val active = state.activeSession
+                    Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         if (state.showsDisconnectedBanner && active != null) {
                             Surface(
                                 shape = RoundedCornerShape(GoatTokens.CardRadius),
                                 color = colors.card,
                                 border = BorderStroke(GoatTokens.BorderWidth, colors.warningBorder),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
                             ) {
                                 Row(
                                     modifier = Modifier.padding(12.dp),
@@ -326,7 +350,9 @@ fun TerminalScreen(
                                 shape = RoundedCornerShape(GoatTokens.CardRadius),
                                 color = colors.dangerSurface,
                                 border = BorderStroke(GoatTokens.BorderWidth, colors.dangerBorder),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
                             ) {
                                 Column(
                                     modifier = Modifier.padding(12.dp),
@@ -368,8 +394,11 @@ fun TerminalScreen(
                                 message = state.bannerMessage.orEmpty(),
                                 isDanger = state.bannerIsError,
                                 onDismiss = viewModel::dismissBanner,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }
+
+                        val interactive = active?.status?.isInteractive == true && !state.browseMode
                         if (active != null) {
                             val activeIds = remember(state.sessions) { state.sessions.mapTo(mutableSetOf()) { it.sessionId } }
                             TerminalViewportCard(
@@ -378,37 +407,45 @@ fun TerminalScreen(
                                 softWrapEnabled = state.softWrapEnabled,
                                 pendingScrollToBottom = state.pendingScrollToBottomSessionId == active.sessionId,
                                 onScrollToBottomConsumed = viewModel::consumeScrollToBottom,
+                                commandPreview = state.commandInput,
+                                showCursor = !state.browseMode,
+                                onRequestFocus = if (interactive) {
+                                    {
+                                        inputFocusRequester.requestFocus()
+                                        keyboard?.show()
+                                    }
+                                } else {
+                                    null
+                                },
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        val interactive = active?.status?.isInteractive == true
-                        TerminalQuickKeysRow(
-                            enabled = interactive,
-                            ctrlModifierActive = state.ctrlModifierActive,
-                            onToggleCtrlModifier = viewModel::toggleCtrlModifier,
-                            onSendKey = viewModel::sendQuickKey,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedTextField(
+
+                        if (state.browseMode) {
+                            TerminalBrowseModeBar(
+                                onExitBrowseMode = {
+                                    pendingFocusAfterBrowse = true
+                                    viewModel.exitBrowseMode()
+                                },
+                            )
+                        } else {
+                            LaunchedEffect(pendingFocusAfterBrowse) {
+                                if (pendingFocusAfterBrowse) {
+                                    pendingFocusAfterBrowse = false
+                                    runCatching { inputFocusRequester.requestFocus() }
+                                    keyboard?.show()
+                                }
+                            }
+                            // Lightweight inline terminal input receiver feeding directly into the PTY while
+                            // preserving a clean full-bleed canvas (command text renders inline on the prompt
+                            // line inside TerminalViewportCard) and TalkBack / contact-sheet accessibility.
+                            BasicTextField(
                                 value = state.commandInput,
                                 onValueChange = viewModel::updateCommandInput,
                                 enabled = interactive,
                                 singleLine = true,
-                                placeholder = {
-                                    Text(
-                                        text = if (state.ctrlModifierActive) {
-                                            "Ctrl+ key (type a letter)…"
-                                        } else {
-                                            "Command or Enter…"
-                                        },
-                                        color = colors.foregroundTertiary,
-                                    )
-                                },
-                                textStyle = GoatTokens.MonoStyle,
+                                textStyle = GoatTokens.MonoStyle.copy(color = Color.Transparent),
+                                cursorBrush = SolidColor(Color.Transparent),
                                 keyboardOptions = KeyboardOptions(
                                     keyboardType = KeyboardType.Ascii,
                                     autoCorrectEnabled = false,
@@ -417,31 +454,42 @@ fun TerminalScreen(
                                 keyboardActions = KeyboardActions(
                                     onSend = { viewModel.submitCommand() },
                                 ),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = colors.focus,
-                                    unfocusedBorderColor = colors.border,
-                                    focusedContainerColor = colors.groupedCard,
-                                    unfocusedContainerColor = colors.groupedCard,
-                                    focusedTextColor = colors.foreground,
-                                    unfocusedTextColor = colors.foreground,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            )
-                            Button(
-                                onClick = viewModel::submitCommand,
-                                enabled = interactive,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.primary,
-                                    contentColor = colors.onPrimary,
-                                ),
                                 modifier = Modifier
-                                    .widthIn(min = 76.dp)
-                                    .height(GoatTokens.MinTouchTarget),
-                            ) {
-                                Text("Send")
-                            }
+                                    .fillMaxWidth()
+                                    .focusRequester(inputFocusRequester)
+                                    .padding(horizontal = 12.dp)
+                                    .semantics {
+                                        contentDescription = if (state.ctrlModifierActive) {
+                                            "Ctrl+ key (type a letter)…"
+                                        } else {
+                                            "Command or Enter…"
+                                        }
+                                    },
+                                decorationBox = { inner ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = if (state.ctrlModifierActive && state.commandInput.isEmpty()) 24.dp else 1.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        if (state.ctrlModifierActive && state.commandInput.isEmpty()) {
+                                            Text(
+                                                text = "Ctrl+ key (type a letter)…",
+                                                style = GoatTokens.MonoStyle,
+                                                color = colors.foregroundMuted,
+                                            )
+                                        }
+                                        Box(modifier = Modifier.alpha(0f)) { inner() }
+                                    }
+                                },
+                            )
+                            TerminalQuickKeysRow(
+                                enabled = interactive,
+                                ctrlModifierActive = state.ctrlModifierActive,
+                                onToggleCtrlModifier = viewModel::toggleCtrlModifier,
+                                onSendKey = viewModel::sendQuickKey,
+                                onDismissKeyboard = { keyboard?.hide() },
+                            )
                         }
                     }
                 }
