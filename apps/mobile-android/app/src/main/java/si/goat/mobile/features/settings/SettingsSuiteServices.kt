@@ -288,63 +288,6 @@ class UnconfiguredSettingsSuiteService : SettingsSuiteService {
 
     override suspend fun deleteAccount(email: String, phrase: String): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("deleteAccount"))
-
-    override suspend fun revokeWebSession(sessionId: String): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("revokeWebSession"))
-
-    override suspend fun revokeAllWebSessions(): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("revokeAllWebSessions"))
-
-    override suspend fun setChecklistDismissed(dismissed: Boolean): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("setChecklistDismissed"))
-
-    override suspend fun resetChecklistProgress(): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("resetChecklistProgress"))
-
-    override suspend fun reconnectMachine(machineId: String): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("reconnectMachine"))
-
-    override suspend fun refreshDecisions(includeClosed: Boolean): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("refreshDecisions"))
-
-    override suspend fun resetHostAppearance(): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("resetHostAppearance"))
-
-    override suspend fun requestNotificationPermission(): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("requestNotificationPermission"))
-
-    override suspend fun sendTestNotification(): M4CResult<Unit> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("sendTestNotification"))
-
-    override suspend fun setAgentAlertScope(scope: SettingsAgentAlertScope): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("setAgentAlertScope"))
-
-    override suspend fun loadVoiceModels(environmentId: String): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadVoiceModels"))
-
-    override suspend fun downloadVoiceModel(environmentId: String, modelId: String): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("downloadVoiceModel"))
-
-    override suspend fun selectVoiceModel(environmentId: String, modelId: String): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("selectVoiceModel"))
-
-    override suspend fun removeVoiceModel(environmentId: String, modelId: String): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("removeVoiceModel"))
-
-    override suspend fun linkVoiceModels(environmentId: String, path: String): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("linkVoiceModels"))
-
-    override suspend fun deleteArchivedThread(
-        environmentId: String,
-        threadId: String,
-    ): M4CResult<SettingsSuiteSnapshot> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("deleteArchivedThread"))
-
-    override suspend fun removeMemoryWithUndo(environmentId: String, memoryId: String): M4CResult<Pair<SettingsSuiteSnapshot, MemoryRemovedBackup>> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("removeMemoryWithUndo"))
-
-    override suspend fun undoRemoveMemory(environmentId: String, path: String, content: String): M4CResult<Pair<SettingsSuiteSnapshot, MemoryUndoResult>> =
-        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("undoRemoveMemory"))
 }
 
 class PreviewSettingsSuiteService(
@@ -481,51 +424,34 @@ class PreviewSettingsSuiteService(
         return M4CResult.Success(current)
     }
 
-    override suspend fun downloadVoiceModel(environmentId: String, modelId: String): M4CResult<SettingsSuiteSnapshot> {
-        val voice = current.voiceModelsByEnvironment[environmentId]
-            ?: return M4CResult.Failure(M4CServiceError.NotFound("Voice environment"))
-        if (voice.models.none { it.id == modelId }) {
-            return M4CResult.Failure(M4CServiceError.NotFound("Voice model"))
-        }
-        val updated = voice.copy(
-            models = voice.models.map { if (it.id == modelId) it.copy(installed = true) else it },
-            error = null,
-        )
-        current = current.copy(voiceModelsByEnvironment = current.voiceModelsByEnvironment + (environmentId to updated))
-        return M4CResult.Success(current)
-    }
-
-    override suspend fun selectVoiceModel(environmentId: String, modelId: String): M4CResult<SettingsSuiteSnapshot> {
+    private fun updatePreviewVoiceModel(
+        environmentId: String,
+        modelId: String,
+        requireInstalled: Boolean = false,
+        transform: (SettingsVoiceModel) -> SettingsVoiceModel,
+    ): M4CResult<SettingsSuiteSnapshot> {
         val voice = current.voiceModelsByEnvironment[environmentId]
             ?: return M4CResult.Failure(M4CServiceError.NotFound("Voice environment"))
         val target = voice.models.firstOrNull { it.id == modelId }
             ?: return M4CResult.Failure(M4CServiceError.NotFound("Voice model"))
-        if (!target.installed) {
+        if (requireInstalled && !target.installed) {
             return M4CResult.Failure(M4CServiceError.ValidationFailed("Install model before selecting it."))
         }
-        val updated = voice.copy(
-            models = voice.models.map { it.copy(selected = it.id == modelId) },
-            error = null,
-        )
+        val updated = voice.copy(models = voice.models.map(transform), error = null)
         current = current.copy(voiceModelsByEnvironment = current.voiceModelsByEnvironment + (environmentId to updated))
         return M4CResult.Success(current)
     }
 
-    override suspend fun removeVoiceModel(environmentId: String, modelId: String): M4CResult<SettingsSuiteSnapshot> {
-        val voice = current.voiceModelsByEnvironment[environmentId]
-            ?: return M4CResult.Failure(M4CServiceError.NotFound("Voice environment"))
-        if (voice.models.none { it.id == modelId }) {
-            return M4CResult.Failure(M4CServiceError.NotFound("Voice model"))
+    override suspend fun downloadVoiceModel(environmentId: String, modelId: String) =
+        updatePreviewVoiceModel(environmentId, modelId) { if (it.id == modelId) it.copy(installed = true) else it }
+
+    override suspend fun selectVoiceModel(environmentId: String, modelId: String) =
+        updatePreviewVoiceModel(environmentId, modelId, requireInstalled = true) { it.copy(selected = it.id == modelId) }
+
+    override suspend fun removeVoiceModel(environmentId: String, modelId: String) =
+        updatePreviewVoiceModel(environmentId, modelId) {
+            if (it.id == modelId) it.copy(installed = false, selected = false, linkedFrom = null) else it
         }
-        val updated = voice.copy(
-            models = voice.models.map {
-                if (it.id == modelId) it.copy(installed = false, selected = false, linkedFrom = null) else it
-            },
-            error = null,
-        )
-        current = current.copy(voiceModelsByEnvironment = current.voiceModelsByEnvironment + (environmentId to updated))
-        return M4CResult.Success(current)
-    }
 
     override suspend fun linkVoiceModels(environmentId: String, path: String): M4CResult<SettingsSuiteSnapshot> {
         val trimmed = path.trim()
