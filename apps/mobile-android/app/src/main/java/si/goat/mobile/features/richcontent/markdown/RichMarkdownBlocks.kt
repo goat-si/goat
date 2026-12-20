@@ -416,18 +416,36 @@ internal fun tableCells(line: String): List<String> {
         if (ch == '`') {
             var run = 0
             while (i + run < n && trimmed[i + run] == '`') run++
+            val escapedBacktick = inCodeTicks == 0 && run == 1 && countPrecedingBackslashes(trimmed, i) % 2 == 1
             current.append(trimmed, i, i + run)
-            inCodeTicks = when {
-                inCodeTicks == 0 -> run
-                inCodeTicks == run -> 0
-                else -> inCodeTicks
+            if (!escapedBacktick) {
+                inCodeTicks = when {
+                    inCodeTicks == 0 && hasMatchingBackticks(trimmed, i + run, run) -> run
+                    inCodeTicks == run -> 0
+                    else -> inCodeTicks
+                }
             }
             i += run
             continue
         }
-        if (inCodeTicks == 0 && ch == '\\' && i + 1 < n && trimmed[i + 1] == '|') {
-            current.append('|')
-            i += 2
+        if (inCodeTicks == 0 && ch == '\\') {
+            var slashCount = 0
+            while (i + slashCount < n && trimmed[i + slashCount] == '\\') slashCount++
+            if (i + slashCount < n && trimmed[i + slashCount] == '|') {
+                if (slashCount % 2 == 1) {
+                    // Odd backslash run escapes the pipe: keep preceding backslashes (slashCount - 1) and literal '|'.
+                    repeat(slashCount - 1) { current.append('\\') }
+                    current.append('|')
+                    i += slashCount + 1
+                } else {
+                    // Even backslash run ends before a real cell separator '|'.
+                    repeat(slashCount) { current.append('\\') }
+                    i += slashCount
+                }
+                continue
+            }
+            repeat(slashCount) { current.append('\\') }
+            i += slashCount
             continue
         }
         if (inCodeTicks == 0 && ch == '|') {
@@ -443,13 +461,33 @@ internal fun tableCells(line: String): List<String> {
     return cells
 }
 
+private fun countPrecedingBackslashes(text: String, index: Int): Int {
+    var count = 0
+    var pos = index - 1
+    while (pos >= 0 && text[pos] == '\\') {
+        count++
+        pos--
+    }
+    return count
+}
+
+private fun hasMatchingBackticks(text: String, start: Int, tickCount: Int): Boolean {
+    var i = start
+    val n = text.length
+    while (i < n) {
+        if (text[i] == '`') {
+            var run = 0
+            while (i + run < n && text[i + run] == '`') run++
+            if (run == tickCount) return true
+            i += run
+        } else {
+            i++
+        }
+    }
+    return false
+}
+
 private fun isEscapedTrailingPipe(text: String): Boolean {
     if (!text.endsWith('|')) return false
-    var backslashes = 0
-    var idx = text.length - 2
-    while (idx >= 0 && text[idx] == '\\') {
-        backslashes++
-        idx--
-    }
-    return backslashes % 2 == 1
+    return countPrecedingBackslashes(text, text.length - 1) % 2 == 1
 }

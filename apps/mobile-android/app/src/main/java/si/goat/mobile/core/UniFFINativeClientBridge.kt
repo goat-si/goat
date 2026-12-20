@@ -12,6 +12,7 @@ import si.goat.mobile.core.UniFFINativeClientParsers.parseQuiesceReport
 import si.goat.mobile.core.UniFFIReflectionSupport.constructRecord
 import si.goat.mobile.core.UniFFIReflectionSupport.enumConstant
 import si.goat.mobile.core.UniFFIReflectionSupport.hasProperty
+import si.goat.mobile.core.UniFFIReflectionSupport.hasWritableProperty
 import si.goat.mobile.core.UniFFIReflectionSupport.invokeInstance
 import si.goat.mobile.core.UniFFIReflectionSupport.invokeStatic
 import si.goat.mobile.core.UniFFIReflectionSupport.loadClassOrNull
@@ -746,19 +747,24 @@ class UniFFINativeClientBridge private constructor(
 
             // Prefer mutating UniFFI-generated Kotlin `var` setters directly on the Rust-defaulted
             // records so newly added Rust fields (e.g. `directHintsPath` from LANE-RS-3) are
-            // preserved automatically without positional constructor coupling.
-            val penMutated = writeProperty(penTransport, "channel", ffiPenChannel) &&
-                writeProperty(penTransport, "maxActiveSockets", maxActive) &&
+            // preserved automatically without positional constructor coupling. Check writability
+            // up-front so mixed mutable/immutable records are never partially mutated.
+            val canMutateInPlace = hasWritableProperty(penTransport, "channel") &&
+                hasWritableProperty(penTransport, "maxActiveSockets") &&
+                hasWritableProperty(penTransport, "maxPendingOpens") &&
+                (shellStorePath == null || hasWritableProperty(baseConfig, "shellStorePath"))
+            if (canMutateInPlace) {
+                writeProperty(penTransport, "channel", ffiPenChannel)
+                writeProperty(penTransport, "maxActiveSockets", maxActive)
                 writeProperty(penTransport, "maxPendingOpens", maxPending)
-            if (penMutated) {
                 if (directHintsPath != null) {
                     writeProperty(penTransport, "directHintsPath", directHintsPath)
                 }
-                val shellOk = shellStorePath == null || writeProperty(baseConfig, "shellStorePath", shellStorePath)
-                if (shellOk) {
-                    writeProperty(baseConfig, "penTransport", penTransport)
-                    return baseConfig
+                if (shellStorePath != null) {
+                    writeProperty(baseConfig, "shellStorePath", shellStorePath)
                 }
+                writeProperty(baseConfig, "penTransport", penTransport)
+                return baseConfig
             }
 
             val hasDirectHints = hasProperty(penTransport, "directHintsPath")

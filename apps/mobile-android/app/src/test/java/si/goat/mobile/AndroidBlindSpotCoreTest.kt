@@ -192,6 +192,20 @@ class AndroidBlindSpotCoreTest {
             pairImePartial.contentBottomWindowPx <= windowHeight - imeBottom + 1f,
         )
 
+        // Drag-to-dismiss / Hidden offset beyond Detent(0) must cap clamping at Detent(0) so
+        // sheet content and primary CTAs slide smoothly off-screen instead of crushing to 0px.
+        val pairDismissDragging = computeDetentSheetImeGeometry(
+            windowHeightPx = windowHeight,
+            fractions = listOf(0.55f, 0.70f),
+            imeBottomPx = 0,
+            navBottomPx = navBottom,
+            currentOffsetPx = pairClosed.surfaceHeightPx,
+        )
+        assertTrue(
+            "Hidden/dismissing sheet must keep Detent(0) visible height (> 0px), was ${pairDismissDragging.visibleContentHeightPx}",
+            pairDismissDragging.visibleContentHeightPx >= 1000,
+        )
+
         // FitToContents sheet with IME open also stays above keyboard.
         val fitIme = computeDetentSheetImeGeometry(
             windowHeightPx = windowHeight,
@@ -370,6 +384,10 @@ class AndroidBlindSpotCoreTest {
             listOf("`string | number`", "C:\\Users\\me", "a|b"),
             tableCells("| `string | number` | C:\\Users\\me | a\\|b |"),
         )
+        // Unclosed / escaped backticks and even backslash runs before '|' must not swallow columns.
+        assertEquals(listOf("`", "a", "b"), tableCells("| ` | a | b |"))
+        assertEquals(listOf("\\`", "a", "b"), tableCells("| \\` | a | b |"))
+        assertEquals(listOf("C:\\\\", "next"), tableCells("|C:\\\\|next|"))
         assertEquals(
             listOf(TableColumnAlignment.START, TableColumnAlignment.CENTER, TableColumnAlignment.END, TableColumnAlignment.START),
             parseTableAlignments("|:---|:---:|---:|---|"),
@@ -418,6 +436,12 @@ class AndroidBlindSpotCoreTest {
         val triItalic = tri.spanStyles.first { it.item.fontStyle == FontStyle.Italic }
         assertEquals("강조", tri.text.substring(triBold.start, triBold.end))
         assertEquals("강조", tri.text.substring(triItalic.start, triItalic.end))
+
+        // **bold *and italic*** (bold ending with nested italic must not leak trailing '*')
+        val endItalic = inlineMarkdown("**bold *and italic***", colors)
+        assertEquals("bold and italic", endItalic.text)
+        val endItalicSpan = endItalic.spanStyles.first { it.item.fontStyle == FontStyle.Italic }
+        assertEquals("and italic", endItalic.text.substring(endItalicSpan.start, endItalicSpan.end))
 
         // __결론__은 (Korean particle after __ must still close while snake_case_name stays literal)
         val under = inlineMarkdown("__결론__은 snake_case_name이다", colors)
@@ -472,6 +496,72 @@ class AndroidBlindSpotCoreTest {
         assertEquals(64u, withUnsigned.maxActiveSockets)
         assertNull(withUnsigned.directHintsPath)
         assertEquals(10_000uL, withUnsigned.timeoutMs)
+
+        // Trailing UInt default (JVM `int`) must select the true `$default` ctor, NOT the primary value-class ctor.
+        val trailingUInt = UniFFIReflectionSupport.constructRecord(
+            SampleTrailingUIntDefaultedRecord::class.java,
+            "release",
+            64u,
+        ) as SampleTrailingUIntDefaultedRecord
+        assertEquals("release", trailingUInt.channel)
+        assertEquals(64u, trailingUInt.maxActiveSockets)
+        assertNull(trailingUInt.directHintsPath)
+        assertEquals(300u, trailingUInt.ttlSecs)
+
+        // Value-class record with NO default arguments must throw NoSuchMethodException, never stuff 0u.
+        var threwNoSuchMethod = false
+        try {
+            UniFFIReflectionSupport.constructRecord(
+                SampleNoDefaultUIntRecord::class.java,
+                "release",
+                64u,
+            )
+        } catch (_: NoSuchMethodException) {
+            threwNoSuchMethod = true
+        }
+        assertTrue(
+            "Missing required UInt arg on non-defaulted value-class record must throw NoSuchMethodException",
+            threwNoSuchMethod,
+        )
+    }
+
+    @Test
+    fun lifecycleDrainRecoversEvenIfErrorReporterThrows() {
+        val pending = ArrayDeque<Runnable>()
+        val manualExec = Executor { pending.addLast(it) }
+        var throwOnce = true
+        val driver = GoatAndroidLifecycleDriver(
+            executor = manualExec,
+            errorReporter = { _, _ ->
+                if (throwOnce) {
+                    throwOnce = false
+                    throw RuntimeException("reporter boom")
+                }
+            },
+        )
+        val events = mutableListOf<String>()
+        val broken = object : GoatLifecycleParticipant {
+            override fun willResignActive() = Unit
+            override fun didEnterBackground() = Unit
+            override fun willEnterForeground() = error("participant boom")
+            override fun didBecomeActive() = Unit
+        }
+        val healthy = object : GoatLifecycleParticipant {
+            override fun willResignActive() { events += "willResignActive" }
+            override fun didEnterBackground() { events += "didEnterBackground" }
+            override fun willEnterForeground() { events += "willEnterForeground" }
+            override fun didBecomeActive() { events += "didBecomeActive" }
+        }
+        driver.registerLifecycleParticipant(broken)
+        driver.registerLifecycleParticipant(healthy)
+        val owner = FakeLifecycleOwner()
+        driver.onStart(owner)
+        driver.onResume(owner)
+
+        while (pending.isNotEmpty()) {
+            runCatching { pending.removeFirst().run() }
+        }
+        assertTrue("Subsequent lifecycle dispatch must still drain after reporter throws: $events", events.contains("didBecomeActive"))
     }
 
     @Test
@@ -637,6 +727,19 @@ class AndroidBlindSpotCoreTest {
         val maxActiveSockets: UInt,
         val directHintsPath: String? = null,
         val timeoutMs: ULong = 10_000uL,
+    )
+
+    data class SampleTrailingUIntDefaultedRecord(
+        val channel: String,
+        val maxActiveSockets: UInt,
+        val directHintsPath: String? = null,
+        val ttlSecs: UInt = 300u,
+    )
+
+    data class SampleNoDefaultUIntRecord(
+        val channel: String,
+        val maxActiveSockets: UInt,
+        val maxPendingOpens: UInt,
     )
 
     data class FakeLaneRs3PenTransportConfig(

@@ -197,6 +197,9 @@ internal object UniFFIReflectionSupport {
     fun hasProperty(target: Any, propertyName: String): Boolean =
         resolvePropertyAccessor(target.javaClass, propertyName) !is PropertyAccessor.Missing
 
+    fun hasWritableProperty(target: Any, propertyName: String): Boolean =
+        resolvePropertySetter(target.javaClass, propertyName) != null
+
     /**
      * Mutates a Kotlin `var` property via its JVM setter (`set<Prop>` or `@JvmInline` mangled
      * `set<Prop>-<hash>`). Returns `false` if no setter exists (e.g. an immutable `val` record).
@@ -364,7 +367,8 @@ internal object UniFFIReflectionSupport {
         val cached = defaultCtorLookupCache[lookupKey]
         if (cached != null) return cached as? DefaultCtorMatch
 
-        val resolved = constructorsFor(clazz)
+        val allCtors = constructorsFor(clazz)
+        val resolved = allCtors
             .asSequence()
             .filter { meta -> meta.hasMarker && meta.paramTypes.lastOrNull() == marker }
             .mapNotNull { meta ->
@@ -379,6 +383,18 @@ internal object UniFFIReflectionSupport {
                         return@mapNotNull null
                     }
                 }
+                // A true Kotlin synthetic `$default` constructor ALWAYS accompanies a base
+                // (non-default) constructor whose non-marker parameter types exactly match
+                // `meta.paramTypes[0 until fieldCount]`. Requiring this companion base constructor
+                // prevents misclassifying a value-class primary constructor with a trailing
+                // `Int`/`UInt` field (`(..., int, DefaultConstructorMarker)`) as a `$default` ctor.
+                val hasMatchingBaseCtor = allCtors.any { base ->
+                    if (base.ctor == meta.ctor) return@any false
+                    val baseFieldCount = if (base.hasMarker) base.paramTypes.size - 1 else base.paramTypes.size
+                    if (baseFieldCount != fieldCount) return@any false
+                    (0 until fieldCount).all { idx -> base.paramTypes[idx] == meta.paramTypes[idx] }
+                }
+                if (!hasMatchingBaseCtor) return@mapNotNull null
                 val prefixMatches = args.indices.all { i -> isParamCompatible(meta.paramTypes[i], args[i]) }
                 if (!prefixMatches) return@mapNotNull null
                 DefaultCtorMatch(meta = meta, fieldCount = fieldCount, maskCount = maskCount)

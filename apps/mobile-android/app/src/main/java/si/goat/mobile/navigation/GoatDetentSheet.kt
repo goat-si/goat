@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -129,7 +130,12 @@ internal fun computeDetentSheetImeGeometry(
             anchors[SheetAnchor.Detent(index)] = offset
         }
     }
-    val clampedOffsetPx = if (fitsContent) 0f else currentOffsetPx.coerceIn(0f, surfaceHeightPx)
+    val lowestOpenDetentOffsetPx = if (fitsContent) {
+        0f
+    } else {
+        anchors[SheetAnchor.Detent(0)] ?: 0f
+    }
+    val clampedOffsetPx = if (fitsContent) 0f else currentOffsetPx.coerceIn(0f, lowestOpenDetentOffsetPx)
     val maxReserve = surfaceHeightPx.roundToInt().coerceAtLeast(0)
     val contentBottomReservePx = (clampedOffsetPx.roundToInt() + bottomInsetPx).coerceIn(0, maxReserve)
     val visibleContentHeightPx = (maxReserve - contentBottomReservePx).coerceAtLeast(0)
@@ -216,6 +222,7 @@ internal fun GoatDetentSheet(
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val navBottomPx = WindowInsets.navigationBars.getBottom(density)
     val imeVisible = imeBottomPx > 0
+    val latestImeVisible by rememberUpdatedState(imeVisible)
     val bottomInsetPx = maxOf(imeBottomPx, navBottomPx).coerceAtLeast(0)
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -295,17 +302,32 @@ internal fun GoatDetentSheet(
         ) {
             Column(
                 Modifier.layout { measurable, constraints ->
-                    val rawOffset = state.offset.takeUnless { it.isNaN() } ?: 0f
+                    // Cap offset clamping at the lowest open detent (Detent(0)) so Hidden, open/close
+                    // animations, and drag-to-dismiss slide the sheet smoothly without crushing
+                    // visibleMaxHeight to 0px or re-measuring nested lists on every dismiss pixel.
+                    val lowestOpenDetentOffset = if (fitsContent) {
+                        0f
+                    } else {
+                        state.anchors.positionOf(SheetAnchor.Detent(0))
+                            .takeUnless { it.isNaN() }
+                            ?.coerceIn(0f, constraints.maxHeight.toFloat())
+                            ?: ((effectiveTallest - (fractions.firstOrNull() ?: effectiveTallest)) * windowHeight)
+                                .coerceIn(0f, constraints.maxHeight.toFloat())
+                    }
+                    val rawOffset = state.offset.takeUnless { it.isNaN() } ?: lowestOpenDetentOffset
                     val clampedOffset = if (fitsContent) {
                         0f
                     } else {
-                        rawOffset.coerceIn(0f, constraints.maxHeight.toFloat())
+                        rawOffset.coerceIn(0f, lowestOpenDetentOffset)
                     }
                     val bottomReserve = (clampedOffset.roundToInt() + bottomInsetPx)
                         .coerceIn(0, constraints.maxHeight)
                     val visibleMaxHeight = (constraints.maxHeight - bottomReserve).coerceAtLeast(0)
                     val childConstraints = if (fitsContent) {
-                        constraints.copy(maxHeight = visibleMaxHeight)
+                        constraints.copy(
+                            minHeight = constraints.minHeight.coerceAtMost(visibleMaxHeight),
+                            maxHeight = visibleMaxHeight,
+                        )
                     } else {
                         constraints.copy(
                             minHeight = visibleMaxHeight.coerceAtMost(constraints.maxHeight),
@@ -334,15 +356,23 @@ internal fun GoatDetentSheet(
     LaunchedEffect(imeVisible, fractions) {
         if (imeVisible && !fitsContent && !dismissed) {
             val expandedAnchor = SheetAnchor.Detent(fractions.lastIndex)
-            snapshotFlow { state.anchors.hasAnchorFor(expandedAnchor) }.first { it }
-            if (!dismissed && state.currentValue != SheetAnchor.Hidden) {
+            // Wait until anchors exist and the sheet is opening or already open (or dismissed),
+            // so IME opening during entry or pre-opened IME never gets skipped while currentValue is Hidden.
+            snapshotFlow {
+                dismissed || (
+                    state.anchors.hasAnchorFor(expandedAnchor) &&
+                        (state.currentValue != SheetAnchor.Hidden || state.targetValue != SheetAnchor.Hidden)
+                    )
+            }.first { it }
+            if (!dismissed && (state.currentValue != SheetAnchor.Hidden || state.targetValue != SheetAnchor.Hidden)) {
                 state.animateTo(expandedAnchor)
             }
         }
     }
 
     LaunchedEffect(state) {
-        // Open at the first detent once the anchors exist, then report a drag to hidden as a dismissal.
+        // Open at the first detent (or expanded detent if IME is already visible) once the anchors exist,
+        // then report a drag to hidden as a dismissal.
         snapshotFlow { state.anchors.size }.first { it > 1 }
         watchSheetDismissal(
             restingHidden = snapshotFlow {
@@ -350,7 +380,14 @@ internal fun GoatDetentSheet(
                 val offset = state.offset
                 !hidden.isNaN() && !offset.isNaN() && offset >= hidden - 0.5f && !state.isAnimationRunning && !fingerDown
             },
-            open = { state.animateTo(SheetAnchor.Detent(0)) },
+            open = {
+                val target = if (latestImeVisible && !fitsContent) {
+                    SheetAnchor.Detent(fractions.lastIndex)
+                } else {
+                    SheetAnchor.Detent(0)
+                }
+                state.animateTo(target)
+            },
             blocksDismiss = blocksDismiss,
             isDismissed = { dismissed },
             dismiss = dismissOnce,

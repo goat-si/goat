@@ -24,7 +24,7 @@ data class InlineMarkdownColors(
 data class InlineImageMatch(val range: IntRange, val source: String, val alt: String, val title: String?)
 
 private val ANGLE_AUTOLINK = Regex("""<(https?://[^>\s]+)>""", RegexOption.IGNORE_CASE)
-private val BARE_THREAD_LINK = Regex("""(?<![\w/])(?:goat-thread|t3-thread)://v1/[^\s<>()\[\]'"`\u1100-\u11FF\u3000-\u318F\u4E00-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]*[^\s<>()\[\]'"`.,;:!?\u1100-\u11FF\u3000-\u318F\u4E00-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]""")
+private val BARE_THREAD_LINK = Regex("""(?<![\w/])(?:goat-thread|t3-thread)://v1/[^\s<>()\[\]'"`\u1100-\u11FF\u3000-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]*[^\s<>()\[\]'"`.,;:!?\u1100-\u11FF\u3000-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]""")
 private const val MAX_INLINE_DEPTH = 16
 
 internal fun isCjkOrHangulChar(ch: Char): Boolean {
@@ -321,7 +321,7 @@ private fun findClose(text: String, from: Int, delimiter: String): Int {
     val len = text.length
     val dLen = delimiter.length
     val single = dLen == 1
-    val startsWithNestedItalicStar = delimiter == "**" && from < len && text[from] == '*'
+    var unclosedInnerStar = false
     var index = from
     while (index + dLen <= len) {
         val ch = text[index]
@@ -344,14 +344,26 @@ private fun findClose(text: String, from: Int, delimiter: String): Int {
                 continue
             }
         }
+        if (delimiter == "**" && ch == '*' && text.getOrNull(index + 1) != '*') {
+            val canOpen = index + 1 < len && !text[index + 1].isWhitespace()
+            val canClose = index > from && !text[index - 1].isWhitespace()
+            if (!unclosedInnerStar && canOpen) {
+                unclosedInnerStar = true
+            } else if (unclosedInnerStar && canClose) {
+                unclosedInnerStar = false
+            }
+            index++
+            continue
+        }
         if (text.startsWith(delimiter, index)) {
             val doubled = single && (text.getOrNull(index + 1) == delimiter[0] || text.getOrNull(index - 1) == delimiter[0])
             if (index > from && !text[index - 1].isWhitespace() && !doubled &&
                 (delimiter[0] != '_' || index + dLen >= len || !isAsciiOrLatinWordChar(text[index + dLen]))
             ) {
-                // Only shift for genuine ***bold italic*** (opener started with inner '*'), never for
-                // adjacent spans like **결론:***참고* or **A****B**.
-                if (startsWithNestedItalicStar &&
+                // Only shift for ***bold italic*** or **bold *and italic*** where an inner '*' is open,
+                // never for adjacent spans like **결론:***참고* or **A****B**.
+                if (delimiter == "**" &&
+                    unclosedInnerStar &&
                     index + 2 < len &&
                     text[index + 2] == '*' &&
                     (index + 3 >= len || text[index + 3] != '*')

@@ -389,15 +389,32 @@ class GoatAndroidLifecycleDriver(
     }
 
     private fun drainPendingDispatches() {
-        while (true) {
-            val next = synchronized(lock) {
-                if (pendingDispatches.isEmpty()) {
-                    drainScheduled = false
-                    return
+        var finishedCleanly = false
+        try {
+            while (true) {
+                val next = synchronized(lock) {
+                    if (pendingDispatches.isEmpty()) {
+                        drainScheduled = false
+                        finishedCleanly = true
+                        return
+                    }
+                    pendingDispatches.removeFirst()
                 }
-                pendingDispatches.removeFirst()
+                guarded("drainPendingDispatches", next)
             }
-            guarded("drainPendingDispatches", next)
+        } finally {
+            if (!finishedCleanly) {
+                val shouldReschedule = synchronized(lock) {
+                    drainScheduled = false
+                    if (pendingDispatches.isNotEmpty()) {
+                        drainScheduled = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                scheduleDrainIfNeeded(shouldReschedule)
+            }
         }
     }
 
