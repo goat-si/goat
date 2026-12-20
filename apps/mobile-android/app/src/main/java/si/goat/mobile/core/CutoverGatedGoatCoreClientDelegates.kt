@@ -105,6 +105,10 @@ internal class CutoverGatedGoatCoreClientDelegates(
     GoatMemoryClient,
     GoatBotLibraryClient,
     GoatRemoteMachinesSource,
+    LiveTerminalStreamClient,
+    PushRegistrationClient,
+    ClientPresenceClient,
+    OAuthCallbackClient,
     LiveViewHostRpc {
 
     lateinit var resolveClient: suspend () -> GoatCoreClient?
@@ -115,6 +119,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
 
     private val linkFlows = ConcurrentHashMap<String, StateFlow<EnvironmentLinkPhase>>()
     private val awaitingFlows = ConcurrentHashMap<String, StateFlow<Boolean>>()
+    private val terminalSessionFlows = ConcurrentHashMap<String, StateFlow<TerminalSessionItem?>>()
 
     private fun currentClient(): GoatCoreClient? =
         if (isAllowed(cutoverState.value)) resolvedClientFlow.value else null
@@ -226,7 +231,74 @@ internal class CutoverGatedGoatCoreClientDelegates(
             gatedM4c { svc(it).refreshFromLocalState() }
     }
 
+    // ThreadsTerminalClient
+    override suspend fun loadThreadsTerminals(): CoreValueResult<List<ThreadsTerminalSummary>> {
+        val client = resolveClient() as? ThreadsTerminalClient
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Terminals unavailable." }, isUnavailable = true)
+        return client.loadThreadsTerminals()
+    }
+
+    // LiveTerminalStreamClient
+    override fun observeTerminalSession(sessionId: String): StateFlow<TerminalSessionItem?> =
+        terminalSessionFlows.computeIfAbsent(sessionId) { id ->
+            combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
+                .flatMapLatest { (state, client) ->
+                    val stream = if (isAllowed(state)) client as? LiveTerminalStreamClient else null
+                    stream?.observeTerminalSession(id) ?: flowOf(null)
+                }
+                .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), null)
+        }
+
+    override suspend fun resizeTerminalSession(
+        sessionId: String,
+        cols: Int,
+        rows: Int,
+        threadId: String?,
+    ): CoreValueResult<TerminalDimensions> {
+        val client = resolveClient() as? LiveTerminalStreamClient
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Terminals unavailable." }, isUnavailable = true)
+        return client.resizeTerminalSession(sessionId, cols, rows, threadId)
+    }
+
+    // PushRegistrationClient
+    override val pushRegistrationState: StateFlow<PushRegistrationState> =
+        combine(cutoverState, resolvedClientFlow) { state, client ->
+            if (isAllowed(state)) client as? PushRegistrationClient else null
+        }.flatMapLatest { it?.pushRegistrationState ?: flowOf(PushRegistrationState()) }
+            .stateIn(scope, SharingStarted.Eagerly, PushRegistrationState())
+
+    override suspend fun registerFcmPushToken(token: String, environmentId: String?): CoreActionResult {
+        val client = resolveClient() as? PushRegistrationClient
+            ?: return CoreActionResult.Unavailable(gateMessage().ifBlank { "Push registration unavailable." })
+        return client.registerFcmPushToken(token, environmentId)
+    }
+
+    override suspend fun unregisterFcmPushToken(environmentId: String?): CoreActionResult {
+        val client = resolveClient() as? PushRegistrationClient
+            ?: return CoreActionResult.Unavailable(gateMessage().ifBlank { "Push registration unavailable." })
+        return client.unregisterFcmPushToken(environmentId)
+    }
+
+    // ClientPresenceClient
+    override fun setActiveThreadPresence(environmentId: String, rawThreadId: String) {
+        (currentClient() as? ClientPresenceClient)?.setActiveThreadPresence(environmentId, rawThreadId)
+    }
+
+    override fun clearActiveThreadPresence(environmentId: String?, rawThreadId: String?) {
+        (currentClient() as? ClientPresenceClient)?.clearActiveThreadPresence(environmentId, rawThreadId)
+    }
+
+    // OAuthCallbackClient
+    override suspend fun handleOAuthCallback(callbackUrl: String): CoreValueResult<CloudAccountSnapshot> {
+        val client = resolveClient() as? OAuthCallbackClient
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "OAuth sign-in is unavailable." }, isUnavailable = true)
+        return client.handleOAuthCallback(callbackUrl)
+    }
+
     // LiveViewHostRpc
+    override val liveViewDispatcher: kotlinx.coroutines.CoroutineDispatcher
+        get() = (currentClient() as? LiveViewHostRpc)?.liveViewDispatcher ?: kotlinx.coroutines.Dispatchers.IO
+
     override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?): CoreValueResult<String> {
         val client = resolveClient() as? LiveViewHostRpc
             ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Live view host is unavailable." }, isUnavailable = true)
@@ -236,8 +308,35 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override fun subscribeLiveViewTopic(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean =
         (currentClient() as? LiveViewHostRpc)?.subscribeLiveViewTopic(scopeId, environmentId, topic, params) == true
 
+    override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String? =
+        (currentClient() as? LiveViewHostRpc)?.subscribeLiveViewTopicWithId(scopeId, environmentId, topic, params)
+
     override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) {
         (currentClient() as? LiveViewHostRpc)?.unsubscribeLiveViewTopic(environmentId, subId)
+    }
+
+    override fun registerPreviewFrameListener(subId: String, listener: (JSONObject) -> Unit): AutoCloseable =
+        (currentClient() as? LiveViewHostRpc)?.registerPreviewFrameListener(subId, listener) ?: AutoCloseable {}
+
+    override fun registerLiveViewControlListener(threadId: String, listener: (JSONObject) -> Unit): AutoCloseable =
+        (currentClient() as? LiveViewHostRpc)?.registerLiveViewControlListener(threadId, listener) ?: AutoCloseable {}
+
+    override suspend fun performDeviceHttpGet(environmentId: String?, path: String): CoreValueResult<String> {
+        val client = resolveClient() as? LiveViewHostRpc
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Device preview HTTP is unavailable." }, isUnavailable = true)
+        return client.performDeviceHttpGet(environmentId, path)
+    }
+
+    override suspend fun performDeviceHttpPost(environmentId: String?, path: String, bodyJson: String): CoreValueResult<String> {
+        val client = resolveClient() as? LiveViewHostRpc
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Device preview HTTP is unavailable." }, isUnavailable = true)
+        return client.performDeviceHttpPost(environmentId, path, bodyJson)
+    }
+
+    override suspend fun fetchDeviceHttpBytes(environmentId: String?, path: String): CoreValueResult<Pair<ByteArray, String>> {
+        val client = resolveClient() as? LiveViewHostRpc
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Device preview HTTP is unavailable." }, isUnavailable = true)
+        return client.fetchDeviceHttpBytes(environmentId, path)
     }
 
     // GitHostCalls
@@ -547,6 +646,5 @@ internal class CutoverGatedGoatCoreClientDelegates(
         val client = resolveClient() as? GoatBotLibraryClient
             ?: throw IllegalStateException(gateMessage().ifBlank { "Bot library unavailable." })
         return client.readBotLibraryFile(environmentId, relativePath)
->>>>>>> cf122f769a1192096e6247cb1aee4a87f1dc690e
     }
 }

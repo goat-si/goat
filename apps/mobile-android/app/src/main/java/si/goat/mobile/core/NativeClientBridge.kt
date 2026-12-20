@@ -228,6 +228,12 @@ interface NativeClientBridge {
         sendViaPen: Boolean = true,
     ): NativeRpcOutboundFrame
 
+    fun unsubscribeStream(
+        socketId: String,
+        subscriptionId: String,
+        sendViaPen: Boolean = true,
+    ): NativeRpcOutboundFrame? = null
+
     fun sendRawTextFrame(socketId: String, payloadJson: String)
 
     fun ingestRawFrame(
@@ -256,6 +262,50 @@ interface NativeClientBridge {
     ): PenPairingHttpResponse
 
     fun pairClose(pairingId: String)
+
+    // Pen Cloud Auth & Push Gateway (backed by Rust PenPairingService UniFFI)
+    fun startDeviceLogin(
+        noiseKeyB64: String,
+        loginUrl: String,
+        provider: String,
+        deviceName: String,
+        timeoutMs: Long = 15_000L,
+    ): String = throw UnsupportedOperationException("PenPairingService.startDeviceLogin unavailable")
+
+    fun pollDeviceToken(
+        noiseKeyB64: String,
+        loginUrl: String,
+        deviceCode: String,
+        timeoutMs: Long = 15_000L,
+    ): String = throw UnsupportedOperationException("PenPairingService.pollDeviceToken unavailable")
+
+    fun requestAccountPhoneAdmit(
+        dial: PenPairingDialRequest,
+        assertionJson: String,
+        deviceName: String,
+        platform: String = "android",
+    ): String = throw UnsupportedOperationException("PenPairingService.requestAccountPhoneAdmit unavailable")
+
+    fun registerPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        platform: String,
+        pushToken: String,
+        environment: String,
+        entitlement: String,
+        timeoutMs: Long = 15_000L,
+    ): Boolean = throw UnsupportedOperationException("PenPairingService.registerPushDevice unavailable")
+
+    fun unregisterPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        entitlement: String,
+        timeoutMs: Long = 15_000L,
+    ): Unit = throw UnsupportedOperationException("PenPairingService.unregisterPushDevice unavailable")
 
     // Hot-shell, Workspace & Priority Inbox projections (Paths 2 & 5)
     fun queryShellCards(environmentId: String? = null, limit: Int = 100): List<NativeShellCardRecord>

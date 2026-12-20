@@ -46,6 +46,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
 
     val sentRpcs = CopyOnWriteArrayList<SentRpc>()
     val sentSubscriptions = CopyOnWriteArrayList<SentSubscription>()
+    val unsubscribedIds = CopyOnWriteArrayList<String>()
     val sentRawTextFrames = CopyOnWriteArrayList<Pair<String, String>>()
     val openedManagedSockets = CopyOnWriteArrayList<Pair<String, PenOpenSocketRequest>>()
     val closedSocketIds = CopyOnWriteArrayList<Triple<String, Int, String>>()
@@ -72,6 +73,11 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var pairOpenError: Throwable? = null
     var openManagedSocketError: Throwable? = null
     var identityFromNoiseKeyError: Throwable? = null
+    var deviceLoginStartHandler: ((noiseKeyB64: String, loginUrl: String, provider: String, deviceName: String) -> String)? = null
+    var deviceTokenPollHandler: ((noiseKeyB64: String, loginUrl: String, deviceCode: String) -> String)? = null
+    var accountPhoneAdmitHandler: ((dial: PenPairingDialRequest, assertionJson: String, deviceName: String, platform: String) -> String)? = null
+    var pushRegisterHandler: ((noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String, platform: String, pushToken: String, environment: String, entitlement: String) -> Boolean)? = null
+    var pushUnregisterHandler: ((noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String, entitlement: String) -> Unit)? = null
     var metrics: FfiBoundaryMetricsSnapshot = FfiBoundaryMetricsSnapshot(
         rustInternalEventsTotal = 42L,
         ffiCallsTotal = 4L,
@@ -197,6 +203,13 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         cursor: String?,
         sendViaPen: Boolean,
     ): NativeRpcOutboundFrame {
+        // Mirror Rust host_ws::build_subscribe_value: reject reserved wire keys in params_json!
+        if (!paramsJson.isNullOrBlank()) {
+            val obj = org.json.JSONObject(paramsJson)
+            for (reserved in listOf("type", "subId", "reqId")) {
+                require(!obj.has(reserved)) { "subscribe params must not override reserved wire field '$reserved'" }
+            }
+        }
         sentSubscriptions.add(SentSubscription(scopeId, environmentId, topic, paramsJson, cursor))
         return NativeRpcOutboundFrame(
             environmentId = environmentId,
@@ -206,6 +219,27 @@ internal class FakeNativeClientBridge : NativeClientBridge {
             clientRequestId = null,
             subscriptionId = "sub-$scopeId",
             payloadJson = paramsJson ?: "{}",
+        )
+    }
+
+    override fun unsubscribeStream(
+        socketId: String,
+        subscriptionId: String,
+        sendViaPen: Boolean,
+    ): NativeRpcOutboundFrame? {
+        unsubscribedIds.add(subscriptionId)
+        val payload = org.json.JSONObject().put("type", "unsubscribe").put("subId", subscriptionId).toString()
+        if (sendViaPen) {
+            sentRawTextFrames.add(socketId to payload)
+        }
+        return NativeRpcOutboundFrame(
+            environmentId = "",
+            socketId = socketId,
+            attachmentEpoch = 0L,
+            requestId = null,
+            clientRequestId = null,
+            subscriptionId = subscriptionId,
+            payloadJson = payload,
         )
     }
 
@@ -266,6 +300,55 @@ internal class FakeNativeClientBridge : NativeClientBridge {
 
     override fun pairClose(pairingId: String) {
         closedPairingIds.add(pairingId)
+    }
+
+    override fun startDeviceLogin(
+        noiseKeyB64: String,
+        loginUrl: String,
+        provider: String,
+        deviceName: String,
+        timeoutMs: Long,
+    ): String = deviceLoginStartHandler?.invoke(noiseKeyB64, loginUrl, provider, deviceName)
+        ?: error("startDeviceLogin handler not configured in FakeNativeClientBridge")
+
+    override fun pollDeviceToken(
+        noiseKeyB64: String,
+        loginUrl: String,
+        deviceCode: String,
+        timeoutMs: Long,
+    ): String = deviceTokenPollHandler?.invoke(noiseKeyB64, loginUrl, deviceCode)
+        ?: error("pollDeviceToken handler not configured in FakeNativeClientBridge")
+
+    override fun requestAccountPhoneAdmit(
+        dial: PenPairingDialRequest,
+        assertionJson: String,
+        deviceName: String,
+        platform: String,
+    ): String = accountPhoneAdmitHandler?.invoke(dial, assertionJson, deviceName, platform)
+        ?: error("requestAccountPhoneAdmit handler not configured in FakeNativeClientBridge")
+
+    override fun registerPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        platform: String,
+        pushToken: String,
+        environment: String,
+        entitlement: String,
+        timeoutMs: Long,
+    ): Boolean = pushRegisterHandler?.invoke(noiseKeyB64, baseUrl, accountId, deviceId, platform, pushToken, environment, entitlement)
+        ?: false
+
+    override fun unregisterPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        entitlement: String,
+        timeoutMs: Long,
+    ) {
+        pushUnregisterHandler?.invoke(noiseKeyB64, baseUrl, accountId, deviceId, entitlement)
     }
 
     override fun queryShellCards(environmentId: String?, limit: Int): List<NativeShellCardRecord> =

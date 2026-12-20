@@ -100,7 +100,7 @@ internal fun ThreadUserMessageRow(
                 if (item.body.isNotBlank()) {
                     MarkdownMessageBody(
                         markdown = item.body,
-                        onCopyCode = {},
+                        onCopyCode = onCopy,
                         onOpenThreadLink = onOpenThreadLink,
                         inCardContainer = true,
                     )

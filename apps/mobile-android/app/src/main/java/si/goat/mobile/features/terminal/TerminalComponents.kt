@@ -54,6 +54,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -344,8 +346,10 @@ fun TerminalViewportCard(
     commandPreview: String = "",
     showCursor: Boolean = true,
     onRequestFocus: (() -> Unit)? = null,
+    onViewportResized: ((cols: Int, rows: Int) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val density = LocalDensity.current
     val isDarkCanvas = colors.isDark
     val canvasBackground = if (isDarkCanvas) colors.terminalCanvas else colors.screen
     val defaultForeground = if (isDarkCanvas) colors.terminalForeground else colors.foreground
@@ -401,6 +405,24 @@ fun TerminalViewportCard(
         modifier = modifier
             .fillMaxWidth()
             .background(canvasBackground)
+            .onSizeChanged { size ->
+                if (onViewportResized != null && size.width > 0 && size.height > 0) {
+                    val horizontalPaddingPx = with(density) { 24.dp.toPx() }
+                    val verticalPaddingPx = with(density) { 20.dp.toPx() }
+                    val charWidthPx = with(density) { (GoatTokens.MonoStyle.fontSize.toPx() * 0.6f).coerceAtLeast(1f) }
+                    val lineHeightPx = with(density) {
+                        val lh = if (GoatTokens.MonoStyle.lineHeight.isSp) {
+                            GoatTokens.MonoStyle.lineHeight.toPx()
+                        } else {
+                            GoatTokens.MonoStyle.fontSize.toPx() * 1.4f
+                        }
+                        (lh + 3.dp.toPx()).coerceAtLeast(1f)
+                    }
+                    val cols = ((size.width - horizontalPaddingPx) / charWidthPx).toInt().coerceIn(20, 500)
+                    val rows = ((size.height - verticalPaddingPx) / lineHeightPx).toInt().coerceIn(5, 200)
+                    onViewportResized(cols, rows)
+                }
+            }
             .then(
                 if (onRequestFocus != null) {
                     Modifier.clickable(

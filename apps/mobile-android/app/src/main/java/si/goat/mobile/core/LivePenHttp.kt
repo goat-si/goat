@@ -6,6 +6,7 @@ import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -23,6 +24,7 @@ internal class LivePenHttp(
     private val hostFor: (String) -> PersistedPairedHost?,
     private val identityFor: (PersistedPairedHost) -> PenPhoneIdentityRecord,
     private val socketFor: (String) -> String?,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val execute: suspend (JSONObject, ByteArray?) -> JSONObject = PenMediaService(channel)::execute,
 ) {
     suspend fun post(
@@ -33,7 +35,7 @@ internal class LivePenHttp(
     suspend fun get(
         id: String, path: String, expectedSocket: String? = socketFor(id),
         maxBytes: Long = MAX_JSON_BYTES,
-    ): Pair<Int, String> = withContext(Dispatchers.IO) {
+    ): Pair<Int, String> = withContext(ioDispatcher) {
         val file = File.createTempFile("pen-http-", ".json")
         try {
             val result = request(id, path, null, expectedSocket) {
@@ -67,7 +69,7 @@ internal class LivePenHttp(
 
     suspend fun fetchBytes(
         id: String, path: String, maxBytes: Long = MAX_MEDIA_BYTES,
-    ): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
+    ): Pair<ByteArray, String> = withContext(ioDispatcher) {
         require(isValidMediaPath(path)) { "Invalid host asset path." }
         val file = File.createTempFile("pen-media-", ".bin")
         try {
@@ -91,7 +93,7 @@ internal class LivePenHttp(
         }
     }
 
-    suspend fun image(id: String, path: String, machineNodeId: String? = null): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun image(id: String, path: String, machineNodeId: String? = null): ByteArray = withContext(ioDispatcher) {
         require(avatarPath.matches(path)) { "Invalid bot avatar." }
         val requestPath = if (machineNodeId != null) {
             val trimmed = machineNodeId.trim()
@@ -146,7 +148,7 @@ internal class LivePenHttp(
         id: String, path: String, body: ByteArray?, expectedSocket: String? = socketFor(id),
         configure: JSONObject.() -> Unit,
     ) =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             try {
                 val socket = checkNotNull(expectedSocket)
                 check(socketFor(id) == socket)

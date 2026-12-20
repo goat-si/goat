@@ -48,7 +48,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.richcontent.ProvideRichContent
+import si.goat.mobile.core.ClientPresenceClient
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.features.agentawareness.CapsuleStopAction
+import si.goat.mobile.features.agentawareness.CapsuleStopKind
 import si.goat.mobile.features.agentawareness.SubagentFloatingCapsule
 import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
@@ -86,6 +89,17 @@ fun ThreadDetailScreen(
     }
     DisposableEffect(vmScope) {
         onDispose { vmScope.cancel() }
+    }
+    DisposableEffect(coreClient, environmentId, rawId) {
+        val presence = coreClient as? ClientPresenceClient
+        if (presence != null && environmentId.isNotBlank() && rawId.isNotBlank()) {
+            presence.setActiveThreadPresence(environmentId, rawId)
+        }
+        onDispose {
+            if (presence != null && environmentId.isNotBlank() && rawId.isNotBlank()) {
+                presence.clearActiveThreadPresence(environmentId, rawId)
+            }
+        }
     }
     val resources = LocalContext.current.resources
     val viewModel = remember(coreClient, threadId, vmScope, draftStore, resources) {
@@ -230,7 +244,16 @@ fun ThreadDetailScreen(
                             SubagentFloatingCapsule(
                                 pill = state.subagentPill,
                                 statusLabel = null,
-                                stopAction = null,
+                                stopAction = if (state.isStreaming && feed.canOperateThread) {
+                                    CapsuleStopAction(
+                                        kind = CapsuleStopKind.BACKGROUND_STOP,
+                                        label = "Stop",
+                                        accessibilityLabel = "Stop active run",
+                                        enabled = true,
+                                    )
+                                } else {
+                                    null
+                                },
                                 onOpenAgents = {
                                     viewModel.revealLatestSubagents()
                                     val immediateIdx = feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Subagents }
@@ -248,7 +271,7 @@ fun ThreadDetailScreen(
                                         }
                                     }
                                 },
-                                onStop = {},
+                                onStop = { viewModel.stopRun() },
                             )
                         }
                         if (showJumpToBottom) {

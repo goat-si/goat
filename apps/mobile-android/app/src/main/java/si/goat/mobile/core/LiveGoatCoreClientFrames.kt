@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -50,6 +51,11 @@ internal data class LiveProjectRecord(
     val workspaceRoot: String,
     val pinned: Boolean = false,
     val archived: Boolean = false,
+)
+
+internal data class PhonePushTargetRecord(
+    val baseUrl: String,
+    val accountId: String,
 )
 
 internal class LiveGoatCoreClientFrames(
@@ -162,8 +168,56 @@ internal class LiveGoatCoreClientFrames(
     val botRoster = LiveBotRosterFrames(workspaceFlow)
     val fleetState = LiveGoatCoreClientFleetState(clockMs)
     val usageAndCatalog = LiveGoatCoreClientUsageAndCatalog(clockMs)
+    val terminalState = LiveTerminalFrameState(clockMs)
 
     val threadModels = LiveThreadModels(usageAndCatalog, threadFlows)
+
+    private val previewFrameListeners = ConcurrentHashMap<String, Pair<String?, (JSONObject) -> Unit>>()
+    private val liveViewControlListeners = ConcurrentHashMap<String, MutableSet<(JSONObject) -> Unit>>()
+    private val pushTargetsByEnv = ConcurrentHashMap<String, PhonePushTargetRecord>()
+    private val phoneIdsByEnv = ConcurrentHashMap<String, String>()
+
+    fun pushTargetFor(environmentId: String): PhonePushTargetRecord? = pushTargetsByEnv[environmentId]
+
+    fun phoneIdFor(environmentId: String): String? = phoneIdsByEnv[environmentId]
+
+    fun registerPreviewFrameListener(
+        subId: String,
+        environmentId: String? = null,
+        listener: (JSONObject) -> Unit,
+    ): AutoCloseable {
+        if (subId.isBlank()) return AutoCloseable {}
+        previewFrameListeners[subId] = environmentId to listener
+        return AutoCloseable { previewFrameListeners.remove(subId) }
+    }
+
+    fun registerLiveViewControlListener(
+        threadId: String,
+        listener: (JSONObject) -> Unit,
+    ): AutoCloseable {
+        val rawTid = HostScopedThreadId.parse(threadId).threadId.trim()
+        if (rawTid.isEmpty()) return AutoCloseable {}
+        val bucket = liveViewControlListeners.computeIfAbsent(rawTid) {
+            Collections.newSetFromMap(ConcurrentHashMap())
+        }
+        bucket.add(listener)
+        return AutoCloseable {
+            bucket.remove(listener)
+            if (bucket.isEmpty()) liveViewControlListeners.remove(rawTid, bucket)
+        }
+    }
+
+    fun notifyPreviewEnvironmentDisconnected(environmentId: String) {
+        val event = JSONObject()
+            .put("type", "preview_frame")
+            .put("event", JSONObject().put("type", "unavailable").put("reason", "disconnected"))
+        for ((_, entry) in previewFrameListeners) {
+            val (env, cb) = entry
+            if (env == null || env == environmentId) {
+                runCatching { cb(event) }
+            }
+        }
+    }
 
     private data class PendingInboxParts(
         val snapshotId: String,
@@ -244,6 +298,10 @@ internal class LiveGoatCoreClientFrames(
         fleetState.clearEnvironment(environmentId)
         usageAndCatalog.clearEnvironment(environmentId)
         threadModels.clearEnvironment(environmentId)
+        terminalState.clearEnvironment(environmentId)
+        pushTargetsByEnv.remove(environmentId)
+        phoneIdsByEnv.remove(environmentId)
+        notifyPreviewEnvironmentDisconnected(environmentId)
         publishCards()
         publishInbox()
         onFleetUpdated()
@@ -355,6 +413,13 @@ internal class LiveGoatCoreClientFrames(
                     transportEnvId = environmentId,
                 )
             }
+            "terminal_output" -> terminalState.handleTerminalOutput(environmentId, root)
+            "terminal_status" -> terminalState.handleTerminalStatus(environmentId, root)
+            "terminal_exited" -> terminalState.handleTerminalExited(environmentId, root)
+            "terminal_resized" -> terminalState.handleTerminalResized(environmentId, root)
+            "preview_frame" -> handlePreviewFrame(root)
+            "live_view_control_changed" -> handleLiveViewControlChanged(root)
+            "notification_dismissed" -> handleNotificationDismissed(environmentId, root)
             "error" -> {
                 val code = root.optString("code", "unknown")
                 val msg = root.optString("message", "")
@@ -368,6 +433,15 @@ internal class LiveGoatCoreClientFrames(
     private fun handlePhoneHello(environmentId: String, socketId: String, root: JSONObject) {
         val reportedEnv = root.optString("environmentId", "").trim()
         val label = root.optString("label", "").trim()
+        val phoneId = root.optString("phoneId", "").trim()
+        if (phoneId.isNotEmpty()) phoneIdsByEnv[environmentId] = phoneId
+        root.optJSONObject("push")?.let { pushObj ->
+            val baseUrl = pushObj.optString("baseUrl", "").trim()
+            val accountId = pushObj.optString("accountId", "").trim()
+            if (baseUrl.isNotEmpty() && accountId.isNotEmpty()) {
+                pushTargetsByEnv[environmentId] = PhonePushTargetRecord(baseUrl = baseUrl, accountId = accountId)
+            }
+        }
         GoatCoreLog.i("Received phone_hello env=$environmentId reportedEnv=$reportedEnv label=$label")
         onPhoneHelloConnected(environmentId, socketId)
         botRoster.accept(environmentId, socketId, root)
@@ -921,6 +995,53 @@ internal class LiveGoatCoreClientFrames(
             }
         }
         return byId.values.toList()
+    }
+
+    private fun handlePreviewFrame(root: JSONObject) {
+        val subId = root.optString("subId", "").trim()
+        if (subId.isNotEmpty()) {
+            previewFrameListeners[subId]?.second?.let { cb -> runCatching { cb(root) } }
+        }
+    }
+
+    private fun handleLiveViewControlChanged(root: JSONObject) {
+        val control = root.optJSONObject("control") ?: return
+        val rawTid = control.optString("threadId", root.optString("threadId", "")).trim()
+        if (rawTid.isEmpty()) return
+        liveViewControlListeners[rawTid]?.forEach { cb -> runCatching { cb(control) } }
+    }
+
+    private fun handleNotificationDismissed(environmentId: String, root: JSONObject) {
+        val rawThreadId = root.optString("threadId", "").trim()
+        val reason = root.optString("reason", "").trim()
+        val openAsks = root.optInt("threadOpenAsks", -1)
+        val badgeCount = if (root.has("badgeCount") && !root.isNull("badgeCount")) root.optInt("badgeCount", -1) else -1
+        if (badgeCount >= 0) {
+            workspaceFlow.update { current -> current.copy(needsYouCount = badgeCount) }
+        }
+        if (rawThreadId.isNotEmpty()) {
+            val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
+            var cardsChanged = false
+            synchronized(cardsLock) {
+                val envCards = cardsByEnv[environmentId]
+                val existing = envCards?.get(scopedId)
+                if (existing != null) {
+                    val updated = when (reason) {
+                        "thread_read" -> existing.copy(unreadCount = 0)
+                        "request_resolved" -> if (openAsks == 0) existing.copy(needsAttention = false) else existing
+                        else -> existing
+                    }
+                    if (updated != existing) {
+                        envCards[scopedId] = updated
+                        cardsChanged = true
+                    }
+                }
+            }
+            if (reason == "thread_read") {
+                threadFlows[scopedId]?.update { current -> current?.copy(unreadBelowCount = 0) }
+            }
+            if (cardsChanged) publishCards()
+        }
     }
 
     private fun JSONObject.optNonNullString(key: String): String =

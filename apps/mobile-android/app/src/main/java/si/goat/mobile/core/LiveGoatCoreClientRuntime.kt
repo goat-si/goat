@@ -30,7 +30,7 @@ internal class LiveGoatCoreClientRuntime(
     private val hostLookup: (String) -> PersistedPairedHost?,
     private val allHostsProvider: () -> List<PersistedPairedHost>,
     private val reconnectHostCallback: ((PersistedPairedHost) -> Unit)? = null,
-    ioDispatcher: CoroutineDispatcher,
+    val ioDispatcher: CoroutineDispatcher,
     val clockMs: () -> Long,
     reconnectBaseDelayMs: Long = LiveGoatCoreClientReconnect.DEFAULT_BASE_DELAY_MS,
 ) {
@@ -196,6 +196,8 @@ internal class LiveGoatCoreClientRuntime(
         }
         return null
     }
+
+    fun connectedEnvironmentIds(): List<String> = attachedSockets.keys.toList()
 
     fun latestSeqForThread(scopedThreadId: String): Long =
         latestSeqByThread[scopedThreadId]?.coerceAtLeast(1L) ?: 1L
@@ -626,6 +628,7 @@ internal class LiveGoatCoreClientRuntime(
         }
         rpc.failPendingRpcsForEnvironment(envId, "Host connection closed (${closeCode ?: 1006}).")
         frames.fleetState.markHubDisconnected(envId)
+        frames.notifyPreviewEnvironmentDisconnected(envId)
 
         val refusal = explicitRefusalReason ?: lastRefusalReasonByEnv.remove(envId)
         val isUnlisted = closeCode == WS_CLOSE_REVOKED && (refusal == null || refusal == "unlisted")
@@ -654,18 +657,54 @@ internal class LiveGoatCoreClientRuntime(
 
     @Volatile private var visible = true
     private val presenceSequence = AtomicLong()
+    private val activeThreadIdsByEnv = ConcurrentHashMap<String, String>()
 
     fun reportVisibility(value: Boolean) {
         visible = value
+        if (!value) activeThreadIdsByEnv.clear()
+        attachedSockets.values.forEach(::reportPresence)
+    }
+
+    fun setActiveThreadPresence(environmentId: String, rawThreadId: String) {
+        if (environmentId.isBlank() || rawThreadId.isBlank()) return
+        val prev = activeThreadIdsByEnv.put(environmentId, rawThreadId)
+        if (prev != rawThreadId) {
+            attachedSockets[environmentId]?.let(::reportPresence)
+        }
+    }
+
+    fun clearActiveThreadPresence(environmentId: String? = null, rawThreadId: String? = null) {
+        if (environmentId == null) {
+            if (activeThreadIdsByEnv.isEmpty()) return
+            activeThreadIdsByEnv.clear()
+            attachedSockets.values.forEach(::reportPresence)
+            return
+        }
+        val removed = if (rawThreadId == null) {
+            activeThreadIdsByEnv.remove(environmentId) != null
+        } else {
+            activeThreadIdsByEnv.remove(environmentId, rawThreadId)
+        }
+        if (removed) {
+            attachedSockets[environmentId]?.let(::reportPresence)
+        }
+    }
+
+    fun reportPresenceForAll() {
         attachedSockets.values.forEach(::reportPresence)
     }
 
     @Synchronized private fun reportPresence(attached: AttachedSocket) {
         if (onAlertFrame == null || attachedSockets[attached.environmentId] != attached) return
+        val activeThreads = org.json.JSONArray().apply {
+            if (visible) {
+                activeThreadIdsByEnv[attached.environmentId]?.takeIf { it.isNotBlank() }?.let(::put)
+            }
+        }
         val frame = JSONObject().put("type", "set_client_presence")
             .put("seq", presenceSequence.incrementAndGet()).put("deviceKind", "mobile")
             .put("focused", visible).put("visible", visible)
-            .put("activeThreadIds", org.json.JSONArray()).put("voiceActive", false)
+            .put("activeThreadIds", activeThreads).put("voiceActive", false)
             .put("bannersDeliverable", true)
         runCatching { bridge.sendRawTextFrame(attached.socketId, frame.toString()) }
             .onFailure { GoatCoreLog.w("Could not send phone presence") }
@@ -902,6 +941,28 @@ internal class LiveGoatCoreClientRuntime(
         cursor: String? = null,
     ): Boolean = subscribeOnHostWithSubId(scopeId, environmentId, topic, params, cursor) != null
 
+    fun subscribeOnHostWithId(
+        scopeId: String,
+        environmentId: String?,
+        topic: String,
+        params: JSONObject?,
+        cursor: String? = null,
+    ): String? {
+        val attached = resolveAttachedSocket(environmentId) ?: return null
+        return runCatching {
+            val outbound = bridge.subscribe(
+                scopeId = scopeId,
+                environmentId = attached.environmentId,
+                socketId = attached.socketId,
+                topic = topic,
+                paramsJson = params?.toString(),
+                cursor = cursor,
+                sendViaPen = true,
+            )
+            outbound.subscriptionId?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
     fun subscribeOnHostWithSubId(
         scopeId: String,
         environmentId: String?,
@@ -927,7 +988,17 @@ internal class LiveGoatCoreClientRuntime(
 
     fun unsubscribeOnHost(environmentId: String?, subId: String) {
         if (subId.isBlank()) return
-        sendFireAndForgetFrame(environmentId, JSONObject().put("type", "unsubscribe").put("subId", subId))
+        val attached = resolveAttachedSocket(environmentId)
+        val removedByRust = runCatching {
+            bridge.unsubscribeStream(
+                socketId = attached?.socketId.orEmpty(),
+                subscriptionId = subId,
+                sendViaPen = attached != null,
+            )
+        }.getOrNull()
+        if (removedByRust == null && attached != null) {
+            sendFireAndForgetFrame(attached.environmentId, JSONObject().put("type", "unsubscribe").put("subId", subId))
+        }
     }
 
     suspend fun performCanonicalRpc(
