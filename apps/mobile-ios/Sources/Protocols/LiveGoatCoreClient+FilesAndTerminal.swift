@@ -281,6 +281,10 @@ extension LiveGoatCoreClient {
     }
 
     public func fileAssetURL(scope: FilesScope, path: String) async throws -> URL {
+        try await fileAssetURL(scope: scope, path: path, imageCache: .shared)
+    }
+
+    func fileAssetURL(scope: FilesScope, path: String, imageCache: GoatImageCache) async throws -> URL {
         let (envID, cwd, rawThreadID, remoteMachine) = try resolveFilesScopeTarget(scope)
         var payload: [String: Any] = [
             "cwd": cwd,
@@ -311,37 +315,66 @@ extension LiveGoatCoreClient {
             path: relativeURL,
             timeoutMs: 30_000
         )
+        let presentation = FilePresentation(path: path, line: nil)
+
+        // PAR-03: Stream video and audio workspace assets over Rust PenHttpMedia Range 206 proxy
+        // routes so AVPlayer starts immediately and seeks smoothly without full-blob buffering/OOM.
+        if (presentation.isVideo || presentation.isAudio),
+           let proxyBridge = bridge as? any PenMediaProxyBridgeProtocol {
+            return try await registerManagedMediaProxyRoute(
+                using: proxyBridge,
+                environmentID: envID,
+                request: httpReq
+            )
+        }
+
+        // RS-4: Delegate raster image persistence, atomic `.part` publish, LRU/size quotas, and
+        // 7-day TTL to Rust `PenMediaDiskCache`.
+        if presentation.isImage && !presentation.isSVG {
+            if imageCache.diskCache != nil {
+                let entry = try await fetchPenMediaIntoDiskCache(
+                    environmentID: envID,
+                    request: httpReq,
+                    preferredKind: .image,
+                    maxBytes: GoatMediaDiskCacheConfig.defaultMaxImageBytes,
+                    fallbackContentType: "application/octet-stream",
+                    imageCache: imageCache
+                )
+                return URL(fileURLWithPath: entry.filePath)
+            }
+            if let proxyBridge = bridge as? any PenMediaProxyBridgeProtocol {
+                return try await registerManagedMediaProxyRoute(
+                    using: proxyBridge,
+                    environmentID: envID,
+                    request: httpReq
+                )
+            }
+        }
+
+        // Sandboxed single-file download for HTML/PDF/SVG previews (or test doubles without proxy/disk cache).
+        let ext = URL(fileURLWithPath: path).pathExtension
+        let fileName = ext.isEmpty ? "asset-\(UUID().uuidString)" : "asset-\(UUID().uuidString).\(ext)"
+        let assetDir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-workspace-assets", isDirectory: true)
+        try FileManager.default.createDirectory(at: assetDir, withIntermediateDirectories: true)
+        let dest = assetDir.appendingPathComponent(fileName)
+        if let proxyBridge = bridge as? any PenMediaProxyBridgeProtocol {
+            let sinkResp = try await proxyBridge.penHttpFetchToFile(
+                request: httpReq,
+                sinkPath: dest.path,
+                maxBytes: 50 * 1024 * 1024
+            )
+            guard (200..<300).contains(sinkResp.status) else {
+                try? FileManager.default.removeItem(at: dest)
+                throw GoatCoreError.rpcFailure(message: "Could not download file asset (HTTP \(sinkResp.status)).")
+            }
+            return dest
+        }
         let binary = try await bridge.penHttpFetchData(request: httpReq, maxBytes: 50 * 1024 * 1024)
         guard (200..<300).contains(binary.status) else {
             throw GoatCoreError.rpcFailure(message: "Could not download file asset (HTTP \(binary.status)).")
         }
-        let ext = URL(fileURLWithPath: path).pathExtension
-        let fileName = ext.isEmpty ? "asset-\(UUID().uuidString)" : "asset-\(UUID().uuidString).\(ext)"
-        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-workspace-assets", isDirectory: true)
-        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        Self.pruneTempDirectory(cacheDir, maxFiles: 32)
-        let dest = cacheDir.appendingPathComponent(fileName)
         try binary.data.write(to: dest, options: .atomic)
         return dest
-    }
-
-    static func pruneTempDirectory(_ directory: URL, maxFiles: Int) {
-        let fm = FileManager.default
-        guard let urls = try? fm.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ), urls.count > maxFiles else {
-            return
-        }
-        let sorted = urls.sorted { lhs, rhs in
-            let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            return lDate < rDate
-        }
-        for stale in sorted.prefix(urls.count - maxFiles) {
-            try? fm.removeItem(at: stale)
-        }
     }
 
     public func fileKind(scope: FilesScope, path: String) async throws -> FileEntryKind {

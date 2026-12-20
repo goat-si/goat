@@ -3,12 +3,315 @@ import Foundation
 import ImageIO
 import os
 import SwiftUI
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 #if canImport(UIKit)
 import UIKit
 public typealias GoatPlatformImage = UIImage
 #elseif canImport(AppKit)
 import AppKit
 public typealias GoatPlatformImage = NSImage
+#endif
+
+// MARK: - Rust PenMediaDiskCache (RS-4) Mirror Types & Backend Protocol
+
+/// Bucket kind mirroring Rust `PenMediaCacheKind` (`crates/goat2-client-ffi/src/pen_http_media_ffi/records.rs`).
+public enum GoatMediaCacheKind: String, Sendable, Equatable {
+    case image
+    case video
+}
+
+/// Configuration mirroring Rust `PenMediaDiskCacheConfig` (100 images / 48 MiB, 12 videos / 96 MiB, 7d TTL).
+public struct GoatMediaDiskCacheConfig: Sendable, Equatable {
+    public static let defaultMaxImages: UInt32 = 100
+    public static let defaultMaxImageBytes: UInt64 = 48 * 1024 * 1024
+    public static let defaultMaxVideos: UInt32 = 12
+    public static let defaultMaxVideoBytes: UInt64 = 96 * 1024 * 1024
+    public static let defaultTTLMs: UInt64 = 7 * 24 * 60 * 60 * 1000
+
+    public let mediaCacheDir: String
+    public let maxImages: UInt32
+    public let maxImageBytes: UInt64
+    public let maxVideos: UInt32
+    public let maxVideoBytes: UInt64
+    public let ttlMs: UInt64
+
+    public init(
+        mediaCacheDir: String,
+        maxImages: UInt32 = defaultMaxImages,
+        maxImageBytes: UInt64 = defaultMaxImageBytes,
+        maxVideos: UInt32 = defaultMaxVideos,
+        maxVideoBytes: UInt64 = defaultMaxVideoBytes,
+        ttlMs: UInt64 = defaultTTLMs
+    ) {
+        self.mediaCacheDir = mediaCacheDir
+        self.maxImages = maxImages
+        self.maxImageBytes = maxImageBytes
+        self.maxVideos = maxVideos
+        self.maxVideoBytes = maxVideoBytes
+        self.ttlMs = ttlMs
+    }
+}
+
+/// Reserved `.part` sink path and final `.bin` path mirroring Rust `PenMediaDiskCacheReservation`.
+public struct GoatMediaDiskCacheReservation: Sendable, Equatable {
+    public let cacheKey: String
+    public let partPath: String
+    public let finalPath: String
+
+    public init(cacheKey: String, partPath: String, finalPath: String) {
+        self.cacheKey = cacheKey
+        self.partPath = partPath
+        self.finalPath = finalPath
+    }
+}
+
+/// Persisted disk-cache entry mirroring Rust `PenMediaDiskCacheEntry`.
+public struct GoatMediaDiskCacheEntry: Sendable, Equatable {
+    public let cacheKey: String
+    public let environmentID: String
+    public let path: String
+    public let kind: GoatMediaCacheKind
+    public let filePath: String
+    public let contentType: String
+    public let sizeBytes: UInt64
+    public let createdAtMs: Int64
+    public let lastAccessedAtMs: Int64
+    public let expiresAtMs: Int64
+
+    public init(
+        cacheKey: String,
+        environmentID: String,
+        path: String,
+        kind: GoatMediaCacheKind,
+        filePath: String,
+        contentType: String,
+        sizeBytes: UInt64,
+        createdAtMs: Int64,
+        lastAccessedAtMs: Int64,
+        expiresAtMs: Int64
+    ) {
+        self.cacheKey = cacheKey
+        self.environmentID = environmentID
+        self.path = path
+        self.kind = kind
+        self.filePath = filePath
+        self.contentType = contentType
+        self.sizeBytes = sizeBytes
+        self.createdAtMs = createdAtMs
+        self.lastAccessedAtMs = lastAccessedAtMs
+        self.expiresAtMs = expiresAtMs
+    }
+}
+
+/// Live counts and byte totals mirroring Rust `PenMediaDiskCacheStats`.
+public struct GoatMediaDiskCacheStats: Sendable, Equatable {
+    public let imageCount: UInt32
+    public let imageBytes: UInt64
+    public let videoCount: UInt32
+    public let videoBytes: UInt64
+    public let evictedEntries: UInt32
+
+    public init(
+        imageCount: UInt32 = 0,
+        imageBytes: UInt64 = 0,
+        videoCount: UInt32 = 0,
+        videoBytes: UInt64 = 0,
+        evictedEntries: UInt32 = 0
+    ) {
+        self.imageCount = imageCount
+        self.imageBytes = imageBytes
+        self.videoCount = videoCount
+        self.videoBytes = videoBytes
+        self.evictedEntries = evictedEntries
+    }
+}
+
+/// Seam delegating all persistent media disk caching (atomic `.part` publish, LRU/size quotas,
+/// 7-day TTL, and environment purge) to Rust `PenMediaDiskCache`.
+public protocol GoatMediaDiskCacheBackend: AnyObject, Sendable {
+    func config() -> GoatMediaDiskCacheConfig
+    func cacheKey(environmentID: String, path: String, kind: GoatMediaCacheKind) throws -> String
+    func preparePartPath(
+        environmentID: String,
+        path: String,
+        kind: GoatMediaCacheKind
+    ) throws -> GoatMediaDiskCacheReservation
+    func publishPart(
+        environmentID: String,
+        path: String,
+        kind: GoatMediaCacheKind,
+        partPath: String,
+        contentType: String,
+        nowMs: Int64
+    ) throws -> GoatMediaDiskCacheEntry
+    func lookup(
+        environmentID: String,
+        path: String,
+        kind: GoatMediaCacheKind,
+        nowMs: Int64
+    ) throws -> GoatMediaDiskCacheEntry?
+    func abortPart(partPath: String) -> Bool
+    func purgeEnvironment(environmentID: String) throws -> UInt32
+    func prune(nowMs: Int64) throws -> GoatMediaDiskCacheStats
+    func stats(nowMs: Int64) throws -> GoatMediaDiskCacheStats
+    func clear() throws -> UInt32
+}
+
+#if canImport(GoatClientCore)
+private extension GoatMediaCacheKind {
+    var ffiValue: PenMediaCacheKind {
+        switch self {
+        case .image: return .image
+        case .video: return .video
+        }
+    }
+
+    init(ffiValue: PenMediaCacheKind) {
+        switch ffiValue {
+        case .image: self = .image
+        case .video: self = .video
+        }
+    }
+}
+
+/// Production disk-cache backend backed directly by UniFFI `GoatClientCore.PenMediaDiskCache`.
+public final class RustPenMediaDiskCacheBackend: GoatMediaDiskCacheBackend, @unchecked Sendable {
+    private let cache: PenMediaDiskCache
+
+    public init(mediaCacheDir: String) throws {
+        let ffiConfig = defaultPenMediaDiskCacheConfig(mediaCacheDir: mediaCacheDir)
+        self.cache = try PenMediaDiskCache(config: ffiConfig)
+    }
+
+    public init(config: GoatMediaDiskCacheConfig) throws {
+        let ffiConfig = PenMediaDiskCacheConfig(
+            mediaCacheDir: config.mediaCacheDir,
+            maxImages: config.maxImages,
+            maxImageBytes: config.maxImageBytes,
+            maxVideos: config.maxVideos,
+            maxVideoBytes: config.maxVideoBytes,
+            ttlMs: config.ttlMs
+        )
+        self.cache = try PenMediaDiskCache(config: ffiConfig)
+    }
+
+    public static func liveDefault() -> RustPenMediaDiskCacheBackend? {
+        guard let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = cachesDir.appendingPathComponent("goat-pen-media-cache", isDirectory: true)
+        return try? RustPenMediaDiskCacheBackend(mediaCacheDir: dir.path)
+    }
+
+    public func config() -> GoatMediaDiskCacheConfig {
+        let cfg = cache.config()
+        return GoatMediaDiskCacheConfig(
+            mediaCacheDir: cfg.mediaCacheDir,
+            maxImages: cfg.maxImages,
+            maxImageBytes: cfg.maxImageBytes,
+            maxVideos: cfg.maxVideos,
+            maxVideoBytes: cfg.maxVideoBytes,
+            ttlMs: cfg.ttlMs
+        )
+    }
+
+    public func cacheKey(environmentID: String, path: String, kind: GoatMediaCacheKind) throws -> String {
+        try cache.cacheKey(environmentId: environmentID, path: path, kind: kind.ffiValue)
+    }
+
+    public func preparePartPath(
+        environmentID: String,
+        path: String,
+        kind: GoatMediaCacheKind
+    ) throws -> GoatMediaDiskCacheReservation {
+        let res = try cache.preparePartPath(environmentId: environmentID, path: path, kind: kind.ffiValue)
+        return GoatMediaDiskCacheReservation(
+            cacheKey: res.cacheKey,
+            partPath: res.partPath,
+            finalPath: res.finalPath
+        )
+    }
+
+    public func publishPart(
+        environmentID: String,
+        path: String,
+        kind: GoatMediaCacheKind,
+        partPath: String,
+        contentType: String,
+        nowMs: Int64
+    ) throws -> GoatMediaDiskCacheEntry {
+        let entry = try cache.publishPart(
+            environmentId: environmentID,
+            path: path,
+            kind: kind.ffiValue,
+            partPath: partPath,
+            contentType: contentType,
+            nowMs: nowMs
+        )
+        return Self.mapEntry(entry)
+    }
+
+    public func lookup(
+        environmentID: String,
+        path: String,
+        kind: GoatMediaCacheKind,
+        nowMs: Int64
+    ) throws -> GoatMediaDiskCacheEntry? {
+        try cache.lookup(
+            environmentId: environmentID,
+            path: path,
+            kind: kind.ffiValue,
+            nowMs: nowMs
+        ).map(Self.mapEntry)
+    }
+
+    public func abortPart(partPath: String) -> Bool {
+        cache.abortPart(partPath: partPath)
+    }
+
+    public func purgeEnvironment(environmentID: String) throws -> UInt32 {
+        try cache.purgeEnvironment(environmentId: environmentID)
+    }
+
+    public func prune(nowMs: Int64) throws -> GoatMediaDiskCacheStats {
+        Self.mapStats(try cache.prune(nowMs: nowMs))
+    }
+
+    public func stats(nowMs: Int64) throws -> GoatMediaDiskCacheStats {
+        Self.mapStats(try cache.stats(nowMs: nowMs))
+    }
+
+    public func clear() throws -> UInt32 {
+        try cache.clear()
+    }
+
+    private static func mapEntry(_ entry: PenMediaDiskCacheEntry) -> GoatMediaDiskCacheEntry {
+        GoatMediaDiskCacheEntry(
+            cacheKey: entry.cacheKey,
+            environmentID: entry.environmentId,
+            path: entry.path,
+            kind: GoatMediaCacheKind(ffiValue: entry.kind),
+            filePath: entry.filePath,
+            contentType: entry.contentType,
+            sizeBytes: entry.sizeBytes,
+            createdAtMs: entry.createdAtMs,
+            lastAccessedAtMs: entry.lastAccessedAtMs,
+            expiresAtMs: entry.expiresAtMs
+        )
+    }
+
+    private static func mapStats(_ stats: PenMediaDiskCacheStats) -> GoatMediaDiskCacheStats {
+        GoatMediaDiskCacheStats(
+            imageCount: stats.imageCount,
+            imageBytes: stats.imageBytes,
+            videoCount: stats.videoCount,
+            videoBytes: stats.videoBytes,
+            evictedEntries: stats.evictedEntries
+        )
+    }
+}
 #endif
 
 /// Immutable decoded bitmap + natural dimensions stored in `GoatImageCache`.
@@ -47,8 +350,9 @@ private final class GoatCachedImageBox: NSObject {
     }
 }
 
-/// Shared, memory-bounded 120Hz image cache performing all image I/O and ImageIO bitmap decompression
-/// off the main thread, with in-flight request deduplication and explicit `trimMemory()` hooks.
+/// Thin memory-bounded L1 `NSCache` for decoded bitmaps (120Hz off-main ImageIO decompression +
+/// in-flight request deduplication) backed by Rust `PenMediaDiskCache` (`RS-4`) for all L2 disk
+/// persistence, atomic `.part` publish, LRU/size quotas, 7-day TTL, and environment purge.
 public final class GoatImageCache: @unchecked Sendable {
     public static let shared = GoatImageCache()
     public static let defaultCountLimit = 180
@@ -62,11 +366,18 @@ public final class GoatImageCache: @unchecked Sendable {
         public var inFlightJoinCount: Int = 0
         public var trimCount: Int = 0
         public var decodedOffMainThreadCount: Int = 0
+        public var diskHitCount: Int = 0
+        public var diskMissCount: Int = 0
+        public var diskPublishCount: Int = 0
+        public var diskAbortCount: Int = 0
+        public var diskPurgeCount: Int = 0
     }
 
     private struct LockState {
         var inFlight: [String: Task<GoatCachedImage?, Never>] = [:]
         var trimGeneration: UInt64 = 0
+        var envKeys: [String: Set<String>] = [:]
+        var envPurgeGeneration: [String: UInt64] = [:]
         var stats = Stats()
     }
 
@@ -74,18 +385,33 @@ public final class GoatImageCache: @unchecked Sendable {
     private let lock = OSAllocatedUnfairLock(initialState: LockState())
     public let countLimit: Int
     public let totalCostLimit: Int
+    public let diskCache: (any GoatMediaDiskCacheBackend)?
     private let maxDownloadBytes: Int
+
+    public static func makeDefaultDiskCache() -> (any GoatMediaDiskCacheBackend)? {
+        #if canImport(GoatClientCore)
+        return RustPenMediaDiskCacheBackend.liveDefault()
+        #else
+        return nil
+        #endif
+    }
+
+    public static func currentEpochMs() -> Int64 {
+        Int64(max(0, Date().timeIntervalSince1970 * 1000.0))
+    }
 
     public init(
         countLimit: Int = defaultCountLimit,
         totalCostLimit: Int = defaultTotalCostLimit,
-        maxDownloadBytes: Int = defaultMaxDownloadBytes
+        maxDownloadBytes: Int = defaultMaxDownloadBytes,
+        diskCache: (any GoatMediaDiskCacheBackend)? = GoatImageCache.makeDefaultDiskCache()
     ) {
         let clampedCount = max(1, countLimit)
         let clampedCost = max(1, totalCostLimit)
         self.countLimit = clampedCount
         self.totalCostLimit = clampedCost
         self.maxDownloadBytes = max(1, maxDownloadBytes)
+        self.diskCache = diskCache
         self.cache.countLimit = clampedCount
         self.cache.totalCostLimit = clampedCost
         self.cache.name = "si.goat.goat2.image-cache"
@@ -106,6 +432,239 @@ public final class GoatImageCache: @unchecked Sendable {
     /// Deterministic cache key for a remote or file URL.
     public static func urlCacheKey(for url: URL, maxPixelDimension: Int? = nil) -> String {
         "url|\(maxPixelDimension ?? 0)|\(url.absoluteString)"
+    }
+
+    /// Deterministic Rust `PenMediaDiskCache` key for `(environmentID, path, kind)`.
+    public func diskCacheKey(
+        environmentID: String,
+        path: String,
+        kind: GoatMediaCacheKind = .image
+    ) -> String? {
+        try? diskCache?.cacheKey(environmentID: environmentID, path: path, kind: kind)
+    }
+
+    /// Looks up a non-expired L2 disk-cached media entry via Rust `PenMediaDiskCache.lookup`.
+    public func lookupDiskEntry(
+        environmentID: String,
+        path: String,
+        kind: GoatMediaCacheKind = .image,
+        nowMs: Int64 = GoatImageCache.currentEpochMs()
+    ) -> GoatMediaDiskCacheEntry? {
+        guard let diskCache else { return nil }
+        if let entry = try? diskCache.lookup(
+            environmentID: environmentID,
+            path: path,
+            kind: kind,
+            nowMs: nowMs
+        ) {
+            lock.withLock { $0.stats.diskHitCount += 1 }
+            return entry
+        }
+        lock.withLock { $0.stats.diskMissCount += 1 }
+        return nil
+    }
+
+    /// Reserves a confined `.part` sink path via Rust `PenMediaDiskCache.preparePartPath`.
+    public func prepareDiskPart(
+        environmentID: String,
+        path: String,
+        kind: GoatMediaCacheKind = .image
+    ) throws -> GoatMediaDiskCacheReservation? {
+        try diskCache?.preparePartPath(environmentID: environmentID, path: path, kind: kind)
+    }
+
+    /// Atomically publishes a `.part` file into Rust `PenMediaDiskCache` with LRU/size/TTL enforcement.
+    public func publishDiskPart(
+        environmentID: String,
+        path: String,
+        kind: GoatMediaCacheKind = .image,
+        partPath: String,
+        contentType: String,
+        nowMs: Int64 = GoatImageCache.currentEpochMs()
+    ) throws -> GoatMediaDiskCacheEntry? {
+        guard let diskCache else { return nil }
+        let entry = try diskCache.publishPart(
+            environmentID: environmentID,
+            path: path,
+            kind: kind,
+            partPath: partPath,
+            contentType: contentType,
+            nowMs: nowMs
+        )
+        lock.withLock { $0.stats.diskPublishCount += 1 }
+        return entry
+    }
+
+    /// Safely unlinks an abandoned `.part` file via Rust `PenMediaDiskCache.abortPart`.
+    @discardableResult
+    public func abortDiskPart(partPath: String) -> Bool {
+        guard let diskCache else { return false }
+        let removed = diskCache.abortPart(partPath: partPath)
+        if removed {
+            lock.withLock { $0.stats.diskAbortCount += 1 }
+        }
+        return removed
+    }
+
+    /// Writes `data` to a Rust-reserved `.part` file and atomically publishes it, aborting on any failure.
+    public func storeDiskBytes(
+        _ data: Data,
+        environmentID: String,
+        path: String,
+        kind: GoatMediaCacheKind = .image,
+        contentType: String,
+        nowMs: Int64 = GoatImageCache.currentEpochMs()
+    ) -> GoatMediaDiskCacheEntry? {
+        guard !data.isEmpty,
+              let reservation = try? prepareDiskPart(environmentID: environmentID, path: path, kind: kind) else {
+            return nil
+        }
+        do {
+            try data.write(to: URL(fileURLWithPath: reservation.partPath), options: .atomic)
+            return try publishDiskPart(
+                environmentID: environmentID,
+                path: path,
+                kind: kind,
+                partPath: reservation.partPath,
+                contentType: contentType,
+                nowMs: nowMs
+            )
+        } catch {
+            _ = abortDiskPart(partPath: reservation.partPath)
+            return nil
+        }
+    }
+
+    /// Loads a Pen-hosted image through L1 `NSCache` -> L2 Rust `PenMediaDiskCache` -> `fetchToPart`,
+    /// atomically publishing `.part` files on success and aborting them on failure or purge.
+    public func loadPenImage(
+        environmentID: String,
+        path: String,
+        maxPixelDimension: Int? = nil,
+        nowMs: Int64 = GoatImageCache.currentEpochMs(),
+        fetchToPart: @escaping @Sendable (_ partPath: String) async throws -> String
+    ) async -> GoatCachedImage? {
+        let baseKey = diskCacheKey(environmentID: environmentID, path: path, kind: .image)
+            ?? "pen|\(environmentID)|\(path)"
+        let l1Key = "\(baseKey)|\(maxPixelDimension ?? 0)"
+        if let hit = cachedImage(forKey: l1Key) {
+            return hit
+        }
+
+        let maxBytes = self.maxDownloadBytes
+        let task: Task<GoatCachedImage?, Never> = lock.withLock { state in
+            if let hit = cache.object(forKey: l1Key as NSString)?.image {
+                state.stats.hitCount += 1
+                return Task<GoatCachedImage?, Never> { hit }
+            }
+            if let existing = state.inFlight[l1Key] {
+                state.stats.inFlightJoinCount += 1
+                return existing
+            }
+            let generation = state.trimGeneration
+            let envGeneration = state.envPurgeGeneration[environmentID] ?? 0
+            state.stats.missCount += 1
+            let created = Task.detached(priority: .userInitiated) { [weak self] () -> GoatCachedImage? in
+                guard let self else { return nil }
+                let fileURL: URL
+                if let entry = self.lookupDiskEntry(
+                    environmentID: environmentID,
+                    path: path,
+                    kind: .image,
+                    nowMs: nowMs
+                ) {
+                    fileURL = URL(fileURLWithPath: entry.filePath)
+                } else if let reservation = try? self.prepareDiskPart(
+                    environmentID: environmentID,
+                    path: path,
+                    kind: .image
+                ) {
+                    do {
+                        let contentType = try await fetchToPart(reservation.partPath)
+                        guard !Task.isCancelled, self.isEnvGenerationCurrent(environmentID, expected: envGeneration) else {
+                            _ = self.abortDiskPart(partPath: reservation.partPath)
+                            self.clearInFlight(key: l1Key)
+                            return nil
+                        }
+                        let normalizedType = contentType.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let entry = try self.publishDiskPart(
+                            environmentID: environmentID,
+                            path: path,
+                            kind: .image,
+                            partPath: reservation.partPath,
+                            contentType: normalizedType.isEmpty ? "application/octet-stream" : normalizedType,
+                            nowMs: nowMs
+                        )
+                        guard let entry else {
+                            _ = self.abortDiskPart(partPath: reservation.partPath)
+                            self.clearInFlight(key: l1Key)
+                            return nil
+                        }
+                        fileURL = URL(fileURLWithPath: entry.filePath)
+                    } catch {
+                        _ = self.abortDiskPart(partPath: reservation.partPath)
+                        self.clearInFlight(key: l1Key)
+                        return nil
+                    }
+                } else {
+                    self.clearInFlight(key: l1Key)
+                    return nil
+                }
+
+                guard let data = await Self.fetchBytesOffMainThread(url: fileURL, maxBytes: maxBytes, session: .shared),
+                      !data.isEmpty else {
+                    self.clearInFlight(key: l1Key)
+                    return nil
+                }
+                let result = Self.decodeSync(data: data, maxPixelDimension: maxPixelDimension)
+                self.finishInFlight(
+                    key: l1Key,
+                    generation: generation,
+                    environmentID: environmentID,
+                    envGeneration: envGeneration,
+                    image: result.image,
+                    wasOffMainThread: result.offMainThread
+                )
+                return result.image
+            }
+            state.inFlight[l1Key] = created
+            return created
+        }
+
+        return await task.value
+    }
+
+    /// Evicts all L1 bitmaps and L2 Rust disk entries belonging to `environmentID`.
+    @discardableResult
+    public func purgeEnvironment(_ environmentID: String) -> UInt32 {
+        lock.withLock { state in
+            state.envPurgeGeneration[environmentID, default: 0] &+= 1
+            if let keys = state.envKeys.removeValue(forKey: environmentID) {
+                for key in keys {
+                    cache.removeObject(forKey: key as NSString)
+                }
+            }
+            state.stats.diskPurgeCount += 1
+        }
+        return (try? diskCache?.purgeEnvironment(environmentID: environmentID)) ?? 0
+    }
+
+    /// Delegates TTL expiry, LRU quota enforcement, and orphan `.bin` sweeping to Rust `PenMediaDiskCache.prune`.
+    @discardableResult
+    public func pruneDiskCache(nowMs: Int64 = GoatImageCache.currentEpochMs()) -> GoatMediaDiskCacheStats? {
+        try? diskCache?.prune(nowMs: nowMs)
+    }
+
+    /// Returns live non-expired counts and byte totals from Rust `PenMediaDiskCache.stats`.
+    public func diskCacheStats(nowMs: Int64 = GoatImageCache.currentEpochMs()) -> GoatMediaDiskCacheStats? {
+        try? diskCache?.stats(nowMs: nowMs)
+    }
+
+    /// Clears both L1 in-memory bitmaps and L2 Rust disk-cache entries.
+    @discardableResult
+    public func clearDiskCache() -> UInt32 {
+        trimMemory()
+        return (try? diskCache?.clear()) ?? 0
     }
 
     /// Fast header-only dimension probe (reads EXIF orientation & bounds without decoding pixels).
@@ -158,6 +717,7 @@ public final class GoatImageCache: @unchecked Sendable {
         lock.withLock { state in
             state.trimGeneration &+= 1
             state.stats.trimCount += 1
+            state.envKeys.removeAll()
             cache.removeAllObjects()
         }
     }
@@ -251,6 +811,10 @@ public final class GoatImageCache: @unchecked Sendable {
         return await task.value
     }
 
+    private func isEnvGenerationCurrent(_ environmentID: String, expected: UInt64) -> Bool {
+        lock.withLock { ($0.envPurgeGeneration[environmentID] ?? 0) == expected }
+    }
+
     private func clearInFlight(key: String) {
         lock.withLock { state in
             _ = state.inFlight.removeValue(forKey: key)
@@ -260,6 +824,8 @@ public final class GoatImageCache: @unchecked Sendable {
     private func finishInFlight(
         key: String,
         generation: UInt64,
+        environmentID: String? = nil,
+        envGeneration: UInt64 = 0,
         image: GoatCachedImage?,
         wasOffMainThread: Bool
     ) {
@@ -270,8 +836,12 @@ public final class GoatImageCache: @unchecked Sendable {
             if wasOffMainThread {
                 state.stats.decodedOffMainThreadCount += 1
             }
-            if state.trimGeneration == generation, image.costBytes <= totalCostLimit {
+            let envMatches = environmentID.map { (state.envPurgeGeneration[$0] ?? 0) == envGeneration } ?? true
+            if state.trimGeneration == generation, envMatches, image.costBytes <= totalCostLimit {
                 cache.setObject(GoatCachedImageBox(image), forKey: key as NSString, cost: image.costBytes)
+                if let environmentID {
+                    state.envKeys[environmentID, default: []].insert(key)
+                }
             }
         }
     }
