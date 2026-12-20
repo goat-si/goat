@@ -321,9 +321,9 @@ internal object UniFFIReflectionSupport {
             paramType == java.lang.Long.TYPE || paramType == java.lang.Long::class.java -> toLongOrNull(value) ?: value
             paramType == java.lang.Integer.TYPE || paramType == java.lang.Integer::class.java -> toLongOrNull(value)?.toInt() ?: value
             paramType == java.lang.Short.TYPE || paramType == java.lang.Short::class.java -> toLongOrNull(value)?.toShort() ?: value
-            paramType.name == "kotlin.ULong" -> if (value is ULong) value else (toLongOrNull(value)?.toULong() ?: value)
-            paramType.name == "kotlin.UInt" -> if (value is UInt) value else (toLongOrNull(value)?.toUInt() ?: value)
-            paramType.name == "kotlin.UShort" -> if (value is UShort) value else (toLongOrNull(value)?.toUShort() ?: value)
+            paramType == ULong::class.java || paramType.name == "kotlin.ULong" -> if (value is ULong) value else (toLongOrNull(value)?.toULong() ?: value)
+            paramType == UInt::class.java || paramType.name == "kotlin.UInt" -> if (value is UInt) value else (toLongOrNull(value)?.toUInt() ?: value)
+            paramType == UShort::class.java || paramType.name == "kotlin.UShort" -> if (value is UShort) value else (toLongOrNull(value)?.toUShort() ?: value)
             else -> value
         }
     }
@@ -336,7 +336,9 @@ internal object UniFFIReflectionSupport {
         is UByte -> value.toInt()
         else -> {
             val clazz = value.javaClass
-            if (clazz.name == "kotlin.ULong" || clazz.name == "kotlin.UInt" || clazz.name == "kotlin.UShort") {
+            if (clazz == ULong::class.java || clazz == UInt::class.java || clazz == UShort::class.java ||
+                clazz.name == "kotlin.ULong" || clazz.name == "kotlin.UInt" || clazz.name == "kotlin.UShort"
+            ) {
                 val unbox = unboxMethodCache.computeIfAbsent(clazz) { c ->
                     methodsSnapshotFor(c).publicMethods.firstOrNull { it.name.startsWith("unbox") } ?: MISSING
                 } as? Method

@@ -193,12 +193,16 @@ class WaveArchMig01AndroidTest {
         val gitDeferred = async { gated.loadGitStatus("host-mac-lan", "t1") }
         val settingsDeferred = async { gated.settingsSuite.loadSnapshot() }
         val artifactsDeferred = async { gated.listArtifacts("host-mac-lan") }
+        val rosterDeferred = async { gated.retryBotRoster() }
         advanceUntilIdle()
 
         assertEquals(1, created.get())
         assertTrue(gitDeferred.await() is CoreValueResult.Success)
         assertTrue(settingsDeferred.await() is M4CResult.Success)
         assertTrue(artifactsDeferred.await() is HostCallResult.Success)
+        assertEquals(CoreActionResult.Accepted, rosterDeferred.await())
+        assertFalse("CutoverGatedGoatCoreClient must not rely on dynamic Proxy instances", java.lang.reflect.Proxy.isProxyClass(gated.settingsSuite.javaClass))
+        assertFalse("CutoverGatedGoatCoreClient pairingHost must not rely on dynamic Proxy instances", java.lang.reflect.Proxy.isProxyClass(gated.pairingHost.javaClass))
     }
 
     @Test
