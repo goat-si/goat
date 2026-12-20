@@ -165,7 +165,7 @@ object SettingsControlIds {
     const val ABOUT_DIAGNOSTICS = "about.diagnostics"
     const val PAIR_MACHINE = "pair.machine"
     const val NOTIFICATIONS_BOT_ALERTS = "notifications.botAlerts"
-    const val NOTIFICATIONS_LOCK_SCREEN_HIDE = "notifications.lockScreenHide"
+    const val NOTIFICATIONS_LOCK_SCREEN_HIDE = "notifications.hideLockScreenContent"
     const val NOTIFICATIONS_AGENT_SCOPE = "notifications.agentScope"
     const val NOTIFICATIONS_QUIET = "notifications.quietHours"
     const val NOTIFICATIONS_NEEDS_YOU = "notifications.needsYouBypasses"

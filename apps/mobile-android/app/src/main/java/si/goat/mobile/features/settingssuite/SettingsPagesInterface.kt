@@ -347,7 +347,6 @@ internal fun microphone(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Se
                     section(
                         *modelControls.toTypedArray(),
                         title = SettingsMicrophoneModel.SECTION_VOICE_MODELS,
-                        footer = errorMessage,
                     ),
                 )
             }
