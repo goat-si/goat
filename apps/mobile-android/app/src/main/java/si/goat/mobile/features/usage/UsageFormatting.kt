@@ -9,10 +9,6 @@ import java.util.Locale
 /** Deterministic tabular-numeral and status formatters mirroring `@goat2/shared/usageFormat` and RN Usage. */
 object UsageFormatting {
 
-    private const val MINUTE_MS = 60_000L
-    private const val MINUTES_PER_HOUR = 60L
-    private const val MINUTES_PER_DAY = 24L * MINUTES_PER_HOUR
-
     private val DAY_SHORT_FORMATTER: DateTimeFormatter =
         DateTimeFormatter.ofPattern("MMM d", Locale.US)
 
@@ -66,24 +62,25 @@ object UsageFormatting {
         return String.format(Locale.US, "%.1fx", savingsUsd / rawCostUsd)
     }
 
-    fun formatDuration(millis: Long): String {
-        if (millis <= 0L) return "0m"
-        if (millis < MINUTE_MS) return "<1m"
-        val totalMinutes = millis / MINUTE_MS
-        val days = totalMinutes / MINUTES_PER_DAY
-        val hours = (totalMinutes % MINUTES_PER_DAY) / MINUTES_PER_HOUR
-        val minutes = totalMinutes % MINUTES_PER_HOUR
-        return when {
-            days > 0L -> "${days}d ${hours}h"
-            hours > 0L -> "${hours}h ${minutes}m"
-            else -> "${minutes}m"
-        }
-    }
+    fun formatDuration(millis: Long): String =
+        RustWave2UsageQueueAdapter.calculateResetCountdown(
+            resetsAtRfc3339 = null,
+            resetsAtEpochMs = millis,
+            nowEpochMs = 0L,
+            observedAtEpochMs = null,
+            windowDurationMins = null,
+        ).formatted
 
     fun formatResetCountdown(resetsAtEpochMs: Long?, nowEpochMs: Long): String? {
         val resetsAt = resetsAtEpochMs ?: return null
-        val delay = resetsAt - nowEpochMs
-        return "↻ ${formatDuration(delay)}"
+        val cd = RustWave2UsageQueueAdapter.calculateResetCountdown(
+            resetsAtRfc3339 = null,
+            resetsAtEpochMs = resetsAt,
+            nowEpochMs = nowEpochMs,
+            observedAtEpochMs = null,
+            windowDurationMins = null,
+        )
+        return "↻ ${cd.formatted}"
     }
 
     fun formatDayShort(dayIso: String): String =

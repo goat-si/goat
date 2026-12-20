@@ -29,7 +29,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.core.auth.NotificationPrivacyMode
-import si.goat.mobile.features.bots.string
+import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
 
 /**
  * `PAR-14`: Builds `RemoteInput` inline quick-reply and Quick-Approve/Deny notification actions
@@ -105,49 +105,21 @@ object NotificationQuickActionBuilder {
         actions.add(replyBuilder.build())
 
         if (kind == "needs_you" && req != null) {
-            val approveIntent = buildReceiverIntent(
-                context = context,
-                action = NotificationReplyActionReceiver.ACTION_QUICK_APPROVE,
-                environmentId = env,
-                threadId = tid,
-                requestId = req,
-                alertKind = kind,
-                notificationTag = notificationTag,
-                notificationId = notificationId,
-            )
-            val approvePi = PendingIntent.getBroadcast(
-                context,
-                notificationPendingIntentRequestCode("$keyBase:approve", tid, req),
-                approveIntent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            val approveBuilder = Notification.Action.Builder(null, "Approve", approvePi)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                approveBuilder.setAuthenticationRequired(true)
+            for ((actionName, suffix, label) in listOf(
+                Triple(NotificationReplyActionReceiver.ACTION_QUICK_APPROVE, "approve", "Approve"),
+                Triple(NotificationReplyActionReceiver.ACTION_QUICK_DENY, "deny", "Deny"),
+            )) {
+                val intent = buildReceiverIntent(context, actionName, env, tid, req, kind, notificationTag, notificationId)
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    notificationPendingIntentRequestCode("$keyBase:$suffix", tid, req),
+                    intent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                val builder = Notification.Action.Builder(null, label, pi)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setAuthenticationRequired(true)
+                actions.add(builder.build())
             }
-            actions.add(approveBuilder.build())
-
-            val denyIntent = buildReceiverIntent(
-                context = context,
-                action = NotificationReplyActionReceiver.ACTION_QUICK_DENY,
-                environmentId = env,
-                threadId = tid,
-                requestId = req,
-                alertKind = kind,
-                notificationTag = notificationTag,
-                notificationId = notificationId,
-            )
-            val denyPi = PendingIntent.getBroadcast(
-                context,
-                notificationPendingIntentRequestCode("$keyBase:deny", tid, req),
-                denyIntent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            val denyBuilder = Notification.Action.Builder(null, "Deny", denyPi)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                denyBuilder.setAuthenticationRequired(true)
-            }
-            actions.add(denyBuilder.build())
         }
 
         return actions
@@ -193,7 +165,7 @@ object NotificationQuickActionBuilder {
         }
 
         val tag = "${Uri.encode(env)}/${Uri.encode(ev)}"
-        val rawTid = HostScopedThreadId.parse(tid, env).threadId
+        val rawTid = RustWave2WireAndFindAdapter.unwrapThreadId(tid, env)
         val tapUri = Uri.parse("${BuildConfig.APP_SCHEME}://threads").buildUpon()
             .appendPath(env)
             .appendPath(rawTid)
@@ -312,7 +284,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
             postFailureRecoveryNotification(context, envId, threadId, requestId, notificationTag, notificationId)
             return
         }
-        val rawThreadId = HostScopedThreadId.parse(threadId, envId).threadId
+        val rawThreadId = RustWave2WireAndFindAdapter.unwrapThreadId(threadId, envId)
         val scopedThreadId = HostScopedThreadId.format(envId, rawThreadId)
 
         val work: suspend () -> Unit = {
@@ -371,40 +343,17 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         requestId: String?,
         replyText: String?,
     ): CoreActionResult = when (action) {
-        ACTION_QUICK_APPROVE -> {
+        ACTION_QUICK_APPROVE, ACTION_QUICK_DENY -> {
+            val approve = action == ACTION_QUICK_APPROVE
             val req = requestId ?: return CoreActionResult.Rejected("Missing requestId.")
             val inboxClient = client as? InboxQueueClient
             if (inboxClient != null) {
                 inboxClient.respondInboxApproval(
-                    InboxRequestRef(
-                        itemId = req,
-                        requestId = req,
-                        threadId = rawThreadId,
-                        environmentId = envId,
-                        machineId = envId,
-                    ),
-                    "accept",
+                    InboxRequestRef(itemId = req, requestId = req, threadId = rawThreadId, environmentId = envId, machineId = envId),
+                    if (approve) "accept" else "decline",
                 )
             } else {
-                client.respondToInlineApproval(scopedThreadId, req, approve = true)
-            }
-        }
-        ACTION_QUICK_DENY -> {
-            val req = requestId ?: return CoreActionResult.Rejected("Missing requestId.")
-            val inboxClient = client as? InboxQueueClient
-            if (inboxClient != null) {
-                inboxClient.respondInboxApproval(
-                    InboxRequestRef(
-                        itemId = req,
-                        requestId = req,
-                        threadId = rawThreadId,
-                        environmentId = envId,
-                        machineId = envId,
-                    ),
-                    "decline",
-                )
-            } else {
-                client.respondToInlineApproval(scopedThreadId, req, approve = false)
+                client.respondToInlineApproval(scopedThreadId, req, approve = approve)
             }
         }
         ACTION_DIRECT_REPLY -> {

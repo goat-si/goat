@@ -105,13 +105,14 @@ object ArtifactInvalidationEpochStore {
         val env = environmentId.trim()
         val event = synchronized(lock) {
             val nextEpoch = (_epochs.value[env] ?: 0L) + 1L
-            val ev = ArtifactInvalidationEvent(
-                environmentId = env,
-                artifact = artifact,
-                deleted = deleted,
-                epoch = nextEpoch,
-                localWrite = localWrite,
-            )
+            runCatching {
+                RustWave2ArtifactsAdapter.sharedStore.applyArtifactChangedEvent(
+                    environmentId = env,
+                    eventJson = """{"type":"artifact_updated","artifact":{"artifactId":"${artifact.artifactId}","latestVersion":${artifact.latestVersion}},"deleted":$deleted}""",
+                    nowMs = artifact.updatedAtMs,
+                )
+            }
+            val ev = ArtifactInvalidationEvent(env, artifact, deleted, nextEpoch, localWrite)
             _epochs.value = _epochs.value + (env to nextEpoch)
             _lastEvents.value = _lastEvents.value + (env to ev)
             ev
