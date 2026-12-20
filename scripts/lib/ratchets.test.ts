@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeRustSource, analyzePlaceholderSource, analyzeSource, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from './ratchets.ts';
+import {
+  ANDROID_GLYPH_EXCLUDED_FILES,
+  IOS_GLYPH_EXCLUDED_FILES,
+  NATIVE_MOBILE_MAX_FILE_LINES,
+  analyzeNativeMobileSource,
+  measureNativeMobileRatchets,
+} from './ratchet-native-mobile.ts';
 import { analyzeMobileSource, rustModuleDeclarations, rustTestOnlyFiles } from './ratchet-source.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
@@ -466,4 +473,144 @@ test('prompt-budget listed contract schemas equal the Rust catalog listing (prom
     const bytes = measured.find(f => f.detail.startsWith(`${name} (`))?.weight;
     assert.equal(bytes, snapshot.tools[name], `${name}: ratchet bytes differ from prompt_budget.json`);
   }
+});
+
+test('ios-swift-file-lines-over-800 flags non-glyph Swift files >= 800 lines under apps/mobile-ios/Sources', () => {
+  const check = (file: string, lines: number) =>
+    analyzeNativeMobileSource(file, 'let x = 1\n'.repeat(lines))
+      .filter(f => f.ratchet === 'ios-swift-file-lines-over-800')
+      .map(f => [f.file, f.line]);
+
+  assert.equal(NATIVE_MOBILE_MAX_FILE_LINES, 800);
+  assert.deepEqual(check('apps/mobile-ios/Sources/Features/Threads/BigView.swift', 799), []);
+  assert.deepEqual(check('apps/mobile-ios/Sources/Features/Threads/BigView.swift', 800), [
+    ['apps/mobile-ios/Sources/Features/Threads/BigView.swift', 800],
+  ]);
+  assert.deepEqual(check('apps/mobile-ios/Sources/Core/BigClient.swift', 950), [
+    ['apps/mobile-ios/Sources/Core/BigClient.swift', 950],
+  ]);
+  // Excluded pure vector glyph files never trigger even when >= 800 lines.
+  for (const glyphFile of IOS_GLYPH_EXCLUDED_FILES) {
+    assert.deepEqual(check(glyphFile, 1900), [], glyphFile);
+  }
+  assert.equal(IOS_GLYPH_EXCLUDED_FILES.has('apps/mobile-ios/Sources/DesignSystem/GoatProviderGlyph.swift'), true);
+  assert.equal(IOS_GLYPH_EXCLUDED_FILES.has('apps/mobile-ios/Sources/DesignSystem/GoatFileEntryGlyph.swift'), true);
+  // A file with a glyph basename placed outside the exact allowlisted path still counts.
+  assert.equal(check('apps/mobile-ios/Sources/Features/Fake/GoatProviderGlyph.swift', 800).length, 1);
+  // Tests, non-Swift files, and paths outside Sources/ are out of scope.
+  for (const outOfScope of [
+    'apps/mobile-ios/Tests/BigTest.swift',
+    'apps/mobile-ios/Sources/DesignSystem/Readme.md',
+    'apps/mobile/src/Big.swift',
+  ]) {
+    assert.deepEqual(check(outOfScope, 1200), [], outOfScope);
+  }
+});
+
+test('android-kotlin-file-lines-over-800 flags non-glyph Kotlin files >= 800 lines under si/goat/mobile', () => {
+  const check = (file: string, lines: number) =>
+    analyzeNativeMobileSource(file, 'val x = 1\n'.repeat(lines))
+      .filter(f => f.ratchet === 'android-kotlin-file-lines-over-800')
+      .map(f => [f.file, f.line]);
+
+  assert.deepEqual(check('apps/mobile-android/app/src/main/java/si/goat/mobile/features/threads/BigScreen.kt', 799), []);
+  assert.deepEqual(check('apps/mobile-android/app/src/main/java/si/goat/mobile/features/threads/BigScreen.kt', 800), [
+    ['apps/mobile-android/app/src/main/java/si/goat/mobile/features/threads/BigScreen.kt', 800],
+  ]);
+  // Excluded pure vector glyph file never triggers even when >= 800 lines.
+  for (const glyphFile of ANDROID_GLYPH_EXCLUDED_FILES) {
+    assert.deepEqual(check(glyphFile, 1700), [], glyphFile);
+  }
+  assert.equal(
+    ANDROID_GLYPH_EXCLUDED_FILES.has(
+      'apps/mobile-android/app/src/main/java/si/goat/mobile/designsystem/components/GoatProviderGlyph.kt',
+    ),
+    true,
+  );
+  // A file with the same basename outside the exact excluded path still counts.
+  assert.equal(
+    check('apps/mobile-android/app/src/main/java/si/goat/mobile/features/Fake/GoatProviderGlyph.kt', 800).length,
+    1,
+  );
+  // Tests and files outside si/goat/mobile/ are out of scope.
+  for (const outOfScope of [
+    'apps/mobile-android/app/src/test/java/si/goat/mobile/BigTest.kt',
+    'apps/mobile-android/app/src/androidTest/java/si/goat/mobile/BigTest.kt',
+    'apps/mobile-android/app/src/main/java/other/pkg/Big.kt',
+    'apps/mobile-android/app/src/main/java/si/goat/mobile/Big.java',
+  ]) {
+    assert.deepEqual(check(outOfScope, 1200), [], outOfScope);
+  }
+});
+
+test('android-prod-java-util-base64 flags java.util.Base64 in main Kotlin/Java code, never comments or strings', () => {
+  const lines = (file: string, source: string) =>
+    analyzeNativeMobileSource(file, source)
+      .filter(f => f.ratchet === 'android-prod-java-util-base64')
+      .map(f => f.line);
+
+  const sample = [
+    'package si.goat.mobile.core.transport',
+    'import java.util.Base64',
+    '// Avoid java.util.Base64 on minSdk 24',
+    '/** Pure Kotlin encoder (no java.util.Base64). */',
+    'val note = "java.util.Base64 is API 26+"',
+    'val raw = """java.util.Base64"""',
+    'fun encode(b: ByteArray): String = java.util.Base64.getUrlEncoder().encodeToString(b)',
+    'fun decode(s: String): ByteArray = java . util . Base64.getDecoder().decode(s)',
+  ].join('\n');
+
+  assert.deepEqual(lines('apps/mobile-android/app/src/main/java/si/goat/mobile/core/transport/Codec.kt', sample), [2, 7, 8]);
+  assert.deepEqual(
+    lines('apps/mobile-android/app/src/main/java/other/Legacy.java', 'import java.util.Base64;\n'),
+    [1],
+  );
+  // Android tests and non-code assets are out of scope.
+  assert.deepEqual(lines('apps/mobile-android/app/src/test/java/si/goat/mobile/CodecTest.kt', sample), []);
+  assert.deepEqual(lines('apps/mobile-android/app/src/main/res/values/strings.xml', 'java.util.Base64'), []);
+});
+
+test('android-prod-reflection flags java.lang.reflect and Class.forName in si/goat/mobile code, never comments or strings', () => {
+  const lines = (file: string, source: string) =>
+    analyzeNativeMobileSource(file, source)
+      .filter(f => f.ratchet === 'android-prod-reflection')
+      .map(f => f.line);
+
+  const sample = [
+    'package si.goat.mobile.core.ffi',
+    'import java.lang.reflect.Proxy',
+    '// Do not call Class.forName on hot paths',
+    '/* Nested /* java.lang.reflect.Method */ comment */',
+    'val doc = "Class.forName and java.lang.reflect.Field"',
+    'val raw = """Class.forName("x")"""',
+    'fun load(name: String) = Class.forName(name)',
+    'fun multiline(name: String) = Class',
+    '  .forName(name)',
+    'fun unwrap(e: Throwable) = (e as? java.lang.reflect.InvocationTargetException)?.targetException',
+    'fun safe() = MyClass.forName("not java.lang.Class") + Class.forNameHelper("x")',
+  ].join('\n');
+
+  assert.deepEqual(lines('apps/mobile-android/app/src/main/java/si/goat/mobile/core/ffi/Bridge.kt', sample), [2, 7, 8, 10]);
+  assert.deepEqual(
+    lines('apps/mobile-android/app/src/main/java/si/goat/mobile/core/ffi/Helper.java', 'Class.forName("a");\n'),
+    [1],
+  );
+  // Tests and packages outside si/goat/mobile are out of scope.
+  assert.deepEqual(lines('apps/mobile-android/app/src/test/java/si/goat/mobile/BridgeTest.kt', sample), []);
+  assert.deepEqual(lines('apps/mobile-android/app/src/main/java/other/pkg/Bridge.kt', sample), []);
+});
+
+test('native mobile ratchets match live repository ceilings (0 iOS >=800, 0 Android >=800, 0 java.util.Base64, reflection <= ceiling)', () => {
+  const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const config = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, 'scripts/ratchets.json'), 'utf8')) as {
+    ratchets: Record<string, { max: number }>;
+  };
+  const measured = measureNativeMobileRatchets(repoRoot);
+  assert.deepEqual(measured['ios-swift-file-lines-over-800'], []);
+  assert.deepEqual(measured['android-kotlin-file-lines-over-800'], []);
+  assert.deepEqual(measured['android-prod-java-util-base64'], []);
+  assert.ok(
+    measured['android-prod-reflection'].length <= config.ratchets['android-prod-reflection'].max,
+    `android-prod-reflection (${measured['android-prod-reflection'].length}) exceeds ceiling ${config.ratchets['android-prod-reflection'].max}`,
+  );
 });
