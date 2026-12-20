@@ -4,6 +4,18 @@ import si.goat.mobile.core.*
 
 /** RN `apps/mobile/src/lib/threadActivity.ts:1121-1773`, `threadLiveFold.ts:8-74`. */
 object ThreadFeedPresenter {
+    private val THOUGHT_PREVIEW_TRIM_REGEX = Regex("^[#*\\s]+|[*\\s]+$")
+    private val OUTSIDE_WORKING_KINDS = setOf(
+        ThreadFeedItemKind.NOTIFICATION,
+        ThreadFeedItemKind.HANDOFF,
+        ThreadFeedItemKind.COMPACTION,
+    )
+    private val TERMINAL_VISIBLE_LIFECYCLES = setOf(
+        ThreadFeedLifecycle.STOPPED,
+        ThreadFeedLifecycle.DECLINED,
+        ThreadFeedLifecycle.IDLE,
+    )
+
     fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure): List<ThreadFeedRow> {
         val grouped = groupAdjacentActivities(source.entries)
         val folds = deriveRunFolds(grouped, source.latestRun, source.runlessWorkActive, source.timingKnown, source.runBoundaries)
@@ -46,9 +58,7 @@ object ThreadFeedPresenter {
             val matchesRun = run == activeRun && (activeRun != null || source.runlessWorkActive)
             val outside = entry is ThreadFeedGroupedEntry.Group && entry.group.activities.any { activity ->
                 activity.isProminent || activity.questionAnswer != null ||
-                    activity.kind in setOf(
-                        ThreadFeedItemKind.NOTIFICATION, ThreadFeedItemKind.HANDOFF, ThreadFeedItemKind.COMPACTION,
-                    ) || activity.subagent?.status?.isActive == true
+                    activity.kind in OUTSIDE_WORKING_KINDS || activity.subagent?.status?.isActive == true
             }
             if (isPrompt && matchesRun) workingReady = true
             if (working && !workingInserted && matchesRun && workingReady && !isPrompt && !outside) {
@@ -169,9 +179,7 @@ object ThreadFeedPresenter {
             return
         }
         val visible = group.activities.filter { item ->
-            item.isProminent || item.lifecycle in setOf(
-                ThreadFeedLifecycle.STOPPED, ThreadFeedLifecycle.DECLINED, ThreadFeedLifecycle.IDLE,
-            ) ||
+            item.isProminent || item.lifecycle in TERMINAL_VISIBLE_LIFECYCLES ||
                 !(item.kind.isToolLike && item.outcome == ThreadFeedActivityOutcome.NEUTRAL) ||
                 (working && item.lifecycle == ThreadFeedLifecycle.IN_PROGRESS && item.runId == activeRun)
         }
@@ -195,7 +203,7 @@ object ThreadFeedPresenter {
             summarizeThreadWork(visible).summary
         }
         val thought = visible.lastOrNull { it.kind == ThreadFeedItemKind.REASONING && it.isStreaming }
-            ?.detail?.lineSequence()?.firstOrNull()?.trim()?.replace(Regex("^[#*\\s]+|[*\\s]+$"), "")
+            ?.detail?.lineSequence()?.firstOrNull()?.trim()?.replace(THOUGHT_PREVIEW_TRIM_REGEX, "")
         val counts = visible.mapNotNull { it.lineCounts }
         val lineCounts = counts.takeIf { it.isNotEmpty() }?.let {
             ThreadFeedLineCounts(it.sumOf { count -> count.additions }, it.sumOf { count -> count.deletions })

@@ -46,13 +46,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -193,7 +193,7 @@ internal fun ThreadRunFoldRow(
     onToggle: () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val rotation by animateFloatAsState(
+    val rotation = animateFloatAsState(
         targetValue = if (row.expanded) 90f else 0f,
         animationSpec = tween(durationMillis = DISCLOSURE_DURATION_MS),
         label = "run-fold-chevron",
@@ -230,7 +230,7 @@ internal fun ThreadRunFoldRow(
                 tint = colors.foregroundMuted,
                 modifier = Modifier
                     .size(16.dp)
-                    .rotate(rotation),
+                    .graphicsLayer { rotationZ = rotation.value },
             )
         }
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
@@ -249,7 +249,7 @@ internal fun ThreadWorkGroupRow(
     onToggleToolCall: (String) -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val rotation by animateFloatAsState(
+    val rotation = animateFloatAsState(
         targetValue = if (row.expanded) 180f else 0f,
         animationSpec = tween(durationMillis = DISCLOSURE_DURATION_MS),
         label = "work-group-chevron",
@@ -301,7 +301,7 @@ internal fun ThreadWorkGroupRow(
                 tint = colors.foregroundMuted,
                 modifier = Modifier
                     .size(16.dp)
-                    .rotate(rotation),
+                    .graphicsLayer { rotationZ = rotation.value },
             )
         }
 
@@ -436,7 +436,7 @@ internal fun ThreadWorkActivityRow(
         row.failed -> colors.danger.copy(alpha = 0.40f)
         else -> colors.foregroundMuted
     }
-    val rotation by animateFloatAsState(
+    val rotation = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(durationMillis = DISCLOSURE_DURATION_MS),
         label = "work-row-chevron",
@@ -504,7 +504,7 @@ internal fun ThreadWorkActivityRow(
                     tint = colors.foregroundMuted,
                     modifier = Modifier
                         .size(16.dp)
-                        .rotate(rotation),
+                        .graphicsLayer { rotationZ = rotation.value },
                 )
             }
         }
