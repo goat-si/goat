@@ -369,18 +369,27 @@ class LiveTF5DWireAndHttpTest {
         assertTrue(feedRes is CoreValueResult.Failure)
         assertTrue(bridge.sentRpcs.none { it.paramsJson.contains(".goat/notes") })
 
-        // With project root -> loadNotesFeed sends required directoryPath="" (never ".") and absolute cwd
+        // With project root -> loadNotesFeed sends cwd=projectRoot and directoryPath=".goat/notes" (never ".")
         val withProjBridge = FakeNativeClientBridge()
-        withProjBridge.rpcResponder = { _ ->
-            true to JSONObject().put("workspaceListing", JSONObject().put("entries", JSONArray())).toString()
+        withProjBridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "workspace_write_file" -> true to JSONObject()
+                    .put(
+                        "workspaceFileWritten",
+                        JSONObject()
+                            .put("relativePath", ".goat/notes/idea.md")
+                            .put("version", "rev-2"),
+                    )
+                    .toString()
+                else -> true to JSONObject().put("workspaceListing", JSONObject().put("entries", JSONArray())).toString()
+            }
         }
         val withProjClient = attachHubAndFleetClient(withProjBridge, dispatcher, registerProject = true)
         val okFeed = withProjClient.loadNotesFeed("env-hub-1")
         assertTrue("loadNotesFeed must succeed with absolute project root", okFeed is CoreValueResult.Success)
         val feedParams = JSONObject(withProjBridge.sentRpcs.last { it.method == "workspace_list_entries" }.paramsJson)
-        assertEquals("/Users/jun/Developer/goat/.goat/notes", feedParams.getString("cwd"))
-        assertTrue("directoryPath must be present on workspace_list_entries", feedParams.has("directoryPath"))
-        assertEquals("", feedParams.getString("directoryPath"))
+        assertEquals("/Users/jun/Developer/goat", feedParams.getString("cwd"))
+        assertEquals(".goat/notes", feedParams.getString("directoryPath"))
 
         // P1 #3: fleet peer note asset downloads resolve to hub transportEnvironmentId
         val peerDownloadEnv = si.goat.mobile.features.notes.resolveNoteAssetDownloadEnvId(
@@ -389,11 +398,11 @@ class LiveTF5DWireAndHttpTest {
         )
         assertEquals("env-hub-1", peerDownloadEnv)
 
-        // With project root + no thread -> writeNote must never send threadId="" or expectedVersion=""
+        // With project root + no matching thread -> writeNote must never send threadId="" or expectedVersion=""
         val writeRes = withProjClient.writeNote("env-hub-1", NoteWriteRequest("idea.md", "hello", baseRevision = ""))
-        assertTrue("writeNote without active thread must fail cleanly", writeRes is CoreValueResult.Failure)
+        assertTrue("writeNote without matching workspace thread must fail cleanly", writeRes is CoreValueResult.Failure)
         assertTrue(
-            "Must never send threadId='' or expectedVersion='' or relative .goat/notes",
+            "Must never send threadId='' or expectedVersion='' or relative .goat/notes cwd",
             withProjBridge.sentRpcs.none { rpc ->
                 val p = JSONObject(rpc.paramsJson)
                 p.optString("cwd") == ".goat/notes" ||
@@ -401,6 +410,29 @@ class LiveTF5DWireAndHttpTest {
                     (p.has("expectedVersion") && p.optString("expectedVersion").isEmpty())
             },
         )
+
+        // With a thread whose workspace matches projectRoot -> writeNote sends cwd=projectRoot, relativePath=".goat/notes/idea.md", matched threadId
+        withProjBridge.emitInboundFrame(
+            "env-hub-1",
+            "pen-env-hub-1-1",
+            JSONObject()
+                .put("type", "card_changed")
+                .put(
+                    "card",
+                    JSONObject()
+                        .put("id", "thr-notes-1")
+                        .put("title", "Notes Thread")
+                        .put("cwd", "/Users/jun/Developer/goat"),
+                )
+                .toString(),
+        )
+        val okWrite = withProjClient.writeNote("env-hub-1", NoteWriteRequest("idea.md", "hello", baseRevision = "rev-1"))
+        assertTrue("writeNote with matched thread must succeed", okWrite is CoreValueResult.Success)
+        val writeParams = JSONObject(withProjBridge.sentRpcs.last { it.method == "workspace_write_file" }.paramsJson)
+        assertEquals("/Users/jun/Developer/goat", writeParams.getString("cwd"))
+        assertEquals("thr-notes-1", writeParams.getString("threadId"))
+        assertEquals(".goat/notes/idea.md", writeParams.getString("relativePath"))
+        assertEquals("rev-1", writeParams.getString("expectedVersion"))
     }
 
     // --- LivePullRequestCoreCalls: S7-01..09, P0-24 ---
