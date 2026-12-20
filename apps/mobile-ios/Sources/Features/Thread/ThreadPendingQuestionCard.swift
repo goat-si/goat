@@ -11,6 +11,7 @@ struct ThreadPendingQuestionCard: View {
     let request: ThreadAskRequestCard
     @Binding var isCollapsed: Bool
     let isResponding: Bool
+    var isStopping: Bool = false
     @Binding var drafts: [String: ThreadUserInputDraftAnswer]
     /// A submit or send dismisses the keyboard. Feed taps use the separate reveal path below.
     var dismissRequests = 0
@@ -18,6 +19,8 @@ struct ThreadPendingQuestionCard: View {
     var feedTapRequests = 0
     let onSubmit: ([String: ThreadUserInputAnswer]) -> Void
     let onDismiss: () -> Void
+    /// RN `PendingUserInputCard.tsx:107-115`: circular danger Stop button beside the collapse control and in the collapsed bar.
+    var onStopThread: (() -> Void)? = nil
     /// The tap targets (tests read them); nil keeps the card's own.
     var tapTargets: ThreadQuestionCardTapTargets? = nil
     /// A tap on the card that nothing on it takes.
@@ -31,25 +34,51 @@ struct ThreadPendingQuestionCard: View {
         request.questions.count == 1 ? "1 question" : "\(request.questions.count) questions"
     }
 
-    var body: some View {
-        if isCollapsed {
-            Button { withAnimation(.snappy(duration: 0.22)) { isCollapsed = false } } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "questionmark.bubble").font(.system(size: 13))
-                    Text("User input needed").font(.caption.weight(.medium))
-                    Text(questionCountLabel).font(.caption).foregroundStyle(palette.foregroundMuted.color)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.up").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
-                }
-                .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
-                .padding(.leading, 16)
-                .padding(.trailing, 12)
-                .frame(minHeight: 40)
-                .background(Capsule().fill(ThreadRNFeedStyle.cardAlt(for: palette).color))
-                .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+    /// RN `ControlPill` `variant="danger"` (`PendingUserInputCard.tsx:107-115`, `ControlPill.tsx:55-68`):
+    /// 44x44pt circular soft-red pill with red `stop.fill` square icon.
+    @ViewBuilder
+    private var stopButton: some View {
+        if let onStopThread {
+            let isDark = ThreadRNFeedStyle.isDark(palette)
+            Button(action: onStopThread) {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.danger.color)
+                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                    .background(palette.danger.color.opacity(isDark ? 0.22 : 0.12), in: Circle())
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Expand user input, \(questionCountLabel)")
+            .disabled(isStopping)
+            .opacity(isStopping ? 0.5 : 1)
+            .accessibilityLabel("Stop")
+        }
+    }
+
+    var body: some View {
+        if isCollapsed {
+            HStack(spacing: 8) {
+                Button { withAnimation(.snappy(duration: 0.22)) { isCollapsed = false } } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "questionmark.bubble").font(.system(size: 13))
+                        Text("User input needed").font(.caption.weight(.medium))
+                        Text(questionCountLabel).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.up").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
+                    }
+                    .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
+                    .frame(minHeight: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Expand user input, \(questionCountLabel)")
+                stopButton
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, onStopThread == nil ? 12 : 4)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(ThreadRNFeedStyle.cardAlt(for: palette).color))
+            .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
         } else {
             card.questionAnswerFocus(dismissRequests: dismissRequests) { focusedQuestionID = nil }
         }
@@ -59,26 +88,32 @@ struct ThreadPendingQuestionCard: View {
         let answers = ThreadUserInputDraft.answers(for: request.questions, drafts: drafts)
         let disabled = isResponding || !request.canRespond
         return VStack(alignment: .leading, spacing: 12) {
-            Button { withAnimation(.snappy(duration: 0.22)) { isCollapsed = true } } label: {
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label { Text("User input needed").font(.caption.weight(.medium)) } icon: {
-                            Image(systemName: "questionmark.bubble").font(.system(size: 13))
+            HStack(alignment: .top, spacing: 8) {
+                Button { withAnimation(.snappy(duration: 0.22)) { isCollapsed = true } } label: {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "questionmark.bubble").font(.system(size: 13))
+                                Text("User input needed").font(.system(size: 13, weight: .medium))
+                            }
+                            .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
+                            Text("Fill in the pending answers")
+                                .font(.system(size: 19, weight: .bold))
+                                .foregroundStyle(palette.foreground.color)
                         }
-                        .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
-                        Text("Fill in the pending answers").font(.title3.weight(.bold)).foregroundStyle(palette.foreground.color)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.iconMuted.color)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(palette.recessedTray.color))
                     }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(palette.recessedTray.color))
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("Collapse user input")
+                stopButton
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Collapse user input")
 
             // The questions scroll inside a capped box so Submit stays in reach (RN `PendingUserInputCard.tsx:198-235`).
             ThreadFeedScrollBox(maxHeight: 320) {
@@ -172,10 +207,15 @@ struct ThreadPendingQuestionCard: View {
                             .id(Self.customAnswerID(question.id))
                     }
                 }
-                .font(.subheadline)
+                .font(.system(size: 16))
                 .padding(.horizontal, 14)
-                .frame(minHeight: 48)
+                .padding(.vertical, 12)
+                .frame(minHeight: 54)
                 .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(ThreadRNFeedStyle.customAnswerInputBg(for: palette).color))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ThreadQuestionCardTapTargets.space)) } action: {
                     targets.answerFields[question.id] = $0
                 }

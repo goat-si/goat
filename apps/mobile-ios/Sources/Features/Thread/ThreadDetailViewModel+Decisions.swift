@@ -32,8 +32,23 @@ extension ThreadDetailViewModel {
             )
             await refreshSilently()
         } catch {
-            sendErrorMessage = error.localizedDescription
+            if Self.isApprovalNoLongerOpenError(error) {
+                closedApprovalDecisionIDs.insert(decisionID)
+            } else {
+                sendErrorMessage = error.localizedDescription
+            }
         }
+    }
+
+    /// RN `isApprovalRequestNoLongerOpen` (`PendingApprovalCard.tsx:166`, `REQUEST_NO_LONGER_OPEN = "request_not_found"`):
+    /// detects host refusal when another device or the agent already settled the request.
+    static func isApprovalNoLongerOpenError(_ error: any Error) -> Bool {
+        let message = error.localizedDescription.lowercased()
+        return message.contains("request_not_found")
+            || message.contains("no longer open")
+            || message.contains("already resolved")
+            || message.contains("request_not_open")
+            || message.contains("not_pending")
     }
 
     public func answerInlineAsk(decisionID: String, answer: String) async {

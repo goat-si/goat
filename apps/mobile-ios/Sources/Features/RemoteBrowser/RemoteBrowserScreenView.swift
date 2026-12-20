@@ -28,10 +28,8 @@ public struct RemoteBrowserScreenView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
             RemoteBrowserControlDock(viewModel: viewModel)
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
         }
-        .background(palette.sheet.color)
+        .background(palette.sheet.color.ignoresSafeArea())
         .task {
             if managesLifecycle, viewModel.loadState == .idle { await viewModel.load() }
         }
@@ -161,13 +159,14 @@ public struct RemoteBrowserScreenView: View {
     }
 
     private func statusView(symbol: String, message: String) -> some View {
-        VStack(spacing: 10) {
+        let isGlobe = symbol == "globe"
+        return VStack(spacing: 10) {
             Image(systemName: symbol)
-                .font(.title2)
-                .foregroundStyle(palette.iconMuted.color)
+                .font(.system(size: 24, weight: .regular))
+                .foregroundStyle(isGlobe ? palette.focus.color : palette.iconMuted.color)
                 .accessibilityHidden(true)
             Text(message)
-                .font(.subheadline)
+                .font(.system(size: 15))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)

@@ -32,6 +32,9 @@ struct ComposerModelStageView: View {
 
     nonisolated static let title = "Model & reasoning"
     nonisolated static let collapseLabel = "Back to reasoning"
+    nonisolated static let filterMenuTitle = "Model filters"
+    nonisolated static let showLegacyTitle = "Show legacy models"
+    nonisolated static let manageHiddenTitle = "Manage hidden models"
 
     private var topBar: some View {
         HStack(spacing: 0) {
@@ -180,6 +183,7 @@ struct ComposerModelStageView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear model search")
             }
+            modelFilterMenu
         }
         .padding(.leading, 14)
         .padding(.trailing, 4)
@@ -188,9 +192,36 @@ struct ComposerModelStageView: View {
         }
     }
 
+    /// RN `ThreadSettingsModelStage.tsx:287-307`: trailing "Model filters" menu with "Show legacy models" and
+    /// "Manage hidden models" toggles.
+    private var modelFilterMenu: some View {
+        Menu {
+            Section(Self.filterMenuTitle) {
+                if state.hasLegacyModels {
+                    Toggle(Self.showLegacyTitle, isOn: $state.showLegacy)
+                }
+                Toggle(Self.manageHiddenTitle, isOn: $state.manageHidden)
+            }
+        } label: {
+            Image(
+                systemName: state.hasActiveModelFilter
+                    ? "line.3.horizontal.decrease.circle.fill"
+                    : "line.3.horizontal.decrease"
+            )
+            .font(.system(size: 16, weight: .medium))
+            .foregroundStyle(state.hasActiveModelFilter ? palette.icon.color : palette.iconMuted.color)
+            .goatMinTouchTarget()
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("Filter models")
+        .accessibilityAddTraits(state.hasActiveModelFilter ? .isSelected : [])
+    }
+
     private func modelRow(_ model: ComposerModelOption) -> some View {
         let selected = state.isSelected(model)
         let favorite = state.isFavorite(model)
+        let hidden = state.isHidden(model)
+        let inert = state.isInert(model)
         return HStack(spacing: 0) {
             Button {
                 state.selectModel(id: model.id)
@@ -199,28 +230,75 @@ struct ComposerModelStageView: View {
                     if state.activeTab == .favorites {
                         ComposerProviderMark(providerLabel: model.providerLabel, size: 15)
                     }
-                    Text(model.displayName)
-                        .font(.system(size: 15, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(palette.foreground.color)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if state.isDefaultModel(model) {
-                        Text("Default")
-                            .font(.system(size: 12))
-                            .foregroundStyle(selected ? palette.foregroundMuted.color : palette.iconMuted.color)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text(model.displayName)
+                                .font(.system(size: 15, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(inert ? palette.foregroundMuted.color : palette.foreground.color)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if state.isDefaultModel(model) {
+                                Text("Default")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(selected ? palette.foregroundMuted.color : palette.iconMuted.color)
+                            }
+                            if model.isLegacy {
+                                Text("Legacy")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(palette.iconMuted.color)
+                            }
+                            if hidden {
+                                Text("Hidden")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(palette.iconMuted.color)
+                            }
+                            if model.isUnavailable {
+                                Text("Unavailable")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                            }
+                        }
+                        if let subtitle = model.subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .lineLimit(1)
+                        }
                     }
+                    .padding(.vertical, 4)
                     Spacer(minLength: 0)
                 }
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(inert)
             .accessibilityLabel(
-                [model.displayName, model.providerLabel, state.isDefaultModel(model) ? "Default" : nil]
-                    .compactMap { $0 }
-                    .joined(separator: ", ")
+                [
+                    model.displayName,
+                    model.subtitle,
+                    model.providerLabel,
+                    state.isDefaultModel(model) ? "Default" : nil,
+                    model.isLegacy ? "Legacy" : nil,
+                    hidden ? "Hidden" : nil,
+                    model.isUnavailable ? "Unavailable" : nil,
+                ]
+                .compactMap { $0 }
+                .joined(separator: ", ")
             )
             .accessibilityAddTraits(selected ? .isSelected : [])
+            if state.manageHidden && model.canHide {
+                Button {
+                    state.toggleHidden(modelID: model.id)
+                } label: {
+                    Image(systemName: hidden ? "eye.slash" : "eye")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(hidden ? palette.iconMuted.color : palette.icon.color)
+                        .goatMinTouchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(hidden ? "Show" : "Hide") model: \(model.providerLabel), \(model.displayName)")
+            }
             Button {
                 state.toggleFavorite(modelID: model.id)
             } label: {

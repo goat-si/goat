@@ -27,6 +27,7 @@ public struct ThreadDetailView: View {
     nonisolated private static let columnSpace = "threadComposerColumn"
     @State private var scrolledMessageID: String?
     @State private var windowMetrics: ThreadWindowMetrics?
+    @State private var historySearchViewModel: HistorySearchViewModel?
     private let destinations: ThreadChromeDestinations
     private let liveSurfaces: LiveSurfaceClients
 
@@ -224,6 +225,19 @@ public struct ThreadDetailView: View {
                     .environment(\.goatPalette, palette)
             }
         }
+        .sheet(isPresented: historySearchPresented) {
+            if let history = historySearchViewModel {
+                HistorySearchSheetView(
+                    viewModel: history,
+                    onClose: { historySearchViewModel = nil },
+                    onOpenHit: { hit, query in
+                        historySearchViewModel = nil
+                        openHistoryHit(hit, query: query)
+                    }
+                )
+                .environment(\.goatPalette, palette)
+            }
+        }
         .onChange(of: viewModel.messages) { _, messages in
             chrome.updateFindEntries(messages)
         }
@@ -371,6 +385,45 @@ public struct ThreadDetailView: View {
         )
     }
 
+    private var historySearchPresented: Binding<Bool> {
+        Binding(
+            get: { historySearchViewModel != nil },
+            set: { presented in if !presented { historySearchViewModel = nil } }
+        )
+    }
+
+    private func openBuiltInHistorySearch(initialQuery: String, searchClient: any ThreadHistorySearchClient) {
+        let environmentID = floatingThread.environmentId
+        let threadID = viewModel.threadID
+        historySearchViewModel = HistorySearchViewModel(
+            threadId: threadID,
+            thisLabel: "This thread",
+            initialQuery: initialQuery
+        ) { query, scope in
+            try await searchClient.searchThreadHistory(
+                environmentID: environmentID.isEmpty ? nil : environmentID,
+                threadID: threadID,
+                query: query,
+                scope: scope
+            )
+        }
+    }
+
+    private func openHistoryHit(_ hit: HistorySearchHit, query: String) {
+        let currentRaw = HostScopedThreadID.rawThreadID(from: viewModel.threadID)
+        let hitRaw = HostScopedThreadID.rawThreadID(from: hit.threadId)
+        if hit.threadId == viewModel.threadID || (!currentRaw.isEmpty && hitRaw == currentRaw) {
+            chrome.openFind(messages: viewModel.messages)
+            chrome.findViewModel?.open(initialQuery: query, startEntryID: hit.messageId)
+            if let messageId = hit.messageId {
+                scrolledMessageID = messageId
+                viewModel.markFindReveal()
+            }
+            return
+        }
+        resolvedDestinations.openThread?(hit.threadId, floatingThread.environmentId)
+    }
+
     /// The shell's destinations for this thread's project (View PR needs it, RN `useOpenPullRequest`).
     private var resolvedDestinations: ThreadChromeDestinations {
         let threadProjectID: String
@@ -462,14 +515,20 @@ public struct ThreadDetailView: View {
     private var findBar: some View {
         if let find = chrome.findViewModel {
             let available = chrome.available(with: resolvedDestinations)
+            let searchHistoryAction: ((String) -> Void)? = if ThreadHeaderLogic.showsSearchHistory(snapshot: chrome.snapshot, available: available) {
+                destinations.openHistorySearch
+            } else if !chrome.snapshot.isRemoteMachineThread,
+                      let searchClient = ThreadHistorySearchClientResolver.resolve(viewModel.client) {
+                { query in openBuiltInHistorySearch(initialQuery: query, searchClient: searchClient) }
+            } else {
+                nil
+            }
             ConversationFindBarView(
                 viewModel: find,
                 placeholder: "Find in thread",
                 // RN stops following the end for a find jump (ThreadFeed.tsx:430-433); the feed tells it apart by this count.
                 onReveal: { match in scrolledMessageID = match.entryId; viewModel.markFindReveal() },
-                onSearchHistory: ThreadHeaderLogic.showsSearchHistory(snapshot: chrome.snapshot, available: available)
-                    ? destinations.openHistorySearch
-                    : nil,
+                onSearchHistory: searchHistoryAction,
                 onClose: { chrome.closeFind() }
             )
             .threadFeedTapExcluded()
