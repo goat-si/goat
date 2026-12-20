@@ -220,9 +220,9 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
             {"seq":3,"type":"item.completed","runId":"r1","item":{"type":"system_notice","id":"sn1","message":"Model switched","severity":"warning"}},
             {"seq":4,"type":"item.completed","runId":"r1","item":{"type":"workspace_preparation","id":"wp1","error":"Worktree hook rejected","canRetry":true,"log":"hook exit 1"}},
             {"seq":5,"type":"item.completed","runId":"r1","item":{"type":"todo_list","id":"td1","planId":"p1","steps":[{"id":"s1","text":"Write tests","status":"completed"},{"id":"s2","text":"Fix bug","status":"running"}]}},
-            {"seq":6,"type":"item.completed","runId":"r1","item":{"type":"screen_cell","id":"sc1","cellStatus":"ok","action":"click","engine":"chromium","durationMs":120,"images":[]}},
+            {"seq":6,"type":"item.completed","runId":"r1","item":{"type":"screen_cell","id":"sc1","cellStatus":"deadline","action":"click","engine":"chromium","durationMs":120,"images":[]}},
             {"seq":7,"type":"item.completed","runId":"r1","item":{"type":"thread_created","id":"tc1","targetThreadId":"child-9","targetProviderInstanceId":"codex","targetModel":"gpt-6","targetMachine":{"nodeId":"peer-1","name":"Mac Studio"}}},
-            {"seq":8,"type":"item.completed","runId":"r1","item":{"type":"dynamic_tool","id":"dt1","toolName":"artifact.create","input":{},"outputOmitted":true,"toolSummary":"Saved architecture doc","outputMeta":{"artifact":{"artifactId":"art-1","version":2,"kind":"markdown","title":"Architecture"},"htmlRender":{"attachmentId":"att-html-1","title":"Preview Chart","height":240},"mcpApp":{"attachmentId":"att-mcp-1","server":"figma","tool":"inspect","resourceUri":"ui://figma/1"}}}},
+            {"seq":8,"type":"item.completed","runId":"r1","item":{"type":"dynamic_tool","id":"dt1","toolName":"artifact.create","input":{},"outputOmitted":true,"toolSummary":"Saved architecture doc","outputMeta":{"artifact":{"artifactId":"art-1","version":2,"kind":"markdown","title":"Architecture"},"htmlRender":{"attachmentId":"att-html-1","title":"Preview Chart","height":240},"goatMcpApp":{"attachmentId":"att-mcp-1","server":"figma","tool":"inspect","resourceUri":"ui://figma/1"}}}},
             {"seq":9,"type":"item.completed","runId":"r1","item":{"type":"assistant_message","id":"am1","messageId":"am1","phase":"partial_answer","text":"Working through it...","streaming":false}},
             {"seq":10,"type":"request.opened","runId":"r1","requestId":"req-secret","kind":"secret","summary":"Enter API key"},
             {"seq":11,"type":"request.opened","runId":"r1","requestId":"req-handoff","kind":"handoff","summary":"Complete login"},
@@ -268,6 +268,7 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
 
         let screenAct = try XCTUnwrap(activities.first(where: { $0.id == "sc1" }))
         XCTAssertEqual(screenAct.action, .browser)
+        XCTAssertEqual(screenAct.lifecycle, .failed)
 
         let createdAct = try XCTUnwrap(activities.first(where: { $0.id == "tc1" }))
         XCTAssertEqual(createdAct.kind, .threadCreated)
@@ -351,14 +352,15 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
     func testThreadHistoryPaginationInheritedHistoryAndFoldedTurns() async throws {
         let (client, bridge) = makeConnectedClient()
         let cursorHash = String(repeating: "a", count: 64)
-        let firstPageJSON = #"""
+        // Multi-page forked thread: latest page has seq 2 with hasMore=true and inheritedHistory.status="pending" (C-Gate #6).
+        let latestPageJSON = #"""
         {
           "type": "page",
           "threadId": "child-1",
           "lines": [
-            {"seq":1,"type":"item.completed","runId":"r2","item":{"type":"user_message","id":"c1","messageId":"c1","text":"Child prompt"}}
+            {"seq":2,"type":"item.completed","runId":"r2","item":{"type":"user_message","id":"c2","messageId":"c2","text":"Child prompt 2"}}
           ],
-          "hasMore": false,
+          "hasMore": true,
           "inheritedHistory": {
             "status": "pending",
             "segments": [],
@@ -371,6 +373,16 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
               "through": 5
             }
           }
+        }
+        """#
+        let ownPageToSeq1JSON = #"""
+        {
+          "type": "page",
+          "threadId": "child-1",
+          "lines": [
+            {"seq":1,"type":"item.completed","runId":"r2","item":{"type":"user_message","id":"c1","messageId":"c1","text":"Child prompt 1"}}
+          ],
+          "hasMore": false
         }
         """#
         let inheritedPageJSON = #"""
@@ -388,7 +400,8 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
                 "through": 5,
                 "contextLines": [],
                 "lines": [
-                  {"seq":1,"type":"item.completed","runId":"r1","item":{"type":"user_message","id":"p1","messageId":"p1","text":"Ancestor prompt"}}
+                  {"seq":1,"type":"run.started","runId":"r-ancestor-open"},
+                  {"seq":2,"type":"item.completed","runId":"r-ancestor-open","item":{"type":"user_message","id":"p1","messageId":"p1","text":"Ancestor prompt"}}
                 ]
               }
             ]
@@ -400,36 +413,51 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
         bridge.emitInboundFrame(
             environmentID: Self.hostEnvID,
             socketID: "sock-1",
-            rawJSON: #"{"type":"thread_caught_up","subId":"s1","threadId":"child-1","cursor":"1","foldedTurns":[{"turnIndex":0,"runId":"r2","fromSeq":1,"toSeq":4,"omittedItems":3}]}"#
+            rawJSON: #"{"type":"thread_caught_up","subId":"s1","threadId":"child-1","cursor":"2","foldedTurns":[{"turnIndex":0,"runId":"r2","fromSeq":1,"toSeq":4,"omittedItems":3}]}"#
         )
 
         let scoped = HostScopedThreadID.format(environmentID: Self.hostEnvID, threadID: "child-1")
         let initial = client.mergeLatestPageWithHistoryCache(
             scoped: scoped,
             rawThreadID: "child-1",
-            pageJSON: firstPageJSON
+            pageJSON: latestPageJSON
         )
-        XCTAssertTrue(initial.hasMoreHistory, "Forked thread with inheritedHistory.nextCursor must keep hasMoreHistory == true even at seq 1")
+        XCTAssertTrue(initial.hasMoreHistory)
         XCTAssertNotNil(client.historyPages.deferredTurnRange(scopedThreadID: scoped, runID: "r2"))
 
-        bridge.rpcResponder = { method, _ in
-            if method == "read_page" {
+        // Step 1: page own history down to seq 1 (host omits inheritedHistory when includeInherited is not set).
+        bridge.rpcResponder = { method, paramsJSON in
+            guard method == "read_page",
+                  let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) else {
+                return (true, "{}", nil)
+            }
+            if (params["includeInherited"] as? Bool) == true {
                 return (true, inheritedPageJSON, nil)
             }
-            return (true, "{}", nil)
+            return (true, ownPageToSeq1JSON, nil)
         }
+        let ownPage = try await client.loadOlderThreadHistory(
+            threadID: scoped,
+            machineID: Self.hostEnvID,
+            beforeSeq: initial.oldestSeq ?? 2,
+            limit: 50
+        )
+        XCTAssertTrue(ownPage.hasMoreHistory, "Reaching own seq 1 must preserve pending inheritedHistory cursor")
+
+        // Step 2: now page inherited ancestor history with includeInherited: true + inheritedCursor.
         let older = try await client.loadOlderThreadHistory(
             threadID: scoped,
             machineID: Self.hostEnvID,
-            beforeSeq: initial.oldestSeq ?? 1,
+            beforeSeq: ownPage.oldestHistorySeq ?? 1,
             limit: 50
         )
         let readRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "read_page" }))
         let readParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(readRPC.paramsJSON))
         XCTAssertEqual(readParams["includeInherited"] as? Bool, true)
         XCTAssertNotNil(readParams["inheritedCursor"] as? [String: Any])
-        XCTAssertEqual(older.detail.messages.map(\.body), ["Ancestor prompt", "Child prompt"])
+        XCTAssertEqual(older.detail.messages.map(\.body), ["Ancestor prompt", "Child prompt 1", "Child prompt 2"])
         XCTAssertFalse(older.hasMoreHistory)
+        XCTAssertFalse(older.detail.isStreamingActive, "Inherited ancestor run.started must not leak hasOpenRun onto idle child thread")
     }
 
     // MARK: - 4. LiveThreadRuntimeBroker (P0-11)
@@ -438,11 +466,11 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
         let (client, bridge) = makeConnectedClient()
         let runtime = client.frames.botSettings.runtimeStore
 
-        // Remote child thread card (`machine != nil` must NOT be dropped).
+        // Remote child thread card: Rust `CardChanged` puts `machine` inside `card`, NOT top-level (C-Gate #5).
         bridge.emitInboundFrame(
             environmentID: Self.hostEnvID,
             socketID: "sock-1",
-            rawJSON: #"{"type":"card_changed","machine":{"nodeId":"\#(Self.peerEnvID)","name":"Remote Box"},"card":{"id":"child-r1","title":"Remote worker","status":"working","activeRunId":"run-r1","parent":{"threadId":"parent-r1"}}}"#
+            rawJSON: #"{"type":"card_changed","card":{"id":"child-r1","title":"Remote worker","status":"working","activeRunId":"run-r1","machine":{"nodeId":"\#(Self.peerEnvID)","name":"Remote Box"},"parent":{"threadId":"parent-r1"}}}"#
         )
         XCTAssertEqual(runtime.childThreads(environmentID: Self.peerEnvID, parentRawThreadID: "parent-r1").map(\.rawThreadID), ["child-r1"])
 
@@ -476,11 +504,11 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
         XCTAssertEqual(sub2.title, "Audit board")
         XCTAssertEqual(sub2.task, "Halfway done")
 
-        // pull_request_changed updates linked PRs.
+        // pull_request_changed updates linked PRs using real Rust `PullRequestDetail.summary` (C-Gate #2).
         bridge.emitInboundFrame(
             environmentID: Self.hostEnvID,
             socketID: "sock-1",
-            rawJSON: #"{"type":"pull_request_changed","subId":"pr-1","threadId":"parent-1","detail":{"pullRequest":{"repository":"goat-si/goat","number":77,"title":"Fix wire","state":"open","url":"https://github.com/goat-si/goat/pull/77"}}}"#
+            rawJSON: #"{"type":"pull_request_changed","subId":"pr-1","threadId":"parent-1","detail":{"summary":{"repository":"goat-si/goat","number":77,"title":"Fix wire","state":"open","url":"https://github.com/goat-si/goat/pull/77"}}}"#
         )
         let linked = runtime.linkedPullRequests(environmentID: Self.hostEnvID, rawThreadID: "parent-1")
         XCTAssertEqual(linked.first?.number, 77)
@@ -492,6 +520,7 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
         let (client, bridge) = makeConnectedClient()
         let service = LiveThreadBoardService(client: client)
         let resyncExp = expectation(description: "resync triggered board_action read")
+        let resyncSubExp = expectation(description: "resync re-subscribed with epoch + afterSeq")
         let unsubExp = expectation(description: "unsubscribe_board sent")
         final class AtomicCounter: @unchecked Sendable {
             private let lock = NSLock()
@@ -499,6 +528,7 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
             func increment() -> Int { lock.withLock { value += 1; return value } }
         }
         let readCounter = AtomicCounter()
+        let subCounter = AtomicCounter()
 
         bridge.rpcResponder = { method, paramsJSON in
             if method == "unsubscribe_board" {
@@ -506,6 +536,13 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
                 return (true, "{}", nil)
             }
             if method == "subscribe_board" {
+                let count = subCounter.increment()
+                if count >= 2,
+                   let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON),
+                   params["epoch"] as? String == "ep-board-42",
+                   params["afterSeq"] != nil {
+                    resyncSubExp.fulfill()
+                }
                 return (true, #"{"boardSubscription":{"boardId":"brd_1","afterSeq":3,"summary":{"boardId":"brd_1","title":"Launch Board","highWater":3}}}"#, nil)
             }
             guard method == "board_action",
@@ -522,7 +559,7 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
             case "read":
                 let count = readCounter.increment()
                 if count >= 2 { resyncExp.fulfill() }
-                return (true, #"{"boardAction":{"action":"read","result":{"boardId":"brd_1","highWater":3,"events":[{"eventId":"ev_1","seq":1,"author":{"kind":"member","memberId":"bmb_1"},"kind":"blocked","text":"Need approval","urgent":true,"channel":"main","provenance":{"kind":"trusted"}},{"eventId":"ev_2","seq":2,"author":{"kind":"person"},"kind":"decision_ref","text":"Pick A or B","channel":"main","provenance":{"kind":"trusted"}},{"eventId":"ev_3","seq":3,"author":{"kind":"system"},"kind":"system","text":"Member left","channel":"main","provenance":{"kind":"untrusted_data","source":"webhook"}}],"resolvedReceipts":[{"eventId":"ev_1","state":"resolved"}]}}}"#, nil)
+                return (true, #"{"boardAction":{"action":"read","result":{"boardId":"brd_1","epoch":"ep-board-42","highWater":3,"events":[{"eventId":"ev_1","seq":1,"author":{"kind":"member","memberId":"bmb_1"},"kind":"blocked","text":"Need approval","urgent":true,"channel":"main","provenance":{"kind":"trusted"}},{"eventId":"ev_2","seq":2,"author":{"kind":"person"},"kind":"decision_ref","text":"Pick A or B","channel":"main","provenance":{"kind":"trusted"}},{"eventId":"ev_3","seq":3,"author":{"kind":"system"},"kind":"system","text":"Member left","channel":"main","provenance":{"kind":"untrusted_data","source":"webhook"}}],"resolvedReceipts":[{"eventId":"ev_1","state":"resolved"}]}}}"#, nil)
             case "plan_read":
                 return (true, #"{"boardAction":{"action":"plan_read","result":{"plan":{"boardId":"brd_1","revision":2,"goal":{"title":"Ship Wave 1","line":"Zero P0 wire bugs"},"outcomes":[{"id":"out_1","text":"Tests green","channel":"main"}]}}}}"#, nil)
             default:
@@ -577,13 +614,13 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
         )
         await fulfillment(of: [planExp], timeout: 2.0)
 
-        // Emit resync -> must trigger fresh read instead of only echoing stale snapshot.
+        // Emit resync -> must trigger fresh read + resubscribe with epoch & afterSeq (C-Gate #3).
         bridge.emitInboundFrame(
             environmentID: Self.hostEnvID,
             socketID: "sock-1",
             rawJSON: #"{"type":"board_update","boardId":"brd_1","update":{"type":"resync","boardId":"brd_1","error":{"code":"compacted","message":"resync"}}}"#
         )
-        await fulfillment(of: [resyncExp], timeout: 2.0)
+        await fulfillment(of: [resyncExp, resyncSubExp], timeout: 2.0)
 
         reader.cancel()
         await fulfillment(of: [unsubExp], timeout: 2.0)
@@ -683,7 +720,8 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
             case "pull_request_list":
                 return (true, #"{"pullRequestList":{"pullRequests":[{"id":"goat-si/goat#12","repository":"goat-si/goat","number":12,"title":"Ship BS4","state":"open","author":"jun"}]}}"#, nil)
             case "pull_request_get":
-                return (true, #"{"pullRequestDetail":{"pullRequest":{"id":"goat-si/goat#12","repository":"goat-si/goat","number":12,"title":"Ship BS4","state":"open","author":"jun"},"body":"Detailed PR body","url":"https://github.com/goat-si/goat/pull/12"}}"#, nil)
+                // Real Rust `PullRequestDetail` carries `summary` (not `pullRequest`) with `url` inside `summary` (C-Gate #2).
+                return (true, #"{"pullRequestDetail":{"summary":{"id":"goat-si/goat#12","repository":"goat-si/goat","number":12,"title":"Ship BS4","state":"open","author":"jun","url":"https://github.com/goat-si/goat/pull/12"},"body":"Detailed PR body"}}"#, nil)
             case "workspace_search_entries":
                 return (true, #"{"workspaceSearchEntries":{"entries":[{"path":"Sources/App.swift","name":"App.swift","kind":"file"}]}}"#, nil)
             default:
@@ -749,6 +787,16 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
         XCTAssertEqual(assetParams["threadId"] as? String, "raw-thr-7")
         let machineObj = try XCTUnwrap(assetParams["machine"] as? [String: Any])
         XCTAssertEqual(machineObj["nodeId"] as? String, Self.peerEnvID)
+
+        // C-Gate #8: `mcp_app_request { machine: Some(_) }` is `LocalUiOnly`; must fail closed without transmitting.
+        do {
+            _ = try await client.mcpAppRequest(
+                GoatMcpAppTarget(threadID: remoteThread, itemID: "it-1", environmentID: Self.hostEnvID),
+                .toolInfo(name: "inspect")
+            )
+            XCTFail("Expected remote mcpAppRequest to fail closed when remote machine is not directly paired")
+        } catch {}
+        XCTAssertFalse(bridge.recordedRPCs.contains(where: { $0.method == "mcp_app_request" }))
     }
 
     // MARK: - 9. Audit #3 Race P0s (IOS-P0-6 & IOS-P0-7)
@@ -807,5 +855,95 @@ final class LiveBlindSpot4WireAndOutboxTests: XCTestCase {
         // Synchronize behind the reconnect drain pass so ackOutboxDelivered finishes before asserting.
         await client.drainPendingOutbox(environmentID: Self.hostEnvID)
         XCTAssertTrue(bridge.outboxEntries.isEmpty, "Outbox should be empty after automatic reconnect drain")
+    }
+
+    func testColdRestartOutboxDrainFallsBackToCancelOutboxWhenAckThrowsConflict() async throws {
+        // C-Gate #4: after cold restart, Rust `ack_delivered` throws Conflict (`lifetime_attempts == 0`);
+        // `drainPendingOutbox` must fall back to `cancelOutbox(entryID:)` so delivered rows never wedge.
+        final class AckConflictBridge: NativeClientBridgeProtocol, @unchecked Sendable {
+            let inner = FakeNativeClientBridge()
+            func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 { try inner.subscribeWake(onWake) }
+            func unsubscribeWake(token: UInt64) { inner.unsubscribeWake(token: token) }
+            func drainChanges(maxItems: UInt32) -> NativeChangeBatch { inner.drainChanges(maxItems: maxItems) }
+            func setActiveSurface(_ surface: NativeClientSurface) { inner.setActiveSurface(surface) }
+            func metricsSnapshot() -> FfiBoundaryMetricsSnapshot { inner.metricsSnapshot() }
+            func canonicalMethodName(_ method: String) -> String { inner.canonicalMethodName(method) }
+            func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws { try inner.openManagedSocket(environmentID: environmentID, request: request) }
+            func closeManagedSocket(socketID: String, reason: String) { inner.closeManagedSocket(socketID: socketID, reason: reason) }
+            func sendRawText(socketID: String, text: String) throws { try inner.sendRawText(socketID: socketID, text: text) }
+            func sendRpcRequest(socketID: String, environmentID: String, method: String, paramsJSON: String, clientRequestID: String?, timeoutMs: UInt64?) throws -> String {
+                try inner.sendRpcRequest(socketID: socketID, environmentID: environmentID, method: method, paramsJSON: paramsJSON, clientRequestID: clientRequestID, timeoutMs: timeoutMs)
+            }
+            func subscribeTopic(socketID: String, environmentID: String, topic: String, paramsJSON: String?, cursor: String?) throws {
+                try inner.subscribeTopic(socketID: socketID, environmentID: environmentID, topic: topic, paramsJSON: paramsJSON, cursor: cursor)
+            }
+            func newPhoneIdentity() throws -> PenPhoneIdentityRecord { try inner.newPhoneIdentity() }
+            func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord { try inner.phoneIdentity(fromNoiseKeyB64: noiseKeyB64) }
+            func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord { try inner.pairOpen(request: request) }
+            func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
+                try inner.pairHttp(handleID: handleID, method: method, path: path, bodyText: bodyText, timeoutMs: timeoutMs)
+            }
+            func pairClose(handleID: String) { inner.pairClose(handleID: handleID) }
+            func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] { try inner.queryShellCards(environmentID: environmentID, limit: limit) }
+            func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] { try inner.listActivityItems(environmentID: environmentID) }
+            func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? { inner.activeMarkdownSnapshot(environmentID: environmentID, threadID: threadID) }
+            func enqueueOutbox(entryID: String, clientRequestID: String, environmentID: String, scopeID: String, kind: NativeOutboxKind, payloadJSON: String, attachmentPaths: [String]) throws -> NativeOutboxEntryRecord {
+                try inner.enqueueOutbox(entryID: entryID, clientRequestID: clientRequestID, environmentID: environmentID, scopeID: scopeID, kind: kind, payloadJSON: payloadJSON, attachmentPaths: attachmentPaths)
+            }
+            func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] { try inner.listOutbox(environmentID: environmentID, scopeID: scopeID) }
+            func ackOutboxDelivered(clientRequestID: String) throws {
+                throw GoatCoreError.rpcFailure(message: "Conflict: lifetime_attempts == 0")
+            }
+            func cancelOutbox(entryID: String) throws -> Bool { try inner.cancelOutbox(entryID: entryID) }
+            func retryOutbox(entryID: String) throws -> Bool { try inner.retryOutbox(entryID: entryID) }
+            func pauseWrites() -> NativeLifecycleReport { inner.pauseWrites() }
+            func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport { try inner.quiesceAndClose(generation: generation, deadlineMs: deadlineMs) }
+            func willEnterForeground() -> NativeLifecycleReport { inner.willEnterForeground() }
+            func didBecomeActive() -> NativeLifecycleReport { inner.didBecomeActive() }
+            func trimMemory() -> NativeTrimReport { inner.trimMemory() }
+            func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) { inner.setInboundFrameHandler(handler) }
+        }
+
+        let bridge = AckConflictBridge()
+        let store = NativePairedMachineStore(
+            backend: InMemoryKeychainBackend(),
+            accessGroup: "test.blindspot4.cold.\(UUID().uuidString)"
+        )
+        store.savePairedMachines([
+            PersistedPairedMachineRecord(
+                environmentID: Self.hostEnvID,
+                nodeID: Self.penNodeID,
+                displayName: "Studio Mac",
+                remoteNoisePubB64: "bm9pc2VwdWI=",
+                relays: ["https://relay.example"],
+                direct: [],
+                hostAddress: "studio.local",
+                routeKindRaw: "penRelay"
+            ),
+        ])
+        let client = LiveGoatCoreClient(bridge: bridge, machineStore: store, enableNetworkMonitor: false)
+        // Simulate pre-existing SQLite outbox row survived from before cold restart.
+        bridge.inner.outboxEntries = [
+            NativeOutboxEntryRecord(
+                entryID: "outbox-cold-1",
+                clientRequestID: "crq-cold-1",
+                environmentID: Self.hostEnvID,
+                scopeID: "thr-cold",
+                kind: .threadMessage,
+                payloadJSON: #"{"threadId":"thr-cold","text":"Cold restart message","mode":"followup"}"#,
+                status: "queued"
+            ),
+        ]
+        client.lock.withLock {
+            client.socketIDByEnv[Self.hostEnvID] = "sock-cold-1"
+            client.connectionStatusByEnv[Self.hostEnvID] = .online
+        }
+        bridge.inner.rpcResponder = { method, _ in
+            method == "send_input" ? (true, #"{"inputId":"in-cold-1"}"#, nil) : (true, "{}", nil)
+        }
+
+        await client.drainPendingOutbox(environmentID: Self.hostEnvID)
+        XCTAssertEqual(bridge.inner.recordedRPCs.map(\.method), ["send_input"])
+        XCTAssertTrue(bridge.inner.outboxEntries.isEmpty, "Cold-restart outbox entry must be removed via cancelOutbox fallback")
     }
 }

@@ -738,9 +738,12 @@ extension LiveGoatCoreClient {
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        // Rust `CommandValue::PullRequestDetail` wraps under `"pullRequestDetail"` (`P0-24`).
+        // Rust `CommandValue::PullRequestDetail` wraps under `"pullRequestDetail"`, with
+        // `PullRequestDetail.summary: PullRequestSummary` (`crates/goat2-contracts/src/forge.rs:380-413`).
         let detailObj = (root["pullRequestDetail"] as? [String: Any]) ?? root
-        let summaryObj = (detailObj["pullRequest"] as? [String: Any]) ?? detailObj
+        let summaryObj = (detailObj["summary"] as? [String: Any])
+            ?? (detailObj["pullRequest"] as? [String: Any])
+            ?? detailObj
         let summary = Self.projectPrSummary(summaryObj)
             ?? cachedPullRequest(id: prID)
             ?? PrSummaryItem(

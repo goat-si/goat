@@ -461,7 +461,8 @@ enum LiveGoatCoreClientFeedProjection {
                     )))
                 }
             }
-            if let mcpObj = outputMeta?["mcpApp"] as? [String: Any],
+            if let mcpObj = (outputMeta?["goatMcpApp"] as? [String: Any])
+                ?? (outputMeta?["mcpApp"] as? [String: Any]),
                let attID = (mcpObj["attachmentId"] as? String)?.feedTrimmedNonEmpty {
                 let retainedID = "mcp-app:\(id)"
                 if seenEntryIDs.insert(retainedID).inserted {
@@ -644,6 +645,7 @@ enum LiveGoatCoreClientFeedProjection {
             let actionName = (item["action"] as? String)?.feedTrimmedNonEmpty ?? "screen"
             let engine = (item["engine"] as? String)?.feedTrimmedNonEmpty
             let failed = cellStatus == "failed" || cellStatus == "error" || cellStatus == "refused"
+                || cellStatus == "deadline" || cellStatus == "resource_exhausted"
             let lifecycle: ThreadFeedLifecycle = failed
                 ? .failed
                 : ((cellStatus == "running" || cellStatus == "in_progress") ? .inProgress : .completed)
@@ -701,7 +703,8 @@ enum LiveGoatCoreClientFeedProjection {
         if let title = ((outputMeta["htmlRender"] as? [String: Any])?["title"] as? String)?.feedTrimmedNonEmpty {
             return title
         }
-        if let tool = ((outputMeta["mcpApp"] as? [String: Any])?["tool"] as? String)?.feedTrimmedNonEmpty {
+        let mcpObj = (outputMeta["goatMcpApp"] as? [String: Any]) ?? (outputMeta["mcpApp"] as? [String: Any])
+        if let tool = (mcpObj?["tool"] as? String)?.feedTrimmedNonEmpty {
             return tool
         }
         if let title = ((outputMeta["screenRun"] as? [String: Any])?["title"] as? String)?.feedTrimmedNonEmpty {

@@ -421,12 +421,22 @@ extension LiveGoatCoreClient: GoatCoreMcpAppClient {
             threadID: target.threadID,
             machineID: target.environmentID ?? HostScopedThreadID.environmentID(from: target.threadID)
         )
-        let envID = resolved.transportEnvironmentID
-        let normalizedTarget = GoatMcpAppTarget(threadID: resolved.wireThreadID, itemID: target.itemID, environmentID: envID)
-        var params = try GoatMcpAppWire.requestParams(normalizedTarget, request)
-        if let machine = resolved.remoteMachineWire {
-            params["machine"] = machine
+        // `ClientFrame::McpAppRequest { machine: Some(_), .. }` is `LocalUiOnly` on paired phone
+        // sockets (`phone_policy.rs:140-145`): route 1-hop directly when paired & online, else fail closed.
+        let envID: String
+        if let remoteNode = resolved.remoteMachineWire?["nodeId"] as? String, !remoteNode.isEmpty {
+            let canDirect = lock.withLock {
+                pairedMachines[remoteNode] != nil && socketIDByEnv[remoteNode] != nil && !revokedEnvIDs.contains(remoteNode)
+            }
+            guard canDirect else {
+                throw GoatCoreError.mcpAppRefused(reason: "remote-mcp-app-requires-direct-pairing")
+            }
+            envID = remoteNode
+        } else {
+            envID = resolved.transportEnvironmentID
         }
+        let normalizedTarget = GoatMcpAppTarget(threadID: resolved.wireThreadID, itemID: target.itemID, environmentID: envID)
+        let params = try GoatMcpAppWire.requestParams(normalizedTarget, request)
         let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: GoatMcpAppWire.requestMethod,
@@ -647,56 +657,63 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         let subRoot = LiveGoatCoreClientProjections.parseJSONObject(subRaw)
         let subSummary = ((subRoot?["boardSubscription"] as? [String: Any])?["summary"] as? [String: Any]) ?? summaryObj
 
-        let snapshot = await loadFullBoardSnapshot(
+        let loaded = await loadFullBoardSnapshot(
             live: live,
             environmentID: envID,
             boardID: discoveredBoardID,
             threadID: threadID,
             summaryObj: subSummary
         )
-        live.frames.botSettings.boardEvents.recordSnapshot(environmentID: envID, snapshot: snapshot)
-        return snapshot
+        live.frames.botSettings.boardEvents.recordSnapshot(environmentID: envID, snapshot: loaded.snapshot)
+        return loaded.snapshot
     }
 
     private func wireBoardBrokerLifecycleCallbacks(live: LiveGoatCoreClient) {
         let broker = live.frames.botSettings.boardEvents
-        broker.onResyncNeeded = { [weak live] envID, boardID in
-            guard let live else { return }
-            Task.detached(priority: .userInitiated) {
-                let existing = live.frames.botSettings.boardEvents.cachedSnapshot(environmentID: envID, boardID: boardID)
-                let threadID = existing?.threadID ?? ""
-                let refreshed = await Self.loadFullBoardSnapshotStatic(
-                    live: live,
-                    environmentID: envID,
-                    boardID: boardID,
-                    threadID: threadID,
-                    fallbackTitle: existing?.title ?? "Thread board"
-                )
-                live.frames.botSettings.boardEvents.recordSnapshot(environmentID: envID, snapshot: refreshed)
-                _ = try? await live.performCanonicalRPC(
-                    environmentID: envID,
-                    method: "subscribe_board",
-                    paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
+        broker.setLifecycleCallbacks(
+            onResyncNeeded: { [weak live] envID, boardID in
+                guard let live else { return }
+                Task.detached(priority: .userInitiated) {
+                    let existing = live.frames.botSettings.boardEvents.cachedSnapshot(environmentID: envID, boardID: boardID)
+                    let threadID = existing?.threadID ?? ""
+                    let refreshed = await Self.loadFullBoardSnapshotStatic(
+                        live: live,
+                        environmentID: envID,
+                        boardID: boardID,
+                        threadID: threadID,
+                        fallbackTitle: existing?.title ?? "Thread board"
+                    )
+                    live.frames.botSettings.boardEvents.recordSnapshot(environmentID: envID, snapshot: refreshed.snapshot)
+                    // Rust `watch_board` / `service.read` rejects `afterSeq` without `epoch` (`ops.rs:592-596`).
+                    var subPayload: [String: Any] = [
                         "boardId": boardID,
-                        "afterSeq": refreshed.highWaterSeq,
                         "v2": true,
-                    ]),
-                    clientRequestID: nil
-                )
+                    ]
+                    if let epoch = refreshed.epoch, !epoch.isEmpty {
+                        subPayload["epoch"] = epoch
+                        subPayload["afterSeq"] = refreshed.snapshot.highWaterSeq
+                    }
+                    _ = try? await live.performCanonicalRPC(
+                        environmentID: envID,
+                        method: "subscribe_board",
+                        paramsJSON: LiveGoatCoreClientProjections.encodeJSON(subPayload),
+                        clientRequestID: nil
+                    )
+                }
+            },
+            onLastSubscriberRemoved: { [weak live] envID, boardID in
+                guard let live else { return }
+                Task.detached(priority: .utility) {
+                    // `closed_unsubscribe_board` takes `reqId` + `boardId` (NO `clientRequestId`).
+                    _ = try? await live.performCanonicalRPC(
+                        environmentID: envID,
+                        method: "unsubscribe_board",
+                        paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["boardId": boardID]),
+                        clientRequestID: nil
+                    )
+                }
             }
-        }
-        broker.onLastSubscriberRemoved = { [weak live] envID, boardID in
-            guard let live else { return }
-            Task.detached(priority: .utility) {
-                // `closed_unsubscribe_board` takes `reqId` + `boardId` (NO `clientRequestId`).
-                _ = try? await live.performCanonicalRPC(
-                    environmentID: envID,
-                    method: "unsubscribe_board",
-                    paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["boardId": boardID]),
-                    clientRequestID: nil
-                )
-            }
-        }
+        )
     }
 
     private func loadFullBoardSnapshot(
@@ -705,7 +722,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         boardID discoveredBoardID: String,
         threadID: String,
         summaryObj: [String: Any]?
-    ) async -> ThreadBoardSnapshot {
+    ) async -> (snapshot: ThreadBoardSnapshot, epoch: String?) {
         let fallbackTitle = (summaryObj?["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Thread board"
         let initialHW = LiveGoatCoreClientProjections.uint64Value(summaryObj?["highWater"]).map(Int.init) ?? 0
         return await Self.loadFullBoardSnapshotStatic(
@@ -725,7 +742,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         threadID: String,
         fallbackTitle: String,
         initialHighWater: Int = 0
-    ) async -> ThreadBoardSnapshot {
+    ) async -> (snapshot: ThreadBoardSnapshot, epoch: String?) {
         // 1. Read members first so BoardPrincipal.member events can resolve member aliases.
         var members: [ThreadBoardMember] = []
         var channels: [String] = ["main"]
@@ -752,9 +769,10 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         }
         let membersByID = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0) })
 
-        // 2. Read events and `resolvedReceipts` (`BoardReadResult.resolvedReceipts`, `P0-12`).
+        // 2. Read events, `epoch`, and `resolvedReceipts` (`BoardReadResult`, `P0-12`).
         var posts: [ThreadBoardPost] = []
         var highWater = initialHighWater
+        var boardEpoch: String?
         if let readRaw = try? await live.performCanonicalRPC(
             environmentID: envID,
             method: "board_action",
@@ -769,6 +787,9 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
            let readRoot = LiveGoatCoreClientProjections.parseJSONObject(readRaw) {
             let actionRes = (readRoot["boardAction"] as? [String: Any]) ?? readRoot
             let resultObj = (actionRes["result"] as? [String: Any]) ?? actionRes
+            if let ep = (resultObj["epoch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !ep.isEmpty {
+                boardEpoch = ep
+            }
             let rawReceipts = (resultObj["resolvedReceipts"] as? [[String: Any]]) ?? []
             let resolvedEventIDs = Set(rawReceipts.compactMap { receipt -> String? in
                 guard let evID = receipt["eventId"] as? String, !evID.isEmpty else { return nil }
@@ -810,7 +831,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             }
         }
 
-        return ThreadBoardSnapshot(
+        let snapshot = ThreadBoardSnapshot(
             boardID: discoveredBoardID,
             threadID: threadID,
             title: fallbackTitle,
@@ -823,6 +844,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             canResolve: true,
             highWaterSeq: max(highWater, posts.map(\.seq).max() ?? 0)
         )
+        return (snapshot, boardEpoch)
     }
 
     public func postMessage(

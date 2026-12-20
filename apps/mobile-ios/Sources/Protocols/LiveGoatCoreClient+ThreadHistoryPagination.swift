@@ -391,7 +391,8 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
         scopedThreadID: String,
         rawThreadID: String,
         requestedBeforeSeq: UInt64,
-        olderPageJSON: String?
+        olderPageJSON: String?,
+        includedInherited: Bool = false
     ) -> (mergedPageJSON: String?, loadedLineCount: Int, hasMoreHistory: Bool, oldestSeq: UInt64?) {
         let older = ThreadHistoryPageMerger.extractPageMeta(from: olderPageJSON)
         return lock.withLock {
@@ -420,9 +421,22 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
             let inheritedLoaded = max(0, nextInheritedCount - prevInheritedCount)
             let hitCap = merged.count >= maxLinesPerThread
             let hasOwnMore = ownAdvanced && !hitCap && older.hasOwnMore && (newOldest.map { $0 > 1 } ?? false)
-            let nextInheritedCursor = older.inheritedNextCursor
-            let nextInheritedStatus = older.inheritedStatus ?? (nextInheritedCursor != nil ? "pending" : (mergedSegments.isEmpty ? existing?.inheritedStatus : "resolved"))
-            let hasInheritedMore = nextInheritedCursor != nil || (older.inheritedStatus == "pending")
+            // When paging back own lines (`includedInherited == false`), the host omits `inheritedHistory`;
+            // preserve any pending ancestor cursor/status until inherited history is actually queried.
+            let preservesExistingInherited = !includedInherited
+                && older.inheritedStatus == nil
+                && older.inheritedNextCursor == nil
+                && older.inheritedSegments.isEmpty
+            let nextInheritedCursor = preservesExistingInherited
+                ? existing?.inheritedNextCursor
+                : older.inheritedNextCursor
+            let nextInheritedStatus: String? = {
+                if preservesExistingInherited { return existing?.inheritedStatus }
+                if let explicit = older.inheritedStatus { return explicit }
+                if nextInheritedCursor != nil { return "pending" }
+                return mergedSegments.isEmpty ? existing?.inheritedStatus : "resolved"
+            }()
+            let hasInheritedMore = nextInheritedCursor != nil || nextInheritedStatus == "pending"
             let hasMore = hasOwnMore || hasInheritedMore
             let ownLoaded = ownAdvanced ? max(0, merged.count - existingLines.count) : 0
             let loadedCount = ownLoaded + inheritedLoaded
@@ -705,7 +719,8 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             scopedThreadID: target.cacheScopedID,
             rawThreadID: rawThreadID,
             requestedBeforeSeq: beforeSeq,
-            olderPageJSON: olderPageJSON
+            olderPageJSON: olderPageJSON,
+            includedInherited: inheritedState.includeInherited
         )
         let detail = try await buildThreadDetailSnapshot(
             environmentID: target.transportEnvironmentID,

@@ -337,6 +337,13 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                 let resolvedEnv = (targetEnv?.isEmpty == false ? targetEnv! : environmentID)
                 let scoped = HostScopedThreadID.format(environmentID: resolvedEnv, threadID: rawThreadID)
                 historyPages.recordFoldedTurns(scopedThreadID: scoped, foldedTurns: folded)
+                if let remoteNode = targetEnv, !remoteNode.isEmpty, remoteNode != environmentID {
+                    let remoteScoped = HostScopedThreadID.format(
+                        environmentID: environmentID,
+                        threadID: "goat2-remote:\(remoteNode):\(rawThreadID)"
+                    )
+                    historyPages.recordFoldedTurns(scopedThreadID: remoteScoped, foldedTurns: folded)
+                }
             }
         case "item_started", "pull_request_changed", "pull_request_refreshes":
             frames.botSettings.runtimeStore.handleFrame(frameType, root: root, environmentID: environmentID)
@@ -465,7 +472,13 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                     paramsJSON: record.payloadJSON,
                     clientRequestID: record.clientRequestID
                 )
-                try? bridge.ackOutboxDelivered(clientRequestID: record.clientRequestID)
+                // On cold-restart SQLite entries, `lifetime_attempts == 0` causes Rust `ack_delivered`
+                // to throw `Conflict`; fall back to `cancelOutbox(entryID:)` so delivered rows never wedge.
+                do {
+                    try bridge.ackOutboxDelivered(clientRequestID: record.clientRequestID)
+                } catch {
+                    _ = try? bridge.cancelOutbox(entryID: record.entryID)
+                }
                 anyDelivered = true
                 if let msgID = newThreadMsgID {
                     let obj = LiveGoatCoreClientProjections.parseJSONObject(rpcJSON)

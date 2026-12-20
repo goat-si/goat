@@ -49,8 +49,15 @@ extension LiveGoatCoreClientProjections {
         messages.reserveCapacity(rawEntries.count)
         var activeRunID: String?
         var sawRunLifecycle = false
+        let inheritedCount = inheritedEntries.count
 
         for (index, entry) in rawEntries.enumerated() {
+            // Reset run tracking at the boundary from pre-fork inherited history to the child's own log
+            // so a mid-run fork window never leaves `hasOpenRun == true` on an idle child thread.
+            if index == inheritedCount && inheritedCount > 0 {
+                activeRunID = nil
+                sawRunLifecycle = false
+            }
             let typeTag = (entry["type"] as? String ?? entry["role"] as? String ?? "").lowercased()
             if typeTag == "run.started", let rid = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
                 sawRunLifecycle = true

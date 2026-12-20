@@ -837,17 +837,33 @@ final class LiveBoardEventBroker: @unchecked Sendable {
         lock.withLock { snapshotByEnvBoardKey[Self.envBoardKey(environmentID: environmentID, boardID: boardID)] }
     }
 
-    /// Handles `HostFrame::BoardUpdate` (`{ type: "board_update", boardId, update: { type: ... }, machine? }`).
-    var onResyncNeeded: (@Sendable (_ environmentID: String, _ boardID: String) -> Void)?
-    var onLastSubscriberRemoved: (@Sendable (_ environmentID: String, _ boardID: String) -> Void)?
+    private var _onResyncNeeded: (@Sendable (_ environmentID: String, _ boardID: String) -> Void)?
+    private var _onLastSubscriberRemoved: (@Sendable (_ environmentID: String, _ boardID: String) -> Void)?
 
+    /// Thread-safe lifecycle hook registration guarded by `lock` (prevents unsynchronized closure races).
+    func setLifecycleCallbacks(
+        onResyncNeeded: (@Sendable (_ environmentID: String, _ boardID: String) -> Void)?,
+        onLastSubscriberRemoved: (@Sendable (_ environmentID: String, _ boardID: String) -> Void)?
+    ) {
+        lock.withLock {
+            _onResyncNeeded = onResyncNeeded
+            _onLastSubscriberRemoved = onLastSubscriberRemoved
+        }
+    }
+
+    /// Handles `HostFrame::BoardUpdate` (`{ type: "board_update", boardId, update: { type: ... }, machine? }`).
     func recordBoardUpdate(environmentID: String, root: [String: Any]) {
         guard let boardID = (root["boardId"] as? String), !boardID.isEmpty,
               let update = root["update"] as? [String: Any],
               let updateType = (update["type"] as? String)?.lowercased() else {
             return
         }
-        let (emitted, targets, resyncTarget): ([ThreadBoardLiveUpdate], [AsyncStream<ThreadBoardLiveUpdate>.Continuation], (String, String)?) = lock.withLock {
+        let (emitted, targets, resyncTarget, resyncCallback): (
+            [ThreadBoardLiveUpdate],
+            [AsyncStream<ThreadBoardLiveUpdate>.Continuation],
+            (String, String)?,
+            (@Sendable (String, String) -> Void)?
+        ) = lock.withLock {
             let effectiveEnvID = environmentIDByBoardID[boardID] ?? environmentID
             let key = Self.envBoardKey(environmentID: effectiveEnvID, boardID: boardID)
             environmentIDByBoardID[boardID] = effectiveEnvID
@@ -1010,7 +1026,7 @@ final class LiveBoardEventBroker: @unchecked Sendable {
             default:
                 break
             }
-            return (updates, subs, triggerResync)
+            return (updates, subs, triggerResync, triggerResync != nil ? _onResyncNeeded : nil)
         }
         for updateItem in emitted {
             for cont in targets {
@@ -1018,7 +1034,7 @@ final class LiveBoardEventBroker: @unchecked Sendable {
             }
         }
         if let (resyncEnv, resyncBoard) = resyncTarget {
-            onResyncNeeded?(resyncEnv, resyncBoard)
+            resyncCallback?(resyncEnv, resyncBoard)
         }
     }
 
@@ -1042,17 +1058,15 @@ final class LiveBoardEventBroker: @unchecked Sendable {
     }
 
     private func unsubscribe(environmentID: String, boardID: String, key: String, token: UUID) {
-        let removedLast: Bool = lock.withLock {
+        let removedCallback: (@Sendable (String, String) -> Void)? = lock.withLock {
             subscribersByEnvBoardKey[key]?.removeValue(forKey: token)
             if subscribersByEnvBoardKey[key]?.isEmpty == true {
                 subscribersByEnvBoardKey.removeValue(forKey: key)
-                return true
+                return _onLastSubscriberRemoved
             }
-            return false
+            return nil
         }
-        if removedLast {
-            onLastSubscriberRemoved?(environmentID, boardID)
-        }
+        removedCallback?(environmentID, boardID)
     }
 
     func clearEnvironment(_ environmentID: String) {
@@ -1230,14 +1244,17 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
 
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
-                lock.withLock { ingestCardLocked(card, environmentID: targetEnv) }
+                // Rust `CardChanged` carries remote origin on `ThreadCard.machine`, not top-level `root["machine"]`.
+                let cardEnv = Self.resolveTargetEnv(root: card, transportEnvironmentID: targetEnv)
+                lock.withLock { ingestCardLocked(card, environmentID: cardEnv) }
             }
 
         case "cards_changed":
             let cards = (root["cards"] as? [[String: Any]]) ?? []
             lock.withLock {
                 for card in cards {
-                    ingestCardLocked(card, environmentID: targetEnv)
+                    let cardEnv = Self.resolveTargetEnv(root: card, transportEnvironmentID: targetEnv)
+                    ingestCardLocked(card, environmentID: cardEnv)
                 }
             }
 
@@ -1338,7 +1355,9 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
             guard !rawThreadID.isEmpty else { return }
             let key = Self.threadKey(environmentID: targetEnv, rawThreadID: rawThreadID)
             var prs: [ThreadGitLinkedPullRequest] = []
-            if let prObj = (detailObj?["pullRequest"] as? [String: Any])
+            // Rust `PullRequestDetail` carries `summary: PullRequestSummary` (`forge.rs:380-413`).
+            if let prObj = (detailObj?["summary"] as? [String: Any])
+                ?? (detailObj?["pullRequest"] as? [String: Any])
                 ?? (root["pullRequest"] as? [String: Any])
                 ?? detailObj,
                let pr = Self.parseLinkedPR(prObj) {
