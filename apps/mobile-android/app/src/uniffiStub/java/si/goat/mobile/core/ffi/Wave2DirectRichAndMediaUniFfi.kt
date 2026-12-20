@@ -14,6 +14,7 @@ import si.goat.mobile.features.voice.live.RustWave2LiveVoiceAdapter
  * Compile-time stub seam used ONLY on headless CI hosts when generated UniFFI bindings are absent.
  */
 internal object Wave2DirectRichAndMediaUniFfi {
+    fun isNativeRichContentBound(): Boolean = false
     val richContentBindings: RustWave2RichContentBindings? = null
 
     fun artifactDefaultCacheLimits(): RustArtifactCacheLimits? = null

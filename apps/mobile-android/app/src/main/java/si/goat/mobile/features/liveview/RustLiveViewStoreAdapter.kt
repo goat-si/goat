@@ -119,12 +119,18 @@ private class LocalLiveViewStoreAdapter(private val environmentId: String) : Rus
         val cur = req(sessionId)
         val prev = cur.telemetry
         val dropped = if (prev.lastFrameSeq > 0L && frame.frameSeq > prev.lastFrameSeq + 1L) prev.framesDropped + (frame.frameSeq - prev.lastFrameSeq - 1L) else prev.framesDropped
+        val nextCurtain = when {
+            cur.accessMode == RustLiveViewAccessMode.OFF -> RustPrivacyCurtainState.Engaged(RustPrivacyCurtainReason.ACCESS_OFF)
+            frame.frameRedacted -> RustPrivacyCurtainState.Engaged(RustPrivacyCurtainReason.UNKNOWN)
+            else -> RustPrivacyCurtainState.Clear
+        }
+        val redacted = nextCurtain != RustPrivacyCurtainState.Clear
         prev.copy(
             frameWidth = frame.frameWidth.coerceAtLeast(0), frameHeight = frame.frameHeight.coerceAtLeast(0),
             viewportWidth = frame.viewportWidth.coerceAtLeast(0), viewportHeight = frame.viewportHeight.coerceAtLeast(0),
             lastFrameSeq = maxOf(prev.lastFrameSeq, frame.frameSeq), framesReceived = prev.framesReceived + 1L,
-            framesDropped = dropped, lastFrameAtMs = frame.receivedAtMs, frameRedacted = frame.frameRedacted,
-        ).also { sessions[sessionId] = cur.copy(telemetry = it) }
+            framesDropped = dropped, lastFrameAtMs = frame.receivedAtMs, frameRedacted = redacted,
+        ).also { sessions[sessionId] = cur.copy(privacyCurtain = nextCurtain, telemetry = it) }
     }
 
     override fun prepareInputAction(sessionId: String, action: RustLiveViewInputAction, nowMs: Long): RustValidatedLiveViewInput = synchronized(lock) {

@@ -47,6 +47,17 @@ import si.goat.mobile.features.voice.live.RustWave2LiveVoiceAdapter
  * Usage & Queue Ops (`UsageAndQueueOpsHandle`), and Live Voice (`LiveVoiceSessionHandle`).
  */
 internal object Wave2DirectRichAndMediaUniFfi {
+    private val nativeLoaded: Boolean by lazy {
+        try {
+            nativeUsageQueueSchemaVersion()
+            true
+        } catch (_: LinkageError) {
+            false
+        }
+    }
+
+    fun isNativeRichContentBound(): Boolean = nativeLoaded
+
     val richContentBindings: RustWave2RichContentBindings = object : RustWave2RichContentBindings {
         override fun richExtractSegmentsJson(markdown: String): String =
             nativeRichExtractSegmentsJson(markdown)
@@ -316,8 +327,8 @@ private class DirectLiveVoiceAdapter(private val handle: LiveVoiceSessionHandle)
         FfiLiveVoiceEnvelope(schemaVersion, revision, RustLiveVoiceState.valueOf(state.name), payloadJson)
 
     override fun schemaVersion(): Int = handle.schemaVersion()
-    override fun state(): RustLiveVoiceState = RustLiveVoiceState.valueOf(handle.state().name)
-    override fun revision(): Long = handle.revision()
+    override fun state(): RustLiveVoiceState = mapErr { RustLiveVoiceState.valueOf(handle.state().name) }
+    override fun revision(): Long = mapErr { handle.revision() }
     override fun snapshotJson(): FfiLiveVoiceEnvelope = mapErr { handle.snapshotJson().toDomain() }
     override fun byokProviderCatalogJson(): FfiLiveVoiceEnvelope = mapErr { handle.byokProviderCatalogJson().toDomain() }
     override fun validateByokKeyJson(provider: String, rawApiKey: String): FfiLiveVoiceEnvelope =

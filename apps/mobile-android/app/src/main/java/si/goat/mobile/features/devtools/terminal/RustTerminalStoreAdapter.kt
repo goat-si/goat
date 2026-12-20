@@ -120,6 +120,9 @@ private class LocalTerminalStoreAdapter(private val resizeDebounceMs: Long) : Ru
     override fun requestResize(sessionId: String, dimensions: TerminalDimensions, nowMs: Long): RustTerminalResizeOutcome =
         synchronized(lock) {
             val s = sessions[sessionId] ?: return RustTerminalResizeOutcome.Unchanged
+            if (s.status == TerminalStatus.CLOSED || s.status == TerminalStatus.EXITED) {
+                return RustTerminalResizeOutcome.Unchanged
+            }
             val clamped = clampDims(dimensions)
             if (s.dimensions == clamped) {
                 return if (pendingResizes.remove(sessionId) != null) RustTerminalResizeOutcome.Cancelled else RustTerminalResizeOutcome.Unchanged

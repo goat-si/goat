@@ -127,6 +127,7 @@ private class LocalFilesStoreAdapter(
     }
 
     override fun sliceFileLines(path: String, startLine: Int, endLine: Int): FileLineSliceItem? {
+        require(startLine >= 1 && endLine >= 1) { "Line numbers must be >= 1 (got $startLine..$endLine)" }
         val norm = validatePath(path, allowEmpty = false)
         return synchronized(lock) {
             val cached = previews[norm] ?: return null

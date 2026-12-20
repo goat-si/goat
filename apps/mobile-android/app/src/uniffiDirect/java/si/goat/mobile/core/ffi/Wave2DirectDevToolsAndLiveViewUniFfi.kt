@@ -61,6 +61,7 @@ import si.goat.mobile.features.devtools.diff.FfiDiffScope
 import si.goat.mobile.features.devtools.diff.FfiDiffSnapshot
 import si.goat.mobile.features.devtools.diff.RustDiffReadStoreBinding
 import si.goat.mobile.features.devtools.files.RustFilesStoreAdapter
+import si.goat.mobile.features.devtools.files.WorkspacePathValidator
 import si.goat.mobile.features.devtools.terminal.RustTerminalResizeCommit
 import si.goat.mobile.features.devtools.terminal.RustTerminalResizeOutcome
 import si.goat.mobile.features.devtools.terminal.RustTerminalSessionInput
@@ -227,6 +228,37 @@ private class DirectDiffReadStoreBinding(private val handle: DiffReadStoreHandle
 }
 
 private class DirectFilesStoreAdapter(private val handle: FilesStoreHandle) : RustFilesStoreAdapter {
+    private val lock = Any()
+    private val entriesByDir = LinkedHashMap<String, List<FileTreeEntryItem>>()
+    private val expandedDirs = LinkedHashSet<String>()
+
+    private fun hasWindowsDrivePrefix(s: String): Boolean =
+        s.length >= 2 && s[0].isLetter() && s[0].code < 0x80 && s[1] == ':'
+
+    private fun validateBaseDir(raw: String): String {
+        if (raw.any { it.code < 0x20 || it.code == 0x7F }) {
+            throw IllegalArgumentException("Path contains control characters")
+        }
+        if (raw.contains('\\') || raw.startsWith('/') || raw.startsWith('~') || hasWindowsDrivePrefix(raw)) {
+            throw IllegalArgumentException("Path outside workspace: $raw")
+        }
+        val segments = ArrayList<String>()
+        for (seg in raw.split('/')) {
+            if (seg.isEmpty() || seg == ".") continue
+            if (seg == "..") throw IllegalArgumentException("Path traversal rejected: $raw")
+            segments.add(seg)
+        }
+        val first = segments.firstOrNull()
+        if (first != null && (hasWindowsDrivePrefix(first) || first.startsWith('~'))) {
+            throw IllegalArgumentException("Path outside workspace: $raw")
+        }
+        val normalized = segments.joinToString("/")
+        WorkspacePathValidator.validateRelativePath(normalized, allowEmpty = true)?.let {
+            throw IllegalArgumentException(it)
+        }
+        return normalized
+    }
+
     private fun FfiFileTreeEntry.toDomain() = FileTreeEntryItem(
         path = path,
         name = name,
@@ -238,9 +270,10 @@ private class DirectFilesStoreAdapter(private val handle: FilesStoreHandle) : Ru
         loaded = loaded,
     )
 
-    override fun setDirectoryEntries(dirPath: String, entries: List<FileTreeEntryItem>): List<FileTreeEntryItem> =
-        handle.setDirectoryEntries(
-            dirPath = dirPath,
+    override fun setDirectoryEntries(dirPath: String, entries: List<FileTreeEntryItem>): List<FileTreeEntryItem> {
+        val normDir = validateBaseDir(dirPath)
+        val result = handle.setDirectoryEntries(
+            dirPath = normDir,
             entries = entries.map { e ->
                 FfiFileTreeEntryInput(
                     path = e.path,
@@ -250,14 +283,37 @@ private class DirectFilesStoreAdapter(private val handle: FilesStoreHandle) : Ru
                 )
             },
         ).map { it.toDomain() }
+        synchronized(lock) { entriesByDir[normDir] = result }
+        return result
+    }
 
-    override fun setDirExpanded(dirPath: String, expanded: Boolean): Boolean =
-        handle.setDirExpanded(dirPath, expanded)
+    override fun setDirExpanded(dirPath: String, expanded: Boolean): Boolean {
+        val normDir = validateBaseDir(dirPath)
+        val updated = handle.setDirExpanded(normDir, expanded)
+        synchronized(lock) {
+            if (updated) expandedDirs.add(normDir) else expandedDirs.remove(normDir)
+        }
+        return updated
+    }
+
+    private fun subtreeEntriesLocked(baseDir: String): List<FileTreeEntryItem> = buildList {
+        fun append(dir: String) {
+            for (e in entriesByDir[dir].orEmpty()) {
+                val exp = e.kind == FileEntryKind.DIRECTORY && e.path in expandedDirs
+                add(e.copy(expanded = exp, loaded = e.path in entriesByDir))
+                if (exp) append(e.path)
+            }
+        }
+        append(baseDir)
+    }
 
     override fun visibleTree(baseDir: String): List<FileTreeEntryItem> {
+        val norm = validateBaseDir(baseDir)
         val all = handle.visibleTree().map { it.toDomain() }
-        val trimmed = baseDir.trim().trim('/')
-        return if (trimmed.isEmpty()) all else all.filter { it.path.startsWith("$trimmed/") }
+        if (norm.isEmpty()) return all
+        val filtered = all.filter { it.path.startsWith("$norm/") }
+        if (filtered.isNotEmpty()) return filtered
+        return synchronized(lock) { subtreeEntriesLocked(norm) }
     }
 
     override fun cacheFilePreview(
@@ -276,9 +332,10 @@ private class DirectFilesStoreAdapter(private val handle: FilesStoreHandle) : Ru
         )
     }
 
-    override fun sliceFileLines(path: String, startLine: Int, endLine: Int): FileLineSliceItem? =
-        try {
-            val s = handle.sliceFileLines(path, startLine.coerceAtLeast(1).toUInt(), endLine.coerceAtLeast(1).toUInt())
+    override fun sliceFileLines(path: String, startLine: Int, endLine: Int): FileLineSliceItem? {
+        require(startLine >= 1 && endLine >= 1) { "Line numbers must be >= 1 (got $startLine..$endLine)" }
+        return try {
+            val s = handle.sliceFileLines(path, startLine.toUInt(), endLine.toUInt())
             FileLineSliceItem(
                 path = s.path,
                 startLine = s.startLine.toInt(),
@@ -291,15 +348,37 @@ private class DirectFilesStoreAdapter(private val handle: FilesStoreHandle) : Ru
         } catch (_: MvpDomainException.NotFound) {
             null
         }
+    }
 
-    override fun invalidatePath(path: String): Boolean = handle.invalidatePath(path)
-    override fun clear() = handle.clear()
+    override fun invalidatePath(path: String): Boolean {
+        val norm = validateBaseDir(path)
+        val hit = handle.invalidatePath(norm)
+        synchronized(lock) {
+            entriesByDir.remove(norm)
+            if (norm.isNotEmpty()) {
+                entriesByDir.keys.removeAll { it.startsWith("$norm/") }
+            }
+        }
+        return hit
+    }
+
+    override fun clear() {
+        handle.clear()
+        synchronized(lock) {
+            entriesByDir.clear()
+            expandedDirs.clear()
+        }
+    }
 
     override fun snapshot(baseDir: String): FilesSnapshot {
+        val norm = validateBaseDir(baseDir)
         val snap = handle.snapshot()
-        val trimmed = baseDir.trim().trim('/')
-        val entries = snap.visibleEntries.map { it.toDomain() }.let { list ->
-            if (trimmed.isEmpty()) list else list.filter { it.path.startsWith("$trimmed/") }
+        val all = snap.visibleEntries.map { it.toDomain() }
+        val entries = if (norm.isEmpty()) {
+            all
+        } else {
+            val filtered = all.filter { it.path.startsWith("$norm/") }
+            filtered.ifEmpty { synchronized(lock) { subtreeEntriesLocked(norm) } }
         }
         return FilesSnapshot(
             revision = snap.revision.toLong(),
@@ -311,11 +390,12 @@ private class DirectFilesStoreAdapter(private val handle: FilesStoreHandle) : Ru
 }
 
 private class DirectTerminalStoreAdapter(private val handle: TerminalStoreHandle) : RustTerminalStoreAdapter {
+    private val lock = Any()
     private val outputLinesBySession = ConcurrentHashMap<String, List<TerminalOutputLine>>()
 
     private fun FfiTerminalSession.toDomain(): TerminalSessionItem {
         val lines = outputLinesBySession[sessionId].orEmpty()
-        val cap = maxOf(1, metadata.scrollbackLimit.toInt())
+        val cap = metadata.scrollbackLimit.toLong().coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
         val bounded = if (lines.size > cap) lines.takeLast(cap) else lines
         return TerminalSessionItem(
             sessionId = sessionId,
@@ -327,7 +407,7 @@ private class DirectTerminalStoreAdapter(private val handle: TerminalStoreHandle
             dimensions = TerminalDimensions(dimensions.cols.toInt(), dimensions.rows.toInt()),
             metadata = TerminalMetadata(
                 title = metadata.title,
-                scrollbackLines = maxOf(metadata.scrollbackLines.toInt(), bounded.size),
+                scrollbackLines = maxOf(metadata.scrollbackLines.toLong().coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), bounded.size),
                 scrollbackLimit = cap,
                 altScreen = metadata.altScreen,
                 bellCount = metadata.bellCount.toLong(),
@@ -340,8 +420,8 @@ private class DirectTerminalStoreAdapter(private val handle: TerminalStoreHandle
     }
 
     private fun TerminalDimensions.toNative() = FfiTerminalDimensions(
-        cols = cols.coerceIn(1, 65535).toUShort(),
-        rows = rows.coerceIn(1, 65535).toUShort(),
+        cols = cols.coerceIn(20, 500).toUShort(),
+        rows = rows.coerceIn(5, 200).toUShort(),
     )
 
     override fun upsertSession(input: RustTerminalSessionInput): TerminalSessionItem =
@@ -359,31 +439,47 @@ private class DirectTerminalStoreAdapter(private val handle: TerminalStoreHandle
             ),
         ).toDomain()
 
-    override fun upsertItem(item: TerminalSessionItem): TerminalSessionItem {
+    override fun upsertItem(item: TerminalSessionItem): TerminalSessionItem = synchronized(lock) {
         val cap = maxOf(1, item.metadata.scrollbackLimit)
-        outputLinesBySession[item.sessionId] = item.outputLines.takeLast(cap)
-        return upsertSession(
-            RustTerminalSessionInput(
+        val upserted = handle.upsertSession(
+            FfiTerminalSessionInput(
                 sessionId = item.sessionId,
                 environmentId = item.environmentId,
                 threadId = item.threadId,
                 cwd = item.cwd,
                 title = item.metadata.title,
-                dimensions = item.dimensions,
-                status = item.status,
-                reconnectGeneration = item.reconnectGeneration,
-                scrollbackLimit = cap,
+                dimensions = item.dimensions.toNative(),
+                status = FfiTerminalStatus.valueOf(item.status.name),
+                reconnectGeneration = item.reconnectGeneration.coerceAtLeast(0L).toULong(),
+                scrollbackLimit = cap.toUInt(),
             ),
         )
+        if (item.status == TerminalStatus.EXITED && item.exitCode != null) {
+            runCatching {
+                handle.markExited(
+                    item.sessionId,
+                    item.reconnectGeneration.coerceAtLeast(0L).toULong(),
+                    item.exitCode,
+                )
+            }
+        }
+        outputLinesBySession[item.sessionId] = item.outputLines.takeLast(cap)
+        runCatching { handle.session(item.sessionId) }.getOrDefault(upserted).toDomain()
     }
 
     override fun setActiveSession(sessionId: String?): String? = handle.setActiveSession(sessionId)
 
     override fun requestResize(sessionId: String, dimensions: TerminalDimensions, nowMs: Long): RustTerminalResizeOutcome =
-        when (val res = handle.requestResize(sessionId, dimensions.toNative(), nowMs.coerceAtLeast(0L).toULong())) {
-            is FfiTerminalResizeOutcome.Unchanged -> RustTerminalResizeOutcome.Unchanged
-            is FfiTerminalResizeOutcome.Cancelled -> RustTerminalResizeOutcome.Cancelled
-            is FfiTerminalResizeOutcome.Debounced -> RustTerminalResizeOutcome.Debounced(res.flushAtMs.toLong())
+        try {
+            when (val res = handle.requestResize(sessionId, dimensions.toNative(), nowMs.coerceAtLeast(0L).toULong())) {
+                is FfiTerminalResizeOutcome.Unchanged -> RustTerminalResizeOutcome.Unchanged
+                is FfiTerminalResizeOutcome.Cancelled -> RustTerminalResizeOutcome.Cancelled
+                is FfiTerminalResizeOutcome.Debounced -> RustTerminalResizeOutcome.Debounced(res.flushAtMs.toLong())
+            }
+        } catch (_: MvpDomainException.SessionClosed) {
+            RustTerminalResizeOutcome.Unchanged
+        } catch (_: MvpDomainException.NotFound) {
+            RustTerminalResizeOutcome.Unchanged
         }
 
     override fun nextResizeDeadlineMs(): Long? = handle.nextResizeDeadlineMs()?.toLong()
@@ -416,9 +512,9 @@ private class DirectTerminalStoreAdapter(private val handle: TerminalStoreHandle
 
     override fun closeSession(sessionId: String): Boolean = handle.closeSession(sessionId)
 
-    override fun removeSession(sessionId: String): Boolean {
+    override fun removeSession(sessionId: String): Boolean = synchronized(lock) {
         outputLinesBySession.remove(sessionId)
-        return handle.removeSession(sessionId)
+        handle.removeSession(sessionId)
     }
 
     override fun listSessions(): List<TerminalSessionItem> = handle.listSessions().map { it.toDomain() }
@@ -436,7 +532,7 @@ private class DirectTerminalStoreAdapter(private val handle: TerminalStoreHandle
         )
     }
 
-    override fun clear() {
+    override fun clear() = synchronized(lock) {
         outputLinesBySession.clear()
         for (s in handle.listSessions()) {
             handle.removeSession(s.sessionId)
@@ -560,7 +656,7 @@ private class DirectLiveViewStoreAdapter(private val handle: LiveViewStoreHandle
             viewportHeight = frame.viewportHeight.coerceAtLeast(0).toUInt(),
             capturedAtMs = frame.receivedAtMs.coerceAtLeast(0L).toULong(),
             ageMs = 0UL,
-            curtainEngaged = if (frame.frameRedacted) true else null,
+            curtainEngaged = frame.frameRedacted,
             curtainReason = if (frame.frameRedacted) FfiPrivacyCurtainReason.UNKNOWN else null,
         ),
     ).toDomain()

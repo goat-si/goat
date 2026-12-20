@@ -162,7 +162,7 @@ object RustWave2RichContentAdapter {
         }
     }
 
-    fun isBound(): Boolean = overrideBindings != null || Wave2DirectRichAndMediaUniFfi.richContentBindings != null
+    fun isBound(): Boolean = overrideBindings != null || Wave2DirectRichAndMediaUniFfi.isNativeRichContentBound()
 
     fun bind(nativeBindings: RustWave2RichContentBindings?) {
         overrideBindings = nativeBindings
