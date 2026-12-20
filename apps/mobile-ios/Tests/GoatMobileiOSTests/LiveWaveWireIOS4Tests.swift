@@ -296,8 +296,9 @@ final class LiveWaveWireIOS4Tests: XCTestCase {
 
         // Source contract verification for RS-7 wiring
         let bridgeSource = try readSource("Features/RichContent/Markdown/RustRichMarkdownBridge.swift")
+        let bridgeFFISource = try readSource("Features/RichContent/Markdown/RustRichMarkdownBridge+FFI.swift")
         XCTAssertTrue(bridgeSource.contains("GoatClientCore.parseRichMarkdownWithOptions("))
-        XCTAssertTrue(bridgeSource.contains("GoatClientCore.StreamingMarkdownSession"))
+        XCTAssertTrue(bridgeFFISource.contains("GoatClientCore.StreamingMarkdownSession"))
 
         let rendererSource = try readSource("Features/Threads/Detail/ThreadMarkdownRenderer.swift")
         XCTAssertTrue(rendererSource.contains("RustRichMarkdownBridge.parseDocumentCached("))
@@ -348,11 +349,11 @@ final class LiveWaveWireIOS4Tests: XCTestCase {
         XCTAssertTrue(quotedSpans.contains(.inlineCode("let ok = true")), "Code block inside blockquote must not be silently dropped")
 
         // P1-2 & P1-3 source contracts: CodeBlock preserves info + fenced check, StreamingMarkdownBridge recovers via rebuildSessionAndProject
-        let bridgeSource = try readSource("Features/RichContent/Markdown/RustRichMarkdownBridge.swift")
-        XCTAssertTrue(bridgeSource.contains("fenceClosed: !fenced || fenceClosed"))
-        XCTAssertTrue(bridgeSource.contains("trimmedInfo.isEmpty ? language : trimmedInfo"))
-        XCTAssertTrue(bridgeSource.contains("rebuildSessionAndProject("))
-        XCTAssertTrue(bridgeSource.contains("mapFFIDocument(rich, sourceMarkdown: buffer)"))
+        let bridgeFFISource = try readSource("Features/RichContent/Markdown/RustRichMarkdownBridge+FFI.swift")
+        XCTAssertTrue(bridgeFFISource.contains("fenceClosed: !fenced || fenceClosed"))
+        XCTAssertTrue(bridgeFFISource.contains("trimmedInfo.isEmpty ? language : trimmedInfo"))
+        XCTAssertTrue(bridgeFFISource.contains("rebuildSessionAndProject("))
+        XCTAssertTrue(bridgeFFISource.contains("mapFFIDocument(rich, sourceMarkdown: buffer)"))
 
         // P2-1: Explicit color resolution returns nil for empty/invalid color so SettingsBotFace fallback is consistent
         XCTAssertNil(BotFaceResolvedPresentation.resolveExplicitColorHex(nil))
