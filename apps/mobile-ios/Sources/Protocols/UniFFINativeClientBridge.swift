@@ -35,6 +35,49 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         let threadID: String
     }
 
+    /// Classifies whether an inbound `text_append` frame carries a non-assistant `streamKind`
+    /// (e.g. `reasoning`, `command_output`) so non-assistant deltas never bleed into visible assistant bubbles.
+    static func isAssistantTextStreamKind(_ rawStreamKind: String?) -> Bool {
+        guard let trimmed = rawStreamKind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty else {
+            return true
+        }
+        return trimmed == "assistant_text"
+    }
+
+    static func streamItemFilterKey(environmentID: String, threadID: String, itemID: String) -> String {
+        "\(environmentID)::\(threadID)::\(itemID)"
+    }
+
+    static func resolveNonAssistantStreamUpdate(
+        environmentID: String,
+        rawJSON: String
+    ) -> (insertKey: String?, removeKey: String?, clearPrefix: String?) {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
+              let frameType = (root["type"] as? String)?.lowercased() else {
+            return (nil, nil, nil)
+        }
+        let rawPeerNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetEnv = (rawPeerNode?.isEmpty == false ? rawPeerNode : nil) ?? environmentID
+        let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !rawThreadID.isEmpty else { return (nil, nil, nil) }
+        switch frameType {
+        case "text_append":
+            let rawItemID = (root["itemId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !rawItemID.isEmpty else { return (nil, nil, nil) }
+            let key = streamItemFilterKey(environmentID: targetEnv, threadID: rawThreadID, itemID: rawItemID)
+            if isAssistantTextStreamKind(root["streamKind"] as? String) {
+                return (nil, key, nil)
+            }
+            return (key, nil, nil)
+        case "thread_reset":
+            return (nil, nil, "\(targetEnv)::\(rawThreadID)::")
+        default:
+            return (nil, nil, nil)
+        }
+    }
+
     static func resolveActiveMarkdownScopeTransition(
         current: ActiveMarkdownScope?,
         environmentID: String,
@@ -51,6 +94,9 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         switch frameType {
         case "text_append":
             guard !rawThreadID.isEmpty else { return current }
+            guard isAssistantTextStreamKind(root["streamKind"] as? String) else {
+                return current
+            }
             let isFinal = (root["isFinal"] as? Bool) ?? false
             if isFinal {
                 if current?.environmentID == targetEnv && current?.threadID == rawThreadID {
@@ -201,6 +247,9 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     private var socketCloseDetailHandler: (@Sendable (String, String, UInt16, String, String?) -> Void)?
     private var activeSurfaceLabel: String = "workspace"
     private var activeMarkdownScope: ActiveMarkdownScope?
+    private var nonAssistantStreamKeys: Set<String> = []
+    private var nonAssistantStreamKeyOrder: [String] = []
+    private static let maxCachedNonAssistantStreamKeys = 256
     private var rpcRequestsSent: UInt64 = 0
     private var rpcResponsesReceived: UInt64 = 0
     private var quiesceCountTotal: UInt64 = 0
@@ -248,16 +297,24 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         guard let batch = try? handle.drainChanges(byteBudget: budget) else {
             return NativeChangeBatch(changes: [], hasMore: false, approxBytes: 0)
         }
-        let mapped = Self.mapChangeBatch(batch) { [weak self] reqID in
-            guard let self else { return nil }
-            return self.lock.withLock {
-                if let msg = self.rpcErrorMessageByRequestID.removeValue(forKey: reqID) {
-                    self.rpcErrorMessageOrder.removeAll { $0 == reqID }
-                    return msg
+        let mapped = Self.mapChangeBatch(
+            batch,
+            consumeRpcErrorMessage: { [weak self] reqID in
+                guard let self else { return nil }
+                return self.lock.withLock {
+                    if let msg = self.rpcErrorMessageByRequestID.removeValue(forKey: reqID) {
+                        self.rpcErrorMessageOrder.removeAll { $0 == reqID }
+                        return msg
+                    }
+                    return nil
                 }
-                return nil
+            },
+            isNonAssistantStreamItem: { [weak self] envID, threadID, itemID in
+                guard let self else { return false }
+                let key = Self.streamItemFilterKey(environmentID: envID, threadID: threadID, itemID: itemID)
+                return self.lock.withLock { self.nonAssistantStreamKeys.contains(key) }
             }
-        }
+        )
         lock.withLock {
             rpcResponsesReceived &+= mapped.rpcResponseCount
             for update in mapped.socketUpdates {
@@ -365,7 +422,22 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     }
 
     private func updateActiveMarkdownScope(environmentID: String, rawJSON: String) {
+        let streamUpdate = Self.resolveNonAssistantStreamUpdate(environmentID: environmentID, rawJSON: rawJSON)
         lock.withLock {
+            if let clearPrefix = streamUpdate.clearPrefix {
+                nonAssistantStreamKeys = nonAssistantStreamKeys.filter { !$0.hasPrefix(clearPrefix) }
+                nonAssistantStreamKeyOrder.removeAll { $0.hasPrefix(clearPrefix) }
+            }
+            if let removeKey = streamUpdate.removeKey, nonAssistantStreamKeys.remove(removeKey) != nil {
+                nonAssistantStreamKeyOrder.removeAll { $0 == removeKey }
+            }
+            if let insertKey = streamUpdate.insertKey, nonAssistantStreamKeys.insert(insertKey).inserted {
+                nonAssistantStreamKeyOrder.append(insertKey)
+                while nonAssistantStreamKeyOrder.count > Self.maxCachedNonAssistantStreamKeys {
+                    let evicted = nonAssistantStreamKeyOrder.removeFirst()
+                    nonAssistantStreamKeys.remove(evicted)
+                }
+            }
             activeMarkdownScope = Self.resolveActiveMarkdownScopeTransition(
                 current: activeMarkdownScope,
                 environmentID: environmentID,

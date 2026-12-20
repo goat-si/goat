@@ -328,7 +328,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 onThreadChanged?(targetEnv, rawThreadID)
             }
 
-        case "thread_reset", "thread_caught_up", "item_started", "text_append":
+        case "thread_reset", "thread_caught_up", "item_started":
             if let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rawThreadID.isEmpty {
                 let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?

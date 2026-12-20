@@ -149,6 +149,7 @@ extension LiveGoatCoreClient {
         environmentID: String,
         rawThreadID: String,
         deltaItemID: String? = nil,
+        deltaOffsetUTF16: UInt64? = nil,
         deltaText: String? = nil,
         deltaIsFinal: Bool? = nil,
         deltaRevision: UInt64? = nil
@@ -160,6 +161,7 @@ extension LiveGoatCoreClient {
             "environmentId": environmentID,
         ]
         if let deltaItemID { userInfo["deltaItemId"] = deltaItemID }
+        if let deltaOffsetUTF16 { userInfo["deltaOffsetUtf16"] = deltaOffsetUTF16 }
         if let deltaText { userInfo["deltaText"] = deltaText }
         if let deltaIsFinal { userInfo["deltaIsFinal"] = deltaIsFinal }
         if let deltaRevision { userInfo["deltaRevision"] = deltaRevision }
@@ -229,7 +231,6 @@ extension LiveGoatCoreClient {
     func resubscribeFocusedThreadIfNeeded(environmentID: String) {
         let focused: (envID: String, rawThreadID: String)? = surfaceLock.withLock {
             guard case .thread(let envID, let rawThreadID) = focusedThreadSurface,
-                  envID == environmentID,
                   !rawThreadID.isEmpty else {
                 return nil
             }
@@ -240,15 +241,22 @@ extension LiveGoatCoreClient {
             threadID: HostScopedThreadID.format(environmentID: focused.envID, threadID: focused.rawThreadID),
             machineID: focused.envID
         ) {
+            // Fleet-relayed remote threads carry peer nodeId in `focused.envID` while their Pen socket
+            // rides on `target.transportEnvironmentID` (the hub). Match on the transport environment!
+            guard target.transportEnvironmentID == environmentID else { return }
             ensureThreadSubscribed(
                 environmentID: target.transportEnvironmentID,
                 rawThreadID: target.wireThreadID,
                 remoteMachineWire: target.remoteMachineWire
             )
+            let notifyEnv = (target.remoteMachineWire?["nodeId"] as? String)
+                .flatMap { $0.isEmpty ? nil : $0 } ?? focused.envID
+            notifyThreadChanged(environmentID: notifyEnv, rawThreadID: target.wireThreadID)
         } else {
+            guard focused.envID == environmentID else { return }
             ensureThreadSubscribed(environmentID: focused.envID, rawThreadID: focused.rawThreadID)
+            notifyThreadChanged(environmentID: focused.envID, rawThreadID: focused.rawThreadID)
         }
-        notifyThreadChanged(environmentID: focused.envID, rawThreadID: focused.rawThreadID)
     }
 
     func ensureThreadSubscribed(
@@ -407,11 +415,12 @@ extension LiveGoatCoreClient {
                     }
                 }
             }
-        case .threadDeltaAvailable(let envID, let threadID, let revision, let itemID, let text, let isFinal):
+        case .threadDeltaAvailable(let envID, let threadID, let revision, let itemID, let offsetUTF16, let text, let isFinal):
             notifyThreadChanged(
                 environmentID: envID,
                 rawThreadID: threadID,
                 deltaItemID: itemID,
+                deltaOffsetUTF16: offsetUTF16,
                 deltaText: text,
                 deltaIsFinal: isFinal,
                 deltaRevision: revision

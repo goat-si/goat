@@ -912,6 +912,7 @@ final class LiveTF3MediaAndAlignmentTests: XCTestCase {
             "rawThreadId": Self.threadID,
             "environmentId": Self.envID,
             "deltaItemId": "msg-stream-1",
+            "deltaOffsetUtf16": UInt64(0),
             "deltaText": "Hello ",
             "deltaIsFinal": false,
             "deltaRevision": UInt64(42),
@@ -920,7 +921,35 @@ final class LiveTF3MediaAndAlignmentTests: XCTestCase {
         vm.handleLiveThreadNotification(deltaInfo) // duplicate revision ignored
         await vm.waitForLiveRefreshIdle()
         XCTAssertEqual(rpcCount.count, beforeDeltaRPCs, "Non-final streaming delta must not trigger read_page RPC storm")
+        XCTAssertEqual(vm.streamingTailMessageID, "streaming-tail", "Live delta must unify on streaming-tail ID to avoid mid-stream bubble splits")
         XCTAssertEqual(vm.streamingTailText, "Hello ", "Duplicate revision must not double-append delta text")
+
+        // Overlapping / reconnect resync delta at offset 0 must replace cleanly (never "Hello Hello world")
+        vm.handleLiveThreadNotification([
+            "threadId": scoped,
+            "rawThreadId": Self.threadID,
+            "environmentId": Self.envID,
+            "deltaItemId": "msg-stream-1",
+            "deltaOffsetUtf16": UInt64(0),
+            "deltaText": "Hello 🔥 ",
+            "deltaIsFinal": false,
+            "deltaRevision": UInt64(43),
+        ])
+        XCTAssertEqual(vm.streamingTailText, "Hello 🔥 ")
+
+        // Partial overlap at UTF-16 offset 6 (before emoji) splices cleanly without corrupting surrogate pairs
+        vm.handleLiveThreadNotification([
+            "threadId": scoped,
+            "rawThreadId": Self.threadID,
+            "environmentId": Self.envID,
+            "deltaItemId": "msg-stream-1",
+            "deltaOffsetUtf16": UInt64(6),
+            "deltaText": "world",
+            "deltaIsFinal": false,
+            "deltaRevision": UInt64(44),
+        ])
+        XCTAssertEqual(vm.streamingTailText, "Hello world")
+        XCTAssertEqual(vm.messages.filter { $0.role == .assistant }.count, 1, "Mid-stream updates must keep exactly one assistant bubble")
 
         // Final delta finalizes the streaming tail and schedules one authoritative read_page refresh.
         vm.handleLiveThreadNotification([
@@ -928,9 +957,10 @@ final class LiveTF3MediaAndAlignmentTests: XCTestCase {
             "rawThreadId": Self.threadID,
             "environmentId": Self.envID,
             "deltaItemId": "msg-stream-1",
-            "deltaText": "world!",
+            "deltaOffsetUtf16": UInt64(11),
+            "deltaText": "!",
             "deltaIsFinal": true,
-            "deltaRevision": UInt64(43),
+            "deltaRevision": UInt64(45),
         ])
         await vm.waitForLiveRefreshIdle()
         XCTAssertEqual(rpcCount.count, beforeDeltaRPCs + 1, "Final streaming delta must trigger authoritative read_page")
@@ -975,12 +1005,133 @@ final class LiveTF3MediaAndAlignmentTests: XCTestCase {
         )
         XCTAssertNil(s4)
 
-        // 5. Markdown preserves bold weight on links & inline code without leaking raw `**`
+        // 5. Non-assistant streamKind (`reasoning`, `command_output`) must never claim activeMarkdownScope
+        //    and must be flagged by resolveNonAssistantStreamUpdate so VisibleThreadDelta filters them out.
+        let reasoningScope = UniFFINativeClientBridge.resolveActiveMarkdownScopeTransition(
+            current: nil,
+            environmentID: envA,
+            rawJSON: #"{"type":"text_append","threadId":"thr-a","itemId":"r-1","streamKind":"reasoning","text":"thinking..."}"#
+        )
+        XCTAssertNil(reasoningScope, "reasoning streamKind must not claim activeMarkdownScope")
+        let reasoningFilter = UniFFINativeClientBridge.resolveNonAssistantStreamUpdate(
+            environmentID: envA,
+            rawJSON: #"{"type":"text_append","threadId":"thr-a","itemId":"r-1","streamKind":"reasoning","text":"thinking..."}"#
+        )
+        XCTAssertEqual(reasoningFilter.insertKey, "\(envA)::\(thrA)::r-1")
+
+        let assistantFilter = UniFFINativeClientBridge.resolveNonAssistantStreamUpdate(
+            environmentID: envA,
+            rawJSON: #"{"type":"text_append","threadId":"thr-a","itemId":"m-1","streamKind":"assistant_text","text":"hi"}"#
+        )
+        XCTAssertNil(assistantFilter.insertKey)
+        XCTAssertEqual(assistantFilter.removeKey, "\(envA)::\(thrA)::m-1")
+
+        // Raw `text_append` in LiveGoatCoreClientFrames must NOT emit onThreadChanged (prevents 100ms read_page storm).
+        final class AtomicCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            var value = 0
+            func inc() { lock.withLock { value += 1 } }
+        }
+        let frames = LiveGoatCoreClientFrames()
+        let frameThreadChanges = AtomicCounter()
+        frames.onThreadChanged = { _, _ in frameThreadChanges.inc() }
+        frames.handleInboundFrame(
+            environmentID: envA,
+            socketID: "sock-1",
+            rawJSON: #"{"type":"text_append","threadId":"thr-a","itemId":"m-1","offset":0,"text":"token"}"#,
+            machineNameLookup: { $0 }
+        )
+        XCTAssertEqual(frameThreadChanges.value, 0, "Raw text_append must not fire structural onThreadChanged read_page refresh")
+
+        // 6. Markdown preserves bold weight on links & inline code without leaking raw `**`
         let spans = InlineMarkdownParser.parse("[**bold link**](https://example.com), **[outer bold](https://example.org)**, and **이번 `1.0.0`**")
         XCTAssertTrue(spans.contains(.boldLink(label: "bold link", urlString: "https://example.com")))
         XCTAssertTrue(spans.contains(.boldLink(label: "outer bold", urlString: "https://example.org")))
         XCTAssertTrue(spans.contains(.bold("이번 ")))
         XCTAssertTrue(spans.contains(.inlineCode("1.0.0")))
+    }
+
+    @MainActor
+    func testFindRevealTrackerHandlesRepeatedSameRowAndDeceleratingReveals() {
+        let tracker = ThreadFeedScrollTracker()
+        tracker.userScrolling = true
+        XCTAssertTrue(tracker.consumeFindReveal(1), "First find reveal must be consumed even while scrolling/decelerating")
+        XCTAssertFalse(tracker.consumeFindReveal(1), "Duplicate consumption of same reveal count must be suppressed")
+        XCTAssertTrue(tracker.consumeFindReveal(2), "Re-revealing same scrolledRowID with incremented findReveals must scroll again")
+    }
+
+    @MainActor
+    func testReconnectResubscribesFleetRelayedRemoteFocusedThreadWithMachineRef() async throws {
+        let (client, bridge, socket1) = try await Self.makeConnectedLiveClient()
+        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        let peerNodeID = "peer-mac-studio"
+        let remoteThreadID = "thr_remote_42"
+
+        // Seed fleet-relayed card (`HostFrame::CardChanged` puts `id` and `machine` inside `card`)
+        bridge.emitInboundFrame(
+            environmentID: Self.envID,
+            socketID: socket1,
+            rawJSON: """
+            {
+              "type": "card_changed",
+              "card": {
+                "id": "\(remoteThreadID)",
+                "machine": { "nodeId": "\(peerNodeID)", "name": "Mac Studio" },
+                "title": "Remote Thread",
+                "status": "running",
+                "updatedAt": "2026-12-20T08:15:00Z"
+              }
+            }
+            """
+        )
+        await client.waitForDrainIdle()
+
+        // Focus the fleet-relayed remote thread (stores peerNodeID in focusedThreadSurface)
+        client.focusThreadSurface(
+            threadID: HostScopedThreadID.format(environmentID: peerNodeID, threadID: remoteThreadID),
+            machineID: peerNodeID
+        )
+        let remoteSubCountBeforeReconnect = bridge.subscribedTopics.filter {
+            $0.environmentID == Self.envID
+                && $0.topic == "subscribe_thread"
+                && ($0.paramsJSON?.contains(remoteThreadID) == true)
+                && ($0.paramsJSON?.contains(peerNodeID) == true)
+        }.count
+
+        // Drop hub socket and reconnect
+        bridge.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: Self.envID, socketID: socket1, state: "closed", detail: "network-drop")],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+
+        client.handleSceneDidBecomeActive()
+        await client.waitForDrainIdle()
+        let reconnectDeadline = Date().addingTimeInterval(2.0)
+        while bridge.openedSockets.last?.socketID == socket1 && Date() < reconnectDeadline {
+            await Task.yield()
+        }
+        let socket2 = try XCTUnwrap(bridge.openedSockets.last?.socketID)
+        XCTAssertNotEqual(socket2, socket1)
+
+        bridge.emitInboundFrame(
+            environmentID: Self.envID,
+            socketID: socket2,
+            rawJSON: #"{"type":"phone_hello","scopes":["orchestration:read","orchestration:operate","filesystem:read"]}"#
+        )
+        await client.waitForDrainIdle()
+
+        let remoteSubCountAfterReconnect = bridge.subscribedTopics.filter {
+            $0.environmentID == Self.envID
+                && $0.topic == "subscribe_thread"
+                && ($0.paramsJSON?.contains(remoteThreadID) == true)
+                && ($0.paramsJSON?.contains(peerNodeID) == true)
+        }.count
+        XCTAssertGreaterThan(
+            remoteSubCountAfterReconnect,
+            remoteSubCountBeforeReconnect,
+            "Reconnecting hub socket MUST re-subscribe focused fleet-relayed remote thread with machine.nodeId"
+        )
     }
 }
 

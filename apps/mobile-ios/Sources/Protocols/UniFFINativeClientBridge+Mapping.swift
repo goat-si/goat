@@ -55,7 +55,8 @@ import GoatClientCore
 extension UniFFINativeClientBridge {
     static func mapChangeBatch(
         _ batch: FfiNativeChangeBatch,
-        consumeRpcErrorMessage: ((String) -> String?)? = nil
+        consumeRpcErrorMessage: ((String) -> String?)? = nil,
+        isNonAssistantStreamItem: ((String, String, String) -> Bool)? = nil
     ) -> (
         changes: [NativeClientChange],
         rpcResponseCount: UInt64,
@@ -70,12 +71,16 @@ extension UniFFINativeClientBridge {
             switch item {
             case .workspaceInvalidated(_, let revision):
                 mapped.append(.workspaceSnapshotChanged(revision: revision))
-            case .visibleThreadDelta(let envID, let threadID, let itemID, _, let text, let isFinal, let revision):
+            case .visibleThreadDelta(let envID, let threadID, let itemID, let offsetUtf16, let text, let isFinal, let revision):
+                if !itemID.isEmpty, isNonAssistantStreamItem?(envID, threadID, itemID) == true {
+                    continue
+                }
                 mapped.append(.threadDeltaAvailable(
                     environmentID: envID,
                     threadID: threadID,
                     revision: revision,
                     itemID: itemID,
+                    offsetUTF16: offsetUtf16,
                     text: text,
                     isFinal: isFinal
                 ))

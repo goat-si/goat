@@ -56,6 +56,7 @@ public enum NativeClientChange: Sendable, Equatable {
         threadID: String,
         revision: UInt64,
         itemID: String = "",
+        offsetUTF16: UInt64 = 0,
         text: String = "",
         isFinal: Bool = false
     )

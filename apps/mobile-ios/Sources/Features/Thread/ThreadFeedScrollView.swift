@@ -192,10 +192,20 @@ public struct ThreadFeedScrollView: View {
             }
             // The screen moved the feed: Latest or a send goes to the newest message, find in thread to a match.
             .onChange(of: scrolledRowID) { _, rowID in
-                guard !scrollTracker.userScrolling, let rowID else { return }
+                guard let rowID else { return }
                 let jumps = viewModel.scrollState.latestJumps
                 let jumped = jumps != scrollTracker.handledJumps
-                scrollTracker.handledJumps = jumps
+                let reveals = viewModel.scrollState.findReveals
+                let revealed = reveals != scrollTracker.handledFindReveals
+                guard jumped || revealed || !scrollTracker.userScrolling else { return }
+                if jumped { scrollTracker.handledJumps = jumps }
+                if revealed {
+                    scrollTracker.handledFindReveals = reveals
+                    endFollow.revealed()
+                    syncFeedEnd()
+                    proxy.scrollTo(rowID, anchor: .bottom)
+                    return
+                }
                 let toEnd = endFollow.screenMoved(
                     to: rowID, jumped: jumped, tailRowIDs: rows.suffix(3).map(\.id), contentFits: scrollTracker.lastState?.contentFits ?? false
                 )
@@ -215,10 +225,18 @@ public struct ThreadFeedScrollView: View {
                     if let lastRowID = feedState.rows(for: resolved).last?.id { proxy.scrollTo(lastRowID, anchor: .bottom) }
                 }
             }
-            // Find in thread revealed a match: stay on it, even among the last rows (RN `ThreadFeed.tsx:430-433`).
+            // Find in thread / history search revealed a match: stay on it even if `scrolledRowID` already held the
+            // same row ID (e.g. re-revealing after scrolling away) or while the scroll view is still decelerating.
             .onChange(of: viewModel.scrollState.findReveals) { _, _ in
-                endFollow.revealed()
-                syncFeedEnd()
+                Task { @MainActor in
+                    let reveals = viewModel.scrollState.findReveals
+                    guard scrollTracker.consumeFindReveal(reveals) else { return }
+                    endFollow.revealed()
+                    syncFeedEnd()
+                    if let targetID = scrolledRowID {
+                        proxy.scrollTo(targetID, anchor: .bottom)
+                    }
+                }
             }
         }
         .onChange(of: resolved.source.latestRun, initial: true) { _, latest in
@@ -488,11 +506,18 @@ final class ThreadFeedScrollTracker {
     var lastState: ThreadFeedCoarseScrollState?
     var userScrolling = false
     var handledJumps = 0
+    var handledFindReveals = 0
     var landingStartedAt: Date?
     var landingTask: Task<Void, Never>?
     var settleTask: Task<Void, Never>?
     private(set) var olderHistoryRequestInFlight = false
     private(set) var lastOlderHistoryCompletedAt: Date?
+
+    func consumeFindReveal(_ currentReveals: Int) -> Bool {
+        guard currentReveals != handledFindReveals else { return false }
+        handledFindReveals = currentReveals
+        return true
+    }
 
     func canStartOlderHistoryLoad(now: Date) -> Bool {
         guard !olderHistoryRequestInFlight else { return false }

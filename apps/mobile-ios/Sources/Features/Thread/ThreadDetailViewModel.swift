@@ -108,6 +108,7 @@ public final class ThreadDetailViewModel {
     var pendingStagingTasks: [Task<Void, Never>] = []
     var pendingCleanupTasks: [UUID: Task<Void, Never>] = [:]
     private var lastAppliedDeltaRevision: UInt64 = 0
+    var activeDeltaItemID: String?
 
     public init(
         threadID: String,
@@ -364,9 +365,10 @@ public final class ThreadDetailViewModel {
             }
             let rawItemID = (userInfo?["deltaItemId"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let targetItemID = (rawItemID?.isEmpty == false ? rawItemID : nil) ?? "streaming-tail"
+            let normalizedItemID = rawItemID?.isEmpty == false ? rawItemID : nil
+            let offsetUTF16 = userInfo?["deltaOffsetUtf16"] as? UInt64
             if !deltaText.isEmpty {
-                appendStreamingChunk(deltaText, for: targetItemID)
+                applyStreamingDelta(deltaText, offsetUTF16: offsetUTF16, itemID: normalizedItemID)
             }
             if deltaIsFinal {
                 finalizeStreamingTail()

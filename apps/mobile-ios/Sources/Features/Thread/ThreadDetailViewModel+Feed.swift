@@ -26,6 +26,68 @@ extension ThreadDetailViewModel {
         }
     }
 
+    /// Applies a `VisibleThreadDelta` / `text_append` chunk onto the unified `"streaming-tail"` row
+    /// using UTF-16 offset semantics so mid-stream `read_page` refreshes never split bubbles and
+    /// late-join/reconnect snapshot resyncs (`offset == 0` or overlapping prefix) never duplicate text.
+    public func applyStreamingDelta(_ text: String, offsetUTF16: UInt64?, itemID: String?) {
+        let rowID = "streaming-tail"
+        let isNewItem = itemID != nil && activeDeltaItemID != nil && itemID != activeDeltaItemID
+        if let itemID {
+            activeDeltaItemID = itemID
+        }
+        if streamingTail.messageID != rowID {
+            if let previousID = streamingTail.messageID, previousID != rowID {
+                commitStreamingMessageToLoadedState(
+                    messageID: previousID,
+                    text: streamingTail.text,
+                    clearAllStreamingFlags: false
+                )
+            }
+            let existingBody = ensureStreamingRowExists(messageID: rowID)
+            if offsetUTF16 == 0 || isNewItem || existingBody.isEmpty {
+                streamingTail.reset(messageID: rowID, initialText: text)
+            } else {
+                streamingTail.reset(messageID: rowID, initialText: Self.spliceUTF16(existing: existingBody, offset: offsetUTF16, incoming: text))
+            }
+        } else if offsetUTF16 == 0 || isNewItem {
+            streamingTail.reset(messageID: rowID, initialText: text)
+        } else if let offsetUTF16 {
+            let currentUTF16 = UInt64(streamingTail.text.utf16.count)
+            if offsetUTF16 == currentUTF16 {
+                streamingTail.appendChunk(text)
+            } else if offsetUTF16 < currentUTF16 {
+                let spliced = Self.spliceUTF16(existing: streamingTail.text, offset: offsetUTF16, incoming: text)
+                streamingTail.reset(messageID: rowID, initialText: spliced)
+            } else {
+                // Gap detected (missed earlier UTF-16 bytes): append what arrived and reconcile from read_page.
+                streamingTail.appendChunk(text)
+                requestLiveRefresh(debounceMs: 100)
+            }
+        } else {
+            streamingTail.appendChunk(text)
+        }
+
+        if !scrollState.isPinnedToBottom, detachedCountedMessageIDs.insert(rowID).inserted {
+            scrollState.unreadWhileDetachedCount += 1
+        }
+    }
+
+    private static func spliceUTF16(existing: String, offset: UInt64?, incoming: String) -> String {
+        guard let offset else { return existing + incoming }
+        if offset == 0 || existing.isEmpty { return incoming }
+        let utf16 = existing.utf16
+        var clampedOffset = min(Int(clamping: offset), utf16.count)
+        var utf16Index = utf16.index(utf16.startIndex, offsetBy: clampedOffset)
+        while clampedOffset > 0, utf16Index.samePosition(in: existing) == nil {
+            clampedOffset -= 1
+            utf16Index = utf16.index(utf16.startIndex, offsetBy: clampedOffset)
+        }
+        guard let stringIndex = utf16Index.samePosition(in: existing) else {
+            return incoming
+        }
+        return String(existing[..<stringIndex]) + incoming
+    }
+
     public func finalizeStreamingTail() {
         let activeID = streamingTail.messageID
         let tailText = streamingTail.text
@@ -36,6 +98,7 @@ extension ThreadDetailViewModel {
             clearAllStreamingFlags: true
         )
         streamingTail.reset(messageID: nil, initialText: "")
+        activeDeltaItemID = nil
     }
 
     public func updateScrollPinnedToBottom(_ isPinned: Bool) {
@@ -233,6 +296,7 @@ extension ThreadDetailViewModel {
             }
         } else {
             streamingTail.reset(messageID: nil, initialText: "")
+            activeDeltaItemID = nil
         }
     }
 
