@@ -18,10 +18,11 @@ class NewTaskSendGateTest {
     private val project = NewTaskProject("mac", "goat", "goat", "/src/goat")
     private val mac = NewTaskEnvironment("mac", "Mac", NewTaskConnectionPhase.CONNECTED)
     private val defaultModel = ComposerModelOption("claude-sonnet-4", "Claude Sonnet 4", "Anthropic", listOf("High"), listOf("Code"))
+    private val defaultSelection = defaultModel.defaultSelection()
     private val ready = NewTaskDraftState(
         requestId = "r1",
         text = "hello",
-        selection = ComposerSelection(),
+        selection = defaultSelection,
         models = NewTaskLoad.Loaded(listOf(defaultModel)),
         modelsFor = project.ref,
         branches = NewTaskLoad.Loaded(listOf(NewTaskBranch("main", current = true, isDefault = true))),
@@ -59,8 +60,8 @@ class NewTaskSendGateTest {
     @Test
     fun noModelYetOrAnUnavailableOneDisablesSend() {
         assertEquals(NewTaskSendGate(false, null), gate(ready.copy(selection = null)))
-        assertEquals(NewTaskSendGate(true, null), gate(ready.copy(selection = null, defaultSelection = ComposerSelection())))
-        assertEquals(NewTaskSendGate(false, null), gate(ready.copy(unavailableModelIds = setOf(ComposerSelection().modelId))))
+        assertEquals(NewTaskSendGate(true, null), gate(ready.copy(selection = null, defaultSelection = defaultSelection)))
+        assertEquals(NewTaskSendGate(false, null), gate(ready.copy(unavailableModelIds = setOf(defaultSelection.modelId))))
         // N14-101: unresolved models (Idle/Loading/Failed) or models from another project disable Send even with a prior selection.
         assertEquals(NewTaskSendGate(false, null), gate(ready.copy(models = NewTaskLoad.Idle)))
         assertEquals(NewTaskSendGate(false, null), gate(ready.copy(models = NewTaskLoad.Loading)))
@@ -74,7 +75,7 @@ class NewTaskSendGateTest {
         val gone = ComposerSelection("removed-model", "Removed")
 
         // Turned-off model on a connected host disables Send, matching controller.start().
-        assertEquals(NewTaskSendGate(false, null), gate(ready.copy(turnedOffModelIds = setOf(ComposerSelection().modelId))))
+        assertEquals(NewTaskSendGate(false, null), gate(ready.copy(turnedOffModelIds = setOf(defaultSelection.modelId))))
 
         // A selection no longer offered by loaded models falls back to defaultSelection (or disables when none).
         val loadedOnlyAstra = ready.copy(models = NewTaskLoad.Loaded(listOf(offered)), selection = gone, defaultSelection = null)

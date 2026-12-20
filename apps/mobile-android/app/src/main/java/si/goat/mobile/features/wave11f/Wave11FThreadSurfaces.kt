@@ -427,7 +427,10 @@ fun BoxScope.Wave11FFeedOverlays(
         )
     }
 
-    Wave11FPreviewChips(chips)
+    // Preview chips render in ThreadDetailScreen's dedicated non-overlapping Wave11FPreviewChipsBar
+    // below the feed Box so they never cover feed cards or Wave11FBrowserFloatCard.
+    @Suppress("UNUSED_EXPRESSION")
+    chips
 }
 
 @Composable

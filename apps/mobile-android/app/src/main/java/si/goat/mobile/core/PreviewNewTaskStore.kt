@@ -64,7 +64,15 @@ internal class PreviewNewTaskStore(
             return CoreValueResult.Failure("This environment is offline.", isUnavailable = true)
         }
         val models = PreviewFixtures.defaultModels
-        return CoreValueResult.Success(NewTaskModelCatalog(models, ComposerSelection()))
+        val defaultSelection = models.firstOrNull()?.let { first ->
+            ComposerSelection(
+                modelId = first.id,
+                modelLabel = first.label,
+                effort = first.efforts.firstOrNull().orEmpty(),
+                mode = first.modes.firstOrNull().orEmpty(),
+            )
+        }
+        return CoreValueResult.Success(NewTaskModelCatalog(models, defaultSelection))
     }
 
     fun branches(environmentId: String, projectId: String, query: String, cursor: String?): CoreValueResult<NewTaskBranchPage> {

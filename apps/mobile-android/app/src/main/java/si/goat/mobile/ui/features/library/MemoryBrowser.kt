@@ -1,21 +1,33 @@
 package si.goat.mobile.ui.features.library
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import si.goat.mobile.core.*
 import si.goat.mobile.ui.components.GoatLibraryCard
-import si.goat.mobile.ui.components.GoatLibraryRow
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
 
 /** RN features/library/HostMemoryBrowser.tsx:126-687 and workspace/LibraryTabScreen.tsx:635-697. */
 @Composable
@@ -24,6 +36,7 @@ fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: St
     val controller = remember(environmentId, client) { MemoryController(client, environmentId, scope) }
     val state = controller.state
     val reader = controller.reader
+    val colors = GoatTheme.colors
     var folder by remember(environmentId) { mutableStateOf<String?>(null) }
     LaunchedEffect(environmentId, connected, supported, client) { if (connected && supported != false) controller.load() }
     DisposableEffect(controller, connected, supported) { onDispose { controller.cancel() } }
@@ -75,26 +88,113 @@ fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: St
                 val conflicts = ready.status?.conflictCount ?: 0
                 val conflictLabel = if (conflicts == 0) "" else "   " + if (conflicts == 1) libraryText("1 conflict") else libraryFormat("{count} conflicts", "count" to conflicts.toString())
                 val refreshLabel = libraryText("Refresh memory")
-                GoatLibraryCard { Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(countLabel + syncLabel + conflictLabel, modifier = Modifier.weight(1f).padding(vertical = 16.dp), style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = controller::load, modifier = Modifier.semantics { contentDescription = refreshLabel }) { Text(libraryText("Refresh")) }
-                } }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.card,
+                    contentColor = colors.foreground,
+                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = countLabel + syncLabel + conflictLabel,
+                            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foreground,
+                        )
+                        IconButton(
+                            onClick = controller::load,
+                            modifier = Modifier.size(GoatTokens.MinTouchTarget),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = refreshLabel,
+                                tint = colors.foregroundMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
                 val rows = memoryRows(ready.files, folder, query)
                 if (rows.isEmpty()) {
                     if (query.isNotBlank()) MemoryCard("No matching memory files", libraryFormat("No memory entries match \"{query}\".", "query" to query.trim())) {}
                     else MemoryCard("No memory files yet", libraryFormat("Memories saved on {machine} in ~/.goat2/memory will appear here.", "machine" to machine.orEmpty())) { OutlinedButton(onClick = controller::load, modifier = Modifier.semantics { contentDescription = refreshLabel }) { Text(libraryText("Refresh")) }; OutlinedButton(onClick = onBrowseFiles) { Text(libraryText("Browse files")) } }
-                } else rows.forEach { row ->
-                    val f = row.file
-                    val folderCount = if (row.count == 1) libraryText("1 file") else libraryFormat("{count} files", "count" to row.count.toString())
-                    val conflict = if (f?.hasConflict == true) " · ${libraryText("Conflict")}" else ""
-                    GoatLibraryRow(title = row.name, detail = if (f == null) folderCount else listOfNotNull(row.secondary, memoryBytes(f.bytes) + conflict).joinToString("\n"), onClick = { if (f == null) folder = row.name else controller.open(f) }, modifier = Modifier.semantics { contentDescription = if (f == null) row.name else if (row.secondary == null) f.path else "${row.name}, ${f.path}" }) {
-                        Icon(if (f == null) Icons.Rounded.Folder else Icons.Rounded.Description, contentDescription = null)
+                } else {
+                    Column(Modifier.fillMaxWidth()) {
+                        rows.forEach { row ->
+                            val f = row.file
+                            val folderCount = if (row.count == 1) libraryText("1 file") else libraryFormat("{count} files", "count" to row.count.toString())
+                            val conflict = if (f?.hasConflict == true) " · ${libraryText("Conflict")}" else ""
+                            MemoryFlatRow(
+                                title = row.name,
+                                detail = if (f == null) folderCount else listOfNotNull(row.secondary, memoryBytes(f.bytes) + conflict).joinToString("\n"),
+                                isFolder = f == null,
+                                contentDescription = if (f == null) row.name else if (row.secondary == null) f.path else "${row.name}, ${f.path}",
+                                onClick = { if (f == null) folder = row.name else controller.open(f) },
+                            )
+                        }
                     }
                 }
             }
         }
         if (environmentId != null && botNotes && reader == MemoryReader.Closed) BotMemoryFooter(client, environmentId, notesConnected)
         }
+    }
+}
+
+/** Flat memory folder/file row matching RN HostMemoryBrowser.tsx:580-632 (no per-row rounded bordered box). */
+@Composable
+private fun MemoryFlatRow(
+    title: String,
+    detail: String,
+    isFolder: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription }
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = if (isFolder) Icons.Rounded.Folder else Icons.Outlined.Description,
+            contentDescription = null,
+            tint = colors.foreground,
+            modifier = Modifier.size(18.dp),
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                color = colors.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.foregroundMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.foregroundTertiary,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 

@@ -193,8 +193,9 @@ private fun DetailColumn(
         if (top != null && backProgress > 0f && below != null) EntryContent(below, navigator, router, holder, fill = true)
         AnimatedContent(
             targetState = top,
+            modifier = Modifier.fillMaxSize(),
             contentKey = { it?.key },
-            transitionSpec = { detailTransition(initialState, targetState) },
+            transitionSpec = { detailTransition(initialState, targetState) using null },
             label = "goat-split-detail",
         ) { entry ->
             if (entry != null) {
@@ -275,13 +276,14 @@ private fun OverlayLayer(
     val opaque = overlays.getOrNull(opaqueIndex)
     AnimatedContent(
         targetState = opaque,
+        modifier = Modifier.fillMaxSize(),
         contentKey = { it?.key },
         transitionSpec = {
-            if ((targetState?.key ?: 0L) > (initialState?.key ?: 0L)) {
+            (if ((targetState?.key ?: 0L) > (initialState?.key ?: 0L)) {
                 (slideInVertically { it / 10 } + fadeIn()) togetherWith ExitTransition.KeepUntilTransitionsFinished
             } else {
                 EnterTransition.None togetherWith (slideOutVertically { it / 10 } + fadeOut())
-            }
+            }).using(null)
         },
         label = "goat-split-overlay",
     ) { entry ->

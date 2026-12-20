@@ -81,7 +81,8 @@ class NewTaskDraftController(
                     is CoreValueResult.Success -> {
                         val models = result.value.models
                         val kept = state.selection?.takeIf { selection -> models.any { it.id == selection.modelId } }
-                        val default = result.value.defaultSelection ?: models.firstOrNull()?.defaultSelection()
+                        val default = result.value.defaultSelection?.takeIf { selection -> models.any { it.id == selection.modelId } }
+                            ?: models.firstOrNull()?.defaultSelection()
                         val fallback = kept ?: default
                         val notice = state.pendingNotice
                         val linked = notice?.provider?.let { resolveLinkedModel(models, it, notice.model) }

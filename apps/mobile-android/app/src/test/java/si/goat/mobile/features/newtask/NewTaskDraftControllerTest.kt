@@ -8,7 +8,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.ComposerModelOption
+import si.goat.mobile.core.ComposerSelection
+import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.NewTaskCatalog
+import si.goat.mobile.core.NewTaskModelCatalog
 import si.goat.mobile.core.NewTaskProjectRef
 import si.goat.mobile.core.NewTaskWorkspaceMode
 import si.goat.mobile.core.PreviewGoatCoreClient
@@ -133,5 +137,21 @@ class NewTaskDraftControllerTest {
         assertEquals(false, resolveLinkedModel(models, "acme", "gamma").exact)
         assertEquals(LinkedModelResolution(null, exact = false), resolveLinkedModel(models, "other", null))
         assertEquals("High", models[0].defaultSelection().effort)
+    }
+
+    @Test
+    fun blankDefaultSelectionFallsBackToFirstOfferedModel() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val blankDefaultClient = object : GoatCoreClient by base {
+            override suspend fun loadNewTaskModels(environmentId: String, projectId: String): CoreValueResult<NewTaskModelCatalog> {
+                val res = base.loadNewTaskModels(environmentId, projectId) as CoreValueResult.Success
+                return CoreValueResult.Success(res.value.copy(defaultSelection = ComposerSelection()))
+            }
+        }
+        val controller = NewTaskDraftController(blankDefaultClient, store, this)
+        val project = previewProject(base)
+        controller.ensureLoaded("r-blank", project)
+        val state = store.get("r-blank")
+        assertEquals("claude-sonnet-4", state.resolveEffectiveSelection(project.ref)?.modelId)
     }
 }

@@ -397,3 +397,56 @@ fun mergeAndroidHeaderOverflowMenu(
 
 /** Canonical composer-context chip text copied by "Copy thread" (`lib/copyThreadReference.ts:8-17`). */
 fun threadChipCopyText(ref: GoatThreadRef, title: String): String = threadChipReference(ref, title)
+
+private fun ThreadHeaderIcon.rnPillSortOrder(): Int = when (this) {
+    ThreadHeaderIcon.RETURN_TO_CHAT -> 0
+    ThreadHeaderIcon.TERMINAL -> 1
+    ThreadHeaderIcon.FILES -> 2
+    ThreadHeaderIcon.GIT -> 3
+    ThreadHeaderIcon.MERGE_BACK -> 4
+}
+
+/**
+ * Orders direct thread header actions for the unified trailing pill matching RN order:
+ * `[actions (...), terminal, folder, branch]` (with optional return-to-chat / merge-back).
+ */
+fun orderThreadHeaderPillActions(actions: List<ThreadHeaderAction>): List<ThreadHeaderAction> =
+    actions.sortedBy { it.icon.rnPillSortOrder() }
+
+/**
+ * Splits direct actions for the unified trailing pill so phone widths (e.g. 411dp) display
+ * `[actions, terminal, folder, branch]` together inside one capsule while narrow widths or
+ * enlarged font scales overflow cleanly into the `...` menu.
+ */
+fun splitThreadHeaderPillActions(
+    actions: List<ThreadHeaderAction>,
+    widthDp: Float,
+    hasLeading: Boolean,
+    hasMenu: Boolean,
+    fontScale: Float = 1f,
+    pillSlotWidthDp: Int = 40,
+): AndroidHeaderActionSplit {
+    val ordered = orderThreadHeaderPillActions(actions)
+    val inline = ordered.filterNot { it.overflowOnly }
+    val hasOverflowOnly = inline.size < ordered.size
+    val clampedScale = fontScale.coerceIn(1f, 1.4f)
+    val leadingWidth = if (hasLeading) 48f else 0f
+    val rowChromePadding = 28f
+    val pillHorizontalChrome = 8f
+    val minTitleWidth = ANDROID_HEADER_MIN_TITLE_WIDTH_DP * clampedScale
+    val availableForPill = max(0f, widthDp - leadingWidth - rowChromePadding - minTitleWidth - pillHorizontalChrome)
+    val maxSlots = max(0, floor(availableForPill / pillSlotWidthDp).toInt())
+
+    val directCount = when {
+        inline.isEmpty() -> 0
+        !hasMenu && !hasOverflowOnly && inline.size <= maxSlots -> inline.size
+        else -> {
+            val menuSlots = if (hasMenu || hasOverflowOnly || inline.size > maxSlots) 1 else 0
+            min(inline.size, max(0, maxSlots - menuSlots))
+        }
+    }
+    val visible = inline.take(directCount)
+    val visibleIds = visible.mapTo(HashSet()) { it.id }
+    val overflow = ordered.filterNot { it.id in visibleIds }
+    return AndroidHeaderActionSplit(visibleActions = visible, overflowActions = overflow)
+}

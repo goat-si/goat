@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -22,8 +21,6 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -58,6 +55,12 @@ import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.adaptive.adaptiveComposerInput
+import si.goat.mobile.ui.components.GoatComposerAttachButton
+import si.goat.mobile.ui.components.GoatComposerCapsule
+import si.goat.mobile.ui.components.GoatComposerFieldText
+import si.goat.mobile.ui.components.GoatComposerSendButton
+import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTheme
 
 /**
@@ -406,22 +409,48 @@ private fun WorkspaceControls(
 @Composable
 private fun NoModelDraft(text: String, message: String, environmentControl: @Composable () -> Unit, onTextChange: (String) -> Unit) {
     val colors = GoatTheme.colors
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
-        Box { environmentControl() }
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
-        OutlinedTextField(
-            value = text,
-            onValueChange = onTextChange,
-            placeholder = { Text("Ask anything") },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = colors.focus,
-                unfocusedBorderColor = colors.border,
-                focusedContainerColor = colors.card,
-                unfocusedContainerColor = colors.card,
-                focusedTextColor = colors.foreground,
-                unfocusedTextColor = colors.foreground,
-            ),
-        )
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box { environmentControl() }
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = GoatLayout.ComposerScreenInset)
+                .padding(top = 4.dp, bottom = 10.dp),
+        ) {
+            GoatComposerCapsule(
+                modifier = Modifier.fillMaxWidth(),
+                expanded = text.contains('\n'),
+                leading = {
+                    GoatComposerAttachButton(onClick = {}, enabled = false)
+                },
+                field = {
+                    GoatComposerFieldText(
+                        value = text,
+                        onValueChange = onTextChange,
+                        placeholder = "Ask anything",
+                        enabled = true,
+                        modifier = Modifier.adaptiveComposerInput(),
+                    )
+                },
+                action = {
+                    GoatComposerSendButton(
+                        canSend = false,
+                        isRunning = false,
+                        onSend = {},
+                        onStop = {},
+                        sendContentDescription = "Send message",
+                    )
+                },
+            )
+        }
     }
 }

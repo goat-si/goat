@@ -410,4 +410,37 @@ class ThreadHeaderModelTest {
             activeNav.topRoute,
         )
     }
+
+    @Test
+    fun unifiedPillOrdersActionsInRnOrderAndFitsAllFourOn411dpPhone() {
+        val actions = threadHeaderActions(
+            fullChrome().copy(mergeTarget = null),
+            allDestinations().copy(returnToThread = null, mergeBack = null),
+        )
+        assertEquals(
+            listOf(ThreadHeaderIcon.TERMINAL, ThreadHeaderIcon.FILES, ThreadHeaderIcon.GIT),
+            orderThreadHeaderPillActions(actions).map { it.icon },
+        )
+
+        val phoneSplit = splitThreadHeaderPillActions(
+            actions = actions,
+            widthDp = 411f,
+            hasLeading = true,
+            hasMenu = true,
+        )
+        assertEquals(
+            listOf(ThreadHeaderIcon.TERMINAL, ThreadHeaderIcon.FILES, ThreadHeaderIcon.GIT),
+            phoneSplit.visibleActions.map { it.icon },
+        )
+        assertTrue(phoneSplit.overflowActions.isEmpty())
+
+        val narrowSplit = splitThreadHeaderPillActions(
+            actions = actions,
+            widthDp = 260f,
+            hasLeading = true,
+            hasMenu = true,
+        )
+        assertTrue(narrowSplit.visibleActions.size < actions.size)
+        assertTrue(narrowSplit.overflowActions.isNotEmpty())
+    }
 }

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -21,9 +20,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -36,6 +35,7 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.ui.components.GoatInboxModeSwitch
 import si.goat.mobile.ui.components.GoatInboxPill
 import si.goat.mobile.ui.components.GoatInboxEmpty
 import si.goat.mobile.ui.components.GoatInboxGroup
@@ -137,16 +137,25 @@ fun InboxScreen(
     val bottomClearance = si.goat.mobile.ui.workspace.LocalWorkspaceDockClearance.current
     Column(modifier.fillMaxSize().background(colors.screen).verticalScroll(rememberScrollState())
         .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomClearance + 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             val countLine = state.count?.let { (kind, value) -> stringResource(when (kind) {
                 InboxCountKind.LOADED -> R.string.inbox_queue_loaded
                 InboxCountKind.NEED_YOU -> R.string.inbox_queue_need_you
                 InboxCountKind.WITH_AGENTS -> R.string.inbox_queue_with_agents
             }, value) }.orEmpty()
             Text(countLine, style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
-            if (state.showModeSwitch) Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                GoatInboxPill(stringResource(R.string.inbox_queue_grouped), mode == InboxDisplayMode.GROUPED, role = Role.Tab) { actions?.updatePresentation { it.copy(mode = InboxDisplayMode.GROUPED) } }
-                GoatInboxPill(stringResource(R.string.inbox_queue_focus), mode == InboxDisplayMode.FOCUS, role = Role.Tab) { actions?.updatePresentation { it.copy(mode = InboxDisplayMode.FOCUS) } }
+            if (state.showModeSwitch) {
+                GoatInboxModeSwitch(
+                    groupedLabel = stringResource(R.string.inbox_queue_grouped),
+                    focusLabel = stringResource(R.string.inbox_queue_focus),
+                    isGrouped = mode == InboxDisplayMode.GROUPED,
+                    onSelectGrouped = { actions?.updatePresentation { it.copy(mode = InboxDisplayMode.GROUPED) } },
+                    onSelectFocus = { actions?.updatePresentation { it.copy(mode = InboxDisplayMode.FOCUS) } },
+                )
             }
         }
         if (inboxShowsFilters(queue.items.size, machines.size)) {

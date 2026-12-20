@@ -36,6 +36,10 @@ import si.goat.mobile.R
 import si.goat.mobile.core.InboxQueueClient
 import si.goat.mobile.core.InboxQueueItem
 import si.goat.mobile.core.InboxQueueSnapshot
+import si.goat.mobile.features.settingssuite.SettingsRoute
+import si.goat.mobile.features.settingssuite.SettingsSubScreen
+import si.goat.mobile.features.settingssuite.rememberSettingsActions
+import si.goat.mobile.features.settingssuite.rememberSettingsSuiteViewModel
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -48,9 +52,16 @@ import si.goat.mobile.ui.components.GoatInboxLoadingSkeleton
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.workspace.WorkspaceHeaderIconButton
 
-/** RN Stack.tsx:708-712 and features/decisions/DecisionsRouteScreen.tsx:44-302. */
+/** RN Stack.tsx:708-712, DecisionsRouteScreen.tsx:44-302, and SettingsDecisionInboxRouteScreen.tsx:61-245. */
 internal fun GoatDestinationRegistry.registerInboxDestinations(client: GoatCoreClient) {
     register(GoatRouteName.Decisions) { DecisionsRouteScreen(client) }
+    register(GoatRouteName.SettingsDecisionInbox) {
+        SettingsSubScreen(
+            viewModel = rememberSettingsSuiteViewModel(client),
+            route = SettingsRoute.DECISION_INBOX,
+            actions = rememberSettingsActions(),
+        )
+    }
 }
 
 /** RN features/decisions/useDecisionInbox.ts:80-102,137-149 retains drafts and skip order while covered. */

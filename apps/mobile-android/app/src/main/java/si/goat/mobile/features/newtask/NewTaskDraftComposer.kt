@@ -93,6 +93,7 @@ internal fun NewTaskDraftComposerBar(
             .padding(top = 4.dp, bottom = 10.dp),
     ) {
         GoatComposerCapsule(
+            modifier = Modifier.fillMaxWidth(),
             expanded = expanded,
             leading = {
                 ComposerAttachmentMenuButton(

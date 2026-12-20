@@ -95,6 +95,7 @@ fun GoatNavigationHost(
             }
             AnimatedContent(
                 targetState = top,
+                modifier = Modifier.fillMaxSize(),
                 contentKey = { it?.key },
                 transitionSpec = { stackTransition(skip = router.poppedByGesture) },
                 label = "goat-stack",
@@ -193,5 +194,5 @@ private fun AnimatedContentTransitionScope<GoatStackEntry?>.stackTransition(skip
         else -> slideInHorizontally { -it / 4 } togetherWith slideOutHorizontally { it }
     }
     transform.targetContentZIndex = if (pushing) 1f else -1f
-    return transform
+    return transform.using(null)
 }

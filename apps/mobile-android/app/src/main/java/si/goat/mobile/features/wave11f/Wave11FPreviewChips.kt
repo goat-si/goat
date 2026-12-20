@@ -54,15 +54,16 @@ internal fun visiblePreviewChips(surfaces: Wave11FThreadSurfaces): List<Wave11FP
 }
 
 @Composable
-internal fun BoxScope.Wave11FPreviewChips(chips: List<Wave11FPreviewChipModel>) {
+internal fun Wave11FPreviewChipsBar(
+    chips: List<Wave11FPreviewChipModel>,
+    modifier: Modifier = Modifier,
+) {
     if (chips.isEmpty()) return
     val navigator = LocalGoatNavigator.current
-
     val colors = GoatTheme.colors
     Row(
-        modifier = Modifier
-            .align(Alignment.BottomStart)
-            .padding(start = 12.dp, end = PREVIEW_CHIPS_END_CLEARANCE, bottom = 8.dp)
+        modifier = modifier
+            .padding(horizontal = 12.dp, vertical = 4.dp)
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -105,4 +106,15 @@ internal fun BoxScope.Wave11FPreviewChips(chips: List<Wave11FPreviewChipModel>) 
             }
         }
     }
+}
+
+@Composable
+internal fun BoxScope.Wave11FPreviewChips(chips: List<Wave11FPreviewChipModel>) {
+    if (chips.isEmpty()) return
+    Wave11FPreviewChipsBar(
+        chips = chips,
+        modifier = Modifier
+            .align(Alignment.BottomStart)
+            .padding(end = PREVIEW_CHIPS_END_CLEARANCE, bottom = 4.dp),
+    )
 }

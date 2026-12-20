@@ -3,7 +3,10 @@ package si.goat.mobile.ui.features.thread
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -16,8 +19,9 @@ import si.goat.mobile.ui.theme.GoatTheme
 
 /**
  * The pending request cards between the feed and the composer (RN `ThreadDetailScreen.tsx:1785-1860`): the active
- * approval with its "Pending approvals" pager, then the active question with its "Pending questions" pager. While a
- * question is up the composer slot is hidden (`:944-947`), so the question card owns that space.
+ * approval with its "Pending approvals" pager, then the active question with its "Pending questions" pager. The
+ * container is height-capped and vertically scrollable so both cards stay reachable while the composer remains
+ * pinned and visible below.
  */
 @Composable
 internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: ThreadFeedController, environmentId: String, hostCalls: ComposerAttachHostCalls, onStop: () -> Unit) {
@@ -25,9 +29,17 @@ internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: Threa
     val question = feed.question
     if (approval == null && question == null) return
     val colors = GoatTheme.colors
-    val maxQuestionHeight = (LocalConfiguration.current.screenHeightDp * 0.6f).dp
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val bothPresent = approval != null && question != null
+    val maxSlotHeight = (screenHeightDp * if (bothPresent) 0.44f else 0.50f).dp.coerceAtLeast(220.dp)
+    val maxQuestionHeight = maxSlotHeight
     Column(
-        modifier = Modifier.goatChatColumn().padding(horizontal = 16.dp).padding(bottom = 12.dp),
+        modifier = Modifier
+            .goatChatColumn()
+            .heightIn(max = maxSlotHeight)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (approval != null && feed.approvalPresentation != null) {

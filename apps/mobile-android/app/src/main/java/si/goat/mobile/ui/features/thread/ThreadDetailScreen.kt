@@ -5,6 +5,7 @@ import si.goat.mobile.features.wave11f.Wave11FBoardSheetHost
 import si.goat.mobile.features.wave11f.Wave11FComputerUseHistoryDialog
 import si.goat.mobile.features.wave11f.Wave11FDictationControl
 import si.goat.mobile.features.wave11f.Wave11FFeedOverlays
+import si.goat.mobile.features.wave11f.Wave11FPreviewChipsBar
 import si.goat.mobile.features.wave11f.visiblePreviewChips
 import si.goat.mobile.features.wave11f.wave11fDictationActive
 import si.goat.mobile.features.wave11f.rememberWave11FThreadSurfaces
@@ -192,10 +193,10 @@ fun ThreadDetailScreen(
             threadRichScope(coreClient, ref, state.environmentName, feed.canOperateThread, online, navigator)
         }
         ProvideRichContent(richScope) {
+            val chips = visiblePreviewChips(wave11f)
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                val chips = visiblePreviewChips(wave11f)
                 ThreadFeedList(
-                    hasFloatingChips = chips.isNotEmpty(),
+                    hasFloatingChips = false,
                     rows = feed.rows,
                     presentation = feed.presentation,
                     listState = listState,
@@ -276,6 +277,11 @@ fun ThreadDetailScreen(
                 }
             }
 
+            Wave11FPreviewChipsBar(
+                chips = chips,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
             ThreadPendingRequestSlot(
                 feed = feed,
                 controller = feedController,
@@ -309,37 +315,35 @@ fun ThreadDetailScreen(
             }
         }
 
-        if (feed.question == null) {
-            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
-            ThreadComposerBar(
-                state = state,
-                onDraftChange = viewModel::updateDraftText,
-                onSend = viewModel::sendMessage,
-                onStop = viewModel::stopRun,
-                onOpenModelPicker = viewModel::openModelPicker,
-                onRemoveAttachment = viewModel::removeAttachment,
-                attachButton = {
-                    ComposerAttachmentMenuButton(
-                        threadId = threadId,
-                        environmentId = environmentId,
-                        coreClient = coreClient,
-                        existingAttachmentCount = state.attachments.size,
-                        disabled = !state.hasSnapshot || state.isSending,
-                        isDraft = false,
-                        onAttachmentsAdded = viewModel::addAttachments,
-                    )
-                },
-                attachmentsStrip = {
-                    ComposerAttachmentStrip(
-                        attachments = state.attachments,
-                        onRemove = viewModel::removeAttachment,
-                    )
-                },
-                dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, viewModel::sendMessage, m) }, // Hook for Wave 11F (N5-201)
-                dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
-            )
-        }
+        ThreadComposerBar(
+            state = state,
+            onDraftChange = viewModel::updateDraftText,
+            onSend = viewModel::sendMessage,
+            onStop = viewModel::stopRun,
+            onOpenModelPicker = viewModel::openModelPicker,
+            onRemoveAttachment = viewModel::removeAttachment,
+            attachButton = {
+                ComposerAttachmentMenuButton(
+                    threadId = threadId,
+                    environmentId = environmentId,
+                    coreClient = coreClient,
+                    existingAttachmentCount = state.attachments.size,
+                    disabled = !state.hasSnapshot || state.isSending,
+                    isDraft = false,
+                    onAttachmentsAdded = viewModel::addAttachments,
+                )
+            },
+            attachmentsStrip = {
+                ComposerAttachmentStrip(
+                    attachments = state.attachments,
+                    onRemove = viewModel::removeAttachment,
+                )
+            },
+            dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, viewModel::sendMessage, m) }, // Hook for Wave 11F (N5-201)
+            dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
+        )
     }
     Wave11FBoardSheetHost(wave11f) // Hook for Wave 11F (N5-201): RN MobileBoardHost.tsx
     if (showComputerUseHistory) {

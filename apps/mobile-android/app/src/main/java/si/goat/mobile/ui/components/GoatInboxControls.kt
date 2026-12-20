@@ -47,7 +47,7 @@ fun GoatInboxActionCard(content: @Composable ColumnScope.() -> Unit) {
 /** Expanded grouped row in RN InboxTabScreen.tsx:1362-1373. */
 @Composable
 fun GoatInboxExpanded(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().background(GoatTheme.colors.groupedCard).padding(16.dp),
+    Column(Modifier.fillMaxWidth().background(GoatTheme.colors.card).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
 }
 

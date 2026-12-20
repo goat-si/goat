@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -38,6 +40,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -62,14 +65,74 @@ fun GoatInboxPill(label: String, active: Boolean, count: Int? = null, enabled: B
     }
 }
 
-/** Machine group in RN features/workspace/InboxTabScreen.tsx:1230-1250. */
+/**
+ * Segmented Grouped/Focus mode switch matching RN `InboxTabScreen.tsx:850-885`:
+ * white bordered capsule track (`colors.card`) with a soft-gray active segment (`colors.groupedCard`).
+ */
+@Composable
+fun GoatInboxModeSwitch(
+    groupedLabel: String,
+    focusLabel: String,
+    isGrouped: Boolean,
+    onSelectGrouped: () -> Unit,
+    onSelectFocus: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    Surface(
+        shape = CircleShape,
+        color = colors.card,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier
+                .selectableGroup()
+                .padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GoatInboxModeSegment(groupedLabel, selected = isGrouped, onClick = onSelectGrouped)
+            GoatInboxModeSegment(focusLabel, selected = !isGrouped, onClick = onSelectFocus)
+        }
+    }
+}
+
+@Composable
+private fun GoatInboxModeSegment(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val fill = if (selected) colors.groupedCard else Color.Transparent
+    val textColor = if (selected) colors.foreground else colors.foregroundMuted
+    val weight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+    Box(
+        modifier = Modifier
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .clip(CircleShape)
+            .background(fill)
+            .clickable(role = Role.Tab, onClick = onClick)
+            .semantics(mergeDescendants = true) { this.selected = selected }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = weight),
+            color = textColor,
+        )
+    }
+}
+
+/** Machine group in RN features/workspace/InboxTabScreen.tsx:1230-1250: white header over soft-gray rows. */
 @Composable
 fun GoatInboxGroup(label: String, count: Int, content: @Composable () -> Unit) {
     val colors = GoatTheme.colors
-    Surface(shape = RoundedCornerShape(20.dp), color = colors.card,
+    Surface(shape = RoundedCornerShape(20.dp), color = colors.groupedCard,
         border = BorderStroke(GoatTokens.BorderWidth, colors.border), modifier = Modifier.fillMaxWidth()) {
         Column {
-            Row(Modifier.fillMaxWidth().background(colors.groupedCard).padding(horizontal = 16.dp, vertical = 10.dp),
+            Row(Modifier.fillMaxWidth().background(colors.card).padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
                     color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
