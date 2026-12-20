@@ -43,6 +43,10 @@ internal class LiveGoatCoreClientOutboxSync(
     }
 
     fun paintHotShellFromCache() {
+        if (frames.hasAuthoritativeCards()) {
+            refreshInboxItems()
+            return
+        }
         val cards = bridge.queryShellCards(environmentId = null, limit = 100)
         if (cards.isNotEmpty()) {
             val hostsMap = workspaceFlow.value.hosts.associateBy { it.id }
@@ -98,6 +102,9 @@ internal class LiveGoatCoreClientOutboxSync(
                     frames.recordThreadRequestTarget(ask.askId, scoped.environmentId, scoped.threadId)
                     frames.recordAskQuestionId(ask.askId, ask.questionId)
                 }
+                item.attachments.forEach { att ->
+                    frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, att.id)
+                }
             }
             if (page.maxSeq > 0L) latestSeqByThread.merge(scoped.compositeId, page.maxSeq, ::maxOf)
             val outbox = LiveGoatCoreClientProjections.projectOutboxItems(
@@ -106,15 +113,25 @@ internal class LiveGoatCoreClientOutboxSync(
                 scoped.threadId,
             )
             val cardRunning = workspaceFlow.value.threads.firstOrNull { it.id == scoped.compositeId }?.isRunning == true
-            val hasActiveMarkdown = runCatching { bridge.activeMarkdownText() }.getOrNull()?.isNotBlank() == true
             val nextIsStreaming = if (page.sawRunLifecycle && !page.hasOpenRun) {
                 false
             } else {
-                page.hasOpenRun || cardRunning || hasActiveMarkdown
+                page.hasOpenRun || cardRunning
+            }
+            val nowMs = clockMs()
+            val resolvedBoundaries = if (!nextIsStreaming) {
+                page.runBoundaries.map { b ->
+                    if (b.finishedAtEpochMs == null) b.copy(finishedAtEpochMs = nowMs) else b
+                }
+            } else {
+                page.runBoundaries
             }
             if (!nextIsStreaming) {
                 streamingDeltaFlows[scoped.compositeId]?.value = ""
             }
+            val pageRoot = runCatching { JSONObject(res.value) }.getOrNull()
+            val pageObj = pageRoot?.optJSONObject("page") ?: pageRoot
+            val hasMoreHistory = pageObj?.optBoolean("hasMore", page.items.size >= 50) ?: (page.items.size >= 50)
             val models = frames.usageAndCatalog.availableModels(scoped.environmentId)
             threadFlows.getOrPut(scoped.compositeId) {
                 MutableStateFlow(defaultThreadSnapshot(scoped.compositeId))
@@ -123,8 +140,9 @@ internal class LiveGoatCoreClientOutboxSync(
                 base.copy(
                     items = page.items,
                     outbox = outbox,
-                    runBoundaries = page.runBoundaries,
+                    runBoundaries = resolvedBoundaries,
                     isStreaming = nextIsStreaming,
+                    hasMoreHistory = hasMoreHistory,
                     availableModels = models.ifEmpty { base.availableModels },
                     isOffline = !isConnected(scoped.environmentId),
                 )

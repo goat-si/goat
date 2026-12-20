@@ -98,6 +98,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
     ComposerAttachHostCalls,
     InboxQueueClient,
     ThreadsListActionsClient,
+    ThreadsTerminalClient,
     LiveViewHostRpc {
 
     lateinit var resolveClient: suspend () -> GoatCoreClient?
@@ -416,4 +417,16 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override suspend fun discardPendingDraft(draftKey: String) = gatedThreadAction { it.discardPendingDraft(draftKey) }
     override suspend fun readSoftDeleteReceipts(environmentId: String): Boolean? =
         (resolveClient() as? ThreadsListActionsClient)?.readSoftDeleteReceipts(environmentId)
+
+    // ThreadsTerminalClient
+    override val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>> = combine(cutoverState, resolvedClientFlow) { state, client ->
+        if (isAllowed(state)) (client as? ThreadsTerminalClient)?.threadsTerminals else null
+    }.flatMapLatest { it ?: flowOf(emptyList()) }
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    override suspend fun loadThreadsTerminals(): CoreValueResult<List<ThreadsTerminalSummary>> {
+        val client = resolveClient() as? ThreadsTerminalClient
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Terminals unavailable." }, isUnavailable = true)
+        return client.loadThreadsTerminals()
+    }
 }

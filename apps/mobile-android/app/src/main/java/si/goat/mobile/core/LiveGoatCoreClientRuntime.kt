@@ -511,14 +511,14 @@ internal class LiveGoatCoreClientRuntime(
                     val nextItems = if (existingIdx >= 0) {
                         base.items.toMutableList().apply { set(existingIdx, updatedItem) }
                     } else {
-                        listOf(updatedItem) + base.items
+                        listOf(updatedItem) + base.items.filterNot { it.id.startsWith("stream-") }
                     }
                     base.copy(isStreaming = false, items = nextItems)
                 }
             } else {
                 threadFlows[scopedId]?.update { current -> current?.copy(isStreaming = false) }
             }
-        } else {
+        } else if (change.text.isNotEmpty()) {
             deltaFlow.update { it + change.text }
             threadFlows[scopedId]?.update { current -> current?.copy(isStreaming = true) }
         }
@@ -571,6 +571,26 @@ internal class LiveGoatCoreClientRuntime(
                     isActive = peer.nodeId == activeId,
                     isOnline = peer.isOnline,
                     activeThreadCount = peer.activeThreadCount,
+                ),
+            )
+        }
+        val activeConn = workspaceFlow.value.connectionState as? CoreConnectionState.Connected
+        for (envId in attachedSockets.keys) {
+            if (envId in knownIds) continue
+            knownIds.add(envId)
+            val localFleet = localFleetByHub[envId]
+            val label = localFleet?.name?.takeIf { it.isNotBlank() }
+                ?: activeConn?.takeIf { it.environmentId == envId }?.environmentName
+                ?: envId
+            summaries.add(
+                HostConnectionSummary(
+                    id = envId,
+                    name = label,
+                    routeKind = activeConn?.takeIf { it.environmentId == envId }?.routeKind ?: ConnectionRouteKind.PEN_RELAY,
+                    endpointSummary = localFleet?.endpointSummary.orEmpty(),
+                    isActive = envId == activeId,
+                    isOnline = true,
+                    activeThreadCount = localFleet?.activeThreadCount ?: 0,
                 ),
             )
         }

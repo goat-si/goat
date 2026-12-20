@@ -3,13 +3,14 @@ package si.goat.mobile.features.composerattach
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -25,6 +26,40 @@ import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.ui.features.thread.CameraCaptureUriStore
+
+/**
+ * Stable, un-keyed visual media picker contract supporting dynamic per-launch `maxItems`.
+ * Avoids tearing down and re-registering `rememberLauncherForActivityResult` inside a changing
+ * `key(multiMediaCap)` when attachment count changes from 0 -> 1 -> 2 -> 3, which previously
+ * caused ActivityResultRegistry re-registration races blocking a 2nd photo pick.
+ */
+internal data class DynamicPickVisualMediaInput(
+    val request: PickVisualMediaRequest,
+    val maxItems: Int,
+)
+
+internal class DynamicPickVisualMediaContract :
+    ActivityResultContract<DynamicPickVisualMediaInput, List<Uri>>() {
+    private var lastMaxItems: Int = 2
+
+    override fun createIntent(context: Context, input: DynamicPickVisualMediaInput): Intent {
+        lastMaxItems = input.maxItems.coerceAtLeast(1)
+        return if (lastMaxItems <= 1) {
+            ActivityResultContracts.PickVisualMedia().createIntent(context, input.request)
+        } else {
+            ActivityResultContracts.PickMultipleVisualMedia(maxItems = lastMaxItems)
+                .createIntent(context, input.request)
+        }
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): List<Uri> =
+        if (lastMaxItems <= 1) {
+            listOfNotNull(ActivityResultContracts.PickVisualMedia().parseResult(resultCode, intent))
+        } else {
+            ActivityResultContracts.PickMultipleVisualMedia(maxItems = lastMaxItems.coerceAtLeast(2))
+                .parseResult(resultCode, intent)
+        }
+}
 
 internal enum class AttachmentPickerFailureMode {
     /** Composer alert copy (`use-composer-attachment-actions.ts:52-130`). */
@@ -111,20 +146,10 @@ internal fun rememberAttachmentPickerController(
         }
     }
 
-    val singleMediaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri != null) handleMediaUris(listOf(uri))
-    }
-
-    val multiMediaCap = (COMPOSER_MAX_ATTACHMENTS - totalSharedCount)
-        .coerceIn(2, platformPickImagesMaxLimit())
-    val multiMediaLauncher = key(multiMediaCap) {
-        rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = multiMediaCap),
-        ) { uris ->
-            if (uris.isNotEmpty()) handleMediaUris(uris)
-        }
+    val visualMediaLauncher = rememberLauncherForActivityResult(
+        contract = DynamicPickVisualMediaContract(),
+    ) { uris ->
+        if (uris.isNotEmpty()) handleMediaUris(uris)
     }
 
     val openDocumentsLauncher = rememberLauncherForActivityResult(
@@ -286,7 +311,9 @@ internal fun rememberAttachmentPickerController(
                         ActivityResultContracts.PickVisualMedia.ImageOnly
                     },
                 )
-                runCatching { singleMediaLauncher.launch(request) }.onFailure { error ->
+                runCatching {
+                    visualMediaLauncher.launch(DynamicPickVisualMediaInput(request = request, maxItems = 1))
+                }.onFailure { error ->
                     activeDialog = ComposerAttachDialogState(
                         title = if (failureMode == AttachmentPickerFailureMode.QUESTION) {
                             ALERT_TITLE_ATTACH_FILE
@@ -310,7 +337,9 @@ internal fun rememberAttachmentPickerController(
                         ActivityResultContracts.PickVisualMedia.ImageOnly
                     },
                 )
-                runCatching { multiMediaLauncher.launch(request) }.onFailure { error ->
+                runCatching {
+                    visualMediaLauncher.launch(DynamicPickVisualMediaInput(request = request, maxItems = plan.maxItems))
+                }.onFailure { error ->
                     activeDialog = ComposerAttachDialogState(
                         title = if (failureMode == AttachmentPickerFailureMode.QUESTION) {
                             ALERT_TITLE_ATTACH_FILE

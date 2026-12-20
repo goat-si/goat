@@ -13,6 +13,7 @@ internal class LiveAttachmentUpload(
     private val openContent: (Uri) -> InputStream?,
     private val sign: suspend (String, String, JSONObject) -> JSONObject,
     private val upload: suspend (String, String, String, ByteArray) -> HttpResult,
+    private val onUploaded: (environmentId: String, threadId: String, attachmentId: String, name: String, mimeType: String, bytes: ByteArray) -> Unit = { _, _, _, _, _, _ -> },
 ) {
     data class HttpResult(val status: Int, val body: String)
 
@@ -21,7 +22,8 @@ internal class LiveAttachmentUpload(
             val uri = Uri.parse(attachment.uriString ?: error("missing content"))
             require(uri.scheme == "content")
             val name = attachment.name.trim()
-            val mime = attachment.mimeType?.trim().orEmpty()
+            val rawMime = attachment.mimeType?.trim().orEmpty().lowercase()
+            val mime = if (rawMime == "image/jpg") "image/jpeg" else rawMime
             require(name.isNotEmpty() && name.length <= 255 && mime.isNotEmpty() && mime.length <= 100)
             val image = attachment.kind == AttachmentKind.IMAGE || mime.startsWith("image/", ignoreCase = true)
             if (image) require(mime in setOf("image/gif", "image/jpeg", "image/png", "image/webp"))
@@ -58,6 +60,7 @@ internal class LiveAttachmentUpload(
             require(result.string("mimeType") == mime && result.getLong("sizeBytes") == bytes.size.toLong())
             val blob = result.getJSONObject("blob")
             require(blob.getString("path").isNotBlank() && blob.getLong("sizeBytes") == bytes.size.toLong())
+            onUploaded(environmentId, threadId, id, name, mime, bytes)
             return request.put("id", id).put("blob", JSONObject()
                 .put("path", requireNotNull(blob.string("path"))).put("sizeBytes", bytes.size))
         } catch (e: CancellationException) {
@@ -71,6 +74,7 @@ internal class LiveAttachmentUpload(
 internal fun LiveGoatCoreClientRuntime.attachmentUploader(
     openContent: (Uri) -> InputStream?,
     http: LivePenHttp,
+    onUploaded: (environmentId: String, threadId: String, attachmentId: String, name: String, mimeType: String, bytes: ByteArray) -> Unit = { _, _, _, _, _, _ -> },
 ): (String) -> LiveAttachmentUpload = { socket ->
     LiveAttachmentUpload(
         openContent,
@@ -85,5 +89,6 @@ internal fun LiveGoatCoreClientRuntime.attachmentUploader(
             val (status, body) = http.post(id, path, mime, bytes, socket)
             LiveAttachmentUpload.HttpResult(status, body)
         },
+        onUploaded = onUploaded,
     )
 }

@@ -196,9 +196,10 @@ fun ThreadDetailScreen(
         }
         ProvideRichContent(richScope) {
             val chips = visiblePreviewChips(wave11f)
+            val hasFloatingBottomControl = state.subagentPill != null || showJumpToBottom || chips.isNotEmpty()
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 ThreadFeedList(
-                    hasFloatingChips = false,
+                    hasFloatingChips = hasFloatingBottomControl,
                     rows = feed.rows,
                     presentation = feed.presentation,
                     listState = listState,
@@ -221,7 +222,7 @@ fun ThreadDetailScreen(
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(16.dp),
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {

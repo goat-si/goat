@@ -98,7 +98,8 @@ internal object LiveGoatCoreClientProjections {
             .filter { it.kind == NativeOutboxKind.THREAD_MESSAGE && it.environmentId == environmentId && it.threadId == rawThreadId }
             .map { entry ->
                 val payload = runCatching { JSONObject(entry.payloadJson) }.getOrNull()
-                val text = (payload?.optJSONObject("params") ?: payload)?.optString("text", "").orEmpty()
+                val params = payload?.optJSONObject("params") ?: payload
+                val text = params?.optString("text", "").orEmpty()
                 val config = payload?.optJSONObject("changeThread")
                 val model = config?.optJSONObject("modelSelection")
                 val selection = if (model == null) ComposerSelection() else ComposerSelection(
@@ -108,9 +109,36 @@ internal object LiveGoatCoreClientProjections {
                     mode = config.string("interactionMode") ?: config.string("runtimeMode").orEmpty(),
                     effort = model.optJSONArray("options")?.optJSONObject(0)?.string("value").orEmpty(),
                 )
+                val attachmentsArr = params?.optJSONArray("attachments")
+                val attachments = buildList {
+                    if (attachmentsArr != null) {
+                        for (i in 0 until attachmentsArr.length()) {
+                            val file = attachmentsArr.optJSONObject(i) ?: continue
+                            val id = file.optString("id").takeIf { it.isNotBlank() && !file.isNull("id") } ?: continue
+                            val mime = file.optString("mimeType").takeUnless { file.isNull("mimeType") }
+                            val image = file.optString("type") == "image" || mime?.startsWith("image/", ignoreCase = true) == true
+                            add(
+                                ComposerAttachment(
+                                    id = id,
+                                    name = file.optString("name", id),
+                                    kind = if (image) AttachmentKind.IMAGE else AttachmentKind.FILE,
+                                    sizeLabel = "",
+                                    mimeType = mime,
+                                    sizeBytes = file.optLong("sizeBytes", -1L).takeIf { it >= 0L },
+                                ),
+                            )
+                        }
+                    }
+                }
                 OutboxMessageItem(
-                    id = entry.entryId, threadId = HostScopedThreadId.format(entry.environmentId, entry.threadId),
-                    text = text, selection = selection, status = entry.status, errorReason = entry.lastError, createdRelativeLabel = "now",
+                    id = entry.entryId,
+                    threadId = HostScopedThreadId.format(entry.environmentId, entry.threadId),
+                    text = text,
+                    selection = selection,
+                    attachments = attachments,
+                    status = entry.status,
+                    errorReason = entry.lastError,
+                    createdRelativeLabel = "now",
                 )
             }
 

@@ -72,6 +72,7 @@ class ThreadFeedController(
     val feedState = ThreadFeedState()
     private val requests = ThreadPendingRequestsState()
     private val local = MutableStateFlow(FeedLocalState())
+    private val olderHistoryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     val uiState: StateFlow<ThreadFeedUiState> = combine(
         coreClient.observeThread(threadId),
@@ -239,7 +240,14 @@ class ThreadFeedController(
     }
 
     fun loadOlderHistory() {
-        scope.launch { report(coreClient.loadOlderThreadHistory(threadId)) }
+        if (!olderHistoryInFlight.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                report(coreClient.loadOlderThreadHistory(threadId))
+            } finally {
+                olderHistoryInFlight.set(false)
+            }
+        }
     }
 
     private fun respond(requestId: String, onAccepted: () -> Unit = {}, call: suspend () -> CoreActionResult) {

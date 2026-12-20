@@ -68,6 +68,7 @@ private fun searchMatchTier(thread: ThreadSummary, needle: String): Int? {
 
 internal fun resolveRawStatus(thread: ThreadSummary, meta: ThreadListItemMetadata?): ThreadListStatus {
     if (meta != null) return meta.status
+    thread.threadStatus?.let { return it }
     return when {
         thread.needsAttention -> ThreadListStatus.APPROVAL
         thread.isRunning -> ThreadListStatus.WORKING
@@ -103,8 +104,16 @@ internal fun isListable(thread: ThreadSummary, meta: ThreadListItemMetadata?, se
     return true
 }
 
+internal fun isThreadSnoozed(thread: ThreadSummary, meta: ThreadListItemMetadata?, nowEpochMs: Long): Boolean {
+    val until = meta?.snoozedUntilEpochMs ?: thread.snoozedUntilEpochMs
+    return until != null && until > nowEpochMs
+}
+
 internal fun isThreadSnoozed(meta: ThreadListItemMetadata?, nowEpochMs: Long): Boolean =
     meta?.snoozedUntilEpochMs != null && meta.snoozedUntilEpochMs > nowEpochMs
+
+internal fun isThreadSettled(thread: ThreadSummary, meta: ThreadListItemMetadata?): Boolean =
+    if (meta != null) meta.isSettled && !meta.hasQueuedMessages else thread.isSettled
 
 internal fun isThreadSettled(meta: ThreadListItemMetadata?): Boolean =
     meta?.isSettled == true && !meta.hasQueuedMessages
@@ -184,10 +193,15 @@ internal fun childState(thread: ThreadSummary, meta: ThreadListItemMetadata?): T
     }
 }
 
-internal fun formatLaunchGroupLabel(totalCount: Int, states: List<ThreadListV2LaunchChildState>): String {
+internal fun formatLaunchGroupLabel(
+    totalCount: Int,
+    states: List<ThreadListV2LaunchChildState>,
+    extraAttention: Int = 0,
+    extraWorking: Int = 0,
+): String {
     val parts = mutableListOf("$totalCount launched")
-    val attention = states.count { it == ThreadListV2LaunchChildState.ATTENTION }
-    val working = states.count { it == ThreadListV2LaunchChildState.WORKING }
+    val attention = maxOf(states.count { it == ThreadListV2LaunchChildState.ATTENTION }, extraAttention)
+    val working = maxOf(states.count { it == ThreadListV2LaunchChildState.WORKING }, extraWorking)
     if (attention > 0) parts += "$attention needs you"
     if (working > 0) parts += "$working working"
     return parts.joinToString(" · ")

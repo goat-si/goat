@@ -23,7 +23,8 @@ internal object LiveGoatCoreClientItemParser {
         val id = item.optNonNullString("id").ifBlank { if (seq > 0L) "seq-$seq" else "item-$index" }
         val bodyType = item.optNonNullString("type").lowercase()
         val durationLabel = resolveDurationLabel(item, runId, tsMs, runStartMsById)
-        return when (bodyType) {
+        val itemSeq = seq.takeIf { it > 0L }
+        val parsed = when (bodyType) {
             "user_message" -> {
                 val text = item.optNonNullString("text")
                 val msgId = item.optNonNullString("messageId").trim().ifEmpty { id }
@@ -169,6 +170,7 @@ internal object LiveGoatCoreClientItemParser {
             }
             else -> null
         }
+        return parsed?.copy(seq = itemSeq)
     }
 
     private fun parseOtherToolItem(
@@ -347,6 +349,7 @@ internal object LiveGoatCoreClientItemParser {
         tsMs: Long?,
     ): ThreadFeedItem? {
         val seq = obj.optLong("seq", 0L)
+        val itemSeq = seq.takeIf { it > 0L }
         val id = obj.optNonNullString("id").ifBlank {
             obj.optNonNullString("itemId").ifBlank {
                 obj.optNonNullString("inputId").ifBlank {
@@ -356,16 +359,27 @@ internal object LiveGoatCoreClientItemParser {
                 }
             }
         }
-        val rawKind = (obj.optNonNullString("type").ifBlank { obj.optNonNullString("kind") })
-            .ifBlank { obj.optNonNullString("role").ifBlank { "assistant" } }
+        val explicitRole = obj.optNonNullString("role").trim().lowercase()
+        val rawType = obj.optNonNullString("type").trim().lowercase()
+        val rawKind = (rawType.ifBlank { obj.optNonNullString("kind") })
+            .ifBlank { explicitRole.ifBlank { "assistant" } }
             .lowercase()
+        val source = obj.optNonNullString("source").trim().lowercase()
+        if (rawType == "input.accepted" && source.isNotEmpty() && source !in setOf("user", "person", "human")) {
+            return null
+        }
         val kind = when {
-            rawKind.contains("input") || rawKind.contains("user") -> ThreadMessageKind.USER
-            rawKind.contains("tool") -> ThreadMessageKind.TOOL
+            explicitRole == "assistant" || explicitRole == "model" || explicitRole == "plan" -> ThreadMessageKind.ASSISTANT
+            explicitRole == "system" -> ThreadMessageKind.SYSTEM
+            explicitRole == "tool" -> ThreadMessageKind.TOOL
+            explicitRole == "user" -> ThreadMessageKind.USER
+            rawKind.contains("assistant") -> ThreadMessageKind.ASSISTANT
             rawKind.contains("approval") || rawKind.contains("permission") || rawKind == "request.opened" -> ThreadMessageKind.APPROVAL
-            rawKind.contains("ask") || rawKind.contains("question") -> ThreadMessageKind.ASK
+            rawKind.contains("ask") || rawKind.contains("question") || rawKind == "user_input_request" -> ThreadMessageKind.ASK
+            rawKind.contains("tool") -> ThreadMessageKind.TOOL
             rawKind.contains("diff") -> ThreadMessageKind.DIFF
             rawKind.contains("system") -> ThreadMessageKind.SYSTEM
+            rawKind.contains("input") || rawKind.contains("user") -> ThreadMessageKind.USER
             else -> ThreadMessageKind.ASSISTANT
         }
         val author = obj.optNonNullString("author").ifBlank {
@@ -428,7 +442,7 @@ internal object LiveGoatCoreClientItemParser {
         return ThreadFeedItem(
             id = id, kind = kind, authorLabel = author, body = body, timestampLabel = timestampLabel,
             isStreaming = obj.optBoolean("isStreaming", false), toolCall = toolCall, approval = approval,
-            ask = ask, runId = runId, createdAtEpochMs = tsMs,
+            ask = ask, attachments = obj.messageAttachments(), runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
         )
     }
 

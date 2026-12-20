@@ -57,7 +57,8 @@ internal class LiveGoatCoreClientSurfaces :
     Wave12GCloudCoreCalls,
     ComposerAttachHostCalls,
     InboxQueueClient,
-    ThreadsListActionsClient {
+    ThreadsListActionsClient,
+    ThreadsTerminalClient {
 
     lateinit var git: LiveGitHostCalls
     lateinit var notes: LiveNotesHostCalls
@@ -66,6 +67,7 @@ internal class LiveGoatCoreClientSurfaces :
     lateinit var richContent: LiveRichContentHost
     lateinit var cloudAndNewTask: LiveCloudAndNewTaskCalls
     lateinit var inboxAndThreads: LiveInboxAndThreadsActions
+    lateinit var terminals: LiveThreadsTerminalsStore
 
     // GitHostCalls
     override suspend fun loadGitStatus(environmentId: String, threadId: String, refresh: Boolean) = git.loadGitStatus(environmentId, threadId, refresh)
@@ -219,4 +221,8 @@ internal class LiveGoatCoreClientSurfaces :
     override suspend fun forkThread(threadId: String, newWorktree: Boolean) = inboxAndThreads.forkThread(threadId, newWorktree)
     override suspend fun discardPendingDraft(draftKey: String) = inboxAndThreads.discardPendingDraft(draftKey)
     override suspend fun readSoftDeleteReceipts(environmentId: String) = inboxAndThreads.readSoftDeleteReceipts(environmentId)
+
+    // ThreadsTerminalClient
+    override val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>> get() = terminals.threadsTerminals
+    override suspend fun loadThreadsTerminals(): CoreValueResult<List<ThreadsTerminalSummary>> = terminals.loadThreadsTerminals()
 }
