@@ -358,19 +358,28 @@ internal class LiveGoatCoreClientActions(
         }
     }
 
-    suspend fun rewindThreadBranch(threadId: String, toSeq: Long): CoreActionResult {
+    suspend fun rewindThreadBranch(
+        threadId: String,
+        targetRunId: String,
+        newText: String? = null,
+    ): CoreActionResult {
+        val cleanRunId = targetRunId.trim()
+        if (cleanRunId.isEmpty()) return CoreActionResult.Rejected("Target run ID is required.")
         val scoped = runtime.resolveScopedThreadId(threadId)
         val params = JSONObject()
             .put("threadId", scoped.threadId)
-            .put("toSeq", toSeq)
+            .put("targetRunId", cleanRunId)
+            .apply { newText?.takeIf { it.isNotBlank() }?.let { put("newText", it.trim()) } }
         return rpcToAction(scoped.environmentId.ifBlank { null }, "rewind_branch", params)
     }
 
-    suspend fun switchThreadBranch(threadId: String, branchId: String): CoreActionResult {
+    suspend fun switchThreadBranch(threadId: String, targetRunId: String): CoreActionResult {
+        val cleanRunId = targetRunId.trim()
+        if (cleanRunId.isEmpty()) return CoreActionResult.Rejected("Target run ID is required.")
         val scoped = runtime.resolveScopedThreadId(threadId)
         val params = JSONObject()
             .put("threadId", scoped.threadId)
-            .put("branchId", branchId.trim())
+            .put("targetRunId", cleanRunId)
         return rpcToAction(scoped.environmentId.ifBlank { null }, "switch_branch", params)
     }
 
@@ -388,32 +397,71 @@ internal class LiveGoatCoreClientActions(
         }
     }
 
-    suspend fun sendChatApproval(threadId: String, requestId: String, approve: Boolean): CoreActionResult {
+    suspend fun sendChatApproval(
+        threadId: String,
+        text: String,
+        binding: ChatApprovalBinding,
+    ): CoreActionResult {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty() || binding.requestId.isBlank() || binding.approvalContentHash.isBlank()) {
+            return CoreActionResult.Rejected("Chat approval text and binding are required.")
+        }
         val scoped = runtime.resolveScopedThreadId(threadId)
         val params = JSONObject()
             .put("threadId", scoped.threadId)
-            .put("requestId", requestId)
-            .put("approve", approve)
-        return rpcToAction(scoped.environmentId.ifBlank { null }, "send_chat_approval", params)
+            .put("text", cleanText)
+            .put(
+                "chatApprovalBinding",
+                JSONObject()
+                    .put("requestId", binding.requestId)
+                    .put("approvalContentHash", binding.approvalContentHash)
+                    .put("cardRevision", binding.cardRevision)
+                    .put("expiresAtMs", binding.expiresAtMs),
+            )
+        return directRpcToAction(scoped.environmentId.ifBlank { null }, "send_chat_approval", params)
     }
 
-    suspend fun stopStalledWork(threadId: String, workerThreadId: String, runId: String?): CoreActionResult {
-        val scoped = runtime.resolveScopedThreadId(threadId)
+    suspend fun stopStalledWork(
+        workerThreadId: String,
+        runId: String,
+        lastActivityAt: String,
+    ): CoreActionResult {
+        val cleanRunId = runId.trim()
+        val cleanLastActivity = lastActivityAt.trim()
+        if (cleanRunId.isEmpty() || cleanLastActivity.isEmpty()) {
+            return CoreActionResult.Rejected("Stalled worker runId and lastActivityAt are required.")
+        }
+        val scoped = runtime.resolveScopedThreadId(workerThreadId)
         val params = JSONObject()
             .put("threadId", scoped.threadId)
-            .put("workerThreadId", workerThreadId)
-            .apply { runId?.takeIf { it.isNotBlank() }?.let { put("runId", it) } }
-        return rpcToAction(scoped.environmentId.ifBlank { null }, "work_stall_stop", params)
+            .put("runId", cleanRunId)
+            .put("lastActivityAt", cleanLastActivity)
+        return directRpcToAction(scoped.environmentId.ifBlank { null }, "work_stall_stop", params)
     }
 
-    suspend fun waitOnStalledWork(threadId: String, workerThreadId: String, runId: String?): CoreActionResult {
-        val scoped = runtime.resolveScopedThreadId(threadId)
+    suspend fun waitOnStalledWork(
+        workerThreadId: String,
+        runId: String,
+        lastActivityAt: String,
+    ): CoreActionResult {
+        val cleanRunId = runId.trim()
+        val cleanLastActivity = lastActivityAt.trim()
+        if (cleanRunId.isEmpty() || cleanLastActivity.isEmpty()) {
+            return CoreActionResult.Rejected("Stalled worker runId and lastActivityAt are required.")
+        }
+        val scoped = runtime.resolveScopedThreadId(workerThreadId)
         val params = JSONObject()
             .put("threadId", scoped.threadId)
-            .put("workerThreadId", workerThreadId)
-            .apply { runId?.takeIf { it.isNotBlank() }?.let { put("runId", it) } }
-        return rpcToAction(scoped.environmentId.ifBlank { null }, "work_stall_wait", params)
+            .put("runId", cleanRunId)
+            .put("lastActivityAt", cleanLastActivity)
+        return directRpcToAction(scoped.environmentId.ifBlank { null }, "work_stall_wait", params)
     }
+
+    private suspend fun directRpcToAction(envId: String?, method: String, params: JSONObject): CoreActionResult =
+        when (val res = runtime.performCanonicalRpc(envId, method, params, "crq-${UUID.randomUUID()}")) {
+            is CoreValueResult.Success -> CoreActionResult.Accepted
+            is CoreValueResult.Failure -> if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)
+        }
 
     suspend fun editQueuedInput(threadId: String, inputId: String, text: String): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)

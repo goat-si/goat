@@ -532,16 +532,8 @@ internal object LiveGoatCoreClientItemParser {
         val rawKind = (rawType.ifBlank { obj.optNonNullString("kind") })
             .ifBlank { explicitRole.ifBlank { "assistant" } }
             .lowercase()
-        val fromKind = obj.optJSONObject("from")?.optNonNullString("kind")?.trim()?.lowercase().orEmpty()
-        val createdBy = obj.optNonNullString("createdBy").trim().lowercase()
-        val legacySource = obj.optNonNullString("source").trim().lowercase()
-        if (rawType == "input.accepted") {
-            val nonHumanCreator = createdBy.isNotEmpty() && createdBy !in setOf("user", "person", "human")
-            val nonHumanFrom = fromKind.isNotEmpty() && fromKind !in HUMAN_INPUT_FROM_KINDS
-            val nonHumanLegacy = legacySource.isNotEmpty() && legacySource !in HUMAN_INPUT_FROM_KINDS
-            if (nonHumanCreator || nonHumanFrom || nonHumanLegacy) {
-                return null
-            }
+        if (rawType == "input.accepted" && !isHumanInputAccepted(obj)) {
+            return null
         }
         val kind = when {
             explicitRole == "assistant" || explicitRole == "model" || explicitRole == "plan" -> ThreadMessageKind.ASSISTANT
@@ -652,13 +644,19 @@ internal object LiveGoatCoreClientItemParser {
     }
 
     fun isHumanInputAccepted(obj: JSONObject): Boolean {
+        if (obj.optNonNullString("senderThreadId").trim().isNotEmpty()) return false
         val fromKind = obj.optJSONObject("from")?.optNonNullString("kind")?.trim()?.lowercase().orEmpty()
         val createdBy = obj.optNonNullString("createdBy").trim().lowercase()
+        val creationSource = obj.optNonNullString("creationSource").trim().lowercase()
         val legacySource = obj.optNonNullString("source").trim().lowercase()
         val nonHumanCreator = createdBy.isNotEmpty() && createdBy !in HUMAN_CREATORS
         val nonHumanFrom = fromKind.isNotEmpty() && fromKind !in HUMAN_INPUT_FROM_KINDS
-        val nonHumanLegacy = legacySource.isNotEmpty() && legacySource !in HUMAN_INPUT_FROM_KINDS
-        return !(nonHumanCreator || nonHumanFrom || nonHumanLegacy)
+        val nonHumanCreationSource = creationSource.isNotEmpty() &&
+            (creationSource in NON_HUMAN_CREATION_SOURCES ||
+                (creationSource !in HUMAN_CREATION_SOURCES && creationSource !in HUMAN_INPUT_FROM_KINDS))
+        val nonHumanLegacy = legacySource.isNotEmpty() &&
+            legacySource !in HUMAN_INPUT_FROM_KINDS && legacySource !in HUMAN_CREATION_SOURCES
+        return !(nonHumanCreator || nonHumanFrom || nonHumanCreationSource || nonHumanLegacy)
     }
 
     fun isHumanUserMessageItem(
@@ -671,7 +669,14 @@ internal object LiveGoatCoreClientItemParser {
         val createdBy = item.optNonNullString("createdBy").trim().lowercase()
         if (createdBy.isNotEmpty() && createdBy !in HUMAN_CREATORS) return false
         val creationSource = item.optNonNullString("creationSource").trim().lowercase()
-        if (creationSource.isNotEmpty() && creationSource !in HUMAN_INPUT_FROM_KINDS) return false
+        if (creationSource.isNotEmpty()) {
+            if (creationSource in NON_HUMAN_CREATION_SOURCES) return false
+            if (creationSource !in HUMAN_CREATION_SOURCES && creationSource !in HUMAN_INPUT_FROM_KINDS) return false
+            if (creationSource == "provider") {
+                val text = item.optNonNullString("text").trimStart()
+                if (text.startsWith("<goat_skill")) return false
+            }
+        }
         val inherited = inputHumanByInputId[msgId] ?: inputHumanByInputId[id]
         if (inherited == false) return false
         return true
@@ -691,6 +696,9 @@ internal object LiveGoatCoreClientItemParser {
 
     private val HUMAN_CREATORS = setOf("user", "person", "human")
     private val HUMAN_INPUT_FROM_KINDS = setOf("user", "person", "human", "slack", "discord", "telegram", "sidecar")
+    // Rust `CreationSource`: web | mobile | server | provider | mcp (`crates/goat2-contracts/src/turn_item/types.rs:66-72`)
+    private val HUMAN_CREATION_SOURCES = setOf("web", "mobile", "server", "provider")
+    private val NON_HUMAN_CREATION_SOURCES = setOf("mcp", "system", "routine", "cron", "watchdog", "child", "agent")
 }
 
 private fun JSONObject.messageAttachments(): List<ComposerAttachment> {

@@ -103,10 +103,10 @@ class ThreadViewModel(
         val loadErrorMessage: String? = null,
         val dismissedPopoverTrigger: ActiveTriggerQuery? = null,
         val hasBoard: Boolean = false,
+        val liveMentionSuggestions: List<ComposerSuggestion> = emptyList(),
     )
 
     private val chrome = MutableStateFlow(EphemeralChromeState())
-    private val liveMentionSuggestions = MutableStateFlow<List<ComposerSuggestion>>(emptyList())
     private var mentionSearchJob: Job? = null
 
     val streamingDelta: StateFlow<String> = coreClient.observeStreamingDelta(threadId)
@@ -144,7 +144,7 @@ class ThreadViewModel(
         val mergedSuggestions = if (popoverActive) {
             mergeLiveComposerSuggestions(
                 snapshotSuggestions = effectiveSnapshot?.suggestions.orEmpty(),
-                liveSuggestions = liveMentionSuggestions.value,
+                liveSuggestions = chromeState.liveMentionSuggestions,
                 workspaceThreads = coreClient.workspace.value.threads,
                 availableModels = effectiveSnapshot?.availableModels.orEmpty(),
             )
@@ -318,9 +318,19 @@ class ThreadViewModel(
     private fun refreshLiveMentionSuggestions(trigger: ActiveTriggerQuery?) {
         mentionSearchJob?.cancel()
         mentionSearchJob = null
-        if (trigger == null || trigger.trigger != SuggestionTrigger.MENTION) return
+        if (trigger == null || trigger.trigger != SuggestionTrigger.MENTION) {
+            if (chrome.value.liveMentionSuggestions.isNotEmpty()) {
+                chrome.update { it.copy(liveMentionSuggestions = emptyList()) }
+            }
+            return
+        }
         val query = trigger.query.removePrefix("file:").trim()
-        if (query.isEmpty()) return
+        if (query.isEmpty()) {
+            if (chrome.value.liveMentionSuggestions.isNotEmpty()) {
+                chrome.update { it.copy(liveMentionSuggestions = emptyList()) }
+            }
+            return
+        }
         mentionSearchJob = scope.launch {
             val res = runCatching { coreClient.searchFiles(threadId, query, limit = 15) }.getOrNull()
             if (res is CoreValueResult.Success) {
@@ -334,7 +344,7 @@ class ThreadViewModel(
                         subtitle = match.path,
                     )
                 }
-                liveMentionSuggestions.value = mapped
+                chrome.update { it.copy(liveMentionSuggestions = mapped) }
             }
         }
     }

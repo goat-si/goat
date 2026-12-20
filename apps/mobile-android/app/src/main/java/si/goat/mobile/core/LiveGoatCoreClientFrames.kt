@@ -140,6 +140,8 @@ internal class LiveGoatCoreClientFrames(
     private val liveSuppressedInputIdsByThread = ConcurrentHashMap<String, MutableSet<String>>()
     private val liveInputHumanByThread = ConcurrentHashMap<String, ConcurrentHashMap<String, Boolean>>()
     private val nonAssistantStreamItems = ConcurrentHashMap.newKeySet<String>()
+    private val rawTextAppendDrivenItems = ConcurrentHashMap.newKeySet<String>()
+    private val rawTextAppendBufferByScopedId = ConcurrentHashMap<String, String>()
     private val streamScopeByTransportThread = ConcurrentHashMap<String, String>()
 
     fun pinOrderKeyFor(scopedThreadId: String): String? = pinOrderKeyByScopedId[scopedThreadId]
@@ -156,6 +158,28 @@ internal class LiveGoatCoreClientFrames(
         val scoped = HostScopedThreadId.format(resolvedEnv, threadId)
         return nonAssistantStreamItems.contains("$scoped::$itemId") ||
             nonAssistantStreamItems.contains("$environmentId::$threadId::$itemId")
+    }
+
+    fun isRawTextAppendDriven(environmentId: String, threadId: String, itemId: String): Boolean {
+        val resolvedEnv = resolveStreamScopeEnv(environmentId, threadId)
+        val scoped = HostScopedThreadId.format(resolvedEnv, threadId)
+        if (itemId.isNotBlank()) {
+            if (rawTextAppendDrivenItems.contains("$scoped::$itemId") ||
+                rawTextAppendDrivenItems.contains("$environmentId::$threadId::$itemId")
+            ) {
+                return true
+            }
+        }
+        return rawTextAppendDrivenItems.contains("$scoped::*") ||
+            rawTextAppendDrivenItems.contains("$environmentId::$threadId::*")
+    }
+
+    fun clearRawStreamBuffer(scopedThreadId: String) {
+        rawTextAppendBufferByScopedId.remove(scopedThreadId)
+        val rawTid = HostScopedThreadId.parse(scopedThreadId).threadId
+        rawTextAppendDrivenItems.removeAll { key ->
+            key.startsWith("$scopedThreadId::") || (rawTid.isNotEmpty() && key.contains("::$rawTid::"))
+        }
     }
 
     fun resolveStreamScopeEnv(transportEnvId: String, rawThreadId: String): String =
@@ -214,6 +238,7 @@ internal class LiveGoatCoreClientFrames(
         liveSuppressedInputIdsByThread.remove(scopedId)
         liveInputHumanByThread.remove(scopedId)
         nonAssistantStreamItems.removeAll { it.startsWith("$scopedId::") }
+        clearRawStreamBuffer(scopedId)
     }
 
     fun onEnvironmentDisconnected(environmentId: String) {
@@ -1008,6 +1033,7 @@ internal class LiveGoatCoreClientFrames(
         liveSuppressedInputIdsByThread.remove(scopedId)
         liveInputHumanByThread.remove(scopedId)
         nonAssistantStreamItems.removeAll { it.startsWith("$scopedId::") }
+        clearRawStreamBuffer(scopedId)
         onThreadReset(scopedId)
         threadFlows[scopedId]?.update { current ->
             (current ?: defaultThreadSnapshot(scopedId)).copy(items = emptyList(), runBoundaries = emptyList())
@@ -1067,21 +1093,32 @@ internal class LiveGoatCoreClientFrames(
             if (itemId.isNotEmpty()) {
                 nonAssistantStreamItems.add("$scopedId::$itemId")
                 nonAssistantStreamItems.add("$transportEnvId::$rawThreadId::$itemId")
+                rawTextAppendDrivenItems.add("$scopedId::$itemId")
+                rawTextAppendDrivenItems.add("$transportEnvId::$rawThreadId::$itemId")
             }
+            // If an async VISIBLE_THREAD_DELTA raced ahead of this non-assistant frame, restore the
+            // authoritative assistant stream buffer (or empty) so command/reasoning output never leaks.
+            val authoritative = rawTextAppendBufferByScopedId[scopedId].orEmpty()
+            streamingDeltaFlows[scopedId]?.let { if (it.value != authoritative) it.value = authoritative }
             return
         }
         if (itemId.isNotEmpty()) {
             nonAssistantStreamItems.remove("$scopedId::$itemId")
             nonAssistantStreamItems.remove("$transportEnvId::$rawThreadId::$itemId")
+            rawTextAppendDrivenItems.add("$scopedId::$itemId")
+            rawTextAppendDrivenItems.add("$transportEnvId::$rawThreadId::$itemId")
         }
+        rawTextAppendDrivenItems.add("$scopedId::*")
+        rawTextAppendDrivenItems.add("$transportEnvId::$rawThreadId::*")
         val text = root.optNonNullString("text")
         val replace = root.optBoolean("replace", false)
+        // Maintain the single authoritative stream buffer for raw `text_append` frames (`P0-08`),
+        // overwriting `deltaFlow` directly so an async Rust `VISIBLE_THREAD_DELTA` race can never double tokens.
+        val nextText = rawTextAppendBufferByScopedId.compute(scopedId) { _, prev ->
+            if (replace) text else (prev ?: "") + text
+        }.orEmpty()
         val deltaFlow = streamingDeltaFlows.getOrPut(scopedId) { MutableStateFlow("") }
-        if (replace) {
-            deltaFlow.value = text
-        } else if (text.isNotEmpty()) {
-            deltaFlow.update { it + text }
-        }
+        deltaFlow.value = nextText
         threadFlows[scopedId]?.update { current ->
             if (current == null || current.isStreaming) current else current.copy(isStreaming = true)
         }
@@ -1270,6 +1307,7 @@ internal class LiveGoatCoreClientFrames(
             }
             if (settledActiveRun || hasCompletedAssistant || sawNewUserTurn || runStartMsById.isNotEmpty()) {
                 streamingDeltaFlows[scopedId]?.value = ""
+                clearRawStreamBuffer(scopedId)
             }
             base.copy(
                 items = merged,

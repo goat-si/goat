@@ -839,23 +839,35 @@ class LiveGoatCoreClient private constructor(
     override suspend fun createSideChat(threadId: String, prompt: String?): Pair<CoreActionResult, String?> =
         actions.createSideChat(threadId, prompt)
 
-    override suspend fun rewindThreadBranch(threadId: String, toSeq: Long): CoreActionResult =
-        actions.rewindThreadBranch(threadId, toSeq)
+    override suspend fun rewindThreadBranch(
+        threadId: String,
+        targetRunId: String,
+        newText: String?,
+    ): CoreActionResult = actions.rewindThreadBranch(threadId, targetRunId, newText)
 
-    override suspend fun switchThreadBranch(threadId: String, branchId: String): CoreActionResult =
-        actions.switchThreadBranch(threadId, branchId)
+    override suspend fun switchThreadBranch(threadId: String, targetRunId: String): CoreActionResult =
+        actions.switchThreadBranch(threadId, targetRunId)
 
     override suspend fun preCompactForkThread(threadId: String): Pair<CoreActionResult, String?> =
         actions.preCompactForkThread(threadId)
 
-    override suspend fun sendChatApproval(threadId: String, requestId: String, approve: Boolean): CoreActionResult =
-        actions.sendChatApproval(threadId, requestId, approve)
+    override suspend fun sendChatApproval(
+        threadId: String,
+        text: String,
+        binding: ChatApprovalBinding,
+    ): CoreActionResult = actions.sendChatApproval(threadId, text, binding)
 
-    override suspend fun stopStalledWork(threadId: String, workerThreadId: String, runId: String?): CoreActionResult =
-        actions.stopStalledWork(threadId, workerThreadId, runId)
+    override suspend fun stopStalledWork(
+        workerThreadId: String,
+        runId: String,
+        lastActivityAt: String,
+    ): CoreActionResult = actions.stopStalledWork(workerThreadId, runId, lastActivityAt)
 
-    override suspend fun waitOnStalledWork(threadId: String, workerThreadId: String, runId: String?): CoreActionResult =
-        actions.waitOnStalledWork(threadId, workerThreadId, runId)
+    override suspend fun waitOnStalledWork(
+        workerThreadId: String,
+        runId: String,
+        lastActivityAt: String,
+    ): CoreActionResult = actions.waitOnStalledWork(workerThreadId, runId, lastActivityAt)
 
     override suspend fun editQueuedInput(threadId: String, inputId: String, text: String): CoreActionResult =
         actions.editQueuedInput(threadId, inputId, text)

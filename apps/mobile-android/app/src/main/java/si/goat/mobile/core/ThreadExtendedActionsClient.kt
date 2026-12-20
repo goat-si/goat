@@ -1,5 +1,13 @@
 package si.goat.mobile.core
 
+/** Wire binding for `ClientFrame::SendChatApproval` (`crates/goat2-contracts/src/card.rs:281-287`). */
+data class ChatApprovalBinding(
+    val requestId: String,
+    val approvalContentHash: String,
+    val cardRevision: Long,
+    val expiresAtMs: Long,
+)
+
 /**
  * Optional host-backed extended thread actions (`clear_session`, `create_side_chat`,
  * `rewind_branch`, `switch_branch`, `pre_compact_fork`, `send_chat_approval`,
@@ -14,23 +22,35 @@ interface ThreadExtendedActionsClient {
     suspend fun createSideChat(threadId: String, prompt: String? = null): Pair<CoreActionResult, String?> =
         CoreActionResult.Unavailable("Side chat is not supported.") to null
 
-    suspend fun rewindThreadBranch(threadId: String, toSeq: Long): CoreActionResult =
-        CoreActionResult.Unavailable("Branch rewind is not supported.")
+    suspend fun rewindThreadBranch(
+        threadId: String,
+        targetRunId: String,
+        newText: String? = null,
+    ): CoreActionResult = CoreActionResult.Unavailable("Branch rewind is not supported.")
 
-    suspend fun switchThreadBranch(threadId: String, branchId: String): CoreActionResult =
+    suspend fun switchThreadBranch(threadId: String, targetRunId: String): CoreActionResult =
         CoreActionResult.Unavailable("Branch switch is not supported.")
 
     suspend fun preCompactForkThread(threadId: String): Pair<CoreActionResult, String?> =
         CoreActionResult.Unavailable("Pre-compact fork is not supported.") to null
 
-    suspend fun sendChatApproval(threadId: String, requestId: String, approve: Boolean): CoreActionResult =
-        CoreActionResult.Unavailable("Chat approval is not supported.")
+    suspend fun sendChatApproval(
+        threadId: String,
+        text: String,
+        binding: ChatApprovalBinding,
+    ): CoreActionResult = CoreActionResult.Unavailable("Chat approval is not supported.")
 
-    suspend fun stopStalledWork(threadId: String, workerThreadId: String, runId: String? = null): CoreActionResult =
-        CoreActionResult.Unavailable("Stall stop is not supported.")
+    suspend fun stopStalledWork(
+        workerThreadId: String,
+        runId: String,
+        lastActivityAt: String,
+    ): CoreActionResult = CoreActionResult.Unavailable("Stall stop is not supported.")
 
-    suspend fun waitOnStalledWork(threadId: String, workerThreadId: String, runId: String? = null): CoreActionResult =
-        CoreActionResult.Unavailable("Stall wait is not supported.")
+    suspend fun waitOnStalledWork(
+        workerThreadId: String,
+        runId: String,
+        lastActivityAt: String,
+    ): CoreActionResult = CoreActionResult.Unavailable("Stall wait is not supported.")
 
     suspend fun editQueuedInput(threadId: String, inputId: String, text: String): CoreActionResult =
         CoreActionResult.Unavailable("Queue edit is not supported.")

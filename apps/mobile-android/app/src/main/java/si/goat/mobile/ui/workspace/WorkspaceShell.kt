@@ -46,7 +46,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import si.goat.mobile.CutoverMigrationState
+import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.BotRosterSnapshot
+import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.FleetKeyValueStore
 import si.goat.mobile.core.GoatBotRosterClient
@@ -59,6 +61,7 @@ import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.features.artifacts.ArtifactNoticeOverlay
 import si.goat.mobile.features.cloudprojects.IncomingShareIntentInbox
 import si.goat.mobile.features.cloudprojects.ProvideQrApprovalLauncher
+import si.goat.mobile.features.newtask.rememberNewTaskFlow
 import si.goat.mobile.features.voiceinput.GlobalVoiceInputControl
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -176,27 +179,42 @@ private fun WorkspaceContent(
     SideEffect {
         if (topThreadId != null) holder.lastOpenedThreadId = topThreadId
     }
-    // Hand off incoming Android ACTION_SEND / ACTION_SEND_MULTIPLE shares into a NewTaskDraft (`S1-03`).
+    // Hand off incoming Android ACTION_SEND / ACTION_SEND_MULTIPLE shares into a NewTaskDraft (`S1-03` / `P1-3`).
+    val newTaskFlow = rememberNewTaskFlow(coreClient)
     val pendingShares by IncomingShareIntentInbox.pendingFlow.collectAsStateWithLifecycle()
     val isDraftRouteOpen = navigator.stack.any { (it.route as? GoatRoute.Thread)?.target is GoatThreadTarget.Draft }
-    LaunchedEffect(navigator, pendingShares.firstOrNull()?.id, isDraftRouteOpen) {
+    LaunchedEffect(navigator, newTaskFlow, pendingShares.firstOrNull()?.id, isDraftRouteOpen) {
         val share = pendingShares.firstOrNull() ?: return@LaunchedEffect
         if (isDraftRouteOpen) return@LaunchedEffect
         val targetEnv = fleet.selection.selectedMachineId
             ?: coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id
             ?: coreClient.workspace.value.hosts.firstOrNull()?.id
-        val draftRoute = GoatRoute.Thread(
-            GoatThreadTarget.Draft(
-                GoatThreadDraft(
-                    environmentId = targetEnv,
-                    extras = buildMap {
-                        put("incomingShareId", share.id)
-                        if (share.text.isNotBlank()) put("prompt", share.text)
-                    },
-                ),
-            ),
-        )
+        val draft = GoatThreadDraft(environmentId = targetEnv)
+        val draftRoute = GoatRoute.Thread(GoatThreadTarget.Draft(draft))
         if (navigator.canDraw(draftRoute)) {
+            val mappedAttachments = share.attachments.mapIndexed { idx, att ->
+                val isImg = att.mimeType?.startsWith("image/", ignoreCase = true) == true
+                ComposerAttachment(
+                    id = "share-${share.id}-$idx",
+                    name = att.name,
+                    kind = if (isImg) AttachmentKind.IMAGE else AttachmentKind.FILE,
+                    sizeLabel = formatIncomingShareSize(att.sizeBytes),
+                    uriString = att.uri,
+                    mimeType = att.mimeType,
+                    sizeBytes = att.sizeBytes,
+                )
+            }
+            newTaskFlow.store.update(draft.requestId) { state ->
+                val mergedText = when {
+                    share.text.isBlank() -> state.text
+                    state.text.isBlank() -> share.text
+                    else -> "${state.text}\n${share.text}"
+                }
+                state.copy(
+                    text = mergedText,
+                    attachments = state.attachments + mappedAttachments,
+                )
+            }
             IncomingShareIntentInbox.consume(share.id)
             navigator.navigate(draftRoute)
         }
@@ -824,4 +842,11 @@ internal fun TabContentHost(
 
         WorkspaceTab.LIBRARY -> LibraryDestination(coreClient, librarySearch)
     }
+}
+
+private fun formatIncomingShareSize(sizeBytes: Long): String = when {
+    sizeBytes <= 0L -> ""
+    sizeBytes < 1_024L -> "$sizeBytes B"
+    sizeBytes < 1_024L * 1_024L -> "${sizeBytes / 1_024L} KB"
+    else -> "${"%.1f".format(sizeBytes / (1_024.0 * 1_024.0))} MB"
 }

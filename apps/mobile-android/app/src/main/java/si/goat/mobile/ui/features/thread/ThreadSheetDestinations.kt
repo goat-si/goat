@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.HostScopedThreadId
 import si.goat.mobile.core.SubagentRunStatus
 import si.goat.mobile.core.ThreadExtendedActionsClient
 import si.goat.mobile.core.ThreadsListActionsClient
@@ -207,8 +208,18 @@ private fun ThreadSettingsSheetRoute(ref: GoatThreadRef, coreClient: GoatCoreCli
                     val (_, newId) = listActions.forkThread(key, newWorktree = false)
                     navigator.goBack()
                     if (!newId.isNullOrBlank()) {
+                        val unwrapped = when {
+                            newId.startsWith("::$") -> HostScopedThreadId.parse(newId, ref.environmentId)
+                            newId.startsWith("${ref.environmentId}::") ->
+                                HostScopedThreadId(ref.environmentId, newId.removePrefix("${ref.environmentId}::").ifEmpty { newId })
+                            else -> HostScopedThreadId(ref.environmentId, newId)
+                        }
+                        val targetRef = GoatThreadRef(
+                            environmentId = unwrapped.environmentId.ifBlank { ref.environmentId },
+                            threadId = unwrapped.threadId.ifBlank { newId },
+                        )
                         navigator.navigate(
-                            GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(ref.environmentId, newId))),
+                            GoatRoute.Thread(GoatThreadTarget.Existing(targetRef)),
                         )
                     }
                 }

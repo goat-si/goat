@@ -405,14 +405,14 @@ class AndroidTF5AWireAndCoreTest {
                                     .put("text", "Scheduled routine prompt"),
                             ),
                     )
-                    // 4. Slack human message -> MUST remain human USER
+                    // 4. Real human CreationSource values ("web", "mobile", "server") + Slack -> MUST remain human USER
                     .put(
                         JSONObject()
                             .put("seq", 5L)
                             .put("type", "input.accepted")
-                            .put("inputId", "inp-slack-1")
-                            .put("from", JSONObject().put("kind", "slack"))
-                            .put("text", "Hey from Slack"),
+                            .put("inputId", "inp-web-1")
+                            .put("from", JSONObject().put("kind", "user"))
+                            .put("text", "Hello from web"),
                     )
                     .put(
                         JSONObject()
@@ -421,20 +421,89 @@ class AndroidTF5AWireAndCoreTest {
                             .put(
                                 "item",
                                 JSONObject()
+                                    .put("id", "inp-web-1")
+                                    .put("messageId", "inp-web-1")
+                                    .put("type", "user_message")
+                                    .put("createdBy", "user")
+                                    .put("creationSource", "web")
+                                    .put("text", "Hello from web"),
+                            ),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("seq", 7L)
+                            .put("type", "item.completed")
+                            .put(
+                                "item",
+                                JSONObject()
+                                    .put("id", "inp-mobile-1")
+                                    .put("messageId", "inp-mobile-1")
+                                    .put("type", "user_message")
+                                    .put("createdBy", "user")
+                                    .put("creationSource", "mobile")
+                                    .put("text", "Hello from mobile"),
+                            ),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("seq", 8L)
+                            .put("type", "input.accepted")
+                            .put("inputId", "inp-slack-1")
+                            .put("from", JSONObject().put("kind", "slack"))
+                            .put("text", "Hey from Slack"),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("seq", 9L)
+                            .put("type", "item.completed")
+                            .put(
+                                "item",
+                                JSONObject()
                                     .put("id", "inp-slack-1")
                                     .put("messageId", "inp-slack-1")
                                     .put("type", "user_message")
-                                    .put("creationSource", "slack")
+                                    .put("createdBy", "user")
+                                    .put("creationSource", "server")
                                     .put("text", "Hey from Slack"),
+                            ),
+                    )
+                    // 5. MCP tool call (`creationSource: "mcp"`) & provider `<goat_skill>` MUST NOT be human USER
+                    .put(
+                        JSONObject()
+                            .put("seq", 10L)
+                            .put("type", "item.completed")
+                            .put(
+                                "item",
+                                JSONObject()
+                                    .put("id", "msg-mcp-1")
+                                    .put("type", "user_message")
+                                    .put("creationSource", "mcp")
+                                    .put("text", "Injected via MCP tool"),
+                            ),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("seq", 11L)
+                            .put("type", "item.completed")
+                            .put(
+                                "item",
+                                JSONObject()
+                                    .put("id", "msg-skill-1")
+                                    .put("type", "user_message")
+                                    .put("creationSource", "provider")
+                                    .put("text", "<goat_skill name=\"goat2\">instructions</goat_skill>"),
                             ),
                     ),
             )
             .toString()
 
         val parsed = LiveGoatCoreClientFeedParser.parseThreadPage(pageJson)
-        val userItems = parsed.items.filter { it.kind == ThreadMessageKind.USER }
-        assertEquals("Only Slack human message should be USER", 1, userItems.size)
-        assertEquals("Hey from Slack", userItems.single().body)
+        val userBodies = parsed.items.filter { it.kind == ThreadMessageKind.USER }.map { it.body }
+        assertEquals(
+            "Web, mobile, and Slack/server human messages must all be preserved (newest-first); system/child/mcp/skill must be dropped",
+            listOf("Hey from Slack", "Hello from mobile", "Hello from web"),
+            userBodies,
+        )
     }
 
     // ---- P0-08: TextAppend gates on assistant stream, respects replace=true, keys by remote machine.nodeId ----
@@ -467,7 +536,8 @@ class AndroidTF5AWireAndCoreTest {
         )
         assertEquals("command_output must NOT enter assistant streaming delta", "", remoteDelta.value)
 
-        // 2. Assistant stream with remote machine key populates remoteDelta
+        // 2. Assistant stream with remote machine key populates remoteDelta; concurrent Rust
+        //    VISIBLE_THREAD_DELTA (from UniFFIPenSocketProxy.onIngest) MUST NOT double tokens!
         bridge.emitInboundFrame(
             hubEnv,
             "sock-$hubEnv",
@@ -481,9 +551,20 @@ class AndroidTF5AWireAndCoreTest {
                 .put("text", "Hello ")
                 .toString(),
         )
-        assertEquals("Hello ", remoteDelta.value)
+        bridge.emitChange(
+            NativeClientChange(
+                kind = NativeChangeKind.VISIBLE_THREAD_DELTA,
+                environmentId = hubEnv,
+                threadId = "thr-r1",
+                itemId = "asst-r1",
+                text = "Hello ",
+                isFinal = false,
+                revision = 10L,
+            ),
+        )
+        assertEquals("Combined text_append + VISIBLE_THREAD_DELTA must NOT double tokens", "Hello ", remoteDelta.value)
 
-        // 3. replace: true replaces buffer instead of doubling text
+        // 3. replace: true replaces buffer instead of doubling text (even when VISIBLE_THREAD_DELTA also fires)
         bridge.emitInboundFrame(
             hubEnv,
             "sock-$hubEnv",
@@ -498,7 +579,45 @@ class AndroidTF5AWireAndCoreTest {
                 .put("text", "Hello world")
                 .toString(),
         )
-        assertEquals("Hello world", remoteDelta.value)
+        bridge.emitChange(
+            NativeClientChange(
+                kind = NativeChangeKind.VISIBLE_THREAD_DELTA,
+                environmentId = hubEnv,
+                threadId = "thr-r1",
+                itemId = "asst-r1",
+                text = "Hello world",
+                isFinal = false,
+                revision = 11L,
+            ),
+        )
+        assertEquals("replace: true must stay exact without duplication", "Hello world", remoteDelta.value)
+
+        // 4. Reverse race order: VISIBLE_THREAD_DELTA arrives BEFORE non-assistant command_output frame -> cleaned!
+        bridge.emitChange(
+            NativeClientChange(
+                kind = NativeChangeKind.VISIBLE_THREAD_DELTA,
+                environmentId = hubEnv,
+                threadId = "thr-r1",
+                itemId = "cmd-race-2",
+                text = "leaked-shell",
+                isFinal = false,
+                revision = 12L,
+            ),
+        )
+        bridge.emitInboundFrame(
+            hubEnv,
+            "sock-$hubEnv",
+            JSONObject()
+                .put("type", "text_append")
+                .put("machine", JSONObject().put("nodeId", remoteNode).put("name", "Remote Mac"))
+                .put("threadId", "thr-r1")
+                .put("itemId", "cmd-race-2")
+                .put("streamKind", "command_output")
+                .put("offset", 0)
+                .put("text", "leaked-shell")
+                .toString(),
+        )
+        assertEquals("Authoritative assistant buffer must remain clean after raced command_output", "Hello world", remoteDelta.value)
     }
 
     // ---- P0-09 & P1-10: Missing TurnItemBodys & DynamicTool.outputMeta ----

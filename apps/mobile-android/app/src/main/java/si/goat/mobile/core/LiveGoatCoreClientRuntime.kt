@@ -869,13 +869,20 @@ internal class LiveGoatCoreClientRuntime(
 
     private fun handleVisibleThreadDelta(change: NativeClientChange) {
         if (frames.isNonAssistantStreamItem(change.environmentId, change.threadId, change.itemId)) return
+        // Single-writer guard (`P0-08`): when raw `text_append` frames are driving this thread/item
+        // in `LiveGoatCoreClientFrames.handleTextAppend`, skip non-final `VISIBLE_THREAD_DELTA`
+        // appends so Rust ingest + Kotlin raw frame parsing never double-append streamed tokens.
+        val rawDriven = frames.isRawTextAppendDriven(change.environmentId, change.threadId, change.itemId)
+        if (!change.isFinal && rawDriven) return
         val resolvedEnv = frames.resolveStreamScopeEnv(change.environmentId, change.threadId)
         val scopedId = HostScopedThreadId.format(resolvedEnv, change.threadId)
         val deltaFlow = streamingDeltaFlows.getOrPut(scopedId) { MutableStateFlow("") }
         if (change.isFinal) {
             val activeStreamCount = streamingDeltaFlows.values.count { it.value.isNotEmpty() }
             val assembled = deltaFlow.value.takeIf { it.isNotBlank() }
-                ?.let { existing -> if (change.text.isNotEmpty() && !existing.endsWith(change.text)) existing + change.text else existing }
+                ?.let { existing ->
+                    if (!rawDriven && change.text.isNotEmpty() && !existing.endsWith(change.text)) existing + change.text else existing
+                }
                 ?: if (activeStreamCount <= 1) {
                     runCatching { bridge.activeMarkdownText() }.getOrNull()?.takeIf { it.isNotBlank() }
                         ?: change.text
@@ -883,6 +890,7 @@ internal class LiveGoatCoreClientRuntime(
                     change.text
                 }
             deltaFlow.value = ""
+            frames.clearRawStreamBuffer(scopedId)
             if (assembled.isNotBlank()) {
                 val flow = threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }
                 flow.update { current ->

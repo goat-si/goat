@@ -8,8 +8,10 @@ import android.os.Build
 import android.os.Bundle
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -161,6 +163,16 @@ class AndroidTF5AShellPushResilienceTest {
         )
         assertEquals("${BuildConfig.APP_SCHEME}://threads/env-1/thr-77", threadDeepLink)
 
+        // P1-4: Delimiter-containing raw threadIds (e.g. `slack::C123::ts`) must NOT be mangled
+        val delimiterDeepLink = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
+            Bundle().apply {
+                putString("kind", "needs_you")
+                putString("environmentId", "env-1")
+                putString("threadId", "slack::C123::ts")
+            },
+        )
+        assertEquals("${BuildConfig.APP_SCHEME}://threads/env-1/slack%3A%3AC123%3A%3Ats", delimiterDeepLink)
+
         val dismissLink = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
             Bundle().apply {
                 putString("kind", "dismiss")
@@ -189,12 +201,23 @@ class AndroidTF5AShellPushResilienceTest {
             type = "image/png"
             putParcelableArrayListExtra(
                 Intent.EXTRA_STREAM,
-                arrayListOf(Uri.parse("content://media/1.png"), Uri.parse("content://media/2.png")),
+                arrayListOf(
+                    Uri.parse("content://com.android.providers.media.documents/1.png"),
+                    Uri.parse("content://com.android.providers.media.documents/2.png"),
+                    // P1-2 Security: file:// and self FileProvider URIs MUST be rejected
+                    Uri.parse("file:///data/user/0/${ctx.packageName}/databases/shell-store.sqlite"),
+                    Uri.parse("content://${ctx.packageName}.fileprovider/internal/secrets.db"),
+                ),
             )
         }
         val ingestedMulti = IncomingShareIntentInbox.ingestIntent(ctx, multiIntent, nowMs = 1235L)
         assertNotNull(ingestedMulti)
-        assertEquals(2, ingestedMulti!!.attachments.size)
+        assertEquals(
+            "Only external content:// URIs may be ingested; file:// and self FileProvider must be rejected",
+            2,
+            ingestedMulti!!.attachments.size,
+        )
+        assertTrue(ingestedMulti.attachments.all { it.uri.startsWith("content://com.android.providers.media.documents/") })
 
         val client = LiveGoatCoreClient(PenChannel.RELEASE, FakeNativeClientBridge(), ioDispatcher = UnconfinedTestDispatcher(testScheduler))
         val loaded = client.loadPendingIncomingShares(ingestNative = true)
@@ -237,6 +260,14 @@ class AndroidTF5AShellPushResilienceTest {
                 "fork_thread" -> true to JSONObject().put("threadId", "thr-forked-1").toString()
                 "create_side_chat" -> true to JSONObject().put("threadId", "thr-side-1").toString()
                 "pre_compact_fork" -> true to JSONObject().put("threadId", "thr-prefork-1").toString()
+                "workspace_search_entries" -> true to JSONObject()
+                    .put(
+                        "entries",
+                        org.json.JSONArray().put(
+                            JSONObject().put("path", "src/MainActivity.kt").put("score", 1.0),
+                        ),
+                    )
+                    .toString()
                 else -> true to "{}"
             }
         }
@@ -252,41 +283,77 @@ class AndroidTF5AShellPushResilienceTest {
             ),
         )
         val scoped = HostScopedThreadId.format(envId, "thr-main-1")
+        val workerScoped = HostScopedThreadId.format(envId, "thr-worker-1")
 
-        // S2-09 extended RPCs
+        // S2-09 / P1-1 extended RPCs strictly matching Rust ClientFrame schemas
         assertEquals(CoreActionResult.Accepted, client.clearThreadSession(scoped))
-        assertEquals(CoreActionResult.Accepted, client.rewindThreadBranch(scoped, 15L))
-        assertEquals(CoreActionResult.Accepted, client.switchThreadBranch(scoped, "br-2"))
-        assertEquals(CoreActionResult.Accepted, client.sendChatApproval(scoped, "req-chat-1", true))
-        assertEquals(CoreActionResult.Accepted, client.stopStalledWork(scoped, "thr-worker-1", "run-1"))
-        assertEquals(CoreActionResult.Accepted, client.waitOnStalledWork(scoped, "thr-worker-1", "run-1"))
+        assertEquals(CoreActionResult.Accepted, client.rewindThreadBranch(scoped, targetRunId = "run-15", newText = "retry this"))
+        assertEquals(CoreActionResult.Accepted, client.switchThreadBranch(scoped, targetRunId = "run-12"))
+        assertEquals(
+            CoreActionResult.Accepted,
+            client.sendChatApproval(
+                threadId = scoped,
+                text = "yes",
+                binding = si.goat.mobile.core.ChatApprovalBinding(
+                    requestId = "req-chat-1",
+                    approvalContentHash = "sha256-abc",
+                    cardRevision = 7L,
+                    expiresAtMs = 1_900_000_000_000L,
+                ),
+            ),
+        )
+        assertEquals(CoreActionResult.Accepted, client.stopStalledWork(workerScoped, runId = "run-1", lastActivityAt = "2026-12-20T00:00:00Z"))
+        assertEquals(CoreActionResult.Accepted, client.waitOnStalledWork(workerScoped, runId = "run-1", lastActivityAt = "2026-12-20T00:00:00Z"))
         assertEquals(CoreActionResult.Accepted, client.promoteQueuedToSteer(scoped, "inp-q1"))
         val (sideRes, sideId) = client.createSideChat(scoped, "Quick question")
         assertEquals(CoreActionResult.Accepted, sideRes)
         assertEquals(HostScopedThreadId.format(envId, "thr-side-1"), sideId)
 
-        val methods = bridge.sentRpcs.map { it.method }.toSet()
-        assertTrue(methods.containsAll(listOf(
-            "clear_session",
-            "rewind_branch",
-            "switch_branch",
-            "send_chat_approval",
-            "work_stall_stop",
-            "work_stall_wait",
-            "promote_to_steer",
-            "create_side_chat",
-        )))
+        val byMethod = bridge.sentRpcs.associateBy { it.method }
+        val rewindParams = JSONObject(byMethod.getValue("rewind_branch").paramsJson)
+        assertEquals("run-15", rewindParams.getString("targetRunId"))
+        assertFalse("rewind_branch must NOT send invalid toSeq", rewindParams.has("toSeq"))
 
-        // S2-04 ThreadViewModel /side + S2-05 trigger detection for @, /, $, #
+        val switchParams = JSONObject(byMethod.getValue("switch_branch").paramsJson)
+        assertEquals("run-12", switchParams.getString("targetRunId"))
+        assertFalse("switch_branch must NOT send invalid branchId", switchParams.has("branchId"))
+
+        val chatApprovalParams = JSONObject(byMethod.getValue("send_chat_approval").paramsJson)
+        assertEquals("yes", chatApprovalParams.getString("text"))
+        assertEquals("req-chat-1", chatApprovalParams.getJSONObject("chatApprovalBinding").getString("requestId"))
+        assertEquals("sha256-abc", chatApprovalParams.getJSONObject("chatApprovalBinding").getString("approvalContentHash"))
+
+        val stallStopParams = JSONObject(byMethod.getValue("work_stall_stop").paramsJson)
+        assertEquals("thr-worker-1", stallStopParams.getString("threadId"))
+        assertEquals("run-1", stallStopParams.getString("runId"))
+        assertEquals("2026-12-20T00:00:00Z", stallStopParams.getString("lastActivityAt"))
+        assertFalse("work_stall_stop must NOT send workerThreadId", stallStopParams.has("workerThreadId"))
+
+        val stallWaitParams = JSONObject(byMethod.getValue("work_stall_wait").paramsJson)
+        assertEquals("thr-worker-1", stallWaitParams.getString("threadId"))
+        assertEquals("run-1", stallWaitParams.getString("runId"))
+        assertEquals("2026-12-20T00:00:00Z", stallWaitParams.getString("lastActivityAt"))
+        assertFalse("work_stall_wait must NOT send workerThreadId", stallWaitParams.has("workerThreadId"))
+
+        // S2-04 ThreadViewModel /side + S2-05 trigger detection + P1-6 live @mention reactivity
         assertEquals(SuggestionTrigger.MENTION, detectActiveComposerTrigger("check @src")?.trigger)
         assertEquals(SuggestionTrigger.SLASH, detectActiveComposerTrigger("/fork")?.trigger)
         assertEquals(SuggestionTrigger.SKILL, detectActiveComposerTrigger("run \$goat2")?.trigger)
         assertEquals(SuggestionTrigger.PULL_REQUEST, detectActiveComposerTrigger("see #123")?.trigger)
 
         val vm = ThreadViewModel(scoped, client, backgroundScope)
+        val collectJob = launch(dispatcher) { vm.uiState.collect { } }
+        vm.updateDraftText("check @Main")
+        advanceUntilIdle()
+        assertTrue(
+            "P1-6: live @mention searchFiles result must re-emit ThreadViewModel.uiState",
+            vm.uiState.value.autocompleteSuggestions.any { it.id == "file:src/MainActivity.kt" },
+        )
+        collectJob.cancel()
+
         var openedSide: String? = null
         vm.prepareSideChat(onOpenThread = { openedSide = it })
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(HostScopedThreadId.format(envId, "thr-side-1"), openedSide)
     }
 

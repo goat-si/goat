@@ -177,7 +177,12 @@ object GoatPushMessageHandler {
                 .toString()
         }
         if (threadId.isNotEmpty()) {
-            val rawTid = HostScopedThreadId.parse(threadId, envId).threadId.ifBlank { threadId }
+            val rawTid = when {
+                threadId.startsWith("::$") -> HostScopedThreadId.parse(threadId, envId)
+                    .takeIf { it.environmentId == envId }?.threadId ?: threadId
+                threadId.startsWith("$envId::") -> threadId.removePrefix("$envId::").ifEmpty { threadId }
+                else -> threadId
+            }
             return android.net.Uri.parse("${BuildConfig.APP_SCHEME}://threads").buildUpon()
                 .appendPath(envId)
                 .appendPath(rawTid)

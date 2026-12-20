@@ -655,16 +655,20 @@ internal class CutoverGatedGoatCoreClientDelegates(
         return client.createSideChat(threadId, prompt)
     }
 
-    override suspend fun rewindThreadBranch(threadId: String, toSeq: Long): CoreActionResult {
+    override suspend fun rewindThreadBranch(
+        threadId: String,
+        targetRunId: String,
+        newText: String?,
+    ): CoreActionResult {
         val client = resolveClient() as? ThreadExtendedActionsClient
             ?: return CoreActionResult.Unavailable(gateMessage().ifBlank { "Branch rewind unavailable." })
-        return client.rewindThreadBranch(threadId, toSeq)
+        return client.rewindThreadBranch(threadId, targetRunId, newText)
     }
 
-    override suspend fun switchThreadBranch(threadId: String, branchId: String): CoreActionResult {
+    override suspend fun switchThreadBranch(threadId: String, targetRunId: String): CoreActionResult {
         val client = resolveClient() as? ThreadExtendedActionsClient
             ?: return CoreActionResult.Unavailable(gateMessage().ifBlank { "Branch switch unavailable." })
-        return client.switchThreadBranch(threadId, branchId)
+        return client.switchThreadBranch(threadId, targetRunId)
     }
 
     override suspend fun preCompactForkThread(threadId: String): Pair<CoreActionResult, String?> {
@@ -673,22 +677,34 @@ internal class CutoverGatedGoatCoreClientDelegates(
         return client.preCompactForkThread(threadId)
     }
 
-    override suspend fun sendChatApproval(threadId: String, requestId: String, approve: Boolean): CoreActionResult {
+    override suspend fun sendChatApproval(
+        threadId: String,
+        text: String,
+        binding: ChatApprovalBinding,
+    ): CoreActionResult {
         val client = resolveClient() as? ThreadExtendedActionsClient
             ?: return CoreActionResult.Unavailable(gateMessage().ifBlank { "Chat approval unavailable." })
-        return client.sendChatApproval(threadId, requestId, approve)
+        return client.sendChatApproval(threadId, text, binding)
     }
 
-    override suspend fun stopStalledWork(threadId: String, workerThreadId: String, runId: String?): CoreActionResult {
+    override suspend fun stopStalledWork(
+        workerThreadId: String,
+        runId: String,
+        lastActivityAt: String,
+    ): CoreActionResult {
         val client = resolveClient() as? ThreadExtendedActionsClient
             ?: return CoreActionResult.Unavailable(gateMessage().ifBlank { "Stall stop unavailable." })
-        return client.stopStalledWork(threadId, workerThreadId, runId)
+        return client.stopStalledWork(workerThreadId, runId, lastActivityAt)
     }
 
-    override suspend fun waitOnStalledWork(threadId: String, workerThreadId: String, runId: String?): CoreActionResult {
+    override suspend fun waitOnStalledWork(
+        workerThreadId: String,
+        runId: String,
+        lastActivityAt: String,
+    ): CoreActionResult {
         val client = resolveClient() as? ThreadExtendedActionsClient
             ?: return CoreActionResult.Unavailable(gateMessage().ifBlank { "Stall wait unavailable." })
-        return client.waitOnStalledWork(threadId, workerThreadId, runId)
+        return client.waitOnStalledWork(workerThreadId, runId, lastActivityAt)
     }
 
     override suspend fun editQueuedInput(threadId: String, inputId: String, text: String): CoreActionResult {

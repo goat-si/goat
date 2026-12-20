@@ -73,17 +73,19 @@ object IncomingShareIntentInbox {
             }
         }
 
-        val attachments = uris.distinct().map { uri ->
-            val mime = intent.type?.takeIf { it != "*/*" && it.isNotBlank() }
-                ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
-            val (name, size) = queryUriNameAndSize(context, uri)
-            IncomingShareAttachment(
-                uri = uri.toString(),
-                name = name,
-                mimeType = mime,
-                sizeBytes = size,
-            )
-        }
+        val attachments = uris.distinct()
+            .filter { isAllowedIncomingShareUri(context, it) }
+            .map { uri ->
+                val mime = intent.type?.takeIf { it != "*/*" && it.isNotBlank() }
+                    ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                val (name, size) = queryUriNameAndSize(context, uri)
+                IncomingShareAttachment(
+                    uri = uri.toString(),
+                    name = name,
+                    mimeType = mime,
+                    sizeBytes = size,
+                )
+            }
         if (combinedText.isEmpty() && attachments.isEmpty()) return null
 
         val draft = IncomingShareDraft(
@@ -95,6 +97,26 @@ object IncomingShareIntentInbox {
         )
         _pending.update { it + draft }
         return draft
+    }
+
+    /**
+     * Security gate (`P1-2`): only external `content://` URIs are accepted from exported share
+     * intents. Rejects `file://` and any URI targeting this app's own FileProvider/package
+     * authorities so local apps cannot exfiltrate GOAT's private files or databases.
+     */
+    internal fun isAllowedIncomingShareUri(context: Context, uri: Uri): Boolean {
+        if (!uri.scheme.equals("content", ignoreCase = true)) return false
+        val authority = uri.authority?.trim().orEmpty()
+        if (authority.isEmpty()) return false
+        val pkg = context.packageName.trim()
+        if (pkg.isNotEmpty() &&
+            (authority.equals(pkg, ignoreCase = true) ||
+                authority.equals("$pkg.fileprovider", ignoreCase = true) ||
+                authority.startsWith("$pkg.", ignoreCase = true))
+        ) {
+            return false
+        }
+        return true
     }
 
     @Suppress("DEPRECATION")
