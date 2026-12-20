@@ -10,15 +10,27 @@
 //! bot chats as the issue asks. Closing a tab keeps its thread, so reopening (most recently
 //! closed first, like reopening a closed view) brings the conversation back.
 
+use std::sync::Arc;
+
 use goat2_contracts::{
     BOT_CHAT_TABS_MAX, BotChatTab, BotChatTabAction, BotId, LogEvent, ModelSelection,
-    ThreadChanged, ThreadKind,
+    ThreadChanged, ThreadKind, bot::closed_at_order_key,
 };
 
 use super::{HostBots as _, registry};
 use crate::api::{CommandReply, CommandValue, Reason, command_error};
 use crate::core::Host;
 use crate::core::commands::{NewThread, create_thread, engine_config, start_runtime_mode};
+
+fn bot_tab_lock(host: &Host, bot_id: &BotId) -> Arc<tokio::sync::Mutex<()>> {
+    host.bot_services()
+        .chat_tabs_locks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(bot_id.clone())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
 
 /// `bot_chat_tab`: open, close or reopen one of a bot's chat tabs. Answers with the tab's thread
 /// and the updated profile (also broadcast as `bot_changed`).
@@ -27,7 +39,8 @@ pub(crate) async fn bot_chat_tab(
     bot_id: &BotId,
     action: BotChatTabAction,
 ) -> CommandReply {
-    let _tabs_guard = host.bot_services().chat_tabs_lock.lock().await;
+    let lock = bot_tab_lock(host, bot_id);
+    let _tabs_guard = lock.lock().await;
     let bot = host
         .roster_bot(bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
@@ -100,25 +113,34 @@ pub(crate) async fn bot_chat_tab(
     })
 }
 
+/// Whether a thread's persisted fold and live runtime are completely idle, failing closed when
+/// the fold cannot be read.
+fn is_fold_and_runtime_idle(host: &Host, thread_id: &goat2_contracts::ThreadId) -> bool {
+    let Ok(Some(fold)) = host.store().fold_checked(thread_id) else {
+        return false;
+    };
+    let fold_idle = crate::core::peer_exec::fold_is_idle(&fold)
+        && fold.open_requests.is_empty()
+        && fold.running_child_ids.is_empty()
+        && fold.running_child_registrations.is_empty()
+        && fold.pending_handoff.is_none();
+    if !fold_idle {
+        return false;
+    }
+    host.runtime_of(thread_id)
+        .is_none_or(|rt| !rt.busy && rt.active_run.is_none())
+}
+
 /// Whether a closed chat tab is idle and unattached to active work, so auto-eviction at the
 /// tab cap can delete its thread cleanly without interrupting work or breaking references.
+/// Every check fails closed when underlying state cannot be verified.
 fn is_safe_to_evict(
     host: &Host,
     thread_id: &goat2_contracts::ThreadId,
     cards: &[goat2_contracts::ThreadCard],
     bound_task_threads: Option<&std::collections::HashSet<String>>,
 ) -> bool {
-    let fold_idle = host
-        .store()
-        .fold(thread_id)
-        .is_none_or(|f| f.active_run_id.is_none() && f.queued_inputs.is_empty());
-    if !fold_idle {
-        return false;
-    }
-    let runtime_idle = host
-        .runtime_of(thread_id)
-        .is_none_or(|rt| !rt.busy && rt.active_run.is_none());
-    if !runtime_idle {
+    if !is_fold_and_runtime_idle(host, thread_id) {
         return false;
     }
     let has_child_or_side_chat = cards.iter().any(|c| {
@@ -217,7 +239,11 @@ async fn open_with_max(
                     .then(|| (at, i, t.thread_id.clone()))
             })
             .collect();
-        closed_candidates.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
+        closed_candidates.sort_by(|a, b| {
+            closed_at_order_key(a.0)
+                .cmp(&closed_at_order_key(b.0))
+                .then(a.1.cmp(&b.1))
+        });
 
         let cards = host.store().cards();
         let bound_task_threads: Option<std::collections::HashSet<String>> =
@@ -235,10 +261,18 @@ async fn open_with_max(
             if !is_safe_to_evict(host, &candidate_id, &cards, bound_task_threads.as_ref()) {
                 continue;
             }
+            // Re-check fold/runtime idleness right before deletion to narrow any TOCTOU window.
+            if !is_fold_and_runtime_idle(host, &candidate_id) {
+                continue;
+            }
             if host.delete_thread(&candidate_id).await.is_ok() {
                 let mut view = bot.clone();
                 view.session_thread_id = candidate_id;
                 let _ = super::brief::forget_record(host, &view);
+                // Persist removal immediately so any later failure (create_thread, append,
+                // update_tabs, archive) cannot leave a dangling chat_tabs entry that breaks
+                // Fleet Hub archive export.
+                prune_deleted_tabs(host, &bot.bot_id);
                 evicted += 1;
             }
         }
@@ -250,9 +284,6 @@ async fn open_with_max(
         .roster_bot(&bot.bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
     if current_bot.archived_at.is_some() {
-        if evicted > 0 {
-            prune_deleted_tabs(host, &bot.bot_id);
-        }
         return Err(command_error(
             Reason::NotAllowed,
             "this bot is archived; restore it before changing its chats",
@@ -264,9 +295,6 @@ async fn open_with_max(
         .filter(|t| host.store().card(&t.thread_id).is_some())
         .count();
     if live_after >= max_tabs {
-        if evicted > 0 {
-            prune_deleted_tabs(host, &bot.bot_id);
-        }
         let closed_live_after = current_bot
             .chat_tabs
             .iter()

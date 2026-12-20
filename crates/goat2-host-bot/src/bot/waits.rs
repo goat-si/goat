@@ -237,12 +237,17 @@ pub(crate) fn active_wait_count(host: &Host, bot: &BotId) -> usize {
 }
 
 /// Whether `thread` has an active `bot.wait_until` watch or a pending wake delivery.
+/// Fails closed (`true`) when waits have not loaded so an unreadable `bot-waits.json`
+/// never causes auto-eviction to delete a thread with an active watch.
 pub(crate) fn has_thread_wait(host: &Host, thread: &ThreadId) -> bool {
     let state = host
         .bot_services()
         .waits
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !state.loaded {
+        return true;
+    }
     state
         .entries
         .iter()
@@ -251,6 +256,15 @@ pub(crate) fn has_thread_wait(host: &Host, thread: &ThreadId) -> bool {
             .pending
             .iter()
             .any(|wake| wake.effective_thread() == *thread)
+}
+
+#[cfg(test)]
+pub(crate) fn set_loaded_for_test(host: &Host, loaded: bool) {
+    host.bot_services()
+        .waits
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .loaded = loaded;
 }
 #[derive(Default)]
 struct ProbeResult {

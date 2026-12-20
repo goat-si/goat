@@ -684,3 +684,247 @@ async fn bot_can_open_more_than_32_chat_tabs_and_persist_them() {
     assert_eq!(host.bot(&bot.bot_id).unwrap().open_chats().len(), 32);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn is_safe_to_evict_protects_open_requests_remote_children_and_unloaded_waits() {
+    use goat2_contracts::{ChildRegistration, LogEvent, RequestOpened, ThreadChanged};
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let bot = member(&host).await;
+    const CAP: usize = 3;
+    let mut ids = Vec::new();
+    for i in 0..CAP {
+        let current = host.bot(&bot.bot_id).unwrap();
+        let (id, _) = super::open_with_max(&host, &current, Some(format!("Tab {i}")), None, CAP)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    // Close all 3 tabs in deterministic order: ids[0] oldest, ids[1] middle, ids[2] newest.
+    registry::update_bot(&host, &bot.bot_id, |b| {
+        b.chat_tabs[0].closed_at = Some("2026-12-20T01:00:00.000Z".into());
+        b.chat_tabs[1].closed_at = Some("2026-12-20T02:00:00.000Z".into());
+        b.chat_tabs[2].closed_at = Some("2026-12-20T03:00:00.000Z".into());
+    })
+    .unwrap();
+
+    // Protect ids[0] with an open inbox request (outlives active_run_id = None).
+    let open_req: RequestOpened = serde_json::from_value(serde_json::json!({
+        "requestId": "req-open-1",
+        "kind": "question",
+        "summary": "Need approval"
+    }))
+    .unwrap();
+    host.store()
+        .append(&ids[0], vec![LogEvent::RequestOpened(open_req)])
+        .unwrap();
+
+    // Protect ids[1] with a remote running child recorded only in Fold::running_child_registrations
+    // (absent from local host.store().cards()).
+    host.store()
+        .append(
+            &ids[1],
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                child_registration: Some(ChildRegistration {
+                    child_thread_id: ThreadId::new("thr-remote-child-1"),
+                    accepted_inputs_before: None,
+                }),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+
+    // Fail closed when waits have not been loaded: even idle ids[2] must not be evicted.
+    crate::bot::waits::set_loaded_for_test(&host, false);
+    let current = host.bot(&bot.bot_id).unwrap();
+    let refused_unloaded = super::open_with_max(&host, &current, None, None, CAP)
+        .await
+        .unwrap_err();
+    assert_eq!(refused_unloaded.reason, "not_allowed");
+    for id in &ids {
+        assert!(
+            host.store().card(id).is_some(),
+            "nothing evicted while waits unloaded"
+        );
+    }
+
+    // Restore loaded waits: open skips ids[0] (open_requests) and ids[1] (remote child) and
+    // evicts idle ids[2].
+    crate::bot::waits::set_loaded_for_test(&host, true);
+    let current = host.bot(&bot.bot_id).unwrap();
+    let (fresh, stored) = super::open_with_max(&host, &current, Some("Fresh".into()), None, CAP)
+        .await
+        .unwrap();
+    assert_eq!(stored.chat_tabs.len(), CAP);
+    assert!(
+        host.store().card(&ids[0]).is_some(),
+        "open request tab kept"
+    );
+    assert!(
+        host.store().card(&ids[1]).is_some(),
+        "remote child tab kept"
+    );
+    assert!(host.store().card(&ids[2]).is_none(), "idle tab evicted");
+    assert!(stored.owns_chat(&fresh));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn eviction_orders_mixed_rfc3339_closed_at_chronologically() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let bot = member(&host).await;
+    const CAP: usize = 3;
+    let mut ids = Vec::new();
+    for i in 0..CAP {
+        let current = host.bot(&bot.bot_id).unwrap();
+        let (id, _) = super::open_with_max(&host, &current, Some(format!("Tab {i}")), None, CAP)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    // Chronological order:
+    //   ids[0]: 2026-12-20T09:00:00+09:00 == 00:00:00Z (OLDEST, though ASCII-largest!)
+    //   ids[2]: 2026-12-20T01:00:00Z      == 01:00:00Z (middle)
+    //   ids[1]: 2026-12-20T01:00:00.500Z  == 01:00:00.500Z (NEWEST, though '.' < 'Z' in ASCII!)
+    registry::update_bot(&host, &bot.bot_id, |b| {
+        b.chat_tabs[0].closed_at = Some("2026-12-20T09:00:00+09:00".into());
+        b.chat_tabs[1].closed_at = Some("2026-12-20T01:00:00.500Z".into());
+        b.chat_tabs[2].closed_at = Some("2026-12-20T01:00:00Z".into());
+    })
+    .unwrap();
+
+    let current = host.bot(&bot.bot_id).unwrap();
+    assert_eq!(current.last_closed_chat(), Some(&ids[1]));
+
+    let (_, stored) = super::open_with_max(&host, &current, Some("Tab 3".into()), None, CAP)
+        .await
+        .unwrap();
+    assert!(
+        host.store().card(&ids[0]).is_none(),
+        "chronologically oldest (+09:00) evicted"
+    );
+    assert!(host.store().card(&ids[1]).is_some());
+    assert!(host.store().card(&ids[2]).is_some());
+    assert_eq!(stored.last_closed_chat(), Some(&ids[1]));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn restoring_soft_deleted_evicted_tab_reattaches_without_orphaning_and_respects_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let bot = member(&host).await;
+    const CAP: usize = 3;
+    let mut ids = Vec::new();
+    for i in 0..CAP {
+        let current = host.bot(&bot.bot_id).unwrap();
+        let (id, _) = super::open_with_max(&host, &current, Some(format!("Tab {i}")), None, CAP)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    tab(
+        &host,
+        "close-0",
+        &bot.bot_id,
+        BotChatTabAction::Close {
+            thread_id: ids[0].clone(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Evict ids[0] via open_with_max at CAP: produces a 7-day soft-delete receipt.
+    let current = host.bot(&bot.bot_id).unwrap();
+    let (t3, _) = super::open_with_max(&host, &current, Some("Tab 3".into()), None, CAP)
+        .await
+        .unwrap();
+    assert!(host.store().card(&ids[0]).is_none());
+    let receipts = host.list_delete_receipts().unwrap();
+    let evicted_receipt = receipts
+        .iter()
+        .find(|r| r.thread_id == ids[0])
+        .expect("soft-delete receipt for evicted tab")
+        .clone();
+
+    // At cap (3 live tabs), restoring the evicted tab is refused cleanly with no orphan created.
+    let at_cap = host
+        .restore_deleted_thread_with_bot_tab_cap(&evicted_receipt.receipt_id, CAP)
+        .await
+        .unwrap_err();
+    assert_eq!(at_cap.code, crate::api::Reason::NotAllowed);
+    assert!(
+        host.store().card(&ids[0]).is_none(),
+        "no orphaned card on cap refusal"
+    );
+
+    // Delete t3 to free a slot; restoring ids[0] succeeds and re-attaches it to bot.chat_tabs.
+    host.delete_thread(&t3).await.unwrap();
+    let restored_card = host
+        .restore_deleted_thread_with_bot_tab_cap(&evicted_receipt.receipt_id, CAP)
+        .await
+        .expect("restore evicted tab once room exists");
+    assert_eq!(restored_card.id, ids[0]);
+    let updated_bot = host.bot(&bot.bot_id).unwrap();
+    assert!(
+        updated_bot.owns_chat(&ids[0]),
+        "restored tab re-attached to bot"
+    );
+    assert!(updated_bot.open_chats().contains(&ids[0]));
+    assert!(registry::bot_of_thread(&host, &ids[0]).is_some());
+    assert!(
+        updated_bot
+            .chat_tabs
+            .iter()
+            .all(|t| host.store().card(&t.thread_id).is_some()),
+        "no dangling chat_tabs entries"
+    );
+
+    // Archiving the bot refuses restoring one of its deleted tabs without orphaning it.
+    let t3_receipt = host
+        .list_delete_receipts()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.thread_id == t3)
+        .expect("soft-delete receipt for t3");
+    host.delete_thread(&ids[1]).await.unwrap();
+    run(
+        &host,
+        ClientFrame::ArchiveBot {
+            machine: None,
+            req_id: "r-arch".into(),
+            client_request_id: "c-arch".into(),
+            bot_id: bot.bot_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let arch_err = host
+        .restore_deleted_thread_with_bot_tab_cap(&t3_receipt.receipt_id, CAP)
+        .await
+        .unwrap_err();
+    assert_eq!(arch_err.code, crate::api::Reason::NotAllowed);
+    assert!(host.store().card(&t3).is_none());
+
+    // Deleting the bot refuses restoring its deleted tab with BotNotFound and zero orphan.
+    run(
+        &host,
+        ClientFrame::DeleteBot {
+            machine: None,
+            req_id: "r-del".into(),
+            client_request_id: "c-del".into(),
+            bot_id: bot.bot_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let gone_err = host
+        .restore_deleted_thread_with_bot_tab_cap(&t3_receipt.receipt_id, CAP)
+        .await
+        .unwrap_err();
+    assert_eq!(gone_err.code, crate::api::Reason::BotNotFound);
+    assert!(host.store().card(&t3).is_none());
+    host.shutdown().await;
+}

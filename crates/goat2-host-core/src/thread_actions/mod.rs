@@ -12,7 +12,10 @@ mod tests;
 
 use std::path::Path;
 
-use goat2_contracts::{LogEvent, ThreadCard, ThreadEnvMode, ThreadId, ThreadStatus};
+use goat2_contracts::{
+    BOT_CHAT_TABS_MAX, BotChatTab, BotId, LogEvent, ThreadCard, ThreadEnvMode, ThreadId,
+    ThreadKind, ThreadStatus,
+};
 
 use crate::api::Reason;
 use crate::core::Host;
@@ -1210,19 +1213,132 @@ impl Host {
     /// Restores a soft-deleted thread from its 7-day recovery receipt back into the live store,
     /// performing blocking filesystem I/O off the async runtime.
     pub async fn restore_deleted_thread(&self, receipt_id: &str) -> Result<ThreadCard, Refusal> {
-        let host = self.clone();
-        let receipt_id = receipt_id.to_owned();
-        tokio::task::spawn_blocking(move || host.restore_deleted_thread_blocking(&receipt_id))
+        self.restore_deleted_thread_with_bot_tab_cap(receipt_id, BOT_CHAT_TABS_MAX)
             .await
-            .map_err(|err| {
-                Refusal::new(
-                    Reason::Internal,
-                    format!("restore task failed for delete receipt: {err}"),
-                )
-            })?
     }
 
-    fn restore_deleted_thread_blocking(&self, receipt_id: &str) -> Result<ThreadCard, Refusal> {
+    /// [Self::restore_deleted_thread] with an explicit bot chat-tab cap (tests).
+    pub async fn restore_deleted_thread_with_bot_tab_cap(
+        &self,
+        receipt_id: &str,
+        max_bot_tabs: usize,
+    ) -> Result<ThreadCard, Refusal> {
+        let host = self.clone();
+        let receipt_id = receipt_id.to_owned();
+        let peek_dir = host.inner.opts.data_dir.clone();
+        let peek_id = receipt_id.clone();
+        let bot_id = tokio::task::spawn_blocking(move || peek_restore_bot_id(&peek_dir, &peek_id))
+            .await
+            .ok()
+            .flatten();
+        // Serialize restoring a bot chat tab with bot lifecycle commands (bot_chat_tab,
+        // archive_bot, delete_bot) so cap checks and re-attachment cannot race them.
+        let _lifecycle = match bot_id.as_ref() {
+            Some(id) => Some(crate::bot::commands::lock_bot_lifecycle(id).await),
+            None => None,
+        };
+        tokio::task::spawn_blocking(move || {
+            host.restore_deleted_thread_blocking(&receipt_id, bot_id.as_ref(), max_bot_tabs)
+        })
+        .await
+        .map_err(|err| {
+            Refusal::new(
+                Reason::Internal,
+                format!("restore task failed for delete receipt: {err}"),
+            )
+        })?
+    }
+
+    fn validate_bot_tab_restore(
+        &self,
+        card: &ThreadCard,
+        locked_bot_id: Option<&BotId>,
+        max_bot_tabs: usize,
+    ) -> Result<Option<BotId>, Refusal> {
+        if card.kind != ThreadKind::Bot {
+            return Ok(None);
+        }
+        let Some(bot_id) = card.bot_id.as_ref() else {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "cannot restore an orphaned bot thread without a botId",
+            ));
+        };
+        if locked_bot_id != Some(bot_id) {
+            return Err(Refusal::new(
+                Reason::Internal,
+                "bot lifecycle lock mismatch while restoring bot chat",
+            ));
+        }
+        let Some(bot) = self.bot(bot_id) else {
+            return Err(Refusal::new(
+                Reason::BotNotFound,
+                "cannot restore a chat because its bot no longer exists",
+            ));
+        };
+        if bot.archived_at.is_some() {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "restore the bot before restoring one of its deleted chats",
+            ));
+        }
+        if card.id != bot.session_thread_id {
+            let live = bot
+                .chat_tabs
+                .iter()
+                .filter(|t| t.thread_id != card.id && self.inner.store.card(&t.thread_id).is_some())
+                .count();
+            if live >= max_bot_tabs {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    format!(
+                        "cannot restore this chat because the bot already keeps {max_bot_tabs} chats; close or delete a chat first"
+                    ),
+                ));
+            }
+        }
+        Ok(Some(bot_id.clone()))
+    }
+
+    fn attach_restored_bot_tab(&self, bot_id: &BotId, thread_id: &ThreadId) -> Result<(), Refusal> {
+        let updated = crate::bot::registry::update_bot_if(self, bot_id, |b| {
+            let before = b.chat_tabs.clone();
+            b.chat_tabs.retain(|t| {
+                t.thread_id == *thread_id || self.inner.store.card(&t.thread_id).is_some()
+            });
+            if b.session_thread_id != *thread_id {
+                if let Some(existing) = b.chat_tabs.iter_mut().find(|t| t.thread_id == *thread_id) {
+                    existing.closed_at = None;
+                } else {
+                    b.chat_tabs.push(BotChatTab {
+                        thread_id: thread_id.clone(),
+                        closed_at: None,
+                    });
+                }
+            }
+            b.chat_tabs != before
+        })
+        .map_err(|err| {
+            Refusal::new(
+                Reason::Internal,
+                format!("could not re-attach restored bot chat tab: {err}"),
+            )
+        })?;
+        if updated.is_none() {
+            return Err(Refusal::new(
+                Reason::BotNotFound,
+                "cannot restore a chat because its bot no longer exists",
+            ));
+        }
+        Ok(())
+    }
+
+    fn restore_deleted_thread_blocking(
+        &self,
+        receipt_id: &str,
+        locked_bot_id: Option<&BotId>,
+        max_bot_tabs: usize,
+    ) -> Result<ThreadCard, Refusal> {
         let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let data_dir = &self.inner.opts.data_dir;
         let now = now_ms();
@@ -1278,6 +1394,12 @@ impl Host {
         // retry completes receipt finalization and returns the restored card idempotently.
         if receipts[pos].restore_in_progress {
             if let Some(live_card) = self.inner.store.card(&receipts[pos].thread_id) {
+                if live_card.kind == ThreadKind::Bot
+                    && let Some(bot_id) = live_card.bot_id.as_ref()
+                    && self.bot(bot_id).is_some()
+                {
+                    self.attach_restored_bot_tab(bot_id, &live_card.id)?;
+                }
                 receipts[pos].restore_in_progress = false;
                 if receipts[pos].restored_at.is_none() {
                     receipts[pos].restored_at = Some(format_ms(now));
@@ -1410,6 +1532,12 @@ impl Host {
             ));
         }
 
+        // Validate bot chat-tab restore eligibility BEFORE committing to the store so restoring a
+        // soft-deleted bot chat tab never creates an orphaned ThreadKind::Bot thread or exceeds
+        // BOT_CHAT_TABS_MAX.
+        let restore_bot_id =
+            self.validate_bot_tab_restore(&bundle.card, locked_bot_id, max_bot_tabs)?;
+
         // Persist durable restore intent BEFORE publishing into the thread store so a crash
         // between index commit and receipt update reconciles cleanly on startup or retry.
         receipts[pos].restore_in_progress = true;
@@ -1517,6 +1645,14 @@ impl Host {
             }
         };
 
+        if let Some(ref bot_id) = restore_bot_id
+            && let Err(err) = self.attach_restored_bot_tab(bot_id, &restored_card.id)
+        {
+            let _ = self.delete_published(&receipt.thread_id);
+            clear_restore_intent(&mut receipts);
+            return Err(err);
+        }
+
         receipts[pos].restore_in_progress = false;
         receipts[pos].restored_at = Some(format_ms(now));
         // Retire the consumed snapshot immediately; if removal transiently fails, `snapshot_purged`
@@ -1561,4 +1697,23 @@ impl Host {
     pub async fn sweep_auto_settle_after(&self, after: std::time::Duration) -> usize {
         timers::sweep(self, Some(after)).await
     }
+}
+
+/// Best-effort read of the bot owning a soft-deleted `ThreadKind::Bot` receipt so
+/// [`Host::restore_deleted_thread`] can acquire `lock_bot_lifecycle` before touching the store.
+fn peek_restore_bot_id(data_dir: &Path, receipt_id: &str) -> Option<BotId> {
+    let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let receipts = read_delete_receipts(data_dir).ok()?;
+    let receipt = receipts.iter().find(|r| r.receipt_id == receipt_id)?;
+    let snapshot_dir = validate_snapshot_dir(data_dir, &receipt.snapshot_dir).ok()?;
+    let bundle_path = snapshot_dir.join(RESTORE_BUNDLE_FILE);
+    let real_bundle = std::fs::canonicalize(&bundle_path).ok()?;
+    if !real_bundle.starts_with(&snapshot_dir) {
+        return None;
+    }
+    let bytes = std::fs::read(&real_bundle).ok()?;
+    let bundle: ThreadRestoreBundle = serde_json::from_slice(&bytes).ok()?;
+    (bundle.card.kind == ThreadKind::Bot)
+        .then_some(bundle.card.bot_id)
+        .flatten()
 }

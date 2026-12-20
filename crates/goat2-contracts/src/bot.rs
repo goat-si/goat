@@ -9,6 +9,10 @@ use crate::GOAT_SKILL_NAME_PREFIX;
 use crate::ids::{BotId, ThreadId};
 use crate::model::ModelSelection;
 
+#[path = "bot_chat_tabs.rs"]
+mod chat_tabs_order;
+pub use chat_tabs_order::{closed_at_order_key, parse_rfc3339_utc};
+
 #[path = "bot_turn_economy.rs"]
 mod turn_economy;
 pub use turn_economy::*;
@@ -554,8 +558,12 @@ impl BotProfile {
         self.chat_tabs
             .iter()
             .enumerate()
-            .filter_map(|(i, t)| t.closed_at.as_deref().map(|at| (at, i, &t.thread_id)))
-            .max_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)))
+            .filter_map(|(i, t)| {
+                t.closed_at
+                    .as_deref()
+                    .map(|at| (closed_at_order_key(at), i, &t.thread_id))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)))
             .map(|(_, _, id)| id)
     }
 }

@@ -50,3 +50,19 @@ Users were permanently blocked from creating new GOAT Bot chats after 32 chats (
   - `git diff --check` and `node --experimental-strip-types scripts/check-discipline.ts origin/goat2 HEAD`: clean.
 
 NOT RUN: macOS/Windows host tests, iOS Simulator / Android emulator (`apps/mobile/` production code untouched), full workspace CI (`scripts/ci-full.sh`).
+
+## Review (Neon x Neon: `antigravity` / `gemini-4-neon`, `thought_level: "high"`)
+
+- **Round 1** on `a6058bdb4fb919ffe97c719856b47bae01dc1a54`: **FAIL** (3 P1, 2 P2):
+  1. **P1-1 (`is_safe_to_evict` incomplete `Fold` checks & fail-open reads)**: Switched `is_safe_to_evict` to `host.store().fold_checked(thread_id)` (failing closed on `Err` or `None`), checking `peer_exec::fold_is_idle(&fold)` plus `open_requests.is_empty()`, `running_child_ids.is_empty()`, `running_child_registrations.is_empty()`, and `pending_handoff.is_none()`. Made `waits::has_thread_wait` fail closed (`true`) when `!state.loaded`. Added regression test `is_safe_to_evict_protects_open_requests_remote_children_and_unloaded_waits`.
+  2. **P1-2 (dangling `chat_tabs` entries on post-eviction failures breaking Hub archive export)**: Immediately prune each evicted tab from `bot.chat_tabs` right after `host.delete_thread` succeeds, so any subsequent error in `create_thread`, `append`, `update_tabs`, or concurrent archive cannot leave a dangling `chat_tabs` entry.
+  3. **P1-3 (restoring a soft-deleted evicted bot chat tab created an orphaned `ThreadKind::Bot` thread)**: Updated `Host::restore_deleted_thread` (`crates/goat2-host-core/src/thread_actions/mod.rs`) to peek the receipt's bot ownership, serialize under `lock_bot_lifecycle`, validate bot existence, unarchived status, and `BOT_CHAT_TABS_MAX` BEFORE mutating the store, and re-attach restored `ThreadKind::Bot` chat tabs back into `bot.chat_tabs` (including crash-recovery reconciliation) BEFORE finalizing the receipt and purging the snapshot. Added regression test `restoring_soft_deleted_evicted_tab_reattaches_without_orphaning_and_respects_cap`.
+  4. **P2-4 (RFC 3339 lexicographic ordering)**: Added zero-dep chronological `parse_rfc3339_utc` + `closed_at_order_key` in `crates/goat2-contracts/src/bot_chat_tabs.rs` shared by `BotProfile::last_closed_chat()` and eviction sorting. Added unit tests in `bot_lifecycle.rs` and `chat_tabs_tests.rs`.
+  5. **P2-5 (lock granularity & TOCTOU narrowing)**: Switched `BotState::chat_tabs_locks` to per-bot mutexes and re-checked `is_fold_and_runtime_idle` immediately before `host.delete_thread`.
+- **Post-fix verification**:
+  - `cargo test -p goat2-contracts`: all unit, integration (incl. `bot_lifecycle` 7 passed & `generated` drift check), and doc tests passed.
+  - `cargo test -p goat2-host-core --lib thread_actions`: 41 passed, 0 failed.
+  - `cargo test -p goat2-host-bot --lib bot::chat_tabs`: 11 passed, 0 failed; `bot::auto_hub::archive`: 28 passed, 0 failed; `bot::waits`: 41 passed, 0 failed.
+  - `cargo clippy -p goat2-contracts -p goat2-host-core -p goat2-host-bot --all-targets -- -D warnings`: clean.
+  - `cargo fmt --all --check`, `pnpm check:ratchets`, `git diff --check`: clean.
+
