@@ -12,6 +12,7 @@ import org.json.JSONObject
 import si.goat.mobile.core.pairing.LivePairingHost
 import si.goat.mobile.core.pairing.PairingHost
 import si.goat.mobile.cutover.SecureSecretStore
+import si.goat.mobile.features.artifacts.ArtifactParityHost
 import si.goat.mobile.features.goatbotfull.GoatBotFullService
 import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.features.settingssuite.SettingsSuiteService
@@ -66,10 +67,12 @@ class LiveGoatCoreClient private constructor(
     MediaHostCalls by surfaces,
     PullRequestCoreCalls by surfaces,
     GoatRichContentHost by surfaces,
+    ArtifactParityHost by surfaces,
     Wave12GCloudCoreCalls by surfaces,
     ComposerAttachHostCalls by surfaces,
     InboxQueueClient by surfaces,
     ThreadsListActionsClient by surfaces,
+    ThreadControlOperationsClient by surfaces,
     ThreadsTerminalClient by surfaces,
     ThreadsListClient by surfaces,
     FleetHubClient by surfaces,

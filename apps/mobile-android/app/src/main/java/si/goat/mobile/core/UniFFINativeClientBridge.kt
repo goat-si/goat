@@ -24,6 +24,8 @@ import si.goat.mobile.core.UniFFIReflectionSupport.readProperty
 import si.goat.mobile.core.UniFFIReflectionSupport.readString
 import si.goat.mobile.core.UniFFIReflectionSupport.requireClass
 import si.goat.mobile.core.UniFFIReflectionSupport.writeProperty
+import si.goat.mobile.cutover.SQLiteCatalogMetadataProvider
+import java.io.File
 import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
@@ -34,6 +36,19 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
+ * Authoritative hot-shell card summary returned by Rust `NativeClientHandle::shell_cards_summary` (`RS-1`).
+ */
+data class NativeShellSummaryRecord(
+    val totalCards: Long = 0L,
+    val ownedCards: Long = 0L,
+    val unreadTotal: Long = 0L,
+    val archivedCards: Long = 0L,
+    val totalRunning: Long = 0L,
+    val totalNeedsYou: Long = 0L,
+    val machines: Map<String, ThreadsShellMachineCounts> = emptyMap(),
+)
+
+/**
  * Live `M1-INT` UniFFI implementation of [NativeClientBridge] binding directly to the Rust
  * Megazord `NativeClientHandle` + `PenPairingService` generated under `expo.modules.goatpenrs.core`.
  */
@@ -41,15 +56,19 @@ class UniFFINativeClientBridge private constructor(
     private val handle: Any,
     private val topLevelClass: Class<*>,
     private val penPairingService: Any?,
+    internal val directHintsPath: String? = null,
+    private val ffiPackage: String = PKG,
 ) : NativeClientBridge {
 
-    private val penTransportHandle: Any by lazy { invokeInstance(handle, "penTransport")!! }
-    private val rpcHandle: Any by lazy { invokeInstance(handle, "rpc")!! }
-    private val shellCacheHandle: Any by lazy { invokeInstance(handle, "shellCache")!! }
+    internal val conversationCache: Any by lazy { invokeInstance(handle, "conversationCache")!! }
+    internal val shellCache: Any by lazy { invokeInstance(handle, "shellCache")!! }
+    internal val penTransport: Any by lazy { invokeInstance(handle, "penTransport")!! }
+    internal val rpc: Any by lazy { invokeInstance(handle, "rpc")!! }
+    internal val composerOutbox: Any by lazy { invokeInstance(handle, "composerOutbox")!! }
+    internal val notesStore: Any by lazy { invokeInstance(handle, "notes")!! }
     private val threadSessionHandle: Any by lazy { invokeInstance(handle, "threadSession")!! }
-    private val composerOutboxHandle: Any by lazy { invokeInstance(handle, "composerOutbox")!! }
     private val callbackPool: ExecutorService = Executors.newFixedThreadPool(
-        Runtime.getRuntime().availableProcessors().coerceIn(2, 6),
+        Runtime.getRuntime().availableProcessors().coerceIn(4, 8),
         object : ThreadFactory {
             private val threadNum = AtomicInteger(1)
             override fun newThread(task: Runnable): Thread =
@@ -129,6 +148,86 @@ class UniFFINativeClientBridge private constructor(
     override fun activeMarkdownText(): String? =
         extractMarkdownText(invokeInstance(handle, "activeMarkdownSnapshot"))
 
+    internal fun activeMarkdownSnapshotForThread(environmentId: String, threadId: String): String? {
+        val raw = try {
+            invokeInstance(handle, "activeMarkdownSnapshotForThread", environmentId, threadId)
+        } catch (_: NoSuchMethodException) {
+            invokeInstance(handle, "activeMarkdownSnapshot")
+        }
+        return extractMarkdownText(raw)
+    }
+
+    /**
+     * Reads authoritative global and per-environment shell card counts directly from Rust
+     * `NativeClientHandle::shell_cards_summary()` (`RS-1`).
+     *
+     * Returns `null` when `shellCardsSummary()` or any per-environment `cardsCounts()` query fails
+     * (e.g. store suspended/paused/stale generation) so callers never mistake a failed read for an
+     * authoritative all-zero shell store.
+     */
+    fun shellSummary(): NativeShellSummaryRecord? = runCatching {
+        val raw = invokeInstance(handle, "shellCardsSummary") ?: return null
+        val total = readLong(raw, "total")
+        val owned = readLong(raw, "ownedTotal")
+        val unread = readLong(raw, "unreadTotal")
+        val globalStatus = aggregateStatusBuckets(readProperty(raw, "byStatus") as? List<*>)
+        val envBuckets = (readProperty(raw, "byEnvironment") as? List<*>).orEmpty().filterNotNull()
+        val machines = LinkedHashMap<String, ThreadsShellMachineCounts>(envBuckets.size)
+        if (envBuckets.size == 1) {
+            val envId = readString(envBuckets[0], "key")
+            if (envId.isNotBlank()) {
+                machines[envId] = toMachineCounts(envId, readLong(envBuckets[0], "count"), globalStatus)
+            }
+        } else if (envBuckets.size > 1) {
+            val readClass = enumConstant(resolveFfiClassName(ffiPackage, "CacheReadClass"), "REQUIRED")
+            val filterClass = requireClass(resolveFfiClassName(ffiPackage, "FfiShellCardCountFilter"))
+            for (bucket in envBuckets) {
+                val envId = readString(bucket, "key")
+                if (envId.isBlank()) continue
+                val generation = UniFFIReflectionSupport.toLongOrNull(
+                    invokeInstance(shellCache, "generation"),
+                ) ?: 0L
+                val filter = constructRecord(filterClass, envId, null, false)
+                val envCounts = invokeInstance(shellCache, "cardsCounts", generation, readClass, filter)
+                    ?: return null
+                val envStatus = aggregateStatusBuckets(readProperty(envCounts, "byStatus") as? List<*>)
+                machines[envId] = toMachineCounts(envId, readLong(bucket, "count"), envStatus)
+            }
+        }
+        NativeShellSummaryRecord(
+            totalCards = total,
+            ownedCards = owned,
+            unreadTotal = unread,
+            archivedCards = globalStatus.archived,
+            totalRunning = globalStatus.running,
+            totalNeedsYou = globalStatus.needsYou,
+            machines = machines,
+        )
+    }.getOrNull()
+
+    /**
+     * Runs Rust's idempotent one-time legacy SQLite import into `shell-store.sqlite` (passing
+     * `conversationsDbPath` into `FfiLegacyImportSources`, `RS-1`).
+     *
+     * Returns `true` once import reaches `COMPLETE` or `IMPORTED_PENDING_CLEANUP`, or `false` if
+     * deferred/interrupted/failed so callers can retry on the next foreground transition.
+     */
+    fun runLegacyShellImportIfNeeded(
+        sources: SQLiteCatalogMetadataProvider.LegacyImportDescriptor,
+        nowMs: Long = System.currentTimeMillis(),
+        ffiPackage: String = this.ffiPackage,
+    ): Boolean = try {
+        SQLiteCatalogMetadataProvider.runLegacyImportOnShellCache(
+            shellCacheHandle = shellCache,
+            descriptor = sources,
+            nowMs = nowMs,
+            ffiPackage = ffiPackage,
+        )
+    } catch (err: Throwable) {
+        GoatCoreLog.w("Legacy shell import deferred/failed: ${err.message ?: err::class.java.simpleName}")
+        false
+    }
+
     override fun openManagedSocket(environmentId: String, options: PenOpenSocketRequest, nowMs: Long) {
         val optsClass = requireClass("$PKG.PenOpenOptions")
         val ffiOpts = constructRecord(
@@ -166,7 +265,7 @@ class UniFFINativeClientBridge private constructor(
                 },
             )
             GoatCoreLog.i("Opening Pen socket via PenTransportManager env=$environmentId socketId=${options.socketId} nodeId=${options.nodeId}")
-            invokeInstance(penTransportHandle, "openSocket", ffiOpts, proxy)
+            invokeInstance(penTransport, "openSocket", ffiOpts, proxy)
         } else {
             GoatCoreLog.w("PenSocketListener class missing; falling back to NativeClientHandle.openManagedSocket env=$environmentId")
             invokeInstance(handle, "openManagedSocket", environmentId, ffiOpts, nowMs)
@@ -200,7 +299,7 @@ class UniFFINativeClientBridge private constructor(
 
     override fun closePenSocket(socketId: String, code: Int, reason: String) {
         runCatching {
-            invokeInstance(penTransportHandle, "closeSocket", socketId, code.toUShort(), reason)
+            invokeInstance(penTransport, "closeSocket", socketId, code.toUShort(), reason)
         }
     }
 
@@ -252,7 +351,7 @@ class UniFFINativeClientBridge private constructor(
     ): NativeRpcOutboundFrame {
         val ffiTopic = constructRecord(requireClass("$PKG.FfiStreamTopic"), environmentId, topic, cursor)
         val raw = invokeInstance(
-            rpcHandle,
+            rpc,
             "subscribe",
             scopeId,
             socketId,
@@ -262,7 +361,7 @@ class UniFFINativeClientBridge private constructor(
         ) ?: error("HostRpcClientHandle.subscribe returned null")
         val outbound = parseOutboundFrame(raw)
         if (sendViaPen) {
-            invokeInstance(penTransportHandle, "sendText", socketId, outbound.payloadJson)
+            invokeInstance(penTransport, "sendText", socketId, outbound.payloadJson)
         }
         return outbound
     }
@@ -272,17 +371,17 @@ class UniFFINativeClientBridge private constructor(
         subscriptionId: String,
         sendViaPen: Boolean,
     ): NativeRpcOutboundFrame? {
-        val raw = invokeInstance(rpcHandle, "unsubscribe", subscriptionId) ?: return null
+        val raw = invokeInstance(rpc, "unsubscribe", subscriptionId) ?: return null
         val outbound = parseOutboundFrame(raw)
         if (sendViaPen) {
             val targetSocket = outbound.socketId.ifBlank { socketId }
-            invokeInstance(penTransportHandle, "sendText", targetSocket, outbound.payloadJson)
+            invokeInstance(penTransport, "sendText", targetSocket, outbound.payloadJson)
         }
         return outbound
     }
 
     override fun sendRawTextFrame(socketId: String, payloadJson: String) {
-        invokeInstance(penTransportHandle, "sendText", socketId, payloadJson)
+        invokeInstance(penTransport, "sendText", socketId, payloadJson)
     }
 
     override fun ingestRawFrame(
@@ -479,11 +578,11 @@ class UniFFINativeClientBridge private constructor(
     override fun queryShellCards(environmentId: String?, limit: Int): List<NativeShellCardRecord> =
         runCatching {
             val generation = UniFFIReflectionSupport.toLongOrNull(
-                invokeInstance(shellCacheHandle, "generation"),
+                invokeInstance(shellCache, "generation"),
             ) ?: 0L
-            val readClass = enumConstant("$PKG.CacheReadClass", "REQUIRED")
+            val readClass = enumConstant(resolveFfiClassName(ffiPackage, "CacheReadClass"), "REQUIRED")
             val query = constructRecord(
-                requireClass("$PKG.FfiShellCardPageQuery"),
+                requireClass(resolveFfiClassName(ffiPackage, "FfiShellCardPageQuery")),
                 environmentId,
                 "thread",
                 null,
@@ -491,7 +590,7 @@ class UniFFINativeClientBridge private constructor(
                 null,
                 limit.toUInt(),
             )
-            val page = invokeInstance(shellCacheHandle, "cardsQueryPage", generation, readClass, query)
+            val page = invokeInstance(shellCache, "cardsQueryPage", generation, readClass, query)
                 ?: return emptyList()
             val items = readProperty(page, "items") as? List<*> ?: return emptyList()
             items.filterNotNull().map { card ->
@@ -530,10 +629,10 @@ class UniFFINativeClientBridge private constructor(
     override fun clearVolatileCache() {
         runCatching {
             val generation = UniFFIReflectionSupport.toLongOrNull(
-                invokeInstance(shellCacheHandle, "generation"),
+                invokeInstance(shellCache, "generation"),
             ) ?: 0L
-            val writeClass = enumConstant("$PKG.CacheWriteClass", "OPTIONAL")
-            invokeInstance(shellCacheHandle, "kvClearVolatile", generation, writeClass)
+            val writeClass = enumConstant(resolveFfiClassName(ffiPackage, "CacheWriteClass"), "OPTIONAL")
+            invokeInstance(shellCache, "kvClearVolatile", generation, writeClass)
         }
     }
 
@@ -562,7 +661,7 @@ class UniFFINativeClientBridge private constructor(
             emptyList<String>(),
             null,
         )
-        invokeInstance(composerOutboxHandle, "enqueueOutboxEntry", request, nowMs)
+        invokeInstance(composerOutbox, "enqueueOutboxEntry", request, nowMs)
         return true
     }
 
@@ -572,7 +671,7 @@ class UniFFINativeClientBridge private constructor(
         nowMs: Long,
         maxEntries: Int,
     ): List<NativeOutboxEntryRecord> =
-        (invokeInstance(composerOutboxHandle, "takeReadyForDispatch", environmentId, socketGeneration, nowMs, maxEntries) as? List<*>)
+        (invokeInstance(composerOutbox, "takeReadyForDispatch", environmentId, socketGeneration, nowMs, maxEntries) as? List<*>)
             ?.filterNotNull()
             ?.map(::parseOutboxEntry)
             ?: emptyList()
@@ -582,13 +681,13 @@ class UniFFINativeClientBridge private constructor(
         newSocketGeneration: Long,
         nowMs: Long,
     ): List<NativeOutboxEntryRecord> =
-        (invokeInstance(composerOutboxHandle, "onSocketReconnected", environmentId, newSocketGeneration, nowMs) as? List<*>)
+        (invokeInstance(composerOutbox, "onSocketReconnected", environmentId, newSocketGeneration, nowMs) as? List<*>)
             ?.filterNotNull()
             ?.map(::parseOutboxEntry)
             ?: emptyList()
 
     override fun ackOutboxDelivered(clientRequestId: String, nowMs: Long) {
-        runCatching { invokeInstance(composerOutboxHandle, "ackDelivered", clientRequestId, nowMs) }
+        runCatching { invokeInstance(composerOutbox, "ackDelivered", clientRequestId, nowMs) }
     }
 
     override fun recordOutboxFailure(
@@ -600,21 +699,21 @@ class UniFFINativeClientBridge private constructor(
     ) {
         val method = if (permanent) "recordPermanentFailure" else "recordTransientFailure"
         runCatching {
-            invokeInstance(composerOutboxHandle, method, clientRequestId, socketGeneration, error, nowMs)
+            invokeInstance(composerOutbox, method, clientRequestId, socketGeneration, error, nowMs)
         }
     }
 
     override fun retryOutboxEntry(entryId: String, nowMs: Long): Boolean =
-        runCatching { invokeInstance(composerOutboxHandle, "retryFailedOutboxEntry", entryId, nowMs) != null }
+        runCatching { invokeInstance(composerOutbox, "retryFailedOutboxEntry", entryId, nowMs) != null }
             .getOrDefault(false)
 
     override fun cancelOutboxEntry(entryId: String, nowMs: Long): Boolean =
-        runCatching { invokeInstance(composerOutboxHandle, "cancelOutboxEntry", entryId, nowMs) != null }
+        runCatching { invokeInstance(composerOutbox, "cancelOutboxEntry", entryId, nowMs) != null }
             .getOrDefault(false)
 
     override fun listOutboxEntries(environmentId: String?): List<NativeOutboxEntryRecord> =
         runCatching {
-            (invokeInstance(composerOutboxHandle, "listOutboxEntries", environmentId, null) as? List<*>)
+            (invokeInstance(composerOutbox, "listOutboxEntries", environmentId, null) as? List<*>)
                 ?.filterNotNull()
                 ?.map(::parseOutboxEntry)
                 ?: emptyList()
@@ -623,8 +722,30 @@ class UniFFINativeClientBridge private constructor(
     override fun willResignActive(nowMs: Long): NativeLifecycleReport =
         parseLifecycleReport(invokeInstance(handle, "willResignActive", nowMs))
 
-    override fun quiesceAndClose(deadlineMs: Long, nowMs: Long): NativeQuiesceReport =
-        parseQuiesceReport(invokeInstance(handle, "quiesceAndClose", deadlineMs, nowMs))
+    override fun quiesceAndClose(deadlineMs: Long, nowMs: Long): NativeQuiesceReport {
+        val raw = if (deadlineMs <= 0L) {
+            try {
+                invokeInstance(handle, "backgroundTimeExpiring", nowMs)
+            } catch (_: NoSuchMethodException) {
+                invokeInstance(handle, "quiesceAndClose", 0L, nowMs)
+            }
+        } else {
+            invokeInstance(handle, "quiesceAndClose", deadlineMs, nowMs)
+        }
+        return parseQuiesceReport(raw)
+    }
+
+    internal fun didEnterBackground(nowMs: Long): NativeQuiesceReport {
+        val raw = try {
+            invokeInstance(handle, "didEnterBackground", nowMs)
+        } catch (_: NoSuchMethodException) {
+            invokeInstance(handle, "quiesceAndClose", DEFAULT_QUIESCE_DEADLINE_MS, nowMs)
+        }
+        return parseQuiesceReport(raw)
+    }
+
+    internal fun backgroundTimeExpiring(nowMs: Long): NativeQuiesceReport =
+        quiesceAndClose(deadlineMs = 0L, nowMs = nowMs)
 
     override fun resumeWrites(nowMs: Long): NativeLifecycleReport =
         parseLifecycleReport(invokeInstance(handle, "resumeWrites", nowMs))
@@ -664,11 +785,77 @@ class UniFFINativeClientBridge private constructor(
         runCatching { invokeStatic(topLevelClass, "canonicalHostWsMethod", method)?.toString() }
             .getOrNull() ?: method
 
+    private data class StatusCounts(
+        val archived: Long = 0L,
+        val running: Long = 0L,
+        val needsYou: Long = 0L,
+    )
+
     companion object {
         internal const val PKG: String = "expo.modules.goatpenrs.core"
+        internal const val DIRECT_HINTS_FILENAME: String = "pen-direct-hints.json"
+        internal const val MIN_PEN_SOCKET_CAP: Int = 64
+        private const val DEFAULT_QUIESCE_DEADLINE_MS: Long = 20L
         private const val TOP_LEVEL_CLASS: String = "$PKG.Goat_client_coreKt"
         private const val HANDLE_CLASS: String = "$PKG.NativeClientHandle"
         private const val PAIRING_SERVICE_CLASS: String = "$PKG.PenPairingService"
+
+        internal fun resolveFfiClassName(ffiPackage: String, simpleName: String): String =
+            if (ffiPackage.endsWith("$")) "$ffiPackage$simpleName" else "$ffiPackage.$simpleName"
+
+        internal fun defaultDirectHintsPath(
+            conversationsDbPath: String,
+            shellStorePath: String? = null,
+            cacheDir: File? = null,
+        ): String {
+            val baseDir = cacheDir
+                ?: shellStorePath?.let { File(it).parentFile }
+                ?: File(conversationsDbPath).parentFile
+            return if (baseDir != null) {
+                File(baseDir, DIRECT_HINTS_FILENAME).absolutePath
+            } else {
+                DIRECT_HINTS_FILENAME
+            }
+        }
+
+        internal fun createForTest(
+            handle: Any,
+            topLevelClass: Class<*> = handle.javaClass,
+            penPairingService: Any? = null,
+            directHintsPath: String? = null,
+            ffiPackage: String = PKG,
+        ): UniFFINativeClientBridge = UniFFINativeClientBridge(
+            handle = handle,
+            topLevelClass = topLevelClass,
+            penPairingService = penPairingService,
+            directHintsPath = directHintsPath,
+            ffiPackage = ffiPackage,
+        )
+
+        private fun toMachineCounts(envId: String, total: Long, status: StatusCounts): ThreadsShellMachineCounts =
+            ThreadsShellMachineCounts(
+                machineId = envId,
+                totalCards = total.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                archivedCards = status.archived.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                runningCards = status.running.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                needsYouCards = status.needsYou.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+            )
+
+        private fun aggregateStatusBuckets(rawBuckets: List<*>?): StatusCounts {
+            if (rawBuckets.isNullOrEmpty()) return StatusCounts()
+            var archived = 0L
+            var running = 0L
+            var needsYou = 0L
+            for (bucket in rawBuckets.filterNotNull()) {
+                val count = readLong(bucket, "count")
+                when (readString(bucket, "key").trim().lowercase()) {
+                    "archived" -> archived += count
+                    "running" -> running += count
+                    "needs_you", "needs_approval", "waiting" -> needsYou += count
+                }
+            }
+            return StatusCounts(archived = archived, running = running, needsYou = needsYou)
+        }
 
         fun isAvailable(): Boolean {
             // Host JVM Robolectric cannot load Android ELF `.so` libraries even when UniFFI
@@ -692,12 +879,18 @@ class UniFFINativeClientBridge private constructor(
             conversationsDbPath: String,
             shellStorePath: String? = null,
             penChannel: PenChannel = PenChannel.RELEASE,
+            directHintsPath: String? = defaultDirectHintsPath(conversationsDbPath, shellStorePath),
         ): UniFFINativeClientBridge {
             val topLevel = requireClass(TOP_LEVEL_CLASS)
             val baseConfig = invokeStatic(topLevel, "defaultNativeClientConfig", conversationsDbPath)
                 ?: error("defaultNativeClientConfig returned null")
             val ffiPenChannel = enumConstant("$PKG.PenChannel", if (penChannel == PenChannel.DEV) "DEV" else "RELEASE")
-            val config = applyConfigOverrides(baseConfig, shellStorePath, ffiPenChannel)
+            val config = applyConfigOverrides(
+                baseConfig = baseConfig,
+                shellStorePath = shellStorePath,
+                ffiPenChannel = ffiPenChannel,
+                directHintsPath = directHintsPath,
+            )
             val handle = constructRecord(requireClass(HANDLE_CLASS), config)
 
             val pairingService = runCatching {
@@ -711,11 +904,8 @@ class UniFFINativeClientBridge private constructor(
                     invokeInstance(it, "setMigrationCleanupComplete", true)
                 }
             }
-            return UniFFINativeClientBridge(handle, topLevel, pairingService)
+            return UniFFINativeClientBridge(handle, topLevel, pairingService, directHintsPath)
         }
-
-        internal const val MIN_PEN_SOCKET_CAP: Int = 64
-        internal const val MAX_PEN_CONFIG_SOCKETS: Int = 256
 
         internal fun applyPairingConfigOverrides(
             basePairCfg: Any,
@@ -740,26 +930,36 @@ class UniFFINativeClientBridge private constructor(
             directHintsPath: String? = null,
         ): Any {
             val penTransport = readProperty(baseConfig, "penTransport")!!
-            val maxActive = maxOf(readInt(penTransport, "maxActiveSockets", MIN_PEN_SOCKET_CAP), MIN_PEN_SOCKET_CAP)
-                .coerceAtMost(MAX_PEN_CONFIG_SOCKETS)
-            val maxPending = maxOf(readInt(penTransport, "maxPendingOpens", MIN_PEN_SOCKET_CAP), MIN_PEN_SOCKET_CAP)
-                .coerceAtMost(MAX_PEN_CONFIG_SOCKETS)
+            // Inherit Rust's RS-3 default socket cap (64+) directly; never impose a lower cap (<64).
+            val currentMaxActive = readInt(penTransport, "maxActiveSockets", MIN_PEN_SOCKET_CAP)
+            val currentMaxPending = readInt(penTransport, "maxPendingOpens", MIN_PEN_SOCKET_CAP)
+            val maxActive = maxOf(currentMaxActive, MIN_PEN_SOCKET_CAP)
+            val maxPending = maxOf(currentMaxPending, MIN_PEN_SOCKET_CAP)
+            val hasPenDirectHints = hasProperty(penTransport, "directHintsPath")
+            val hasConfigDirectHints = hasProperty(baseConfig, "directHintsPath")
 
-            // Prefer mutating UniFFI-generated Kotlin `var` setters directly on the Rust-defaulted
-            // records so newly added Rust fields (e.g. `directHintsPath` from LANE-RS-3) are
-            // preserved automatically without positional constructor coupling. Check writability
-            // up-front so mixed mutable/immutable records are never partially mutated.
+            // Mutate UniFFI-generated Kotlin `var` setters directly on the Rust-defaulted records
+            // so Rust's defaults (including RS-3's 64-socket cap and future fields) are preserved
+            // without positional constructor coupling.
             val canMutateInPlace = hasWritableProperty(penTransport, "channel") &&
-                hasWritableProperty(penTransport, "maxActiveSockets") &&
-                hasWritableProperty(penTransport, "maxPendingOpens") &&
-                (shellStorePath == null || hasWritableProperty(baseConfig, "shellStorePath"))
+                (currentMaxActive >= MIN_PEN_SOCKET_CAP || hasWritableProperty(penTransport, "maxActiveSockets")) &&
+                (currentMaxPending >= MIN_PEN_SOCKET_CAP || hasWritableProperty(penTransport, "maxPendingOpens")) &&
+                (shellStorePath == null || hasWritableProperty(baseConfig, "shellStorePath")) &&
+                (directHintsPath == null || !hasPenDirectHints || hasWritableProperty(penTransport, "directHintsPath")) &&
+                (directHintsPath == null || !hasConfigDirectHints || hasWritableProperty(baseConfig, "directHintsPath"))
             if (canMutateInPlace) {
                 writeProperty(penTransport, "channel", ffiPenChannel)
-                writeProperty(penTransport, "maxActiveSockets", maxActive)
-                writeProperty(penTransport, "maxPendingOpens", maxPending)
+                if (currentMaxActive < MIN_PEN_SOCKET_CAP) {
+                    writeProperty(penTransport, "maxActiveSockets", maxActive)
+                }
+                if (currentMaxPending < MIN_PEN_SOCKET_CAP) {
+                    writeProperty(penTransport, "maxPendingOpens", maxPending)
+                }
                 if (directHintsPath != null) {
-                    writeProperty(penTransport, "directHintsPath", directHintsPath)
-                    if (hasWritableProperty(baseConfig, "directHintsPath")) {
+                    if (hasPenDirectHints) {
+                        writeProperty(penTransport, "directHintsPath", directHintsPath)
+                    }
+                    if (hasConfigDirectHints) {
                         writeProperty(baseConfig, "directHintsPath", directHintsPath)
                     }
                 }
@@ -770,47 +970,19 @@ class UniFFINativeClientBridge private constructor(
                 return baseConfig
             }
 
-            val hasDirectHints = hasProperty(penTransport, "directHintsPath")
-            val resolvedDirectHints = directHintsPath ?: readNullableString(penTransport, "directHintsPath")
-            val updatedPenTransport = if (hasDirectHints) {
-                runCatching {
-                    constructRecord(
-                        penTransport.javaClass,
-                        ffiPenChannel,
-                        readProperty(penTransport, "pqMode"),
-                        readBoolean(penTransport, "enforceSocketCap", true),
-                        maxActive,
-                        maxPending,
-                        readBoolean(penTransport, "allowLoopbackDirect", false),
-                        readBoolean(penTransport, "enforceRelayAllowlist", true),
-                        resolvedDirectHints,
-                    )
-                }.getOrElse {
-                    constructRecord(
-                        penTransport.javaClass,
-                        ffiPenChannel,
-                        readProperty(penTransport, "pqMode"),
-                        readBoolean(penTransport, "enforceSocketCap", true),
-                        maxActive,
-                        maxPending,
-                        readBoolean(penTransport, "allowLoopbackDirect", false),
-                        readBoolean(penTransport, "enforceRelayAllowlist", true),
-                    )
-                }
-            } else {
-                constructRecord(
-                    penTransport.javaClass,
-                    ffiPenChannel,
-                    readProperty(penTransport, "pqMode"),
-                    readBoolean(penTransport, "enforceSocketCap", true),
-                    maxActive,
-                    maxPending,
-                    readBoolean(penTransport, "allowLoopbackDirect", false),
-                    readBoolean(penTransport, "enforceRelayAllowlist", true),
-                )
-            }
-            return constructRecord(
-                baseConfig.javaClass,
+            val penArgs = mutableListOf<Any?>(
+                ffiPenChannel,
+                readProperty(penTransport, "pqMode"),
+                readBoolean(penTransport, "enforceSocketCap", true),
+                maxActive,
+                maxPending,
+                readBoolean(penTransport, "allowLoopbackDirect", false),
+                readBoolean(penTransport, "enforceRelayAllowlist", true),
+            )
+            if (hasPenDirectHints) penArgs += (directHintsPath ?: readNullableString(penTransport, "directHintsPath"))
+            val updatedPenTransport = constructRecord(penTransport.javaClass, *penArgs.toTypedArray())
+
+            val cfgArgs = mutableListOf<Any?>(
                 readString(baseConfig, "conversationsDbPath"),
                 shellStorePath ?: readNullableString(baseConfig, "shellStorePath"),
                 readProperty(baseConfig, "engine"),
@@ -818,6 +990,8 @@ class UniFFINativeClientBridge private constructor(
                 readProperty(baseConfig, "shellCache"),
                 updatedPenTransport,
             )
+            if (hasConfigDirectHints) cfgArgs += (directHintsPath ?: readNullableString(baseConfig, "directHintsPath"))
+            return constructRecord(baseConfig.javaClass, *cfgArgs.toTypedArray())
         }
     }
 }

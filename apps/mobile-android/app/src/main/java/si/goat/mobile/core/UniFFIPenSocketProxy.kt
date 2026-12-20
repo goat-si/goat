@@ -7,6 +7,7 @@ import si.goat.mobile.core.UniFFIReflectionSupport.readNullableString
 import si.goat.mobile.core.UniFFIReflectionSupport.readString
 import java.lang.reflect.Proxy
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -32,20 +33,31 @@ import java.util.concurrent.atomic.AtomicLong
 internal object UniFFIPenSocketProxy {
 
     /**
-     * Lock-free FIFO serializing executor backed by a shared multi-thread [workerPool].
-     * Guarantees strict per-key FIFO ordering without head-of-line blocking other keys, and yields
-     * its worker back to the pool every [maxTasksPerQuantum] tasks so a chatty socket cannot starve
-     * other machines when active machines exceed pool size.
+     * Lock-free dual-lane FIFO serializing executor backed by a shared multi-thread [workerPool].
+     * Guarantees strict per-key FIFO ordering within each lane without head-of-line blocking other
+     * keys, drains [urgentQueue] (`onOpen`, `onClose`, `rpc_response`, `phone_hello`, `ping`,
+     * `memory_status`, active thread deltas) strictly ahead of [bulkQueue] (`card_*`, `bot_*`,
+     * `inbox`, `fleet*`, `projects`) so interactive RPC replies never starve behind 20-host
+     * `card_changed` bursts, and yields its worker back to the pool every [maxTasksPerQuantum]
+     * tasks so a chatty socket cannot starve other machines.
      */
     internal class PerKeySerializingExecutor(
         private val workerPool: Executor,
         private val maxTasksPerQuantum: Int = 16,
     ) : Executor {
-        private val queue = ConcurrentLinkedQueue<Runnable>()
+        private val urgentQueue = ConcurrentLinkedQueue<Runnable>()
+        private val bulkQueue = ConcurrentLinkedQueue<Runnable>()
         private val scheduled = AtomicBoolean(false)
 
-        override fun execute(command: Runnable) {
-            queue.add(command)
+        override fun execute(command: Runnable) = executeUrgent(command)
+
+        fun executeUrgent(command: Runnable) {
+            urgentQueue.add(command)
+            scheduleDrain()
+        }
+
+        fun executeBulk(command: Runnable) {
+            bulkQueue.add(command)
             scheduleDrain()
         }
 
@@ -56,13 +68,13 @@ internal object UniFFIPenSocketProxy {
                     try {
                         var processed = 0
                         while (processed < maxTasksPerQuantum) {
-                            val next = queue.poll() ?: break
+                            val next = urgentQueue.poll() ?: bulkQueue.poll() ?: break
                             next.run()
                             processed += 1
                         }
                     } finally {
                         scheduled.set(false)
-                        if (!queue.isEmpty()) {
+                        if (!urgentQueue.isEmpty() || !bulkQueue.isEmpty()) {
                             try {
                                 scheduleDrain()
                             } catch (_: RejectedExecutionException) {
@@ -80,6 +92,33 @@ internal object UniFFIPenSocketProxy {
 
     internal val pingJsonParseCount = AtomicLong(0L)
 
+    /**
+     * Classifies high-volume workspace broadcast frames that can be deprioritized behind urgent
+     * RPC replies, `phone_hello`, `memory_status`, and live thread streaming deltas on a single
+     * socket without violating FIFO ordering among bulk workspace updates (Build 7 P0 burst guard).
+     */
+    internal fun isBulkInboundFrameType(topType: String?): Boolean = when (topType) {
+        "card_changed",
+        "cards_changed",
+        "card_removed",
+        "cards_reset",
+        "cards_caught_up",
+        "card_page",
+        "bot_changed",
+        "bots_changed",
+        "bot_removed",
+        "bots_reset",
+        "inbox",
+        "fleet",
+        "fleet_summary",
+        "fleet_delta",
+        "projects",
+        "host_status",
+        "settings",
+        -> true
+        else -> false
+    }
+
     fun build(
         listenerInterface: Class<*>,
         environmentId: String,
@@ -91,6 +130,7 @@ internal object UniFFIPenSocketProxy {
         onInboundFrame: (socketId: String, text: String) -> Unit,
     ): Any {
         val attachmentEpoch = AtomicLong(0L)
+        val closedSockets = ConcurrentHashMap.newKeySet<String>()
         return Proxy.newProxyInstance(
             listenerInterface.classLoader,
             arrayOf(listenerInterface),
@@ -104,7 +144,8 @@ internal object UniFFIPenSocketProxy {
                     val socketId = args?.getOrNull(0)?.toString().orEmpty()
                     val path = args?.getOrNull(2)?.toString().orEmpty()
                     val nowMs = System.currentTimeMillis()
-                    dispatchOffJnaThread(callbackExecutor) {
+                    if (socketId.isNotBlank()) closedSockets.remove(socketId)
+                    dispatchOffJnaThread(callbackExecutor, bulk = false) {
                         runCatching {
                             val epoch = onAttach(socketId, nowMs)
                             attachmentEpoch.set(epoch)
@@ -118,13 +159,17 @@ internal object UniFFIPenSocketProxy {
                 name == "onTextFrame" || name.startsWith("onTextFrame-") -> {
                     val socketId = args?.getOrNull(0)?.toString().orEmpty()
                     val text = args?.getOrNull(2)?.toString().orEmpty()
-                    if (text.isNotBlank()) {
-                        dispatchOffJnaThread(callbackExecutor) {
+                    if (text.isNotBlank() && (socketId.isBlank() || !closedSockets.contains(socketId))) {
+                        val topType = extractTopLevelFrameType(text)
+                        val bulk = isBulkInboundFrameType(topType)
+                        dispatchOffJnaThread(callbackExecutor, bulk = bulk) {
+                            if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
                             handleFrame(
                                 environmentId = environmentId,
                                 socketId = socketId,
                                 epoch = attachmentEpoch.get(),
                                 text = text,
+                                preScannedTopType = topType,
                                 onIngest = onIngest,
                                 onSendRaw = onSendRaw,
                                 onInboundFrame = onInboundFrame,
@@ -136,15 +181,19 @@ internal object UniFFIPenSocketProxy {
                 name == "onBinaryFrame" || name.startsWith("onBinaryFrame-") -> {
                     val socketId = args?.getOrNull(0)?.toString().orEmpty()
                     val data = args?.getOrNull(2) as? ByteArray
-                    if (data != null && data.isNotEmpty()) {
+                    if (data != null && data.isNotEmpty() && (socketId.isBlank() || !closedSockets.contains(socketId))) {
                         val text = String(data, StandardCharsets.UTF_8)
                         if (text.isNotBlank()) {
-                            dispatchOffJnaThread(callbackExecutor) {
+                            val topType = extractTopLevelFrameType(text)
+                            val bulk = isBulkInboundFrameType(topType)
+                            dispatchOffJnaThread(callbackExecutor, bulk = bulk) {
+                                if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
                                 handleFrame(
                                     environmentId = environmentId,
                                     socketId = socketId,
                                     epoch = attachmentEpoch.get(),
                                     text = text,
+                                    preScannedTopType = topType,
                                     onIngest = onIngest,
                                     onSendRaw = onSendRaw,
                                     onInboundFrame = onInboundFrame,
@@ -164,7 +213,8 @@ internal object UniFFIPenSocketProxy {
                         val refusalReason = readNullableString(event, "refusalReason")
                         val error = readNullableString(event, "error")
                         val nowMs = System.currentTimeMillis()
-                        dispatchOffJnaThread(callbackExecutor) {
+                        if (socketId.isNotBlank()) closedSockets.add(socketId)
+                        dispatchOffJnaThread(callbackExecutor, bulk = false) {
                             GoatCoreLog.w(
                                 "Pen socket closed env=$environmentId socketId=$socketId code=$code " +
                                     "clean=$clean refusalReason=$refusalReason reason=$reason error=$error",
@@ -183,9 +233,15 @@ internal object UniFFIPenSocketProxy {
         }
     }
 
-    private fun dispatchOffJnaThread(executor: Executor, task: () -> Unit) {
+    private fun dispatchOffJnaThread(executor: Executor, bulk: Boolean = false, task: () -> Unit) {
         try {
-            executor.execute(task)
+            if (bulk && executor is PerKeySerializingExecutor) {
+                executor.executeBulk(task)
+            } else if (executor is PerKeySerializingExecutor) {
+                executor.executeUrgent(task)
+            } else {
+                executor.execute(task)
+            }
         } catch (_: RejectedExecutionException) {
             // Bridge is shutting down; drop trailing native callback cleanly.
         }
@@ -309,12 +365,13 @@ internal object UniFFIPenSocketProxy {
         socketId: String,
         epoch: Long,
         text: String,
+        preScannedTopType: String? = null,
         onIngest: (socketId: String, epoch: Long, text: String, nowMs: Long) -> Unit,
         onSendRaw: (socketId: String, payloadJson: String) -> Unit,
         onInboundFrame: (socketId: String, text: String) -> Unit,
     ) {
         if (text.isBlank()) return
-        val topType = extractTopLevelFrameType(text)
+        val topType = preScannedTopType ?: extractTopLevelFrameType(text)
         val pong = if (topType == "ping" || topType == null) buildPongReplyIfPing(text) else null
         if (pong != null) {
             runCatching { onSendRaw(socketId, pong) }

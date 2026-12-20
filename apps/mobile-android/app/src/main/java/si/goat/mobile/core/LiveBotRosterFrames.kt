@@ -49,7 +49,7 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
     val model = row.optJSONObject("defaultModelSelection")?.takeIf {
         it.string("instanceId") != null && it.string("model") != null
     }
-    val rawImageUrl = face?.string("imageUrl")?.trim()?.takeIf(avatarPath::matches)
+    val rawImageUrl = face?.string("imageUrl")?.let(::validateBotAvatarPath)
     val rawImageCrop = face?.string("imageCrop")?.trim()?.takeIf { it in setOf("circle", "rounded", "square") }
     val rawAvatar = if (face?.optBoolean("goat") == true) "goat" else face?.string("shape")?.trim().orEmpty()
     val chatTabs = buildList {
@@ -295,4 +295,309 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
 }
 
 internal fun JSONObject.string(key: String) = (opt(key) as? String)?.takeIf { it.isNotBlank() }
-internal val avatarPath = Regex("/api/bots/avatars/av_[0-9a-f]{32}\\.(png|jpe?g|webp|gif)")
+
+/**
+ * Single canonical bridge to Rust `mobile_ui_contracts_ffi` (`LANE-RS-8`:
+ * `validate_bot_avatar_path`, `is_valid_bot_avatar_path`).
+ *
+ * Routes production Android calls through UniFFI `expo.modules.goatpenrs.core.Goat_client_coreKt`
+ * and uses an exact zero-regex pure-JVM port ONLY when the native `.so` / bindings are absent
+ * (Robolectric/JVM unit tests). When Rust is loaded and rejects a path with `FfiBotAvatarPathError`,
+ * the rejection is authoritative and NEVER falls back to Kotlin.
+ */
+internal object BotAvatarPathContract {
+    private const val TOP_LEVEL_CLASS: String = "${UniFFINativeClientBridge.PKG}.Goat_client_coreKt"
+    private const val MAX_BOT_AVATAR_PATH_BYTES: Int = 2048
+    private val ALLOWED_PREFIXES = arrayOf("/api/bots/avatars/", "/api/media-gen/file/")
+    private val ALLOWED_EXTENSIONS = arrayOf("png", "jpg", "jpeg", "webp", "gif")
+
+    @Volatile
+    private var validateOverride: ((String) -> String?)? = null
+
+    @Volatile
+    private var isValidOverride: ((String) -> Boolean)? = null
+
+    internal fun setRuntimeOverrideForTests(
+        validate: ((String) -> String?)?,
+        isValid: ((String) -> Boolean)?,
+    ) {
+        validateOverride = validate
+        isValidOverride = isValid
+    }
+
+    internal fun resetForTests() {
+        validateOverride = null
+        isValidOverride = null
+    }
+
+    fun validate(path: String): String? {
+        validateOverride?.let { return it(path) }
+        if (UniFFINativeClientBridge.isAvailable()) {
+            val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
+            if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "validateBotAvatarPath", 1) != null) {
+                return try {
+                    UniFFIReflectionSupport.invokeStatic(topLevel, "validateBotAvatarPath", path)?.toString()
+                } catch (e: UnsatisfiedLinkError) {
+                    validateFallback(path)
+                } catch (e: ClassNotFoundException) {
+                    validateFallback(path)
+                } catch (e: NoSuchMethodException) {
+                    validateFallback(path)
+                } catch (_: Throwable) {
+                    // Authoritative Rust FfiBotAvatarPathError rejection: never fall back.
+                    null
+                }
+            }
+        }
+        return validateFallback(path)
+    }
+
+    fun isValid(path: String): Boolean {
+        isValidOverride?.let { return it(path) }
+        if (UniFFINativeClientBridge.isAvailable()) {
+            val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
+            if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "isValidBotAvatarPath", 1) != null) {
+                return try {
+                    UniFFIReflectionSupport.invokeStatic(topLevel, "isValidBotAvatarPath", path) as? Boolean ?: false
+                } catch (e: UnsatisfiedLinkError) {
+                    validateFallback(path) != null
+                } catch (e: ClassNotFoundException) {
+                    validateFallback(path) != null
+                } catch (e: NoSuchMethodException) {
+                    validateFallback(path) != null
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        }
+        return validateFallback(path) != null
+    }
+
+    private fun validateFallback(path: String): String? {
+        if (path.length > MAX_BOT_AVATAR_PATH_BYTES) return null
+        for (i in path.indices) {
+            val code = path[i].code
+            if (code < 0x20 || code >= 0x7F) return null
+        }
+        val trimmed = path.trim { it == ' ' }
+        if (trimmed.isEmpty()) return null
+        for (i in trimmed.indices) {
+            if (trimmed[i].code <= 0x20) return null
+        }
+        if (trimmed.contains('\\') ||
+            trimmed.contains("..") ||
+            trimmed.contains("://") ||
+            trimmed.contains('#') ||
+            trimmed.contains("//")
+        ) {
+            return null
+        }
+        val qIdx = trimmed.indexOf('?')
+        val pathPart = if (qIdx >= 0) trimmed.substring(0, qIdx) else trimmed
+        val queryPart = if (qIdx >= 0) trimmed.substring(qIdx + 1) else null
+
+        val prefix = ALLOWED_PREFIXES.firstOrNull { pathPart.startsWith(it) } ?: return null
+        val remainder = pathPart.substring(prefix.length)
+        if (remainder.isEmpty() || remainder.startsWith('/') || remainder.endsWith('/')) return null
+
+        var lastSegment = ""
+        for (segment in remainder.split('/')) {
+            if (segment.isEmpty() || segment.startsWith('.') || segment.endsWith('.')) return null
+            for (ch in segment) {
+                val ok = (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '.' || ch == '_' || ch == '-'
+                if (!ok) return null
+            }
+            lastSegment = segment
+        }
+        val dotIdx = lastSegment.lastIndexOf('.')
+        if (dotIdx <= 0 || dotIdx == lastSegment.lastIndex) return null
+        val stem = lastSegment.substring(0, dotIdx)
+        val ext = lastSegment.substring(dotIdx + 1)
+        if (stem.startsWith('.') || stem.endsWith('.')) return null
+        if (ALLOWED_EXTENSIONS.none { it.equals(ext, ignoreCase = true) }) return null
+
+        if (queryPart != null && !isValidAvatarQuery(queryPart)) return null
+        return trimmed
+    }
+
+    private fun isValidAvatarQuery(query: String): Boolean {
+        if (query.isEmpty() || query.contains('?')) return false
+        for (pair in query.split('&')) {
+            if (pair.isEmpty()) return false
+            val eqIdx = pair.indexOf('=')
+            val key = if (eqIdx >= 0) pair.substring(0, eqIdx) else pair
+            if (key.isEmpty()) return false
+            var i = 0
+            while (i < pair.length) {
+                val ch = pair[i]
+                if (ch == '%') {
+                    if (i + 2 >= pair.length) return false
+                    val h1 = hexNibble(pair[i + 1])
+                    val h2 = hexNibble(pair[i + 2])
+                    if (h1 < 0 || h2 < 0) return false
+                    val decoded = (h1 shl 4) or h2
+                    if (decoded <= 0x20 ||
+                        decoded >= 0x7F ||
+                        decoded == '.'.code ||
+                        decoded == '/'.code ||
+                        decoded == '\\'.code ||
+                        decoded == '#'.code ||
+                        decoded == '%'.code ||
+                        decoded == '?'.code
+                    ) {
+                        return false
+                    }
+                    i += 3
+                    continue
+                }
+                val ok = (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') ||
+                    ch == '.' || ch == '_' || ch == '-' || ch == '~' || ch == '='
+                if (!ok) return false
+                i++
+            }
+        }
+        return true
+    }
+
+    private fun hexNibble(ch: Char): Int = when (ch) {
+        in '0'..'9' -> ch - '0'
+        in 'a'..'f' -> ch - 'a' + 10
+        in 'A'..'F' -> ch - 'A' + 10
+        else -> -1
+    }
+}
+
+internal fun validateBotAvatarPath(path: String): String? = BotAvatarPathContract.validate(path)
+
+internal fun isValidBotAvatarPath(path: String): Boolean = BotAvatarPathContract.isValid(path)
+
+/** Compatibility facade for sibling callers; delegates strictly to Rust [isValidBotAvatarPath]. */
+internal object avatarPath {
+    fun matches(input: CharSequence): Boolean = isValidBotAvatarPath(input.toString())
+}
+
+/** Mirror of Rust `FfiDerivedBotFace` (`LANE-RS-8`: `derive_bot_face`). */
+internal data class RustDerivedBotFace(
+    val shape: String,
+    val shapeIndex: Int,
+    val paletteId: String,
+    val paletteIndex: Int,
+    val accentHex: String,
+    val accentForegroundHex: String,
+    val isGoat: Boolean,
+)
+
+/**
+ * Canonical bridge to Rust `mobile_ui_contracts_ffi::derive_bot_face` (`LANE-RS-8`).
+ * Routes production Android calls through UniFFI `Goat_client_coreKt.deriveBotFace` and
+ * falls back to an exact FNV-1a UTF-16 port only when native `.so` is absent in pure JVM tests.
+ */
+internal object BotFaceContractBridge {
+    private const val TOP_LEVEL_CLASS: String = "${UniFFINativeClientBridge.PKG}.Goat_client_coreKt"
+
+    private val SHAPES = arrayOf(
+        "round", "squircle", "bean", "pebble", "hex", "tri", "cloud", "flower",
+        "drop", "diamond", "shield", "tall", "cat", "star", "clover", "ghost",
+    )
+
+    private val COLORS = arrayOf(
+        "zinc" to "#18181B",
+        "slate" to "#5F6672",
+        "stone" to "#8C8279",
+        "clay" to "#B4644A",
+        "ember" to "#E9782F",
+        "wheat" to "#D6A23F",
+        "moss" to "#5C9A57",
+        "glacier" to "#3E9DA0",
+        "goat" to "#1B4ED8",
+        "dusk" to "#7259D6",
+        "heather" to "#BE5A97",
+    )
+
+    @Volatile
+    private var runtimeOverride: ((String) -> RustDerivedBotFace)? = null
+
+    internal fun setRuntimeOverrideForTests(override: ((String) -> RustDerivedBotFace)?) {
+        runtimeOverride = override
+    }
+
+    internal fun resetForTests() {
+        runtimeOverride = null
+    }
+
+    fun deriveBotFace(botId: String): RustDerivedBotFace {
+        runtimeOverride?.let { return it(botId) }
+        if (UniFFINativeClientBridge.isAvailable()) {
+            val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
+            if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "deriveBotFace", 1) != null) {
+                val raw = runCatching {
+                    UniFFIReflectionSupport.invokeStatic(topLevel, "deriveBotFace", botId)
+                }.getOrNull()
+                if (raw != null) {
+                    val shape = UniFFIReflectionSupport.readString(raw, "shape")
+                    val accentHex = UniFFIReflectionSupport.readString(raw, "accentHex")
+                    if (shape.isNotEmpty() && accentHex.isNotEmpty()) {
+                        return RustDerivedBotFace(
+                            shape = shape,
+                            shapeIndex = UniFFIReflectionSupport.readInt(raw, "shapeIndex"),
+                            paletteId = UniFFIReflectionSupport.readString(raw, "paletteId"),
+                            paletteIndex = UniFFIReflectionSupport.readInt(raw, "paletteIndex"),
+                            accentHex = accentHex,
+                            accentForegroundHex = UniFFIReflectionSupport.readString(raw, "accentForegroundHex", "#FFFFFF"),
+                            isGoat = UniFFIReflectionSupport.readBoolean(raw, "isGoat", false),
+                        )
+                    }
+                }
+            }
+        }
+        return deriveBotFaceFallback(botId)
+    }
+
+    internal fun isExplicitHexColor(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.length != 7 || trimmed[0] != '#') return null
+        for (i in 1..6) {
+            val c = trimmed[i]
+            val hex = (c in '0'..'9') || (c in 'a'..'f') || (c in 'A'..'F')
+            if (!hex) return null
+        }
+        return trimmed
+    }
+
+    private fun deriveBotFaceFallback(botId: String): RustDerivedBotFace {
+        var hash: UInt = 2_166_136_261u
+        for (i in botId.indices) {
+            hash = (hash xor botId[i].code.toUInt()) * 16_777_619u
+        }
+        val shapeCount = SHAPES.size.toUInt()
+        val colorCount = COLORS.size.toUInt()
+        val shapeIndex = (hash % shapeCount).toInt()
+        val paletteIndex = ((hash / shapeCount) % colorCount).toInt()
+        val shape = SHAPES.getOrElse(shapeIndex) { "squircle" }
+        val (paletteId, accentHex) = COLORS.getOrElse(paletteIndex) { "zinc" to "#18181B" }
+        val lum = relativeLuminanceHex(accentHex)
+        val contrastBlack = (lum + 0.05) / 0.05
+        val contrastWhite = 1.05 / (lum + 0.05)
+        val fgHex = if (contrastBlack >= contrastWhite) "#000000" else "#FFFFFF"
+        return RustDerivedBotFace(
+            shape = shape,
+            shapeIndex = shapeIndex,
+            paletteId = paletteId,
+            paletteIndex = paletteIndex,
+            accentHex = accentHex,
+            accentForegroundHex = fgHex,
+            isGoat = false,
+        )
+    }
+
+    private fun relativeLuminanceHex(hex: String): Double {
+        val rgb = hex.removePrefix("#").toIntOrNull(16) ?: return 0.0
+        fun lin(c: Int): Double {
+            val s = c / 255.0
+            return if (s <= 0.04045) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * lin((rgb ushr 16) and 0xFF) +
+            0.7152 * lin((rgb ushr 8) and 0xFF) +
+            0.0722 * lin(rgb and 0xFF)
+    }
+}

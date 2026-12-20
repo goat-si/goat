@@ -6,6 +6,8 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.core.*
@@ -48,8 +50,31 @@ internal class MemoryController(private val client: GoatMemoryClient?, private v
         loadJob = scope.launch {
             if (client == null) { state = MemoryLoad.Unavailable; return@launch }
             try {
-                val status = try { withTimeoutOrNull(3_000) { client.memoryStatus(id) } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                val files = client.memoryListFiles(id)
+                // Build 7 P0: overlap `subscribe_memory` (`memoryStatus`) with `memory_list_files`
+                // so a slow/absent `memory_status` frame never stalls file listing by 3s.
+                val (status, files) = coroutineScope {
+                    val statusDeferred = async {
+                        try {
+                            withTimeoutOrNull(3_000L) { client.memoryStatus(id) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    val loadedFiles = client.memoryListFiles(id)
+                    val resolvedStatus = try {
+                        withTimeoutOrNull(MEMORY_STATUS_POST_FILES_GRACE_MS) { statusDeferred.await() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    } ?: run {
+                        statusDeferred.cancel()
+                        null
+                    }
+                    resolvedStatus to loadedFiles
+                }
                 state = MemoryLoad.Ready(status, files)
                 if (resume != null && readerRevision == resumeRevision) {
                     val authorized = files.firstOrNull { it.path == resume.path }
@@ -74,4 +99,8 @@ internal class MemoryController(private val client: GoatMemoryClient?, private v
     }
     fun closeReader() { readJob?.cancel(); readerRevision++; reader = MemoryReader.Closed }
     fun cancel() { loadJob?.cancel(); readJob?.cancel() }
+
+    private companion object {
+        const val MEMORY_STATUS_POST_FILES_GRACE_MS: Long = 250L
+    }
 }

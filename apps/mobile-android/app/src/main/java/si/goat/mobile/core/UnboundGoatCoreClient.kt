@@ -7,7 +7,9 @@ import kotlinx.coroutines.flow.update
 
 /**
  * Honest default binding used before `M1-INT` UniFFI `.so` + Kotlin bindings and `M2-A`
- * `native/android/libs` modules are linked. Never fabricates fake host data or fake remote success.
+ * `native/android/libs` modules are linked. Never fabricates fake host data or fake remote success,
+ * and inherits [GoatCoreClient] superinterface not-attached defaults (`HOST_CALL_NOT_ATTACHED`,
+ * `USAGE_NOT_ATTACHED_REASON`, `PALETTE_HOST_NOT_ATTACHED`).
  */
 class UnboundGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.fromBuildConfig(),
@@ -35,13 +37,8 @@ class UnboundGoatCoreClient(
         ),
     )
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
-
     override val supportsNewTaskCatalog: Boolean = false
-
-    private val _pairingState = MutableStateFlow<PairingState>(
-        PairingState.Unbound(unboundReason),
-    )
-    override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
+    override val pairingState: StateFlow<PairingState> = MutableStateFlow<PairingState>(PairingState.Unbound(unboundReason)).asStateFlow()
 
     private val preferencesLock = Any()
     private val _preferences = MutableStateFlow(preferencesStore?.load() ?: AppPreferences())
@@ -51,130 +48,57 @@ class UnboundGoatCoreClient(
     private val emptyDelta = MutableStateFlow("").asStateFlow()
 
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = emptyThread
-
     override fun observeStreamingDelta(threadId: String): StateFlow<String> = emptyDelta
 
-    override suspend fun refreshWorkspace(): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
+    private fun unavailable(): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
+    private fun <T> unavailableValue(): CoreValueResult<T> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
 
-    override suspend fun submitPairingLink(rawLink: String): CoreActionResult {
-        if (rawLink.isBlank()) {
-            return CoreActionResult.Rejected("Enter a GOAT 2 pairing link or code.")
+    private fun updatePreferences(transform: (AppPreferences) -> AppPreferences): CoreActionResult {
+        synchronized(preferencesLock) {
+            val next = transform(_preferences.value)
+            _preferences.value = next
+            preferencesStore?.save(next)
         }
-        return CoreActionResult.Unavailable(unboundReason)
-    }
-
-    override suspend fun switchActiveHost(hostId: String): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun reconnectActiveHost(): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun disconnectHost(hostId: String): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun removeHost(hostId: String): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun createThread(
-        title: String?,
-        botId: String?,
-    ): Pair<CoreActionResult, String?> = CoreActionResult.Unavailable(unboundReason) to null
-
-    override suspend fun toggleThreadPin(threadId: String): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun setThreadArchived(threadId: String, archived: Boolean): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun loadMoreThreads(): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun answerInboxQuestion(itemId: String, answer: String): CoreActionResult {
-        if (answer.isBlank()) {
-            return CoreActionResult.Rejected("Enter an answer before submitting.")
-        }
-        return CoreActionResult.Unavailable(unboundReason)
-    }
-
-    override suspend fun snoozeInboxItem(itemId: String, durationLabel: String): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun unsnoozeInboxItem(itemId: String): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun markInboxItemRead(itemId: String): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun markAllInboxRead(): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun sendMessage(threadId: String, text: String): CoreActionResult {
-        if (text.isBlank()) {
-            return CoreActionResult.Rejected("Message text cannot be empty.")
-        }
-        return CoreActionResult.Unavailable(unboundReason)
-    }
-
-    override suspend fun sendMessageWithOptions(
-        threadId: String,
-        text: String,
-        selection: ComposerSelection,
-        attachments: List<ComposerAttachment>,
-    ): CoreActionResult {
-        if (text.isBlank() && attachments.isEmpty()) {
-            return CoreActionResult.Rejected("Message text cannot be empty.")
-        }
-        return CoreActionResult.Unavailable(unboundReason)
-    }
-
-    override suspend fun stopThreadRun(threadId: String): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun updateComposerSelection(
-        threadId: String,
-        selection: ComposerSelection,
-    ): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
-    override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
-    override suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
-    override suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> = CoreActionResult.Unavailable(unboundReason) to null
-    override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
-    override suspend fun respondToInlineApproval(
-        threadId: String,
-        approvalId: String,
-        approve: Boolean,
-    ): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun answerInlineAsk(
-        threadId: String,
-        askId: String,
-        answer: String,
-        attachments: List<ComposerAttachment>,
-    ): CoreActionResult {
-        if (answer.isBlank() && attachments.isEmpty()) {
-            return CoreActionResult.Rejected("Select or type an answer first.")
-        }
-        return CoreActionResult.Unavailable(unboundReason)
-    }
-
-    override suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun cancelOutboxItem(threadId: String, outboxId: String): CoreActionResult =
-        CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun clearThreadUnreadBelow(threadId: String): CoreActionResult =
-        CoreActionResult.Accepted
-
-    override suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult {
-        updatePreferences { it.copy(themeMode = mode) }
         return CoreActionResult.Accepted
     }
+
+    override suspend fun refreshWorkspace() = unavailable()
+    override suspend fun submitPairingLink(rawLink: String) =
+        if (rawLink.isBlank()) CoreActionResult.Rejected("Enter a GOAT 2 pairing link or code.") else unavailable()
+    override suspend fun switchActiveHost(hostId: String) = unavailable()
+    override suspend fun reconnectActiveHost() = unavailable()
+    override suspend fun disconnectHost(hostId: String) = unavailable()
+    override suspend fun removeHost(hostId: String) = unavailable()
+    override suspend fun createThread(title: String?, botId: String?) = unavailable() to null
+    override suspend fun toggleThreadPin(threadId: String) = unavailable()
+    override suspend fun setThreadArchived(threadId: String, archived: Boolean) = unavailable()
+    override suspend fun loadMoreThreads() = unavailable()
+    override suspend fun respondToInboxItem(itemId: String, approve: Boolean) = unavailable()
+    override suspend fun answerInboxQuestion(itemId: String, answer: String) =
+        if (answer.isBlank()) CoreActionResult.Rejected("Enter an answer before submitting.") else unavailable()
+    override suspend fun snoozeInboxItem(itemId: String, durationLabel: String) = unavailable()
+    override suspend fun unsnoozeInboxItem(itemId: String) = unavailable()
+    override suspend fun markInboxItemRead(itemId: String) = unavailable()
+    override suspend fun markAllInboxRead() = unavailable()
+    override suspend fun sendMessage(threadId: String, text: String) =
+        if (text.isBlank()) CoreActionResult.Rejected("Message text cannot be empty.") else unavailable()
+    override suspend fun sendMessageWithOptions(threadId: String, text: String, selection: ComposerSelection, attachments: List<ComposerAttachment>) =
+        if (text.isBlank() && attachments.isEmpty()) CoreActionResult.Rejected("Message text cannot be empty.") else unavailable()
+    override suspend fun stopThreadRun(threadId: String) = unavailable()
+    override suspend fun updateComposerSelection(threadId: String, selection: ComposerSelection) = unavailable()
+    override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision) = unavailable()
+    override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>) = unavailable()
+    override suspend fun dismissUserInput(threadId: String, requestId: String) = unavailable()
+    override suspend fun forkThreadFromMessage(threadId: String, messageId: String) = unavailable() to null
+    override suspend fun loadOlderThreadHistory(threadId: String) = unavailable()
+    override suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean) = unavailable()
+    override suspend fun answerInlineAsk(threadId: String, askId: String, answer: String, attachments: List<ComposerAttachment>) =
+        if (answer.isBlank() && attachments.isEmpty()) CoreActionResult.Rejected("Select or type an answer first.") else unavailable()
+    override suspend fun retryOutboxItem(threadId: String, outboxId: String) = unavailable()
+    override suspend fun cancelOutboxItem(threadId: String, outboxId: String) = unavailable()
+    override suspend fun clearThreadUnreadBelow(threadId: String) = CoreActionResult.Accepted
+
+    override suspend fun updateAppTheme(mode: AppThemeMode) = updatePreferences { it.copy(themeMode = mode) }
 
     @Deprecated(
         message = "Routes only to the active appearance; use setThemeIdForAppearance(darkTheme, themeId) so Light and Dark themes are updated independently.",
@@ -183,32 +107,13 @@ class UnboundGoatCoreClient(
     @Suppress("DEPRECATION")
     override suspend fun setThemeId(themeId: String): CoreActionResult {
         val systemDark = preferencesStore?.isSystemDarkTheme() == true
-        updatePreferences { it.withThemeId(themeId, systemDarkTheme = systemDark) }
-        return CoreActionResult.Accepted
+        return updatePreferences { it.withThemeId(themeId, systemDarkTheme = systemDark) }
     }
 
-    override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult {
+    override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String) =
         updatePreferences { it.withThemeIdForAppearance(darkTheme, themeId) }
-        return CoreActionResult.Accepted
-    }
-
-    override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-        updatePreferences { it.withDynamicColorEnabled(enabled) }
-        return CoreActionResult.Accepted
-    }
-
-    override suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode): CoreActionResult {
-        updatePreferences { it.copy(notificationPrivacy = mode) }
-        return CoreActionResult.Accepted
-    }
-
-    private fun updatePreferences(transform: (AppPreferences) -> AppPreferences) {
-        synchronized(preferencesLock) {
-            val next = transform(_preferences.value)
-            _preferences.value = next
-            preferencesStore?.save(next)
-        }
-    }
+    override suspend fun setDynamicColorEnabled(enabled: Boolean) = updatePreferences { it.withDynamicColorEnabled(enabled) }
+    override suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode) = updatePreferences { it.copy(notificationPrivacy = mode) }
 
     override suspend fun clearVolatileCache(): CoreActionResult {
         _workspace.update { current ->
@@ -225,95 +130,29 @@ class UnboundGoatCoreClient(
         return CoreActionResult.Accepted
     }
 
-    override suspend fun loadDiffSnapshot(threadId: String?, scope: DiffScope): CoreValueResult<DiffSnapshot> =
-        CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun loadDiffFile(
-        threadId: String?,
-        scope: DiffScope,
-        path: String,
-    ): CoreValueResult<DiffFileDetail> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun toggleDiffFileReviewed(
-        threadId: String?,
-        scope: DiffScope,
-        path: String,
-    ): CoreValueResult<Boolean> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun loadDiffReviewComments(
-        threadId: String?,
-        path: String,
-    ): CoreValueResult<List<PrReviewCommentItem>> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun loadFilesSnapshot(threadId: String?, dirPath: String): CoreValueResult<FilesSnapshot> =
-        CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun setDirectoryExpanded(
-        threadId: String?,
-        dirPath: String,
-        expanded: Boolean,
-    ): CoreValueResult<FilesSnapshot> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun loadFilePreview(
-        threadId: String?,
-        path: String,
-        startLine: Int,
-        endLine: Int,
-    ): CoreValueResult<FilePreviewResult> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun searchFiles(
-        threadId: String?,
-        query: String,
-        limit: Int,
-    ): CoreValueResult<List<FileSearchMatchItem>> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun invalidateFilePath(threadId: String?, path: String): CoreValueResult<FilesSnapshot> =
-        CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun loadTerminalSnapshot(threadId: String?): CoreValueResult<TerminalSnapshot> =
-        CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun selectTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> =
-        CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun createTerminalSession(
-        threadId: String?,
-        cwd: String?,
-        title: String?,
-    ): CoreValueResult<TerminalSessionItem> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun sendTerminalInput(
-        sessionId: String,
-        input: String,
-    ): CoreValueResult<TerminalSessionItem> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun clearTerminalScrollback(sessionId: String): CoreValueResult<TerminalSessionItem> =
-        CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun reconnectTerminalSession(sessionId: String): CoreValueResult<TerminalSessionItem> =
-        CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun closeTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> =
-        CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun loadPullRequests(filter: PrFilter): CoreValueResult<PrSnapshot> =
-        CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun loadPullRequestDetail(prId: String): CoreValueResult<PrDetailItem> =
-        CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun setPullRequestWatched(prId: String, watched: Boolean): CoreValueResult<PrSummaryItem> =
-        CoreValueResult.Failure(unboundReason, isUnavailable = true)
-
-    override suspend fun performPullRequestAction(
-        prId: String,
-        action: PrActionKind,
-    ): CoreValueResult<PrDetailItem> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
+    override suspend fun loadDiffSnapshot(threadId: String?, scope: DiffScope) = unavailableValue<DiffSnapshot>()
+    override suspend fun loadDiffFile(threadId: String?, scope: DiffScope, path: String) = unavailableValue<DiffFileDetail>()
+    override suspend fun toggleDiffFileReviewed(threadId: String?, scope: DiffScope, path: String) = unavailableValue<Boolean>()
+    override suspend fun loadDiffReviewComments(threadId: String?, path: String) = unavailableValue<List<PrReviewCommentItem>>()
+    override suspend fun loadFilesSnapshot(threadId: String?, dirPath: String) = unavailableValue<FilesSnapshot>()
+    override suspend fun setDirectoryExpanded(threadId: String?, dirPath: String, expanded: Boolean) = unavailableValue<FilesSnapshot>()
+    override suspend fun loadFilePreview(threadId: String?, path: String, startLine: Int, endLine: Int) = unavailableValue<FilePreviewResult>()
+    override suspend fun searchFiles(threadId: String?, query: String, limit: Int) = unavailableValue<List<FileSearchMatchItem>>()
+    override suspend fun invalidateFilePath(threadId: String?, path: String) = unavailableValue<FilesSnapshot>()
+    override suspend fun loadTerminalSnapshot(threadId: String?) = unavailableValue<TerminalSnapshot>()
+    override suspend fun selectTerminalSession(sessionId: String) = unavailableValue<TerminalSnapshot>()
+    override suspend fun createTerminalSession(threadId: String?, cwd: String?, title: String?) = unavailableValue<TerminalSessionItem>()
+    override suspend fun sendTerminalInput(sessionId: String, input: String) = unavailableValue<TerminalSessionItem>()
+    override suspend fun clearTerminalScrollback(sessionId: String) = unavailableValue<TerminalSessionItem>()
+    override suspend fun reconnectTerminalSession(sessionId: String) = unavailableValue<TerminalSessionItem>()
+    override suspend fun closeTerminalSession(sessionId: String) = unavailableValue<TerminalSnapshot>()
+    override suspend fun loadPullRequests(filter: PrFilter) = unavailableValue<PrSnapshot>()
+    override suspend fun loadPullRequestDetail(prId: String) = unavailableValue<PrDetailItem>()
+    override suspend fun setPullRequestWatched(prId: String, watched: Boolean) = unavailableValue<PrSummaryItem>()
+    override suspend fun performPullRequestAction(prId: String, action: PrActionKind) = unavailableValue<PrDetailItem>()
 
     companion object {
         const val DEFAULT_UNBOUND_REASON =
             "Rust client core (M1-INT) is not linked into this scaffold build yet."
-
-
     }
 }

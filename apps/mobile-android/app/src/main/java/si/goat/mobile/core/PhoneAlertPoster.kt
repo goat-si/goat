@@ -125,18 +125,20 @@ internal class PhoneAlertPoster(
         }
         val bot = frame.id("botId")
         val scheme = BuildConfig.APP_SCHEME
-        val uri = if ((legacy || thread == null) && bot != null) {
-            Uri.parse("$scheme://bot").buildUpon()
-                .appendQueryParameter("botId", bot)
-                .appendQueryParameter("rosterEnvironmentId", env)
-        } else {
-            val rawThread = thread ?: return
-            val rawThreadId = when {
+        val normalizedThreadId = thread?.let { rawThread ->
+            when {
                 rawThread.startsWith("::$") -> HostScopedThreadId.parse(rawThread, env)
                     .takeIf { it.environmentId == env }?.threadId ?: rawThread
                 rawThread.startsWith("$env::") -> rawThread.removePrefix("$env::").ifEmpty { rawThread }
                 else -> rawThread
             }
+        }
+        val uri = if ((legacy || normalizedThreadId == null) && bot != null) {
+            Uri.parse("$scheme://bot").buildUpon()
+                .appendQueryParameter("botId", bot)
+                .appendQueryParameter("rosterEnvironmentId", env)
+        } else {
+            val rawThreadId = normalizedThreadId ?: return
             Uri.parse("$scheme://threads").buildUpon()
                 .appendPath(env)
                 .appendPath(rawThreadId)
@@ -171,6 +173,19 @@ internal class PhoneAlertPoster(
             notification.setContentTitle(alertHeading(context.resources.configuration.locales[0].language, kind,
                 name, if (legacy) frame.optString("kind") else null))
             notification.setContentText(if (legacy) "" else alertPreviewLine(frame.opt("preview") as? String).orEmpty())
+        }
+        if (normalizedThreadId != null) {
+            for (action in NotificationQuickActionBuilder.buildActions(
+                context = context,
+                environmentId = env,
+                threadId = normalizedThreadId,
+                requestId = request,
+                alertKind = kind,
+                notificationTag = key,
+                notificationId = 0,
+            )) {
+                notification.addAction(action)
+            }
         }
         try {
             manager.notify(key, 0, notification.build())

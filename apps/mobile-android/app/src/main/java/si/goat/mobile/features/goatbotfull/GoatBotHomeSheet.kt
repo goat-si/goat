@@ -63,9 +63,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import si.goat.mobile.core.BotAvatarChoice
+import si.goat.mobile.core.BotFaceContractBridge
 import si.goat.mobile.core.BotRosterEntry
 import si.goat.mobile.core.botAvatarChoice
 import si.goat.mobile.core.botAvatarColor
+import si.goat.mobile.core.validateBotAvatarPath
 import si.goat.mobile.features.media.CachedDecodedMedia
 import si.goat.mobile.features.media.UnifiedMediaCache
 import si.goat.mobile.features.media.botAvatarBitmapCacheKey
@@ -77,11 +79,9 @@ import si.goat.mobile.ui.theme.GoatTokens
 
 /**
  * Renders a bot's real custom face/avatar matching RN `GoatBotFace.tsx` & `BotRosterAvatar.kt`:
- * 1. Host-stored custom avatar image (`/api/bots/avatars/av_<32hex>.<ext>`) fetched with caching
- *    and clipped to `circle` / `rounded` / `square`.
- * 2. Preset face shape (`goat`, `round`, `squircle`, `cat`, `bean`, `star`, etc.) with custom
- *    member hex accent color (main bot stays neutral ink).
- * 3. Custom emoji or member initial picture with WCAG luminance-aware ink.
+ * 1. Host-stored custom avatar image (validated via Rust `validateBotAvatarPath`).
+ * 2. Preset face shape with explicit or Rust-derived (`deriveBotFace(botId)`) member accent color.
+ * 3. Custom emoji picture with WCAG luminance-aware ink.
  */
 internal fun goatBotFaceEntry(
     botId: String?,
@@ -91,15 +91,30 @@ internal fun goatBotFaceEntry(
     avatarColor: String? = null,
     avatarImageUrl: String? = null,
     avatarCrop: String? = null,
-): BotRosterEntry = BotRosterEntry(
-    id = botId?.trim()?.takeIf { it.isNotEmpty() } ?: botName,
-    name = botName,
-    isMain = !isMember,
-    avatar = avatar,
-    avatarColor = avatarColor,
-    avatarImageUrl = avatarImageUrl,
-    avatarCrop = avatarCrop,
-)
+): BotRosterEntry {
+    val stableId = botId?.trim()?.takeIf { it.isNotEmpty() } ?: botName
+    val trimmedAvatar = avatar.trim()
+    val derived = if (isMember) BotFaceContractBridge.deriveBotFace(stableId) else null
+    val resolvedAvatar = when {
+        trimmedAvatar.isNotEmpty() -> trimmedAvatar
+        !isMember -> "goat"
+        else -> derived!!.shape
+    }
+    val resolvedColor = if (!isMember) {
+        null
+    } else {
+        BotFaceContractBridge.isExplicitHexColor(avatarColor) ?: derived!!.accentHex
+    }
+    return BotRosterEntry(
+        id = stableId,
+        name = botName,
+        isMain = !isMember,
+        avatar = resolvedAvatar,
+        avatarColor = resolvedColor,
+        avatarImageUrl = avatarImageUrl?.let(::validateBotAvatarPath),
+        avatarCrop = avatarCrop,
+    )
+}
 
 @Composable
 internal fun GoatBotFaceMark(
@@ -116,10 +131,10 @@ internal fun GoatBotFaceMark(
 ) {
     val colors = GoatTheme.colors
     val targetPx = with(LocalDensity.current) { size.roundToPx().coerceIn(64, 256) }
-    val cacheKey = remember(avatarImageUrl, loadAvatarImage, targetPx) {
-        val url = avatarImageUrl?.takeIf { it.isNotBlank() }
-        if (url != null && loadAvatarImage != null) {
-            "${System.identityHashCode(loadAvatarImage)}:${botAvatarBitmapCacheKey(null, url, targetPx)}"
+    val validAvatarUrl = remember(avatarImageUrl) { avatarImageUrl?.let(::validateBotAvatarPath) }
+    val cacheKey = remember(validAvatarUrl, loadAvatarImage, targetPx) {
+        if (validAvatarUrl != null && loadAvatarImage != null) {
+            "${System.identityHashCode(loadAvatarImage)}:${botAvatarBitmapCacheKey(null, validAvatarUrl, targetPx)}"
         } else null
     }
     val cached = remember(cacheKey) {
@@ -128,7 +143,7 @@ internal fun GoatBotFaceMark(
     val photo by produceState<ImageBitmap?>(cached, cacheKey, targetPx) {
         if (cached != null) { value = cached; return@produceState }
         value = null
-        val url = avatarImageUrl?.takeIf { it.isNotBlank() } ?: return@produceState
+        val url = validAvatarUrl ?: return@produceState
         val loader = loadAvatarImage ?: return@produceState
         val key = cacheKey ?: return@produceState
         value = withContext(Dispatchers.IO) {

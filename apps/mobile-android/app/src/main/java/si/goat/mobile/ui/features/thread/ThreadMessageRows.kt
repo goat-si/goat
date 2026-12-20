@@ -32,7 +32,9 @@ import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.CallSplit
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -76,6 +78,8 @@ data class ThreadUserMessageFooter(
     val waitReason: String? = null,
     val onRetry: (() -> Unit)? = null,
     val onEditPending: (() -> Unit)? = null,
+    val onPromoteToSteer: (() -> Unit)? = null,
+    val onMoveQueuedUp: (() -> Unit)? = null,
 )
 
 /**
@@ -127,6 +131,8 @@ internal fun ThreadUserMessageRow(
                 if (footer.pending) "Pending" else item.timestampLabel,
                 style = FooterStyle, color = colors.foregroundMuted,
             )
+            footer.onPromoteToSteer?.let { steer -> ReplyActionButton(Icons.Rounded.Bolt, "Steer now", steer) }
+            footer.onMoveQueuedUp?.let { moveUp -> ReplyActionButton(Icons.Rounded.KeyboardArrowUp, "Move up in queue", moveUp) }
             footer.onEditPending?.let { edit -> ReplyActionButton(Icons.Outlined.Edit, "Edit message", edit) }
             if (item.body.isNotBlank()) {
                 ReplyActionButton(Icons.Outlined.ContentCopy, "Copy message") { onCopy(item.body) }

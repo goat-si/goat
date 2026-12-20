@@ -35,9 +35,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.charset.CodingErrorAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,6 +42,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.core.MobileWireFfi
 import si.goat.mobile.features.wave11f.Wave11FText
 import si.goat.mobile.features.wave11f.resolve
 import si.goat.mobile.ui.theme.GoatTheme
@@ -60,68 +58,13 @@ const val BOARD_CONFLICTING_MACHINE_CODE = "conflicting_machine"
 
 data class RemoteMachineThreadId(val nodeId: String, val threadId: String)
 
-/** Matches JS encodeURIComponent unescaped set: A-Z a-z 0-9 - _ . ! ~ * ' ( ) */
-private fun encodeUriComponent(value: String): String {
-    val bytes = value.toByteArray(Charsets.UTF_8)
-    val hex = "0123456789ABCDEF"
-    val out = StringBuilder(bytes.size)
-    for (byte in bytes) {
-        val code = byte.toInt() and 0xFF
-        val unescaped = (code in 'A'.code..'Z'.code) ||
-            (code in 'a'.code..'z'.code) ||
-            (code in '0'.code..'9'.code) ||
-            code == '-'.code || code == '_'.code || code == '.'.code ||
-            code == '!'.code || code == '~'.code || code == '*'.code ||
-            code == '\''.code || code == '('.code || code == ')'.code
-        if (unescaped) {
-            out.append(code.toChar())
-        } else {
-            out.append('%').append(hex[code ushr 4]).append(hex[code and 0x0F])
-        }
-    }
-    return out.toString()
-}
-
-private fun decodeUriComponent(encoded: String): String? {
-    val bytes = ByteArrayOutputStream()
-    var i = 0
-    while (i < encoded.length) {
-        if (encoded[i] == '%') {
-            if (i + 2 >= encoded.length) return null
-            val parsed = encoded.substring(i + 1, i + 3).toIntOrNull(16) ?: return null
-            bytes.write(parsed)
-            i += 3
-        } else {
-            val codePoint = encoded.codePointAt(i)
-            bytes.write(String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8))
-            i += Character.charCount(codePoint)
-        }
-    }
-    return try {
-        Charsets.UTF_8.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-            .decode(ByteBuffer.wrap(bytes.toByteArray()))
-            .toString()
-    } catch (_: java.nio.charset.CharacterCodingException) {
-        null
-    }
-}
-
-/** Matches packages/goat2-client/src/threadIdentity.ts:14-16. */
+/** Matches packages/goat2-client/src/threadIdentity.ts:14-16 via Rust `mobile_wire_ffi` (`RS-9`). */
 fun encodeRemoteMachineThreadId(nodeId: String, threadId: String): String =
-    REMOTE_MACHINE_ID_PREFIX + encodeUriComponent(nodeId) + ":" + threadId
+    MobileWireFfi.encodeRemoteThreadId(nodeId, threadId)
 
-/** Matches packages/goat2-client/src/threadIdentity.ts:19-31. */
-fun decodeRemoteMachineThreadId(id: String): RemoteMachineThreadId? {
-    if (!id.startsWith(REMOTE_MACHINE_ID_PREFIX)) return null
-    val rest = id.removePrefix(REMOTE_MACHINE_ID_PREFIX)
-    val sep = rest.indexOf(':')
-    if (sep <= 0 || sep == rest.lastIndex) return null
-    val nodeId = decodeUriComponent(rest.substring(0, sep)) ?: return null
-    val threadId = rest.substring(sep + 1)
-    return if (nodeId.isNotEmpty() && threadId.isNotEmpty()) RemoteMachineThreadId(nodeId, threadId) else null
-}
+/** Matches packages/goat2-client/src/threadIdentity.ts:19-31 via Rust `mobile_wire_ffi` (`RS-9`). */
+fun decodeRemoteMachineThreadId(id: String): RemoteMachineThreadId? =
+    MobileWireFfi.parseRemoteThreadId(id)?.let { RemoteMachineThreadId(it.machineNodeId, it.rawThreadId) }
 
 /** Board sheet load lifecycle (RN useMobileBoard.ts:18, MobileBoardHost.tsx:48-54,99-113). */
 sealed interface ThreadBoardLoadState {

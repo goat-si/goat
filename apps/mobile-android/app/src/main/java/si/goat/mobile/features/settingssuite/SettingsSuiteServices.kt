@@ -165,6 +165,89 @@ interface SettingsSuiteService {
         taskId: String,
     ): M4CResult<ScheduledTaskWebhookSecretRotation> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("rotateScheduledTaskWebhookSecret"))
+
+    // ---- PAR-12: Secondary Settings RPCs (Webhooks, App Events, Computer Use, Skills, Bot Notes, Appearance) ----
+
+    suspend fun listWebhookDeliveries(
+        environmentId: String,
+        scheduledTaskId: String,
+        deliveryId: String? = null,
+    ): M4CResult<List<WebhookDeliveryRecord>> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("listWebhookDeliveries"))
+
+    suspend fun replayWebhookDelivery(
+        environmentId: String,
+        scheduledTaskId: String,
+        deliveryId: String,
+    ): M4CResult<String> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("replayWebhookDelivery"))
+
+    suspend fun testWebhookTask(
+        environmentId: String,
+        scheduledTaskId: String,
+        body: String? = null,
+    ): M4CResult<String> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("testWebhookTask"))
+
+    suspend fun listAppEventCatalog(environmentId: String): M4CResult<List<AppEventCatalogEntry>> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("listAppEventCatalog"))
+
+    suspend fun listAppEventAttempts(
+        environmentId: String,
+        scheduledTaskId: String,
+    ): M4CResult<List<AppEventAttemptRecord>> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("listAppEventAttempts"))
+
+    suspend fun testAppEventTask(
+        environmentId: String,
+        scheduledTaskId: String,
+        text: String? = null,
+    ): M4CResult<AppEventAttemptRecord> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("testAppEventTask"))
+
+    suspend fun listComputerUseApps(
+        environmentId: String,
+        threadId: String,
+    ): M4CResult<ComputerUseAppsResult> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("listComputerUseApps"))
+
+    suspend fun computerUsePermissions(environmentId: String): M4CResult<ComputerUsePermissionsResult> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("computerUsePermissions"))
+
+    suspend fun stopComputerUse(
+        environmentId: String,
+        reason: String? = null,
+    ): M4CResult<ComputerUseControlStateResult> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("stopComputerUse"))
+
+    suspend fun resumeComputerUse(environmentId: String): M4CResult<ComputerUseControlStateResult> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("resumeComputerUse"))
+
+    suspend fun revokeComputerUseApp(
+        environmentId: String,
+        threadId: String,
+        app: String,
+    ): M4CResult<ComputerUseAppsResult> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("revokeComputerUseApp"))
+
+    suspend fun rescanGlobalSkills(
+        environmentId: String,
+        threadId: String? = null,
+        cwd: String? = null,
+        includeBuiltIn: Boolean? = null,
+    ): M4CResult<GlobalSkillsInventoryResult> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("rescanGlobalSkills"))
+
+    suspend fun writeBotNotes(
+        environmentId: String,
+        botId: String,
+        text: String,
+        expectedRevision: String? = null,
+    ): M4CResult<BotNotesWriteResult> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("writeBotNotes"))
+
+    suspend fun readAppearance(environmentId: String): M4CResult<AppearanceSettingsResult> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("readAppearance"))
 }
 
 class UnconfiguredSettingsSuiteService : SettingsSuiteService {
@@ -531,4 +614,143 @@ class PreviewSettingsSuiteService(
         environmentId: String,
         taskId: String,
     ): M4CResult<ScheduledTaskWebhookSecretRotation> = scheduledTaskPreview.rotateWebhookSecret(environmentId, taskId)
+
+    private val previewComputerUseApps = mutableMapOf("thread-1" to mutableListOf("Mail", "Notes"))
+    private var previewComputerUseStopped = false
+    private var previewBotNotesRevision = "rev-1"
+
+    override suspend fun listWebhookDeliveries(
+        environmentId: String,
+        scheduledTaskId: String,
+        deliveryId: String?,
+    ): M4CResult<List<WebhookDeliveryRecord>> {
+        val all = listOf(
+            WebhookDeliveryRecord(
+                deliveryId = deliveryId ?: "whdel-1",
+                status = "delivered",
+                receivedAt = "2026-12-20T00:00:00Z",
+            ),
+        )
+        return M4CResult.Success(all)
+    }
+
+    override suspend fun replayWebhookDelivery(
+        environmentId: String,
+        scheduledTaskId: String,
+        deliveryId: String,
+    ): M4CResult<String> = M4CResult.Success("replayed-$deliveryId")
+
+    override suspend fun testWebhookTask(
+        environmentId: String,
+        scheduledTaskId: String,
+        body: String?,
+    ): M4CResult<String> = M4CResult.Success("test-$scheduledTaskId")
+
+    override suspend fun listAppEventCatalog(environmentId: String): M4CResult<List<AppEventCatalogEntry>> =
+        M4CResult.Success(
+            listOf(
+                AppEventCatalogEntry(id = "github.push", label = "GitHub Push", description = "Branch push events"),
+                AppEventCatalogEntry(id = "ci.failed", label = "CI Failed", description = "Workflow failure events"),
+            ),
+        )
+
+    override suspend fun listAppEventAttempts(
+        environmentId: String,
+        scheduledTaskId: String,
+    ): M4CResult<List<AppEventAttemptRecord>> =
+        M4CResult.Success(
+            listOf(AppEventAttemptRecord(attemptId = "att-1", matched = true, status = "matched")),
+        )
+
+    override suspend fun testAppEventTask(
+        environmentId: String,
+        scheduledTaskId: String,
+        text: String?,
+    ): M4CResult<AppEventAttemptRecord> =
+        M4CResult.Success(AppEventAttemptRecord(attemptId = "att-test-1", matched = true, status = "tested"))
+
+    override suspend fun listComputerUseApps(
+        environmentId: String,
+        threadId: String,
+    ): M4CResult<ComputerUseAppsResult> =
+        M4CResult.Success(
+            ComputerUseAppsResult(
+                threadId = threadId,
+                apps = previewComputerUseApps[threadId].orEmpty().map { ComputerUseAppRecord(app = it) },
+            ),
+        )
+
+    override suspend fun computerUsePermissions(environmentId: String): M4CResult<ComputerUsePermissionsResult> =
+        M4CResult.Success(
+            ComputerUsePermissionsResult(
+                platform = "macos",
+                state = "granted",
+                accessibility = "granted",
+                screenRecording = "granted",
+                nextStep = null,
+                checkedAt = 1_765_065_600_000L,
+            ),
+        )
+
+    override suspend fun stopComputerUse(
+        environmentId: String,
+        reason: String?,
+    ): M4CResult<ComputerUseControlStateResult> {
+        previewComputerUseStopped = true
+        return M4CResult.Success(ComputerUseControlStateResult(emergencyStopped = true, reason = reason))
+    }
+
+    override suspend fun resumeComputerUse(environmentId: String): M4CResult<ComputerUseControlStateResult> {
+        previewComputerUseStopped = false
+        return M4CResult.Success(ComputerUseControlStateResult(emergencyStopped = false))
+    }
+
+    override suspend fun revokeComputerUseApp(
+        environmentId: String,
+        threadId: String,
+        app: String,
+    ): M4CResult<ComputerUseAppsResult> {
+        val list = previewComputerUseApps.getOrPut(threadId) { mutableListOf() }
+        list.removeAll { it.equals(app, ignoreCase = true) }
+        return M4CResult.Success(
+            ComputerUseAppsResult(threadId = threadId, apps = list.map { ComputerUseAppRecord(app = it) }),
+        )
+    }
+
+    override suspend fun rescanGlobalSkills(
+        environmentId: String,
+        threadId: String?,
+        cwd: String?,
+        includeBuiltIn: Boolean?,
+    ): M4CResult<GlobalSkillsInventoryResult> =
+        M4CResult.Success(
+            GlobalSkillsInventoryResult(
+                skills = listOf(GlobalSkillEntry(name = "goat2", description = "GOAT 2 development skill", builtIn = true)),
+            ),
+        )
+
+    override suspend fun writeBotNotes(
+        environmentId: String,
+        botId: String,
+        text: String,
+        expectedRevision: String?,
+    ): M4CResult<BotNotesWriteResult> {
+        previewBotNotesRevision = "rev-${previewBotNotesRevision.hashCode().toUInt().toString(16)}"
+        return M4CResult.Success(
+            BotNotesWriteResult(
+                revision = previewBotNotesRevision,
+                noteCount = text.lines().count { it.isNotBlank() },
+                truncated = false,
+            ),
+        )
+    }
+
+    override suspend fun readAppearance(environmentId: String): M4CResult<AppearanceSettingsResult> =
+        M4CResult.Success(
+            AppearanceSettingsResult(
+                theme = current.appearance.palette.name.lowercase(),
+                colorScheme = current.appearance.colorScheme.name.lowercase(),
+                raw = org.json.JSONObject(),
+            ),
+        )
 }

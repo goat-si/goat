@@ -30,6 +30,12 @@ data class ThreadChromeDestinations(
     val openComputerUseHistory: (() -> Unit)? = null,
     val followThread: (() -> Unit)? = null,
     val stopFollowing: (() -> Unit)? = null,
+    val restoreWorkspace: (() -> Unit)? = null,
+    val pauseGoal: (() -> Unit)? = null,
+    val resumeGoal: (() -> Unit)? = null,
+    val clearGoal: (() -> Unit)? = null,
+    val resumeQueue: (() -> Unit)? = null,
+    val revertCheckpoint: (() -> Unit)? = null,
 ) {
     /** Fills in local-only actions (Copy thread, Find in thread, Board sheet) unless already provided. */
     fun withLocalActions(

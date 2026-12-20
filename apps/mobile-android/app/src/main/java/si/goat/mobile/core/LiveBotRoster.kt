@@ -344,8 +344,65 @@ internal class LiveBotRoster(
         return CoreActionResult.Accepted
     }
 
+    private data class RemoteBotHydrationTask(
+        val machineId: String,
+        val machineLabel: String,
+        val transportEnvId: String,
+        val force: Boolean,
+    )
+
+    private val remoteBotsLock = Any()
+    private val remoteBotsPendingQueue = ArrayDeque<RemoteBotHydrationTask>()
     private val remoteBotsInFlight = ConcurrentHashMap.newKeySet<String>()
     private val remoteBotsLastFetchMs = ConcurrentHashMap<String, Long>()
+
+    internal fun enqueueRemoteHubBotHydration(
+        machineId: String,
+        machineLabel: String,
+        transportEnvId: String,
+        force: Boolean = false,
+    ) {
+        val cleanId = machineId.trim()
+        if (cleanId.isEmpty()) return
+        val activeId = selected.value ?: runtime.activeEnvironmentId
+        val prioritized = cleanId == activeId
+        synchronized(remoteBotsLock) {
+            if (remoteBotsInFlight.contains(cleanId)) return
+            val existingIdx = remoteBotsPendingQueue.indexOfFirst { it.machineId == cleanId }
+            val task = RemoteBotHydrationTask(cleanId, machineLabel, transportEnvId, force)
+            if (existingIdx >= 0) {
+                if (prioritized && existingIdx > 0) {
+                    remoteBotsPendingQueue.removeAt(existingIdx)
+                    remoteBotsPendingQueue.addFirst(task)
+                } else if (force && !remoteBotsPendingQueue[existingIdx].force) {
+                    remoteBotsPendingQueue[existingIdx] = task
+                }
+            } else if (prioritized) {
+                // Build 7 P0: active/selected machine ALWAYS hydrates at index 0 ahead of background fleet hosts.
+                remoteBotsPendingQueue.addFirst(task)
+            } else {
+                remoteBotsPendingQueue.addLast(task)
+            }
+        }
+        drainRemoteBotHydrationQueue()
+    }
+
+    private fun drainRemoteBotHydrationQueue() {
+        while (true) {
+            val next = synchronized(remoteBotsLock) {
+                if (remoteBotsInFlight.size >= MAX_CONCURRENT_REMOTE_BOT_HYDRATIONS) return
+                var candidate: RemoteBotHydrationTask? = null
+                while (remoteBotsPendingQueue.isNotEmpty() && candidate == null) {
+                    val popped = remoteBotsPendingQueue.removeFirst()
+                    if (remoteBotsInFlight.add(popped.machineId)) {
+                        candidate = popped
+                    }
+                }
+                candidate
+            } ?: return
+            launchRemoteHubBotsFetch(next)
+        }
+    }
 
     private fun fetchRemoteHubBots(
         machineId: String,
@@ -353,14 +410,27 @@ internal class LiveBotRoster(
         transportEnvId: String,
         force: Boolean = false,
     ) {
+        enqueueRemoteHubBotHydration(machineId, machineLabel, transportEnvId, force)
+    }
+
+    private fun launchRemoteHubBotsFetch(task: RemoteBotHydrationTask) {
+        val machineId = task.machineId
+        val machineLabel = task.machineLabel
+        val transportEnvId = task.transportEnvId
+        val force = task.force
         // Strictly allow `list_bots { machine }` ONLY for the active Ready Pool Hub (`P1-16`).
-        val readyHub = isActiveReadyPoolHub(machineId) ?: return
-        val hubEnv = readyHub.first.ifBlank { transportEnvId }
-        val hubSocket = runtime.resolveAttachedSocket(hubEnv)?.socketId ?: return
+        val readyHub = isActiveReadyPoolHub(machineId)
+        val hubEnv = readyHub?.first?.ifBlank { transportEnvId }
+        val hubSocket = hubEnv?.let { runtime.resolveAttachedSocket(it)?.socketId }
         val nowMs = runtime.clockMs()
         val lastMs = remoteBotsLastFetchMs[machineId]
-        if (!force && lastMs != null && nowMs - lastMs < REMOTE_BOTS_COOLDOWN_MS) return
-        if (!remoteBotsInFlight.add(machineId)) return
+        if (readyHub == null || hubEnv == null || hubSocket == null ||
+            (!force && lastMs != null && nowMs - lastMs < REMOTE_BOTS_COOLDOWN_MS)
+        ) {
+            remoteBotsInFlight.remove(machineId)
+            drainRemoteBotHydrationQueue()
+            return
+        }
         runtime.scope.launch {
             try {
                 val params = JSONObject().put(
@@ -392,6 +462,7 @@ internal class LiveBotRoster(
                 }
             } finally {
                 remoteBotsInFlight.remove(machineId)
+                drainRemoteBotHydrationQueue()
             }
         }
     }
@@ -549,6 +620,7 @@ internal class LiveBotRoster(
 
     private companion object {
         const val REMOTE_BOTS_COOLDOWN_MS: Long = 15_000L
+        const val MAX_CONCURRENT_REMOTE_BOT_HYDRATIONS: Int = 3
         val HEX_COLOR_REGEX = Regex("#[0-9a-fA-F]{6}")
     }
 }

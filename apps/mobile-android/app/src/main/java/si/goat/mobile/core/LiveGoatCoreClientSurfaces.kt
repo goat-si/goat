@@ -1,6 +1,11 @@
 package si.goat.mobile.core
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import si.goat.mobile.features.artifacts.ArtifactParityHost
+import si.goat.mobile.features.artifacts.ArtifactSavedToWorkspace
 import si.goat.mobile.features.cloudprojects.ApprovalKeyBindResult
 import si.goat.mobile.features.cloudprojects.ApproveQrPayload
 import si.goat.mobile.features.cloudprojects.BindApprovalKeyRequest
@@ -20,6 +25,8 @@ import si.goat.mobile.features.pullrequests.data.PullRequestChangeBreakdown
 import si.goat.mobile.features.pullrequests.data.PullRequestCheck
 import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.features.pullrequests.data.PullRequestDetail
+import si.goat.mobile.features.pullrequests.data.PullRequestDiffFileContentsInput
+import si.goat.mobile.features.pullrequests.data.PullRequestDiffFileContentsResult
 import si.goat.mobile.features.pullrequests.data.PullRequestDiffInput
 import si.goat.mobile.features.pullrequests.data.PullRequestDiffResult
 import si.goat.mobile.features.pullrequests.data.PullRequestDiffStat
@@ -54,10 +61,12 @@ internal class LiveGoatCoreClientSurfaces :
     MediaHostCalls,
     PullRequestCoreCalls,
     GoatRichContentHost,
+    ArtifactParityHost,
     Wave12GCloudCoreCalls,
     ComposerAttachHostCalls,
     InboxQueueClient,
     ThreadsListActionsClient,
+    ThreadControlOperationsClient,
     ThreadsTerminalClient,
     ThreadsListClient,
     FleetHubClient,
@@ -77,6 +86,210 @@ internal class LiveGoatCoreClientSurfaces :
     lateinit var threadsAndFleet: LiveThreadsAndFleetClients
     lateinit var libraryAndMemory: LiveLibraryAndMemoryClients
 
+    // LANE-RS-2: Rust ComposerOutboxHandle v2 drafts/sticky model & ConversationCache baseline LRU
+    @Volatile private var rustComposerOverride: Any? = null
+    @Volatile private var rustComposerDraftKeyFactory: ((String, String) -> Any)? = null
+    @Volatile private var rustComposerModelSelectionFactory: ((String, String, String?, String) -> Any)? = null
+    @Volatile private var rustConversationCacheOverride: Any? = null
+    @Volatile private var rustCacheReadClassFactory: ((Boolean) -> Any)? = null
+    @Volatile private var rustCacheWriteClassFactory: ((Boolean) -> Any)? = null
+    @Volatile private var hasRustDraftSnapshot = false
+    private val _rustPendingDrafts = MutableStateFlow<List<PendingThreadDraft>>(emptyList())
+    private val rustPendingDrafts: StateFlow<List<PendingThreadDraft>> = _rustPendingDrafts.asStateFlow()
+
+    internal fun attachRustComposerDraftsForTest(
+        rawHandle: Any,
+        modelSelectionFactory: ((provider: String, model: String, effort: String?, mode: String) -> Any)? = null,
+        draftKeyFactory: ((environmentId: String, scopeId: String) -> Any)? = null,
+    ) {
+        rustComposerOverride = rawHandle
+        rustComposerModelSelectionFactory = modelSelectionFactory
+        rustComposerDraftKeyFactory = draftKeyFactory
+    }
+
+    internal fun attachRustConversationCacheForTest(
+        rawHandle: Any,
+        readClassFactory: ((required: Boolean) -> Any)? = null,
+        writeClassFactory: ((essential: Boolean) -> Any)? = null,
+    ) {
+        rustConversationCacheOverride = rawHandle
+        rustCacheReadClassFactory = readClassFactory
+        rustCacheWriteClassFactory = writeClassFactory
+    }
+
+    private fun resolveRustComposerOutboxHandle(): Any? {
+        rustComposerOverride?.let { return it }
+        if (!::notes.isInitialized) return null
+        return LiveGoatCoreClientProjections.resolveRustSubHandle(notes.runtime.bridge, "composerOutbox")
+    }
+
+    private fun resolveRustConversationCacheHandle(): Any? {
+        rustConversationCacheOverride?.let { return it }
+        if (!::notes.isInitialized) return null
+        return LiveGoatCoreClientProjections.resolveRustSubHandle(notes.runtime.bridge, "conversationCache")
+    }
+
+    private fun currentHostsById(): Map<String, HostConnectionSummary> =
+        if (::notes.isInitialized) {
+            notes.runtime.workspaceFlow.value.hosts.associateBy { it.id }
+        } else {
+            emptyMap()
+        }
+
+    internal fun listComposerDrafts(): List<NativeComposerDraftRecord> {
+        val handle = resolveRustComposerOutboxHandle() ?: return emptyList()
+        return runCatching {
+            val raw = UniFFIReflectionSupport.invokeInstance(handle, "listDrafts") as? List<*>
+                ?: return emptyList()
+            LiveGoatCoreClientProjections.projectComposerDrafts(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    internal fun refreshComposerDrafts(
+        hostsById: Map<String, HostConnectionSummary> = currentHostsById(),
+    ): List<PendingThreadDraft> {
+        val projected = LiveGoatCoreClientProjections.projectPendingThreadDrafts(
+            drafts = listComposerDrafts(),
+            hostsById = hostsById,
+        )
+        hasRustDraftSnapshot = true
+        _rustPendingDrafts.value = projected
+        return projected
+    }
+
+    internal fun getStickyModelSelection(): ComposerSelection? {
+        val handle = resolveRustComposerOutboxHandle() ?: return null
+        return runCatching {
+            val raw = UniFFIReflectionSupport.invokeInstance(handle, "getStickyModelSelection")
+            LiveGoatCoreClientProjections.projectStickyModelSelection(raw)
+        }.getOrNull()
+    }
+
+    internal fun setStickyModelSelection(selection: ComposerSelection?): CoreActionResult {
+        val handle = resolveRustComposerOutboxHandle()
+            ?: return CoreActionResult.Unavailable("Rust ComposerOutboxHandle is unavailable.")
+        return runCatching {
+            val ffiSelection = selection?.let { sel ->
+                val factory = rustComposerModelSelectionFactory
+                if (factory != null) {
+                    factory(
+                        sel.providerInstanceId?.trim()?.takeIf { it.isNotEmpty() } ?: "default",
+                        sel.modelId.trim(),
+                        LiveGoatCoreClientProjections.normalizeReasoningEffortEnumName(sel.effort),
+                        LiveGoatCoreClientProjections.normalizeInteractionModeEnumName(sel.mode),
+                    )
+                } else {
+                    LiveGoatCoreClientProjections.buildFfiComposerModelSelection(sel)
+                }
+            }
+            UniFFIReflectionSupport.invokeInstance(handle, "setStickyModelSelection", ffiSelection)
+            CoreActionResult.Accepted
+        }.getOrElse { err ->
+            CoreActionResult.Rejected(err.message ?: "Failed to update sticky model selection.")
+        }
+    }
+
+    internal fun flushComposerDrafts(): CoreActionResult {
+        val handle = resolveRustComposerOutboxHandle()
+            ?: return CoreActionResult.Unavailable("Rust ComposerOutboxHandle is unavailable.")
+        return runCatching {
+            UniFFIReflectionSupport.invokeInstance(handle, "flushDrafts")
+            CoreActionResult.Accepted
+        }.getOrElse { err ->
+            CoreActionResult.Rejected(err.message ?: "Failed to flush composer drafts.")
+        }
+    }
+
+    internal fun loadThreadBaseline(
+        environmentId: String,
+        threadId: String,
+        required: Boolean = true,
+    ): NativeThreadBaselineRecord? {
+        val cache = resolveRustConversationCacheHandle() ?: return null
+        val env = environmentId.trim()
+        val tid = threadId.trim()
+        if (env.isEmpty() || tid.isEmpty()) return null
+        return runCatching {
+            val generation = UniFFIReflectionSupport.toLongOrNull(
+                UniFFIReflectionSupport.invokeInstance(cache, "generation"),
+            ) ?: return null
+            val readClass = rustCacheReadClassFactory?.invoke(required)
+                ?: UniFFIReflectionSupport.enumConstant(
+                    "${UniFFINativeClientBridge.PKG}.CacheReadClass",
+                    if (required) "REQUIRED" else "SPECULATIVE",
+                )
+            val raw = UniFFIReflectionSupport.invokeInstance(
+                cache,
+                "loadThreadBaseline",
+                generation,
+                readClass,
+                env,
+                tid,
+            )
+            LiveGoatCoreClientProjections.projectThreadBaseline(raw)
+        }.getOrNull()
+    }
+
+    internal fun saveThreadBaseline(
+        environmentId: String,
+        threadId: String,
+        seq: Long,
+        payload: ByteArray,
+        essential: Boolean = false,
+    ): Long? {
+        if (seq < 0L) return null
+        val cache = resolveRustConversationCacheHandle() ?: return null
+        val env = environmentId.trim()
+        val tid = threadId.trim()
+        if (env.isEmpty() || tid.isEmpty()) return null
+        return runCatching {
+            val generation = UniFFIReflectionSupport.toLongOrNull(
+                UniFFIReflectionSupport.invokeInstance(cache, "generation"),
+            ) ?: return null
+            val writeClass = rustCacheWriteClassFactory?.invoke(essential)
+                ?: UniFFIReflectionSupport.enumConstant(
+                    "${UniFFINativeClientBridge.PKG}.CacheWriteClass",
+                    if (essential) "ESSENTIAL" else "OPTIONAL",
+                )
+            val receipt = UniFFIReflectionSupport.invokeInstance(
+                cache,
+                "saveThreadBaseline",
+                generation,
+                writeClass,
+                env,
+                tid,
+                seq,
+                payload,
+            ) ?: return null
+            UniFFIReflectionSupport.readLong(receipt, "generation", generation)
+        }.getOrNull()
+    }
+
+    internal fun loadThreadBaselinePage(
+        environmentId: String,
+        threadId: String,
+        required: Boolean = true,
+    ): ParsedThreadPage? {
+        val baseline = loadThreadBaseline(environmentId, threadId, required) ?: return null
+        val rawJson = baseline.baseline.toString(Charsets.UTF_8)
+        if (rawJson.isBlank()) return null
+        return LiveGoatCoreClientProjections.parseThreadPage(rawJson)
+    }
+
+    internal fun saveThreadBaselineJson(
+        environmentId: String,
+        threadId: String,
+        seq: Long,
+        rawPageJson: String,
+        essential: Boolean = false,
+    ): Long? = saveThreadBaseline(
+        environmentId = environmentId,
+        threadId = threadId,
+        seq = seq,
+        payload = rawPageJson.toByteArray(Charsets.UTF_8),
+        essential = essential,
+    )
+
     // GitHostCalls
     override suspend fun loadGitStatus(environmentId: String, threadId: String, refresh: Boolean) = git.loadGitStatus(environmentId, threadId, refresh)
     override suspend fun listGitBranches(environmentId: String, threadId: String, cursor: Int?, limit: Int, refKind: GitRefKind, refresh: Boolean) = git.listGitBranches(environmentId, threadId, cursor, limit, refKind, refresh)
@@ -85,6 +298,12 @@ internal class LiveGoatCoreClientSurfaces :
     override suspend fun switchGitBranch(environmentId: String, threadId: String, branchName: String) = git.switchGitBranch(environmentId, threadId, branchName)
     override suspend fun createGitBranch(environmentId: String, threadId: String, branchName: String, switchRef: Boolean) = git.createGitBranch(environmentId, threadId, branchName, switchRef)
     override suspend fun createGitWorktree(environmentId: String, threadId: String, baseBranch: String, newBranch: String) = git.createGitWorktree(environmentId, threadId, baseBranch, newBranch)
+    override suspend fun deleteGitBranch(environmentId: String, threadId: String, branchName: String, force: Boolean) = git.deleteGitBranch(environmentId, threadId, branchName, force)
+    override suspend fun preparePullRequestThread(environmentId: String, threadId: String, reference: String, mode: GitPreparePullRequestThreadMode) = git.preparePullRequestThread(environmentId, threadId, reference, mode)
+    override suspend fun refreshVcsUpstream(environmentId: String, threadId: String, includePr: Boolean, includeBranchChanges: Boolean) = git.refreshVcsUpstream(environmentId, threadId, includePr, includeBranchChanges)
+    override suspend fun loadWorkspaceGitStatus(environmentId: String, threadId: String) = git.loadWorkspaceGitStatus(environmentId, threadId)
+    override suspend fun searchWorkspaceContents(environmentId: String, threadId: String, query: String, limit: Int, caseSensitive: Boolean, wholeWord: Boolean, useRegex: Boolean) =
+        git.searchWorkspaceContents(environmentId, threadId, query, limit, caseSensitive, wholeWord, useRegex)
 
     // NotesHostCalls
     override suspend fun loadNotesEnvironmentAccess(environmentId: String) = notes.loadNotesEnvironmentAccess(environmentId)
@@ -99,6 +318,43 @@ internal class LiveGoatCoreClientSurfaces :
     override suspend fun loadNoteOutbox() = notes.loadNoteOutbox()
     override suspend fun saveNoteOutboxRow(row: NoteOutboxRow) = notes.saveNoteOutboxRow(row)
     override suspend fun removeNoteOutboxRow(environmentId: String, path: String) = notes.removeNoteOutboxRow(environmentId, path)
+    override suspend fun enqueueNoteOutboxRow(
+        environmentId: String,
+        path: String,
+        body: String,
+        status: NoteStatus?,
+        baseRevision: String?,
+        nowMs: Long,
+        title: String?,
+        tags: List<String>,
+    ) = notes.enqueueNoteOutboxRow(environmentId, path, body, status, baseRevision, nowMs, title, tags)
+    override suspend fun listNoteOutboxRows(environmentId: String?) = notes.listNoteOutboxRows(environmentId)
+    override suspend fun markNoteOutboxInFlight(environmentId: String, path: String) = notes.markNoteOutboxInFlight(environmentId, path)
+    override suspend fun ackNoteOutboxRow(
+        environmentId: String,
+        path: String,
+        sentUpdatedAtMs: Long,
+        newRevision: String,
+    ) = notes.ackNoteOutboxRow(environmentId, path, sentUpdatedAtMs, newRevision)
+    override suspend fun markNoteOutboxConflict(
+        environmentId: String,
+        path: String,
+        current: NoteDocumentItem,
+    ) = notes.markNoteOutboxConflict(environmentId, path, current)
+    override suspend fun resolveNoteOutboxConflict(
+        environmentId: String,
+        path: String,
+        keepMine: Boolean,
+        newBaseRevision: String?,
+    ) = notes.resolveNoteOutboxConflict(environmentId, path, keepMine, newBaseRevision)
+    override suspend fun clearNoteOutboxInFlight(environmentId: String, path: String) = notes.clearNoteOutboxInFlight(environmentId, path)
+    override suspend fun revokeNotesEnvironment(
+        environmentId: String,
+        reason: NoteRevocationReason,
+        nowMs: Long,
+    ) = notes.revokeNotesEnvironment(environmentId, reason, nowMs)
+    override suspend fun reinstateNotesEnvironment(environmentId: String) = notes.reinstateNotesEnvironment(environmentId)
+    override suspend fun isNotesEnvironmentRevoked(environmentId: String) = notes.isNotesEnvironmentRevoked(environmentId)
 
     // MediaHostCalls
     override suspend fun fetchMediaLibrary(environmentId: String, query: MediaLibraryQuery) = media.fetchMediaLibrary(environmentId, query)
@@ -128,6 +384,7 @@ internal class LiveGoatCoreClientSurfaces :
     override suspend fun generatePullRequestReviewGuide(ref: PullRequestRef): CoreValueResult<PullRequestReviewGuideResult> = pullRequests.generatePullRequestReviewGuide(ref)
     override suspend fun loadPullRequestThreadComments(ref: PullRequestRef, threadId: String, cursor: String): CoreValueResult<PullRequestThreadCommentsResult> = pullRequests.loadPullRequestThreadComments(ref, threadId, cursor)
     override suspend fun loadPullRequestDiff(input: PullRequestDiffInput): CoreValueResult<PullRequestDiffResult> = pullRequests.loadPullRequestDiff(input)
+    override suspend fun loadPullRequestDiffFileContents(input: PullRequestDiffFileContentsInput): CoreValueResult<PullRequestDiffFileContentsResult> = pullRequests.loadPullRequestDiffFileContents(input)
     override suspend fun loadPullRequestFilesViewed(ref: PullRequestRef): CoreValueResult<PullRequestFilesViewedResult> = pullRequests.loadPullRequestFilesViewed(ref)
     override suspend fun setPullRequestFilesViewed(ref: PullRequestRef, files: List<PullRequestFileViewedChange>): CoreValueResult<Unit> = pullRequests.setPullRequestFilesViewed(ref, files)
     override suspend fun loadPullRequestChangeBreakdown(ref: PullRequestRef): CoreValueResult<PullRequestChangeBreakdown?> = pullRequests.loadPullRequestChangeBreakdown(ref)
@@ -169,6 +426,18 @@ internal class LiveGoatCoreClientSurfaces :
     override fun conversationThreadFor(environmentId: String, threadId: String, requested: String?) = richContent.conversationThreadFor(environmentId, threadId, requested)
     override fun observeAwaitingUser(environmentId: String, threadId: String) = richContent.observeAwaitingUser(environmentId, threadId)
     override fun heldThreadRefs() = richContent.heldThreadRefs()
+
+    // ArtifactParityHost
+    override fun subscribeArtifacts(environmentId: String): String? = richContent.subscribeArtifacts(environmentId)
+    override fun unsubscribeArtifacts(environmentId: String, subId: String) = richContent.unsubscribeArtifacts(environmentId, subId)
+    override suspend fun createArtifact(environmentId: String, title: String, kind: String, text: String, threadId: String?, projectId: String?): HostCallResult<ArtifactWrite> =
+        richContent.createArtifact(environmentId, title, kind, text, threadId, projectId)
+    override suspend fun updateArtifact(environmentId: String, artifactId: String, expectedVersion: Int, text: String): HostCallResult<ArtifactWrite> =
+        richContent.updateArtifact(environmentId, artifactId, expectedVersion, text)
+    override suspend fun promoteArtifact(environmentId: String, threadId: String, path: String, title: String?, kind: String?): HostCallResult<ArtifactWrite> =
+        richContent.promoteArtifact(environmentId, threadId, path, title, kind)
+    override suspend fun saveArtifactToWorkspace(environmentId: String, artifactId: String, version: Int, threadId: String, path: String, overwrite: Boolean): HostCallResult<ArtifactSavedToWorkspace> =
+        richContent.saveArtifactToWorkspace(environmentId, artifactId, version, threadId, path, overwrite)
 
     // Wave12GCloudCoreCalls
     override suspend fun refreshCloudAccount(): CoreValueResult<CloudAccountSnapshot> = cloudAndNewTask.refreshCloudAccount()
@@ -227,8 +496,60 @@ internal class LiveGoatCoreClientSurfaces :
     override suspend fun turnThreadIntoProject(threadId: String) = inboxAndThreads.turnThreadIntoProject(threadId)
     override suspend fun regenerateThreadTitle(threadId: String) = inboxAndThreads.regenerateThreadTitle(threadId)
     override suspend fun forkThread(threadId: String, newWorktree: Boolean) = inboxAndThreads.forkThread(threadId, newWorktree)
-    override suspend fun discardPendingDraft(draftKey: String) = inboxAndThreads.discardPendingDraft(draftKey)
+    override suspend fun discardPendingDraft(draftKey: String): CoreActionResult {
+        val handle = resolveRustComposerOutboxHandle()
+        if (handle != null) {
+            val parsed = HostScopedThreadId.parse(draftKey)
+            if (parsed.environmentId.isNotBlank() && parsed.threadId.isNotBlank()) {
+                val cleared = runCatching {
+                    val ffiKey = rustComposerDraftKeyFactory?.invoke(parsed.environmentId, parsed.threadId)
+                        ?: UniFFIReflectionSupport.constructRecord(
+                            UniFFIReflectionSupport.requireClass(
+                                "${UniFFINativeClientBridge.PKG}.FfiComposerDraftKey",
+                            ),
+                            parsed.environmentId,
+                            parsed.threadId,
+                        )
+                    val nowMs = if (::notes.isInitialized) notes.runtime.clockMs() else System.currentTimeMillis()
+                    UniFFIReflectionSupport.invokeInstance(handle, "clearDraft", ffiKey, false, nowMs)
+                }
+                if (cleared.isFailure) {
+                    return CoreActionResult.Rejected(
+                        cleared.exceptionOrNull()?.message ?: "Failed to discard composer draft.",
+                    )
+                }
+            }
+            val flushed = flushComposerDrafts()
+            refreshComposerDrafts()
+            if (flushed !is CoreActionResult.Accepted) return flushed
+        }
+        return if (::inboxAndThreads.isInitialized) {
+            inboxAndThreads.discardPendingDraft(draftKey)
+        } else {
+            CoreActionResult.Accepted
+        }
+    }
     override suspend fun readSoftDeleteReceipts(environmentId: String) = inboxAndThreads.readSoftDeleteReceipts(environmentId)
+
+    // ThreadControlOperationsClient (PAR-07: all 16 thread/worktree/goal/queue/resync RPCs)
+    override suspend fun goalControl(threadId: String, action: GoalControlAction) = inboxAndThreads.goalControl(threadId, action)
+    override suspend fun persistenceControl(threadId: String, action: PersistenceControlAction, expectedRunId: String) = inboxAndThreads.persistenceControl(threadId, action, expectedRunId)
+    override suspend fun mergeBack(threadId: String, targetThreadId: String, runId: String?) = inboxAndThreads.mergeBack(threadId, targetThreadId, runId)
+    override suspend fun restoreThreadWorkspace(threadId: String, mode: WorkspaceRestoreMode) = inboxAndThreads.restoreThreadWorkspace(threadId, mode)
+    override suspend fun changeThreadWorkspace(threadId: String, workspaceStrategy: ThreadWorkspaceStrategy, expectedWorktreePath: NullableGuard<String>, expectedBranch: NullableGuard<String>) =
+        inboxAndThreads.changeThreadWorkspace(threadId, workspaceStrategy, expectedWorktreePath, expectedBranch)
+    override suspend fun reorderQueuedInputs(threadId: String, inputIds: List<String>, expectedQueueRevision: Long?) = inboxAndThreads.reorderQueuedInputs(threadId, inputIds, expectedQueueRevision)
+    override suspend fun promoteQueuedToSteer(threadId: String, inputId: String) = inboxAndThreads.promoteQueuedToSteer(threadId, inputId)
+    override suspend fun stopHeldTurn(threadId: String, nativeTurnId: String) = inboxAndThreads.stopHeldTurn(threadId, nativeTurnId)
+    override suspend fun revertCheckpoint(threadId: String, restoreFiles: Boolean, turn: Int?, undo: Boolean) = inboxAndThreads.revertCheckpoint(threadId, restoreFiles, turn, undo)
+    override suspend fun approveWorktreeScript(threadId: String, expectedRunId: String, expectedDigest: String) = inboxAndThreads.approveWorktreeScript(threadId, expectedRunId, expectedDigest)
+    override suspend fun resyncItem(environmentId: String?, subId: String, itemId: String) = inboxAndThreads.resyncItem(environmentId, subId, itemId)
+    override suspend fun editQueuedInput(threadId: String, inputId: String, text: String, expectedQueueRevision: Long?) = inboxAndThreads.editQueuedInput(threadId, inputId, text, expectedQueueRevision)
+    override suspend fun resumeQueue(threadId: String, expectedQueueRevision: Long?) = inboxAndThreads.resumeQueue(threadId, expectedQueueRevision)
+    override suspend fun stopAgents(threadId: String, targets: List<StopAgentTargetSpec>) = inboxAndThreads.stopAgents(threadId, targets)
+    override suspend fun getTurnItem(threadId: String, itemId: String, runId: String?): CoreValueResult<JSONObject> = inboxAndThreads.getTurnItem(threadId, itemId, runId)
+    override suspend fun setMachineInterest(environmentId: String?, machineNodeId: String, machineName: String, level: MachineInterestLevel) =
+        inboxAndThreads.setMachineInterest(environmentId, machineNodeId, machineName, level)
 
     // ThreadsTerminalClient
     override val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>> get() = terminals.threadsTerminals
@@ -236,7 +557,13 @@ internal class LiveGoatCoreClientSurfaces :
 
     // ThreadsListClient
     override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> get() = threadsAndFleet.threadsListMetadata
-    override val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>> get() = threadsAndFleet.pendingThreadDrafts
+    override val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>>
+        get() {
+            if (!hasRustDraftSnapshot && resolveRustComposerOutboxHandle() != null) {
+                refreshComposerDrafts()
+            }
+            return rustPendingDrafts
+        }
     override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = threadsAndFleet.loadThreadsIndexPage(request)
     override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = threadsAndFleet.markThreadsRead(threadIds, visitedAtEpochMs)
     override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = threadsAndFleet.acknowledgeThreadWoke(threadId, visitedAtEpochMs)

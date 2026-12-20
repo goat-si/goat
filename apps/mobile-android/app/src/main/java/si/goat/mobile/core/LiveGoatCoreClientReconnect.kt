@@ -34,6 +34,7 @@ internal class LiveGoatCoreClientReconnect(
     private val jitterMsProvider: (environmentId: String, rawDelayMs: Long) -> Long = ::defaultJitterMs,
     private val staggerWaveSize: Int = DEFAULT_STAGGER_WAVE_SIZE,
     private val staggerWaveDelayMs: Long = DEFAULT_STAGGER_WAVE_DELAY_MS,
+    private val activeEnvironmentIdProvider: () -> String? = { null },
 ) {
     private val userDisconnectedEnvs = ConcurrentHashMap.newKeySet<String>()
     private val revokedEnvs = ConcurrentHashMap.newKeySet<String>()
@@ -142,7 +143,11 @@ internal class LiveGoatCoreClientReconnect(
 
     fun retryOfflineHostsImmediately(reason: String) {
         if (!foreground) return
-        val targets = allHostsProvider().map { it.environmentId }.filter(::eligible)
+        val activeId = activeEnvironmentIdProvider()?.trim()?.takeIf { it.isNotEmpty() }
+        val targets = allHostsProvider()
+            .map { it.environmentId }
+            .filter(::eligible)
+            .sortedByDescending { it == activeId }
         if (targets.isEmpty()) return
         GoatCoreLog.i("Immediate Pen reconnect triggered reason=$reason hosts=${targets.size}")
         val waveSize = staggerWaveSize.coerceAtLeast(1)

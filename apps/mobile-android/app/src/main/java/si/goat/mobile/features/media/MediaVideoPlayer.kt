@@ -40,7 +40,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -51,25 +50,144 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import java.io.File
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.LiveGoatCoreClient
+import si.goat.mobile.core.LiveMediaHostCalls
+import si.goat.mobile.core.LivePenHttp
 import si.goat.mobile.core.MediaHostCalls
 import si.goat.mobile.core.MediaLibraryItem
+import si.goat.mobile.core.PenMediaProxyClient
+import si.goat.mobile.core.UniFFIReflectionSupport
 
-private sealed interface ResolvedVideoSource {
-    data class DirectUri(val uri: Uri) : ResolvedVideoSource
-    data class CachedFile(val file: File) : ResolvedVideoSource
+internal sealed interface ResolvedVideoSource {
+    val uri: Uri
+
+    data class DirectUri(override val uri: Uri) : ResolvedVideoSource
+    data class ProxyUri(override val uri: Uri, val routeUrl: String) : ResolvedVideoSource
+}
+
+/**
+ * Unwraps [FleetRoutedMediaHostCalls] so fleet-relayed videos resolve against the hub transport
+ * target (`goat2-fleet-media:<hubEnvId>\u0000<peerEnvId>`) while avoiding accidentally matching a
+ * global [LivePenHttp] for non-live preview/fake [MediaHostCalls].
+ */
+internal fun resolveMediaProxyTarget(
+    environmentId: String,
+    hostCalls: MediaHostCalls,
+): Pair<String, MediaHostCalls> {
+    var currentEnv = environmentId
+    var currentHost = hostCalls
+    while (currentHost is FleetRoutedMediaHostCalls) {
+        val (peerEnv, wireTarget, delegate) = extractFleetRoutedFields(currentHost)
+        if (peerEnv != null && wireTarget != null && currentEnv == peerEnv) {
+            currentEnv = wireTarget
+        }
+        if (delegate == null || delegate === currentHost) break
+        currentHost = delegate
+    }
+    return currentEnv to currentHost
+}
+
+/**
+ * Extracts `(peerEnvironmentId, wireTarget, delegate)` from [FleetRoutedMediaHostCalls] safely
+ * across both unminified Debug and R8-obfuscated Release builds (falls back to field-type &
+ * fleet-target value-shape scanning when R8 renames private fields).
+ */
+internal fun extractFleetRoutedFields(
+    host: Any,
+): Triple<String?, String?, MediaHostCalls?> {
+    var peerEnv = UniFFIReflectionSupport.readNullableString(host, "peerEnvironmentId")
+    var wireTarget = UniFFIReflectionSupport.readNullableString(host, "wireTarget")
+    var delegate = UniFFIReflectionSupport.readProperty(host, "delegate") as? MediaHostCalls
+    if (peerEnv != null && wireTarget != null && delegate != null) {
+        return Triple(peerEnv, wireTarget, delegate)
+    }
+    val stringValues = ArrayList<String>(2)
+    for (field in host.javaClass.declaredFields) {
+        val value = runCatching {
+            field.isAccessible = true
+            field.get(host)
+        }.getOrNull() ?: continue
+        when {
+            delegate == null && value is MediaHostCalls -> delegate = value
+            value is String -> stringValues.add(value)
+        }
+    }
+    if (wireTarget == null) {
+        wireTarget = stringValues.firstOrNull { LiveMediaHostCalls.parseFleetTarget(it).second != null }
+    }
+    if (peerEnv == null) {
+        peerEnv = stringValues.firstOrNull { it != wireTarget }
+            ?: wireTarget?.let { LiveMediaHostCalls.parseFleetTarget(it).second }
+    }
+    return Triple(peerEnv, wireTarget, delegate)
+}
+
+private fun isLiveMediaHost(hostCalls: MediaHostCalls): Boolean =
+    hostCalls is LiveGoatCoreClient ||
+        hostCalls is CutoverGatedGoatCoreClient ||
+        hostCalls is LiveMediaHostCalls
+
+/**
+ * Resolves a video source for streaming playback: direct URLs play as-is, while host-relative /
+ * `pen.invalid` URLs register a Rust `PenHttpMedia` Range-206 loopback proxy route (zero full-blob
+ * download buffering) and bind its lifecycle to [holder]. Safe to invoke on [Dispatchers.IO].
+ */
+internal suspend fun resolveStreamingVideoSource(
+    url: String,
+    environmentId: String,
+    hostCalls: MediaHostCalls,
+    holder: VideoViewResourceHolder,
+    mediaProxyClient: PenMediaProxyClient? = null,
+): Result<ResolvedVideoSource> {
+    holder.releaseProxyRoute()
+    if (isDirectPlayableVideoUrl(url)) {
+        return Result.success(ResolvedVideoSource.DirectUri(Uri.parse(url.trim())))
+    }
+    val proxyPath = LivePenHttp.normalizeMediaProxyPath(url)
+        ?: return Result.failure(IllegalArgumentException("Unsupported video source path"))
+    val (routedEnvId, effectiveHostCalls) = resolveMediaProxyTarget(environmentId, hostCalls)
+    val proxyClient = mediaProxyClient
+        ?: (effectiveHostCalls as? PenMediaProxyClient)
+        ?: (if (isLiveMediaHost(effectiveHostCalls)) LivePenHttp.resolveMediaProxyClient(routedEnvId) else null)
+        ?: return Result.failure(IllegalStateException("Pen media proxy unavailable"))
+
+    var registeredRouteUrl: String? = null
+    return try {
+        val rawRouteUrl = proxyClient.registerMediaProxyRoute(routedEnvId, proxyPath)
+        val validUrl = LivePenHttp.validateLoopbackMediaProxyUrl(rawRouteUrl)
+        if (validUrl == null) {
+            runCatching { proxyClient.unregisterMediaProxyRoute(rawRouteUrl) }
+            return Result.failure(IllegalStateException("Rejected non-loopback media proxy URL"))
+        }
+        registeredRouteUrl = validUrl
+        if (!holder.bindProxyRoute(proxyClient, validUrl)) {
+            return Result.failure(IllegalStateException("Video player disposed during proxy registration"))
+        }
+        Result.success(ResolvedVideoSource.ProxyUri(Uri.parse(validUrl), validUrl))
+    } catch (ce: CancellationException) {
+        registeredRouteUrl?.let { routeUrl ->
+            runCatching { proxyClient.unregisterMediaProxyRoute(routeUrl) }
+        }
+        throw ce
+    } catch (error: Throwable) {
+        registeredRouteUrl?.let { routeUrl ->
+            runCatching { proxyClient.unregisterMediaProxyRoute(routeUrl) }
+        }
+        Result.failure(error)
+    }
 }
 
 /**
  * Framework-only (`android.widget.VideoView`) video player for fullscreen Media Viewer,
- * matching RN `MediaVideoPlayer.tsx` controls, copy, lifecycle pause, and bounded cache cleanup.
+ * matching RN `MediaVideoPlayer.tsx` controls, copy, lifecycle pause, and Range-206 loopback
+ * streaming via Rust `PenHttpMedia.registerMediaProxyRoute` / `unregisterMediaProxyRoute`.
  */
 @Composable
 internal fun MediaVideoPlayerView(
@@ -79,24 +197,24 @@ internal fun MediaVideoPlayerView(
     environmentId: String,
     hostCalls: MediaHostCalls,
     modifier: Modifier = Modifier,
+    mediaProxyClient: PenMediaProxyClient? = null,
 ) {
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentActive by rememberUpdatedState(active)
 
-    var state by remember(item.id, url) {
+    var state by remember(item.id, url, environmentId) {
         mutableStateOf(MediaVideoPlaybackState.initial(item.durationMs))
     }
-    var hasBeenActive by remember(item.id, url) { mutableStateOf(active) }
+    var hasBeenActive by remember(item.id, url, environmentId) { mutableStateOf(active) }
     if (active && !hasBeenActive) {
         hasBeenActive = true
     }
-    var videoAspect by remember(item.id, url) {
+    var videoAspect by remember(item.id, url, environmentId) {
         mutableFloatStateOf(mediaAspect(item.aspectRatio, item.width, item.height))
     }
-    var resolvedSource by remember(item.id, url) { mutableStateOf<ResolvedVideoSource?>(null) }
+    var resolvedSource by remember(item.id, url, environmentId) { mutableStateOf<ResolvedVideoSource?>(null) }
 
-    val holder = remember(item.id, url) { VideoViewResourceHolder() }
+    val holder = remember(item.id, url, environmentId) { VideoViewResourceHolder() }
 
     if (!hasBeenActive) {
         Box(
@@ -137,8 +255,8 @@ internal fun MediaVideoPlayerView(
         }
     }
 
-    // Pause on lifecycle ON_PAUSE and release VideoView + delete temp cache file on dispose.
-    DisposableEffect(lifecycleOwner, holder) {
+    // Pause on lifecycle ON_PAUSE/ON_STOP without disposing the holder when lifecycleOwner changes.
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 state = state.onLifecyclePause()
@@ -148,46 +266,31 @@ internal fun MediaVideoPlayerView(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Release VideoView and unregister Range-206 proxy route only when this player holder disposes.
+    DisposableEffect(holder) {
+        onDispose {
             holder.releaseAll()
         }
     }
 
-    // Resolve source (direct URI or bounded host byte cache file under context.cacheDir).
-    LaunchedEffect(item.id, url, state.attempt) {
+    // Resolve direct URI or Range-206 streaming loopback proxy route (zero full-blob buffering).
+    LaunchedEffect(item.id, url, environmentId, hostCalls, mediaProxyClient, state.attempt) {
         resolvedSource = null
-        holder.stopAndClearCache()
-        val nextSource = if (isDirectPlayableVideoUrl(url)) {
-            ResolvedVideoSource.DirectUri(Uri.parse(url.trim()))
-        } else {
-            var createdFile: File? = null
-            val fetched = try {
-                withContext(Dispatchers.IO) {
-                    when (val res = hostCalls.openMediaStream(environmentId, url)) {
-                        is CoreValueResult.Success -> cacheHostVideoStream(
-                            cacheRoot = context.cacheDir,
-                            fileName = item.fileName,
-                            body = res.value,
-                            maxBytes = MAX_VIDEO_CACHE_BYTES,
-                        ).also { result ->
-                            createdFile = result.getOrNull()
-                        }
-                        is CoreValueResult.Failure -> Result.failure(IllegalStateException(res.message))
-                    }
-                }
-            } catch (ce: CancellationException) {
-                deleteVideoCacheFile(createdFile)
-                throw ce
-            } catch (error: Throwable) {
-                // A host call or file error shows "Video unavailable" with Retry; it never escapes the effect.
-                Result.failure(error)
-            }
-            val file = fetched.getOrElse {
-                deleteVideoCacheFile(createdFile)
-                state = state.onError()
-                return@LaunchedEffect
-            }
-            holder.cachedFile = file
-            ResolvedVideoSource.CachedFile(file)
+        holder.stopVideoViewOnMainThread()
+        val nextSource = withContext(Dispatchers.IO) {
+            resolveStreamingVideoSource(
+                url = url,
+                environmentId = environmentId,
+                hostCalls = hostCalls,
+                holder = holder,
+                mediaProxyClient = mediaProxyClient,
+            )
+        }.getOrElse {
+            state = state.onError()
+            return@LaunchedEffect
         }
         resolvedSource = nextSource
     }
@@ -257,15 +360,12 @@ internal fun MediaVideoPlayerView(
                     holder.videoView = view
                     val sourceKey = when (currentSource) {
                         is ResolvedVideoSource.DirectUri -> "uri:${currentSource.uri}#${state.attempt}"
-                        is ResolvedVideoSource.CachedFile -> "file:${currentSource.file.absolutePath}#${state.attempt}"
+                        is ResolvedVideoSource.ProxyUri -> "proxy:${currentSource.routeUrl}#${state.attempt}"
                     }
                     if (holder.boundSourceKey != sourceKey) {
                         holder.boundSourceKey = sourceKey
                         val bound = runCatching {
-                            when (currentSource) {
-                                is ResolvedVideoSource.DirectUri -> view.setVideoURI(currentSource.uri)
-                                is ResolvedVideoSource.CachedFile -> view.setVideoPath(currentSource.file.absolutePath)
-                            }
+                            view.setVideoURI(currentSource.uri)
                         }
                         if (bound.isFailure) {
                             state = state.onError()
@@ -393,20 +493,71 @@ internal fun MediaVideoPlayerView(
     }
 }
 
-private class VideoViewResourceHolder {
+internal class VideoViewResourceHolder {
+    private val lock = Any()
+    @Volatile
     var videoView: VideoView? = null
+    @Volatile
     var boundSourceKey: String? = null
-    var cachedFile: File? = null
+    private var disposed: Boolean = false
+    private var activeProxyClient: PenMediaProxyClient? = null
+    private var activeProxyUrl: String? = null
 
-    fun stopAndClearCache() {
+    /**
+     * Binds a newly registered Range-206 proxy route to this player's lifecycle.
+     * Unregisters any prior route; if already disposed, immediately unregisters [routeUrl] and returns false.
+     */
+    fun bindProxyRoute(client: PenMediaProxyClient, routeUrl: String): Boolean {
+        var previous: Pair<PenMediaProxyClient, String>? = null
+        val accepted = synchronized(lock) {
+            if (disposed) {
+                false
+            } else {
+                val prevClient = activeProxyClient
+                val prevUrl = activeProxyUrl
+                if (prevClient != null && prevUrl != null) {
+                    previous = prevClient to prevUrl
+                }
+                activeProxyClient = client
+                activeProxyUrl = routeUrl
+                true
+            }
+        }
+        if (!accepted) {
+            runCatching { client.unregisterMediaProxyRoute(routeUrl) }
+            return false
+        }
+        previous?.let { (prevClient, prevUrl) ->
+            runCatching { prevClient.unregisterMediaProxyRoute(prevUrl) }
+        }
+        return true
+    }
+
+    fun releaseProxyRoute() {
+        val prev = synchronized(lock) {
+            val client = activeProxyClient
+            val url = activeProxyUrl
+            activeProxyClient = null
+            activeProxyUrl = null
+            if (client != null && url != null) client to url else null
+        }
+        prev?.let { (client, url) ->
+            runCatching { client.unregisterMediaProxyRoute(url) }
+        }
+    }
+
+    /** Stops the UI [VideoView] on the Main thread without touching proxy state. */
+    fun stopVideoViewOnMainThread() {
         runCatching { videoView?.stopPlayback() }
         boundSourceKey = null
-        deleteVideoCacheFile(cachedFile)
-        cachedFile = null
     }
 
     fun releaseAll() {
-        stopAndClearCache()
+        synchronized(lock) {
+            disposed = true
+        }
+        stopVideoViewOnMainThread()
+        releaseProxyRoute()
         videoView = null
     }
 }

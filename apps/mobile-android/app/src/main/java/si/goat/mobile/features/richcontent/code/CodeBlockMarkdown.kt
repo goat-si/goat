@@ -1,6 +1,7 @@
 package si.goat.mobile.features.richcontent.code
 
 import si.goat.mobile.features.richcontent.markdown.MARKDOWN_FENCE_LINE
+import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownBridge
 import si.goat.mobile.features.richcontent.markdown.isEcmaScriptWhitespace
 
 /**
@@ -114,9 +115,23 @@ fun fencedCodeMarkdown(code: String, language: String): String {
 
 /**
  * Returns the code body of a fence left unclosed at the end of [markdown] (while streaming),
- * or null if every fence in [markdown] is closed. Ported from `codeBlockMarkdown.ts:44-59`.
+ * or null if every fence in [markdown] is closed. Delegates to Rust `parseRichMarkdownWithOptions`
+ * (`LANE-RS-7`) when available, falling back to the linear scanner in pure-JVM tests.
+ * Ported from `codeBlockMarkdown.ts:44-59`.
  */
 fun openFenceCode(markdown: String): String? {
+    val rustDoc = RustRichMarkdownBridge.parseRichMarkdownOrNull(
+        markdown = markdown,
+        options = si.goat.mobile.features.richcontent.markdown.RustRichMarkdownOptions(
+            maskFrontmatter = false,
+            enableDetails = false,
+            enableMath = false,
+            enableGithubAlerts = false,
+        ),
+    )
+    if (rustDoc != null) {
+        return RustRichMarkdownBridge.extractOpenFenceCode(rustDoc)
+    }
     var openMarker: String? = null
     var openStart = 0
     val lines = markdown.split("\n")

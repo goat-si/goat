@@ -1,5 +1,6 @@
 package si.goat.mobile.core
 
+import si.goat.mobile.features.artifacts.ArtifactParityHost
 import java.io.File
 
 /** Optional fast-path implemented by live hosts to stream Pen HTTP media directly into a disk cache sink file. */
@@ -28,7 +29,7 @@ internal interface DirectDiskRichMediaHost {
  */
 internal class LiveRichContentHost private constructor(
     private val delegate: LiveGoatRichContentHost,
-) : GoatRichContentHost by delegate, DirectDiskRichMediaHost by delegate {
+) : GoatRichContentHost by delegate, DirectDiskRichMediaHost by delegate, ArtifactParityHost by delegate {
 
     constructor(
         runtime: LiveGoatCoreClientRuntime,
