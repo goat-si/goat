@@ -425,7 +425,10 @@ class LiveGoatCoreClient private constructor(
                 } else {
                     runtime.scope.launch {
                         delay(staggerMs)
-                        if (!runtime.isConnected(host.environmentId) &&
+                        if (visible &&
+                            pairingController.getHost(host.environmentId) != null &&
+                            !runtime.isConnected(host.environmentId) &&
+                            !runtime.hasPendingSocket(host.environmentId) &&
                             !runtime.reconnect.isUserDisconnected(host.environmentId) &&
                             !runtime.reconnect.isRevoked(host.environmentId)
                         ) {

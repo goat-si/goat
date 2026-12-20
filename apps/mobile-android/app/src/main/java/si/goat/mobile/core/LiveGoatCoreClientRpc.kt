@@ -165,7 +165,10 @@ internal class LiveGoatCoreClientRpc(
             val early = synchronized(lock) {
                 flight.reqId = reqId
                 val existing = earlyRpcResponses.remove(reqId)
-                if (existing != null) {
+                if (flight.deferred.isCompleted) {
+                    if (inFlightReads[key] === flight) inFlightReads.remove(key)
+                    null
+                } else if (existing != null) {
                     if (inFlightReads[key] === flight) inFlightReads.remove(key)
                     existing
                 } else {

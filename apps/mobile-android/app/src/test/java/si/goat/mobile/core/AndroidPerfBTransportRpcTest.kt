@@ -737,4 +737,92 @@ class AndroidPerfBTransportRpcTest {
         assertTrue("Coalesced emissions must be <= 2 (got ${emissions.get()})", emissions.get() <= 2)
         job.cancel()
     }
+
+    @Test
+    fun cGateR1P1FixesCoverBraceEscapesPresenceUnsubscribeAndPerEnvResetPagination() = runTest {
+        // P1-1: Forward string-aware model lifecycle extractor handles unbalanced { / } in strings
+        // and rejects nested spoofed objects inside item.completed
+        val trickyPage = """{
+            "hasMore": false,
+            "lines": [
+                {"seq": 1, "title": "Fix {unbalanced and \"escaped}\"", "cwd": "/tmp/{a}b", "type": "thread.created", "engine": {"modelSelection": {"instanceId": "codex", "model": "gpt-5"}}},
+                {"seq": 2, "type": "item.completed", "item": {"id": "tool-1", "type": "tool_call", "input": {"seq": 999, "type": "thread.changed", "modelSelection": {"instanceId": "evil", "model": "spoofed"}}}},
+                {"seq": 3, "title": "Fix } closing brace", "type": "provider.switched", "modelSelection": {"instanceId": "claude", "model": "sonnet-4"}}
+            ]
+        }"""
+        val extracted = LiveGoatCoreClientOutboxSync.extractModelLifecycleLines(trickyPage)
+        assertEquals("Must extract only top-level thread.created and provider.switched (not nested spoof)", 2, extracted.size)
+        assertEquals("thread.created", extracted[0].getString("type"))
+        assertEquals("provider.switched", extracted[1].getString("type"))
+
+        val nestedPage = """{"page":{"lines":[{"seq":1,"title":"Nested {brace}","type":"thread.created","engine":{"modelSelection":{"instanceId":"codex","model":"o3"}}}]}}"""
+        val extractedNested = LiveGoatCoreClientOutboxSync.extractModelLifecycleLines(nestedPage)
+        assertEquals(1, extractedNested.size)
+        assertEquals("o3", extractedNested[0].getJSONObject("engine").getJSONObject("modelSelection").getString("model"))
+
+        // P1-3: Unsubscribe works both after background->foreground and on direct Thread A -> Thread B navigation
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { true to """{"lines":[],"hasMore":false}""" }
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            ioDispatcher = dispatcher,
+            clockMs = { 1_766_200_000_000L },
+        )
+        bridge.emitInboundFrame("env-a", "sock-a", """{"type":"phone_hello","environmentId":"env-a","label":"Host A"}""")
+        bridge.emitInboundFrame("env-b", "sock-b", """{"type":"phone_hello","environmentId":"env-b","label":"Host B"}""")
+        runCurrent()
+
+        // Case A: background clears activeThreadIdsByEnv, then navigate-back still unsubscribes t-bg
+        client.observeThread("env-a::t-bg")
+        runCurrent()
+        client.didEnterBackground()
+        client.didBecomeActive()
+        client.clearActiveThreadPresence("env-a", "t-bg")
+        runCurrent()
+        assertTrue(
+            "Navigate-back after background/foreground must still unsubscribe t-bg",
+            bridge.unsubscribedIds.any { it.contains("t-bg") },
+        )
+
+        // Case B: direct navigation t-first -> t-second overwrites activeThreadIdsByEnv["env-a"], then t-first onDispose unsubscribes t-first without touching t-second
+        client.observeThread("env-a::t-first")
+        client.observeThread("env-a::t-second")
+        runCurrent()
+        client.clearActiveThreadPresence("env-a", "t-first")
+        runCurrent()
+        assertTrue(
+            "Direct Thread A -> Thread B navigation must unsubscribe Thread A on dispose",
+            bridge.unsubscribedIds.any { it.contains("t-first") },
+        )
+        assertFalse(
+            "Disposing Thread A must not unsubscribe Thread B",
+            bridge.unsubscribedIds.any { it.contains("t-second") },
+        )
+
+        // P1-4: Host B sending cards_reset and dropping must NOT block Host A's card_page pagination
+        bridge.emitInboundFrame("env-b", "sock-b", """{"type":"cards_reset","subId":"sc-b"}""")
+        bridge.emitChange(
+            NativeClientChange(
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+                environmentId = "env-b",
+                socketId = "sock-b",
+                connected = false,
+                closeCode = 1006,
+                revision = 50L,
+            ),
+        )
+        bridge.emitInboundFrame(
+            "env-a",
+            "sock-a",
+            """{"type":"card_page","subId":"sc-a","pages":[{"projectId":"p1","remaining":12,"before":"cursor-1"}]}""",
+        )
+        runCurrent()
+        assertTrue(
+            "Host A pagination must publish immediately even if Host B disconnected mid-reset",
+            client.workspace.value.threadPagination.hasMore,
+        )
+        assertEquals("cursor-1", client.workspace.value.threadPagination.nextCursor)
+    }
 }

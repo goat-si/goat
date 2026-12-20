@@ -205,6 +205,8 @@ internal class LiveGoatCoreClientRuntime(
         return null
     }
 
+    fun hasPendingSocket(environmentId: String): Boolean = pendingSockets.containsKey(environmentId)
+
     fun connectedEnvironmentIds(): List<String> = attachedSockets.keys.toList()
 
     fun latestSeqForThread(scopedThreadId: String): Long =
@@ -720,6 +722,7 @@ internal class LiveGoatCoreClientRuntime(
             }
         }
         rpc.failPendingRpcsForEnvironment(envId, "Host connection closed (${closeCode ?: 1006}).")
+        frames.onEnvironmentDisconnected(envId)
         frames.fleetState.markHubDisconnected(envId)
         frames.notifyPreviewEnvironmentDisconnected(envId)
 
@@ -778,14 +781,23 @@ internal class LiveGoatCoreClientRuntime(
             evictIdleThreadFlowsIfNeeded()
             return
         }
-        val clearedThreadId: String? = if (rawThreadId == null) {
-            activeThreadIdsByEnv.remove(environmentId)
-        } else {
-            if (activeThreadIdsByEnv.remove(environmentId, rawThreadId)) rawThreadId else null
+        if (rawThreadId == null) {
+            val clearedThreadId = activeThreadIdsByEnv.remove(environmentId)
+            if (clearedThreadId != null) {
+                attachedSockets[environmentId]?.let(::reportPresence)
+                unsubscribeThread(environmentId, clearedThreadId)
+                evictIdleThreadFlowsIfNeeded()
+            }
+            return
         }
-        if (clearedThreadId != null) {
+        val removedFromPresence = activeThreadIdsByEnv.remove(environmentId, rawThreadId)
+        if (removedFromPresence) {
             attachedSockets[environmentId]?.let(::reportPresence)
-            unsubscribeThread(environmentId, clearedThreadId)
+        }
+        // Always unsubscribe the navigated-away thread even if presence was cleared on background
+        // or overwritten by direct thread-to-thread navigation on the same host.
+        if (activeThreadIdsByEnv[environmentId] != rawThreadId) {
+            unsubscribeThread(environmentId, rawThreadId)
             evictIdleThreadFlowsIfNeeded()
         }
     }

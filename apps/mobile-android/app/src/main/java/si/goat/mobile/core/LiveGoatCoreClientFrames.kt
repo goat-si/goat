@@ -90,10 +90,13 @@ internal class LiveGoatCoreClientFrames(
     var onCardsCaughtUp: ((String) -> Unit)? = null
 
     private val cardsLock = Any()
+    private val cardsPublishLock = Any()
     private val authoritativeCardEnvs = HashSet<String>()
     private val resettingCardEnvs = HashSet<String>()
     private var cardsDirty = false
     private var paginationDirty = false
+    private var cardsSnapshotGen = 0L
+    private var lastPublishedCardsGen = 0L
     private var cardsPublishJob: Job? = null
     private val cardsByEnv = LinkedHashMap<String, LinkedHashMap<String, ThreadSummary>>()
 
@@ -172,6 +175,14 @@ internal class LiveGoatCoreClientFrames(
     fun evictThread(scopedId: String) {
         threadCursorByScopedId.remove(scopedId)
         threadModels.remove(scopedId)
+    }
+
+    fun onEnvironmentDisconnected(environmentId: String) {
+        val needsFlush = synchronized(cardsLock) {
+            val wasResetting = resettingCardEnvs.remove(environmentId)
+            wasResetting && (cardsDirty || paginationDirty)
+        }
+        if (needsFlush) schedulePublishCards()
     }
 
     fun projectsForEnvironment(environmentId: String): List<LiveProjectRecord> =
@@ -575,9 +586,11 @@ internal class LiveGoatCoreClientFrames(
                 if (idx >= 0) existing[idx] = page else existing.add(page)
             }
             paginationDirty = true
-            cardsPublishJob?.isActive == true || resettingCardEnvs.isNotEmpty()
+            cardsPublishJob?.isActive == true || environmentId in resettingCardEnvs
         }
-        if (!deferToPendingPublish) {
+        if (deferToPendingPublish) {
+            schedulePublishCards()
+        } else {
             flushCardsNow(forceIfDirtyOnly = true)
         }
     }
@@ -765,6 +778,7 @@ internal class LiveGoatCoreClientFrames(
     internal fun flushCardsNow(forceIfDirtyOnly: Boolean = true) {
         var doCards = false
         var doPagination = false
+        var snapshotGen = 0L
         var rawCards: List<ThreadSummary> = emptyList()
         var allMeta: LinkedHashMap<String, ThreadListItemMetadata>? = null
         var nextPage: ProjectCardPageRecord? = null
@@ -776,6 +790,7 @@ internal class LiveGoatCoreClientFrames(
             doPagination = paginationDirty || doCards
             cardsDirty = false
             paginationDirty = false
+            snapshotGen = ++cardsSnapshotGen
             if (doCards) {
                 val totalCards = cardsByEnv.values.sumOf { it.size }
                 val cardsList = ArrayList<ThreadSummary>(totalCards)
@@ -795,37 +810,45 @@ internal class LiveGoatCoreClientFrames(
             nextCursor = nextPage?.before,
             hasMore = nextPage != null,
         )
-        if (doCards) {
-            val sorted = rawCards.sortedWith(
+        val sorted = if (doCards) {
+            rawCards.sortedWith(
                 compareByDescending<ThreadSummary> { it.isPinned }
                     .thenByDescending { it.updatedEpochMs },
             )
-            publishCardsCount.incrementAndGet()
-            val metaSnapshot = allMeta ?: emptyMap()
-            if (_threadsListMetadata.value != metaSnapshot) {
-                _threadsListMetadata.value = metaSnapshot
-            }
-            workspaceFlow.update { current ->
-                val nextCacheSummary = current.cacheSummary.copy(
-                    cachedThreadsCount = sorted.size,
-                    durableMetadataPreserved = true,
-                )
-                if (current.threads == sorted &&
-                    current.cacheSummary == nextCacheSummary &&
-                    current.threadPagination == nextCursor
-                ) {
-                    current
-                } else {
-                    current.copy(
-                        threads = sorted,
-                        cacheSummary = nextCacheSummary,
-                        threadPagination = nextCursor,
-                    )
+        } else {
+            null
+        }
+        synchronized(cardsPublishLock) {
+            if (snapshotGen < lastPublishedCardsGen) return
+            lastPublishedCardsGen = snapshotGen
+            if (sorted != null) {
+                publishCardsCount.incrementAndGet()
+                val metaSnapshot = allMeta ?: emptyMap()
+                if (_threadsListMetadata.value != metaSnapshot) {
+                    _threadsListMetadata.value = metaSnapshot
                 }
-            }
-        } else if (doPagination) {
-            workspaceFlow.update { current ->
-                if (current.threadPagination == nextCursor) current else current.copy(threadPagination = nextCursor)
+                workspaceFlow.update { current ->
+                    val nextCacheSummary = current.cacheSummary.copy(
+                        cachedThreadsCount = sorted.size,
+                        durableMetadataPreserved = true,
+                    )
+                    if (current.threads == sorted &&
+                        current.cacheSummary == nextCacheSummary &&
+                        current.threadPagination == nextCursor
+                    ) {
+                        current
+                    } else {
+                        current.copy(
+                            threads = sorted,
+                            cacheSummary = nextCacheSummary,
+                            threadPagination = nextCursor,
+                        )
+                    }
+                }
+            } else if (doPagination) {
+                workspaceFlow.update { current ->
+                    if (current.threadPagination == nextCursor) current else current.copy(threadPagination = nextCursor)
+                }
             }
         }
     }
