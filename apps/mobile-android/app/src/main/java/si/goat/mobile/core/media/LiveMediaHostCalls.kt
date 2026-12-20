@@ -6,6 +6,7 @@ import java.net.URLEncoder
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.LivePenHttp
+import si.goat.mobile.core.rpc.optNullableString
 import si.goat.mobile.features.devtools.CoreValueResult
 
 /** Live [MediaHostCalls] implementation over [LivePenHttp] (`/api/media-gen/` endpoints). */
@@ -206,36 +207,36 @@ internal class LiveMediaHostCalls(
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return MediaLibraryPage(emptyList(), 0)
         val arr = root.optJSONArray("items") ?: JSONArray()
         val items = buildList(arr.length()) { for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { add(parseLibraryItem(it)) } }
-        return MediaLibraryPage(items, root.optInt("total", items.size), root.optString("nextCursor").ifBlank { null })
+        return MediaLibraryPage(items, root.optInt("total", items.size), root.optNullableString("nextCursor"))
     }
 
     private fun parseLibraryItem(obj: JSONObject, fallbackId: String = "", fallbackSaved: Boolean = false): MediaLibraryItem {
-        val kind = if (obj.optString("kind").equals("video", ignoreCase = true)) MediaKind.VIDEO else MediaKind.IMAGE
-        val op = when (obj.optString("operation").lowercase()) {
+        val kind = if (obj.optNonNullString("kind").equals("video", ignoreCase = true)) MediaKind.VIDEO else MediaKind.IMAGE
+        val op = when (obj.optNonNullString("operation").lowercase()) {
             "edit_image", "edit-image" -> MediaOperation.EDIT_IMAGE
             "generate_video", "generate-video" -> MediaOperation.GENERATE_VIDEO
             else -> MediaOperation.GENERATE_IMAGE
         }
         return MediaLibraryItem(
-            id = obj.optString("id").ifBlank { fallbackId },
+            id = obj.optNullableString("id") ?: fallbackId,
             kind = kind,
             operation = op,
-            prompt = obj.optString("prompt"),
-            provider = obj.optString("provider"),
-            model = obj.optString("model"),
-            aspectRatio = obj.optString("aspectRatio").ifBlank { null },
-            width = if (obj.has("width")) obj.optInt("width") else null,
-            height = if (obj.has("height")) obj.optInt("height") else null,
-            durationMs = if (obj.has("durationMs")) obj.optLong("durationMs") else null,
+            prompt = obj.optNonNullString("prompt"),
+            provider = obj.optNonNullString("provider"),
+            model = obj.optNonNullString("model"),
+            aspectRatio = obj.optNullableString("aspectRatio"),
+            width = if (obj.has("width") && !obj.isNull("width")) obj.optInt("width") else null,
+            height = if (obj.has("height") && !obj.isNull("height")) obj.optInt("height") else null,
+            durationMs = if (obj.has("durationMs") && !obj.isNull("durationMs")) obj.optLong("durationMs") else null,
             createdAtMs = obj.optLong("createdAtMs", 0L),
-            fileName = obj.optString("fileName"),
-            mimeType = obj.optString("mimeType").ifBlank { if (kind == MediaKind.VIDEO) "video/mp4" else "image/png" },
-            inputPath = obj.optString("inputPath"),
-            url = obj.optString("url").ifBlank { null },
-            thumbUrl = obj.optString("thumbUrl").ifBlank { null },
+            fileName = obj.optNonNullString("fileName"),
+            mimeType = obj.optNullableString("mimeType") ?: if (kind == MediaKind.VIDEO) "video/mp4" else "image/png",
+            inputPath = obj.optNonNullString("inputPath"),
+            url = obj.optNullableString("url"),
+            thumbUrl = obj.optNullableString("thumbUrl"),
             saved = obj.optBoolean("saved", fallbackSaved),
-            sourceItemId = obj.optString("sourceItemId").ifBlank { null },
-            urlsExpireAtMs = if (obj.has("urlsExpireAtMs")) obj.optLong("urlsExpireAtMs") else null,
+            sourceItemId = obj.optNullableString("sourceItemId"),
+            urlsExpireAtMs = if (obj.has("urlsExpireAtMs") && !obj.isNull("urlsExpireAtMs")) obj.optLong("urlsExpireAtMs") else null,
         )
     }
 
@@ -245,16 +246,17 @@ internal class LiveMediaHostCalls(
         val providers = buildList(providersArr.length()) {
             for (i in 0 until providersArr.length()) {
                 val p = providersArr.optJSONObject(i) ?: continue
+                val providerId = p.optNonNullString("provider")
                 add(
                     MediaProviderStatus(
-                        provider = p.optString("provider"),
-                        displayName = p.optString("displayName").ifBlank { p.optString("provider") },
-                        routeKind = if (p.optString("routeKind").equals("byos_cli", ignoreCase = true)) MediaRouteKind.BYOS_CLI else MediaRouteKind.BYOK,
+                        provider = providerId,
+                        displayName = p.optNullableString("displayName") ?: providerId,
+                        routeKind = if (p.optNonNullString("routeKind").equals("byos_cli", ignoreCase = true)) MediaRouteKind.BYOS_CLI else MediaRouteKind.BYOK,
                         detected = p.optBoolean("detected", false),
                         enabled = p.optBoolean("enabled", true),
                         ready = p.optBoolean("ready", false),
                         hasStoredKey = p.optBoolean("hasStoredKey", false),
-                        cliAuth = when (p.optString("cliAuth").lowercase()) {
+                        cliAuth = when (p.optNonNullString("cliAuth").lowercase()) {
                             "signed_in" -> MediaCliAuthState.SIGNED_IN
                             "not_signed_in" -> MediaCliAuthState.NOT_SIGNED_IN
                             "not_installed" -> MediaCliAuthState.NOT_INSTALLED
@@ -269,10 +271,11 @@ internal class LiveMediaHostCalls(
         val models = buildList(modelsArr.length()) {
             for (i in 0 until modelsArr.length()) {
                 val m = modelsArr.optJSONObject(i) ?: continue
-                val kind = if (m.optString("kind").equals("video", ignoreCase = true)) MediaKind.VIDEO else MediaKind.IMAGE
+                val kind = if (m.optNonNullString("kind").equals("video", ignoreCase = true)) MediaKind.VIDEO else MediaKind.IMAGE
                 val opsArr = m.optJSONArray("operations") ?: JSONArray()
                 val ops = buildList(opsArr.length()) {
                     for (j in 0 until opsArr.length()) {
+                        if (opsArr.isNull(j)) continue
                         when (opsArr.optString(j).lowercase()) {
                             "generate_image", "generate-image" -> add(MediaOperation.GENERATE_IMAGE)
                             "edit_image", "edit-image" -> add(MediaOperation.EDIT_IMAGE)
@@ -280,16 +283,17 @@ internal class LiveMediaHostCalls(
                         }
                     }
                 }.ifEmpty { listOf(if (kind == MediaKind.VIDEO) MediaOperation.GENERATE_VIDEO else MediaOperation.GENERATE_IMAGE) }
-                val providerId = m.optString("provider")
+                val providerId = m.optNonNullString("provider")
+                val modelId = m.optNullableString("modelId") ?: m.optNonNullString("id")
                 add(
                     MediaModelCapability(
                         provider = providerId,
-                        modelId = m.optString("modelId").ifBlank { m.optString("id") },
-                        displayName = m.optString("displayName").ifBlank { m.optString("modelId") },
+                        modelId = modelId,
+                        displayName = m.optNullableString("displayName") ?: modelId,
                         kind = kind,
                         operations = ops,
                         configured = m.optBoolean("configured", false),
-                        routeKind = when (m.optString("routeKind").lowercase()) {
+                        routeKind = when (m.optNonNullString("routeKind").lowercase()) {
                             "byos_cli", "byos-cli" -> MediaRouteKind.BYOS_CLI
                             "byok" -> MediaRouteKind.BYOK
                             else -> providerRouteByKey[providerId]
@@ -299,7 +303,7 @@ internal class LiveMediaHostCalls(
                         supportsMask = m.optBoolean("supportsMask", false),
                         supportsFirstFrame = m.optBoolean("supportsFirstFrame", false),
                         supportsAudio = m.optBoolean("supportsAudio", false),
-                        r2vMaxResolution = m.optNonNullString("r2vMaxResolution").takeIf { it.isNotBlank() },
+                        r2vMaxResolution = m.optNullableString("r2vMaxResolution"),
                         aspectRatios = parseStringArray(m.optJSONArray("aspectRatios")),
                         resolutions = parseStringArray(m.optJSONArray("resolutions")),
                         durationsSeconds = parseIntArray(m.optJSONArray("durationsSeconds")),
@@ -311,16 +315,23 @@ internal class LiveMediaHostCalls(
     }
 
     private fun parseStringArray(arr: JSONArray?): List<String> = if (arr == null) emptyList() else buildList(arr.length()) {
-        for (i in 0 until arr.length()) arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+        for (i in 0 until arr.length()) {
+            if (!arr.isNull(i)) arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+        }
     }
 
     private fun parseIntArray(arr: JSONArray?): List<Int> = if (arr == null) emptyList() else buildList(arr.length()) {
-        for (i in 0 until arr.length()) arr.optInt(i, -1).takeIf { it > 0 }?.let(::add)
+        for (i in 0 until arr.length()) {
+            if (!arr.isNull(i)) arr.optInt(i, -1).takeIf { it > 0 }?.let(::add)
+        }
     }
 
     private fun parseGenerationResult(raw: String): MediaGenerationResult {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
-        return MediaGenerationResult(root.optString("jobId").ifBlank { root.optString("id") }, root.optString("libraryItemId").ifBlank { null })
+        return MediaGenerationResult(
+            root.optNullableString("jobId") ?: root.optNonNullString("id"),
+            root.optNullableString("libraryItemId"),
+        )
     }
 
     private class DeletingFileInputStream(private val file: File) : FileInputStream(file) {

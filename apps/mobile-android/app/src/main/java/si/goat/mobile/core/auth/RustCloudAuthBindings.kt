@@ -1,12 +1,12 @@
 package si.goat.mobile.core.auth
 
 import org.json.JSONObject
+import si.goat.mobile.core.rpc.optNullableString
 import si.goat.mobile.features.library.projects.sanitizeAccountError
 import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
 
 /**
  * Zero-reflection, R8-safe 1:1 binding for Rust `CloudAuthManagerHandle`
@@ -231,7 +231,7 @@ object RustCloudAuthManagerAdapter {
 
     private fun isCanonicalB64Url32NonZero(raw: String): Boolean {
         if (raw.contains('=')) return false
-        val decoded = runCatching { Base64.getUrlDecoder().decode(raw) }.getOrNull() ?: return false
+        val decoded = b64UrlDecode(raw) ?: return false
         return decoded.size == 32 && decoded.any { it != 0.toByte() } && b64UrlEncode(decoded) == raw
     }
 
@@ -392,8 +392,8 @@ object RustCloudAuthManagerAdapter {
             if (o.optInt("v", 0) != 1) return null
             FfiCloudTokensInput(
                 o.getString("accountId"), o.getString("accessToken"),
-                o.optString("refreshToken", "").ifEmpty { null }, o.optLong("expiresAtMs", 0L),
-                o.optString("dpopThumbprint", "").ifEmpty { null },
+                o.optNullableString("refreshToken"), o.optLong("expiresAtMs", 0L),
+                o.optNullableString("dpopThumbprint"),
             )
         }.getOrNull()
 
