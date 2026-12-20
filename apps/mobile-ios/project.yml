@@ -40,6 +40,7 @@ targets:
       Release: Configs/Preview.xcconfig
     sources:
       - path: Sources/AppEntry
+      - path: Resources/Assets.xcassets
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore

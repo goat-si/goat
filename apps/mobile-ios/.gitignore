@@ -2,3 +2,7 @@
 .swiftpm/
 *.xcodeproj/
 DerivedData/
+
+# Generated UniFFI bindings and Apple device/simulator binaries.
+/Vendor/GoatClientCoreFFI.xcframework/
+/Vendor/GoatClientCore/
