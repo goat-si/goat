@@ -97,6 +97,15 @@ public final class SettingsWebhookAndAppEventsModel {
                 environmentID: environmentID,
                 scheduledTaskID: scheduledTaskID
             )
+            // Rust `SettingsSuiteStoreHandle` strips any one-time secret recursively from cached webhook metadata.
+            if let data = try? JSONSerialization.data(withJSONObject: [
+                "scheduledTaskWebhookRotation": [
+                    "task": ["scheduledTaskId": scheduledTaskID],
+                    "secretAlreadyRevealed": result.secretAlreadyRevealed,
+                ],
+            ]), let json = String(data: data, encoding: .utf8) {
+                _ = try? RustSettingsSuiteStore.shared.hydrateSectionJSON(environmentID: environmentID, section: .webhooks, payloadJSON: json)
+            }
             statusMessage = "Webhook token rotated"
             return result
         } catch {

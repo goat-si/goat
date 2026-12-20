@@ -90,95 +90,59 @@ private struct ProviderEntry: Decodable {
             authorizationURL: nil, message: nil, methods: nil, interaction: nil)
     }
 
+    private nonisolated(unsafe) static let isoFormatter: ISO8601DateFormatter = ISO8601DateFormatter()
+    private nonisolated(unsafe) static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
     func toUsageLimitAccount(machineLabel: String) -> UsageLimitAccount? {
-        let wire: ProviderUsageWire?
-        if let u = usage, u.providerInstanceId == nil || u.providerInstanceId == instanceId {
-            wire = u
-        } else if let ul = usageLimits, ul.providerInstanceId == nil || ul.providerInstanceId == instanceId {
-            wire = ul
-        } else {
-            wire = nil
-        }
-        guard let wire else { return nil }
-        guard let providerKind = LiveGoatCoreClient.mapUsageProviderKind(driver)
-            ?? LiveGoatCoreClient.mapUsageProviderKind(instanceId) else {
-            return nil
-        }
-        let iso = ISO8601DateFormatter()
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let wire: ProviderUsageWire? =
+            (usage.flatMap { ($0.providerInstanceId == nil || $0.providerInstanceId == instanceId) ? $0 : nil })
+            ?? (usageLimits.flatMap { ($0.providerInstanceId == nil || $0.providerInstanceId == instanceId) ? $0 : nil })
+        guard let wire,
+              let providerKind = LiveGoatCoreClient.mapUsageProviderKind(driver)
+                ?? LiveGoatCoreClient.mapUsageProviderKind(instanceId) else { return nil }
         func parseDate(_ raw: String?) -> Date? {
-            guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-            return isoFrac.date(from: raw) ?? iso.date(from: raw)
+            guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+            return Self.isoFractionalFormatter.date(from: s) ?? Self.isoFormatter.date(from: s)
         }
         var seenWindowIDs: Set<String> = []
         let windows: [UsageLimitWindow] = (wire.windows ?? []).compactMap { w in
             let wid = w.id.trimmingCharacters(in: .whitespacesAndNewlines)
             let wlabel = w.label.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !wid.isEmpty, !wlabel.isEmpty, w.usedPercent.isFinite, seenWindowIDs.insert(wid).inserted else {
-                return nil
-            }
+            guard !wid.isEmpty, !wlabel.isEmpty, w.usedPercent.isFinite, seenWindowIDs.insert(wid).inserted else { return nil }
             return UsageLimitWindow(
-                id: wid,
-                label: wlabel,
-                usedPercent: min(100, max(0, w.usedPercent)),
-                resetsAt: parseDate(w.resetsAt),
-                windowDurationMins: w.windowDurationMins,
-                kind: w.kind,
-                restoresPercent: w.restoresPercent,
-                observedAt: parseDate(w.observedAt),
-                exhausted: w.exhausted
+                id: wid, label: wlabel, usedPercent: min(100, max(0, w.usedPercent)),
+                resetsAt: parseDate(w.resetsAt), windowDurationMins: w.windowDurationMins,
+                kind: w.kind, restoresPercent: w.restoresPercent, observedAt: parseDate(w.observedAt), exhausted: w.exhausted
             )
         }
-        let status: UsageLimitStatus = {
-            if let s = wire.status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-                switch s {
-                case "ready", "ok", "available":
-                    return windows.contains(where: { $0.exhausted == true || $0.usedPercent >= 100 }) ? .blocked : .ready
-                case "blocked", "exhausted", "limited":
-                    return .blocked
-                case "paused":
-                    return .paused
-                case "reauth", "unauthenticated", "auth_required":
-                    return .reauth
-                case "unavailable":
-                    return .unknown
-                default:
-                    break
-                }
-            }
-            if probe.auth.status.lowercased() == "unauthenticated" { return .reauth }
-            if !windows.isEmpty {
-                return windows.contains(where: { $0.exhausted == true || $0.usedPercent >= 100 }) ? .blocked : .ready
-            }
-            return .unknown
-        }()
+        let isBlocked = windows.contains { $0.exhausted == true || $0.usedPercent >= 100 }
+        let status: UsageLimitStatus = switch wire.status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "ready", "ok", "available": isBlocked ? .blocked : .ready
+        case "blocked", "exhausted", "limited": .blocked
+        case "paused": .paused
+        case "reauth", "unauthenticated", "auth_required": .reauth
+        case "unavailable": .unknown
+        default: probe.auth.status.lowercased() == "unauthenticated" ? .reauth : (!windows.isEmpty ? (isBlocked ? .blocked : .ready) : .unknown)
+        }
         let accountID = wire.accountKey?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil ?? instanceId
         let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
-            ?? SettingsProviderAccountsSelection.label(driver: driver, instanceID: nil)
-            ?? instanceId
+            ?? SettingsProviderAccountsSelection.label(driver: driver, instanceID: nil) ?? instanceId
         let email = wire.accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
             ?? probe.auth.email?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
-        let resetCredits = wire.resetCredits.map { rc in
-            // Host exposes no mobile `consume_reset_credit` RPC; keep read-only (`canManage: false`).
-            UsageResetCredits(availableCount: max(0, rc.availableCount), expiresIn: rc.expiresIn, canManage: false)
-        }
+        let resetCredits = wire.resetCredits.map { UsageResetCredits(availableCount: max(0, $0.availableCount), expiresIn: $0.expiresIn, canManage: false) }
         return UsageLimitAccount(
-            id: accountID,
-            provider: providerKind,
-            name: name,
-            email: email,
+            id: accountID, provider: providerKind, name: name, email: email,
             plan: wire.plan?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil,
-            status: status,
-            releaseAt: parseDate(wire.releaseAt),
-            note: wire.note?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
-                ?? wire.statusDetail?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil,
-            windows: windows,
-            resetCredits: resetCredits,
+            status: status, releaseAt: parseDate(wire.releaseAt),
+            note: wire.note?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil ?? wire.statusDetail?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil,
+            windows: windows, resetCredits: resetCredits,
             signedInLabels: machineLabel.isEmpty ? [] : [machineLabel],
             sourceLabel: machineLabel.isEmpty ? nil : machineLabel,
-            zeroSpendCap: wire.zeroSpendCap,
-            checkedAt: parseDate(wire.checkedAt) ?? parseDate(probe.checkedAt)
+            zeroSpendCap: wire.zeroSpendCap, checkedAt: parseDate(wire.checkedAt) ?? parseDate(probe.checkedAt)
         )
     }
 }
@@ -282,10 +246,18 @@ final class LiveProviderAccountsStore: @unchecked Sendable {
             providerInstances: [:], providers: frame.providers.map { $0.account(canManageOnPhone: canManageOnPhone) })
         let snapshot = ProviderSnapshot(socketID: socketID, entries: frame.providers, environment: environment)
         lock.withLock { snapshots[environmentID] = snapshot }
+        if let rawJSON = String(data: data, encoding: .utf8) {
+            _ = try? RustSettingsSuiteStore.shared.hydrateSectionJSON(
+                environmentID: environmentID, section: .providerAccounts, payloadJSON: rawJSON
+            )
+        }
     }
 
     func clear(_ environmentID: String) {
         lock.withLock { snapshots[environmentID] = nil }
+        _ = try? RustSettingsSuiteStore.shared.hydrateSectionJSON(
+            environmentID: environmentID, section: .providerAccounts, payloadJSON: #"{"providers":[]}"#
+        )
     }
 
     fileprivate func snapshot(_ id: String) -> ProviderSnapshot? {
