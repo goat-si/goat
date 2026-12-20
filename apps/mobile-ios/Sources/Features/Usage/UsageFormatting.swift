@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// RN UsageRouteSections.tsx:443-453.
 func usageProcessedTokensDetail(tokens: Int, sessions: Int, activeCount: Int, isSnapshot: Bool,
@@ -105,12 +108,37 @@ public enum UsageFormatting {
         "\(percent)% left"
     }
 
-    /// `UsageQuotaRow.tsx:32-35`.
+    /// `UsageQuotaRow.tsx:32-35`, delegating countdown formatting to Rust `usageCalculateResetCountdown` when available.
     public static func quotaResetSuffix(delayMs: Double) -> String? {
         guard delayMs.isFinite else { return nil }
+        #if canImport(GoatClientCore)
+        let delta = Int64(max(0, delayMs.rounded()))
+        if let cd = UsageRustBridge.resetCountdown(resetsAtEpochMs: delta, nowEpochMs: 0) {
+            return cd.quotaResetSuffix
+        }
+        #endif
         if delayMs <= 0 { return "↻ 0m" }
         if delayMs < 60_000 { return "↻ <1m" }
         return "↻ \(formatDuration(delayMs))"
+    }
+
+    /// Compact relative timestamp formatted via Rust `wire_format_relative_time_json` (`MIG-20`).
+    public static func compactRelativeTime(iso: String, nowMs: Int64) -> String? {
+        #if canImport(GoatClientCore)
+        let raw = GoatClientCore.wireFormatRelativeTimeJson(iso: iso, nowMs: nowMs)
+        guard let data = raw.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (root["ok"] as? Bool) == true,
+              let inner = root["data"] as? [String: Any] else { return nil }
+        return inner["compactLabel"] as? String
+        #else
+        guard let date = RFC3339FastParser.parseDate(iso) else { return nil }
+        let deltaSec = max(0, (nowMs - Int64(date.timeIntervalSince1970 * 1000)) / 1000)
+        if deltaSec < 60 { return "now" }
+        if deltaSec < 3600 { return "\(deltaSec / 60)m" }
+        if deltaSec < 86_400 { return "\(deltaSec / 3600)h" }
+        return "\(deltaSec / 86_400)d"
+        #endif
     }
 
     /// `UsageLimitsSection.tsx:221-234`.
