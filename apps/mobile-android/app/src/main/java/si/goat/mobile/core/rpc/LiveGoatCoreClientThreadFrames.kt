@@ -94,7 +94,7 @@ internal class LiveGoatCoreClientThreadFrames(
     }
 
     fun handleThreadReset(environmentId: String, root: JSONObject) {
-        val rawThreadId = root.optString("threadId", "").trim()
+        val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
         if (rawThreadId.isEmpty()) return
         val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
         latestSeqByThread.remove(scopedId)

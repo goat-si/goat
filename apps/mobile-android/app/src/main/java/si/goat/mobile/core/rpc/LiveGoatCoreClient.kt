@@ -367,6 +367,9 @@ class LiveGoatCoreClient private constructor(
         surfaces.richContent = LiveRichContentHost(runtime, penHttp)
         surfaces.terminals = terminalsStore
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
+        runtime.frames.onArtifactFrame = { envId, frame ->
+            richContent.handleArtifactUpdatedFrame(envId, frame)
+        }
         runtime.frames.onRecordAttachmentThread = { envId, tid, attId ->
             optimisticAttachments.recordThread(envId, tid, attId)
             surfaces.richContent.recordAttachmentThread(envId, tid, attId)
@@ -378,7 +381,7 @@ class LiveGoatCoreClient private constructor(
             { env -> GoatPushMessageHandler.syncTokenForClient(ctx, this, environmentId = env) }
         }
         surfaces.cloudAndNewTask = LiveCloudAndNewTaskCalls(
-            runtime, actions, cloudAuthController, { envId -> hostConnector.reconnectHostById(envId) }, ::loadUsageSummary,
+            runtime, actions, cloudAuthController, { envId -> hostConnector.reconnectHostById(envId) }, ::loadUsageSummary, attachmentUploaderFactory,
         )
         surfaces.inboxAndThreads = LiveInboxAndThreadsActions(runtime, actions)
         surfaces.threadsAndFleet = LiveThreadsAndFleetClients(
@@ -604,7 +607,7 @@ class LiveGoatCoreClient private constructor(
         runtime.scheduleDrain()
     }
 
-    fun onNetworkAvailable() = runtime.retryOfflineHostsImmediately(reason = "network")
+    fun onNetworkAvailable() = runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
 
     override fun onUiHidden() {
         runtime.evictIdleThreadFlowsIfNeeded()

@@ -3,6 +3,7 @@ package si.goat.mobile.core.auth
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.media.LiveAttachmentUpload
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.NewTaskBranch
 import si.goat.mobile.core.models.NewTaskBranchPage
@@ -62,9 +63,10 @@ internal class LiveCloudAndNewTaskCalls(
     private val cloudAuth: LiveCloudAuthAndQrController,
     private val reconnectHost: suspend (String) -> CoreActionResult,
     private val loadUsageSummary: suspend (UsageWindowRequest, Set<String>?, Boolean) -> CoreValueResult<UsageSnapshotData>,
+    uploader: ((String) -> LiveAttachmentUpload)? = null,
 ) : Wave12GCloudCoreCalls, ComposerAttachHostCalls {
 
-    private val newTaskAndHistory = LiveNewTaskAndHistoryCalls(runtime, actions)
+    private val newTaskAndHistory = LiveNewTaskAndHistoryCalls(runtime, actions, uploader)
     private val persistenceByThread = ConcurrentHashMap<String, Boolean>()
     private val pendingShares = ConcurrentHashMap<String, IncomingShareDraft>()
 
@@ -100,7 +102,7 @@ internal class LiveCloudAndNewTaskCalls(
         requestId: String,
         attachments: List<ComposerAttachment>,
     ): CoreValueResult<List<NewTaskUploadedAttachment>> =
-        newTaskAndHistory.prepareFleetStartAttachments(attachments)
+        newTaskAndHistory.prepareFleetStartAttachments(transportEnvironmentId, requestId, attachments)
 
     suspend fun startFleetThread(request: NewTaskFleetStartRequest): NewTaskFleetStartResult =
         newTaskAndHistory.startFleetThread(request)
