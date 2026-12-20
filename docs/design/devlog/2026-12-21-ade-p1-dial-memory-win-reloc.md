@@ -44,10 +44,24 @@ An independent `antigravity/gemini-4-neon` (high reasoning) A-Gate audit surface
 4. Sized Go `errc` to 4 with `failedCh` abort in `sender()`, enforced strict credit-first drain even under Go `select` randomness, and replaced `sync.Cond` in Go `writer()` with channel wake + `1s` timer ignoring 0-byte `DATA`.
 5. Gated `.active-binary.json` handoff on actual `activated == true` (never `Ok(pending)`), decoupled `prune_relocated_versions` from Unix `service_definition_texts()`, passed verified `stage.host_binary_sha256` directly, enforced `FILE_ATTRIBUTE_REPARSE_POINT` + no-follow open + hardened `.cmd` shim quoting, and gated Windows lock error codes `5/32/33` strictly to Windows.
 
-## C-Gate Review
+## C-Gate Review Fixes Applied
 
-(Pending Phase C completion.)
+An independent `antigravity/gemini-4-neon` (high reasoning) C-Gate audit cleared Item 1A, Item 1B, conformance vectors, security invariants, and branch guardrails with 0 P0/P1 findings and surfaced 2 Windows CI P0 blockers in Item 2, both fixed and verified:
+1. **P0-1 — Windows `clippy::collapsible_if` under `-D warnings` in `is_ignorable_busy_error`:** Extracted pure `is_ignorable_busy_code(code: i32, is_windows: bool) -> bool` with explicit `#[cfg(unix)]` / `#[cfg(not(unix))]` branches and delegated via `err.raw_os_error().is_some_and(|code| is_ignorable_busy_code(code, is_windows))`.
+2. **P0-2 — Host-decoded `io::Error::from_raw_os_error(5)` Windows unit test failure:** Updated `bounded_pruning_preserves_active_exe_latest_n_and_ignores_busy_errors` to assert OS-gated raw error codes directly through `is_ignorable_busy_code` on all hosts and gate Unix-only `io::Error::from_raw_os_error(5 | 32)` checks under `#[cfg(unix)]`.
 
 ## Verification
 
-(Pending final Phase C verification run.)
+- `cargo fmt --check` — pass
+- `cargo clippy --locked -p goat2-pen-net -p goat2-host-service --all-targets -- -D warnings` — pass (0 warnings)
+- `cargo test --locked -p goat2-pen-net --lib limits` — 3 passed (all Go `path:line` citations match)
+- `cargo test --locked -p goat2-pen-net --test dial_memory --test stream_credit_idle --test net_pathrace --test net_conformance` — 24 passed
+- `cargo test --locked -p goat2-host-service --lib update::relocation` — 6 passed
+- `cargo test --locked -p goat2-host-service --lib update::stage` — 1 passed
+- `cargo test --locked -p goat2-host-service --lib update::run::switch_order_tests` — 1 passed
+- `cd pen && go test -race -count=1 ./internal/stream ./internal/pathrace && go test -count=1 ./conformance-vectors/host -run TestNet` — pass (plus 5x `-race` stress pass)
+- `cd pen && go test -count=1 ./internal/daemon -run "TestDirect|TestRace|TestServiceDialDirect"` — pass
+- `cd pen && go test -count=1 ./internal/phoneoracle` — pass
+- `pnpm check:ratchets` — pass (0 ceiling raises; `crates/goat2-host/` strictly `+0L`; every modified Rust file `< 1000` lines)
+- `node scripts/check-discipline.ts origin/goat2 HEAD` — pass (`0 finding(s)`)
+- `NOT RUN: cargo check/clippy/test --target x86_64-pc-windows-msvc` (only `x86_64-unknown-linux-gnu` toolchain target is installed locally; Windows `#[cfg(windows)]` / `#[cfg(not(unix))]` expansions verified cleanly).

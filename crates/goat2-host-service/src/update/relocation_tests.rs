@@ -277,26 +277,36 @@ fn bounded_pruning_preserves_active_exe_latest_n_and_ignores_busy_errors() {
         "v5 within keep_generations & pointer"
     );
 
-    // Verify Unix mode does NOT treat Windows code 32 (EPIPE) or 5 (EIO) as ignorable busy error.
-    assert!(is_ignorable_busy_error(
-        &io::Error::from_raw_os_error(32),
-        true
-    ));
-    assert!(is_ignorable_busy_error(
-        &io::Error::from_raw_os_error(5),
-        true
-    ));
-    assert!(!is_ignorable_busy_error(
-        &io::Error::from_raw_os_error(32),
-        false
-    ));
-    assert!(!is_ignorable_busy_error(
-        &io::Error::from_raw_os_error(5),
-        false
-    ));
+    // Verify raw OS error code gating is host-independent: Windows codes 5/32/33 are ignorable
+    // only on Windows (on Unix 5/32/33 are EIO/EPIPE/EDOM), while ErrorKind::PermissionDenied
+    // and ErrorKind::ResourceBusy are ignorable on all platforms.
+    for code in [5, 32, 33] {
+        assert!(is_ignorable_busy_code(code, true), "win code {code}");
+        assert!(
+            !is_ignorable_busy_code(code, false),
+            "win code {code} must not match Unix"
+        );
+    }
+    #[cfg(unix)]
+    {
+        assert!(is_ignorable_busy_code(libc::EBUSY, false));
+        assert!(is_ignorable_busy_code(libc::ETXTBSY, false));
+        assert!(!is_ignorable_busy_error(
+            &io::Error::from_raw_os_error(5),
+            false
+        ));
+        assert!(!is_ignorable_busy_error(
+            &io::Error::from_raw_os_error(32),
+            false
+        ));
+    }
     assert!(is_ignorable_busy_error(
         &io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
         false
+    ));
+    assert!(is_ignorable_busy_error(
+        &io::Error::new(io::ErrorKind::ResourceBusy, "busy"),
+        true
     ));
 
     // Verify corrupt .active-binary.json fails closed (aborts pruning, deletes nothing).

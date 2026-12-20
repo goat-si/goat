@@ -567,27 +567,36 @@ pub fn render_windows_launcher_shim(relative_from_prefix: &str) -> Result<String
     ))
 }
 
+/// Whether raw OS error `code` represents a running-binary lock or access-denied error on the
+/// target OS (`is_windows`). Pure helper so Windows/Unix error-code gating is testable on any host.
+#[must_use]
+pub fn is_ignorable_busy_code(code: i32, is_windows: bool) -> bool {
+    if is_windows {
+        // ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33)
+        matches!(code, 5 | 32 | 33)
+    } else {
+        #[cfg(unix)]
+        {
+            matches!(code, libc::EBUSY | libc::ETXTBSY)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = code;
+            false
+        }
+    }
+}
+
 /// Whether `err` represents a running-binary lock or access-denied error that bounded pruning
 /// ignores without failing the update.
 #[must_use]
 pub fn is_ignorable_busy_error(err: &io::Error, is_windows: bool) -> bool {
-    if matches!(
+    matches!(
         err.kind(),
         io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy
-    ) {
-        return true;
-    }
-    if let Some(code) = err.raw_os_error() {
-        if is_windows {
-            // ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33)
-            return matches!(code, 5 | 32 | 33);
-        }
-        #[cfg(unix)]
-        {
-            return matches!(code, libc::EBUSY | libc::ETXTBSY);
-        }
-    }
-    false
+    ) || err
+        .raw_os_error()
+        .is_some_and(|code| is_ignorable_busy_code(code, is_windows))
 }
 
 /// Normalizes a path into a canonical comparison key, stripping Windows verbatim `\\?\` prefixes
