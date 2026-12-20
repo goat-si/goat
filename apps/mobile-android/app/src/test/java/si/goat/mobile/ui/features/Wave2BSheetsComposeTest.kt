@@ -51,7 +51,16 @@ class Wave2BSheetsComposeTest {
         Dispatchers.resetMain()
     }
 
-    private fun idle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+    private fun idle(measure: Boolean = true) {
+        val main = shadowOf(Looper.getMainLooper())
+        main.idleFor(Duration.ofMillis(300))
+        // LazyColumn subcomposes newly keyed items during Compose's measure/layout pass,
+        // which Robolectric's looper idle alone does not flush after a state recomposition.
+        if (measure && ::root.isInitialized) {
+            root.measureAndLayoutForTest()
+            main.idle()
+        }
+    }
 
     private fun nodes(): List<SemanticsNode> {
         fun collect(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::collect)
@@ -86,7 +95,7 @@ class Wave2BSheetsComposeTest {
             verify()
         } finally {
             controller.pause().stop().destroy()
-            idle()
+            idle(measure = false)
         }
     }
 
