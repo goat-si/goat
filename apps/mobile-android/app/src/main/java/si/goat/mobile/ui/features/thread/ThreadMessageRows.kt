@@ -6,12 +6,13 @@ import si.goat.mobile.core.TurnArtifactTarget
 import si.goat.mobile.features.richcontent.TurnArtifactChips
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.ProvideRichContent
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContainer
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.features.richcontent.media.MessageAttachmentList
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,11 +21,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.CallSplit
@@ -89,10 +91,10 @@ internal fun ThreadUserMessageRow(
 ) {
     val colors = GoatTheme.colors
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = maxWidth * UserBubbleMaxWidthFraction)
+                    .maxWidthFraction(UserBubbleMaxWidthFraction)
                     .background(colors.groupedCard, RoundedCornerShape(UserBubbleRadius))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -235,17 +237,37 @@ internal fun ThreadAssistantReader(text: String, onClose: () -> Unit) {
                 GoatHeaderCircleButton(icon = Icons.Rounded.Close, contentDescription = "Close", onClick = onClose)
             }
             SelectionContainer(Modifier.weight(1f)) {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp)
-                        .padding(bottom = 24.dp),
-                ) {
-                    RichMarkdownDocument(markdown = text)
+                CompositionLocalProvider(LocalInsideSelectionContainer provides true) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 24.dp),
+                    ) {
+                        RichMarkdownDocument(markdown = text)
+                    }
                 }
             }
         }
+    }
+}
+
+/** Bounds max width to a fraction of parent constraints without SubcomposeLayout (`BoxWithConstraints`). */
+private fun Modifier.maxWidthFraction(fraction: Float): Modifier = layout { measurable, constraints ->
+    val maxW = if (constraints.hasBoundedWidth) {
+        (constraints.maxWidth * fraction).roundToInt().coerceAtLeast(0)
+    } else {
+        constraints.maxWidth
+    }
+    val placeable = measurable.measure(
+        constraints.copy(
+            minWidth = constraints.minWidth.coerceAtMost(maxW),
+            maxWidth = maxW,
+        ),
+    )
+    layout(placeable.width, placeable.height) {
+        placeable.placeRelative(0, 0)
     }
 }
 
