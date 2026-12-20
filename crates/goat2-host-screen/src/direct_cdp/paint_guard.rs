@@ -33,6 +33,7 @@ pub enum PaintReadiness {
 pub struct TabPaintState {
     pub readiness: PaintReadiness,
     pub hidden: Option<bool>,
+    pub window_minimized: bool,
     pub discarded: bool,
     pub viewport: Option<(u32, u32)>,
 }
@@ -54,6 +55,7 @@ impl TabPaintState {
         Self {
             readiness: PaintReadiness::Unknown,
             hidden,
+            window_minimized: summary.window_minimized,
             discarded: summary.discarded,
             viewport: None,
         }
@@ -64,9 +66,14 @@ impl TabPaintState {
         self.readiness = PaintReadiness::Painted;
     }
 
-    /// Resets paint readiness for a new navigation or crash recovery.
+    /// Resets paint readiness (and clears stale document viewport/visibility probes) for a new
+    /// navigation or crash recovery.
     pub fn mark_unpainted(&mut self) {
         self.readiness = PaintReadiness::Unpainted;
+        self.viewport = None;
+        if !self.window_minimized {
+            self.hidden = None;
+        }
     }
 
     /// Records explicit visibility state (`true` = hidden/minimized, `false` = visible).
@@ -77,6 +84,7 @@ impl TabPaintState {
     /// Records live discard and window-minimized flags from external tab update events.
     pub fn update_external_flags(&mut self, discarded: bool, minimized: bool) {
         self.discarded = discarded;
+        self.window_minimized = minimized;
         if minimized {
             self.hidden = Some(true);
         } else if self.hidden == Some(true) {
@@ -283,44 +291,110 @@ pub fn parse_paint_probe_result(raw: &Value, nav_phase: &str) -> Option<TabPaint
 /// bounded isolated-world probe once so pages that finished loading before `firstPaint` arrived
 /// can promote to `Painted` cleanly.
 pub(crate) async fn verify_tab_painted(handle: &TabHandle) -> Result<(), Value> {
-    let Some((snapshot, has_dialog)) =
-        handle.with_tab(|t| (t.paint_state.snapshot(t.nav_phase), t.dialog.is_some()))
-    else {
+    let Some((mut snapshot, has_dialog, doc_generation, window_minimized)) = handle.with_tab(|t| {
+        (
+            t.paint_state.snapshot(t.nav_phase),
+            t.dialog.is_some(),
+            t.doc_generation,
+            t.paint_state.window_minimized,
+        )
+    }) else {
         return Err(refused("tab_closed"));
     };
 
-    match evaluate_paint_readiness(&snapshot, false) {
-        Ok(()) => Ok(()),
-        Err(err) if err.reason != UnpaintedReason::NotPainted => Err(refused(err.code)),
-        Err(err) => {
-            // While actively loading or blocked on a modal JS dialog (which pauses the renderer),
-            // never stall waiting for an isolated-world script: fail closed immediately.
-            if snapshot.nav_phase == "loading" || has_dialog {
-                return Err(refused(err.code));
+    let err = match evaluate_paint_readiness(&snapshot, false) {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+
+    // Discarded tabs and externally minimized windows always fail closed immediately without
+    // issuing renderer probes.
+    if err.reason == UnpaintedReason::TabDiscarded
+        || (err.reason == UnpaintedReason::TabHidden && window_minimized)
+    {
+        return Err(refused(err.code));
+    }
+
+    // Re-check collapsed viewports via Page.getLayoutMetrics so a transient 0x0 resize/restore
+    // recovers cleanly once the window regains non-zero dimensions.
+    if err.reason == UnpaintedReason::ZeroViewport {
+        let metrics = match handle
+            .cdp("Page.getLayoutMetrics", serde_json::json!({}))
+            .await
+        {
+            Ok(m) => m,
+            Err(OpError::Closed) => return Err(refused("tab_closed")),
+            Err(OpError::Expired) => return Err(refused("expired")),
+            Err(OpError::Failed) => return Err(refused(UNPAINTED_TAB_CODE)),
+        };
+        let Some((w, h)) = parse_layout_viewport_metrics(&metrics) else {
+            return Err(refused(UNPAINTED_TAB_CODE));
+        };
+        let refreshed = handle.with_tab(|t| {
+            if t.doc_generation == doc_generation && !t.paint_state.discarded {
+                t.paint_state.record_viewport(w, h);
             }
-            let probed = match handle.call_world(PAINT_READINESS_FN, &[]).await {
-                Ok(raw) => parse_paint_probe_result(&raw, &snapshot.nav_phase),
-                Err(OpError::Closed) => return Err(refused("tab_closed")),
-                Err(OpError::Expired) => return Err(refused("expired")),
-                Err(OpError::Failed) => None,
-            };
-            let Some(probed) = probed else {
-                return Err(refused(err.code));
-            };
-            handle.with_tab(|t| {
-                if let Some((w, h)) = probed.viewport {
-                    t.paint_state.record_viewport(w, h);
-                }
-                if let Some(hidden) = probed.hidden {
-                    t.paint_state.mark_hidden(hidden);
-                }
-                if probed.readiness == PaintReadiness::Painted {
-                    t.paint_state.mark_painted();
-                }
-            });
-            evaluate_paint_readiness(&probed, false).map_err(|e| refused(e.code))
+            t.paint_state.snapshot(t.nav_phase)
+        });
+        let Some(fresh) = refreshed else {
+            return Err(refused("tab_closed"));
+        };
+        if w == 0 || h == 0 {
+            return Err(refused(UNPAINTED_TAB_CODE));
+        }
+        snapshot = fresh;
+        match evaluate_paint_readiness(&snapshot, false) {
+            Ok(()) => return Ok(()),
+            Err(next)
+                if next.reason == UnpaintedReason::TabDiscarded
+                    || next.reason == UnpaintedReason::ZeroViewport =>
+            {
+                return Err(refused(next.code));
+            }
+            Err(_) => {}
         }
     }
+
+    // While actively loading or blocked on a modal JS dialog (which pauses the renderer),
+    // never stall waiting for an isolated-world script: fail closed immediately.
+    if snapshot.nav_phase == "loading" || has_dialog {
+        return Err(refused(UNPAINTED_TAB_CODE));
+    }
+
+    let probed = match handle.call_world(PAINT_READINESS_FN, &[]).await {
+        Ok(raw) => parse_paint_probe_result(&raw, &snapshot.nav_phase),
+        Err(OpError::Closed) => return Err(refused("tab_closed")),
+        Err(OpError::Expired) => return Err(refused("expired")),
+        Err(OpError::Failed) => None,
+    };
+    let Some(probed) = probed else {
+        return Err(refused(UNPAINTED_TAB_CODE));
+    };
+
+    // Guard against TOCTOU across `.await`: never let a stale probe overwrite a newer navigation,
+    // discard, or external window-minimize transition.
+    let updated_snapshot = handle.with_tab(|t| {
+        if t.doc_generation == doc_generation
+            && t.nav_phase != "loading"
+            && !t.paint_state.discarded
+            && !t.paint_state.window_minimized
+        {
+            if let Some((w, h)) = probed.viewport {
+                t.paint_state.record_viewport(w, h);
+            }
+            if let Some(hidden) = probed.hidden {
+                t.paint_state.mark_hidden(hidden);
+            }
+            if probed.readiness == PaintReadiness::Painted {
+                t.paint_state.mark_painted();
+            }
+        }
+        t.paint_state.snapshot(t.nav_phase)
+    });
+    let Some(final_snapshot) = updated_snapshot else {
+        return Err(refused("tab_closed"));
+    };
+    evaluate_paint_readiness(&final_snapshot, false).map_err(|e| refused(e.code))
 }
 
 /// Validates raw layout metrics and updates `TabEntry.paint_state`. Fails closed with

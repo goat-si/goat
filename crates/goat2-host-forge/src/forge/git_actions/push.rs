@@ -659,6 +659,9 @@ pub(super) async fn execute(
             true
         };
         let destination_fresh = refresh_branch(git, cwd, &d.remote, &d.branch, cancel).await;
+        if cancel.is_some_and(crate::worktree::git::CancellationToken::is_cancelled) {
+            return Err(GitActionError::Cancelled("git push was cancelled.".into()).into());
+        }
         let comparable = if details.has_upstream {
             true
         } else {

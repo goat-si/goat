@@ -402,6 +402,62 @@ async fn unpainted_tab_guard_rejects_unpainted_hidden_discarded_and_zero_viewpor
         .await;
     assert_eq!(zero_vp["kind"], "refused");
     assert_eq!(zero_vp["reason"], UNPAINTED_TAB_CODE);
+
+    // 5. Recovering viewport to non-zero unblocks live_frame cleanly (transient 0x0 does not brick tab).
+    *transport.layout_viewport.lock().expect("viewport") = (1280, 720);
+    let recovered_vp = port
+        .dispatch_for_test(
+            "thr-1",
+            "live_frame",
+            "req-recovered-vp",
+            &req_map(json!({"tabRef": tab_ref, "maxWidth": 640, "quality": 70})),
+            deadline,
+        )
+        .await;
+    assert_eq!(recovered_vp["kind"], "ok", "{recovered_vp}");
+
+    // 6. Probe-recorded DOM hidden state fails closed, then recovers once visibilityState is visible.
+    browser.with_tab("tab-1", |t| {
+        t.paint_state.mark_hidden(true);
+    });
+    *transport.probe_result.lock().expect("probe") = Some(json!({
+        "visibilityState": "hidden",
+        "readyState": "complete",
+        "innerWidth": 1280,
+        "innerHeight": 720,
+        "paintEntries": 1,
+        "hasBody": true
+    }));
+    let still_hidden = port
+        .dispatch_for_test(
+            "thr-1",
+            "live_frame",
+            "req-dom-hidden",
+            &req_map(json!({"tabRef": tab_ref, "maxWidth": 640, "quality": 70})),
+            deadline,
+        )
+        .await;
+    assert_eq!(still_hidden["kind"], "refused");
+    assert_eq!(still_hidden["reason"], UNPAINTED_TAB_CODE);
+
+    *transport.probe_result.lock().expect("probe") = Some(json!({
+        "visibilityState": "visible",
+        "readyState": "complete",
+        "innerWidth": 1280,
+        "innerHeight": 720,
+        "paintEntries": 1,
+        "hasBody": true
+    }));
+    let recovered_vis = port
+        .dispatch_for_test(
+            "thr-1",
+            "live_frame",
+            "req-dom-visible",
+            &req_map(json!({"tabRef": tab_ref, "maxWidth": 640, "quality": 70})),
+            deadline,
+        )
+        .await;
+    assert_eq!(recovered_vis["kind"], "ok", "{recovered_vis}");
 }
 
 #[tokio::test]

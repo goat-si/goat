@@ -41,14 +41,21 @@ An independent `antigravity/gemini-4-neon` (high reasoning, `full-access`) A-Gat
 4. **P1-4 (Cancellable `git push` races & error mapping):** Checked `GitFailureReason::Cancelled` before pinned-URL error masking in `push.rs`; threaded `cancel` into pre-push `refresh_branch`; guarded the `git.rs` cancel arm with `if exited.is_none()` and checked cancel in the `ETXTBSY` retry loop; skipped SSH→HTTPS fallback on cancel in `publish.rs`.
 5. **P1-5 (Archive teardown completeness & shutdown safety):** Routed both `thread_change.rs` and `peer_exec.rs` through the shared scheduler; cancelled pending teardowns for every unarchive path in `Host::publish_inner`; used `WeakHost` + `shutdown()` before draining `self.inner.tasks`; used atomic `devices.release_thread_if` with `!cancel.is_cancelled() && card.archived_at.is_some()`.
 
+## C-Gate Review Fixes Applied
+
+An independent `antigravity/gemini-4-neon` (high reasoning, `full-access`) C-Gate audit (`thr_2adae68b1d44bc66661b4444ddb6b69f`) found 0 P0 and 2 P1 bugs (plus P2 refinements), all fixed with regression tests:
+1. **P1-1 — Transient `ZeroViewport` and probe-recorded `TabHidden` latch (`paint_guard.rs`):** Separated authoritative `window_minimized: bool` from DOM-probed `hidden: Option<bool>`, cleared stale viewport/DOM-hidden on `mark_unpainted()`, re-queried `Page.getLayoutMetrics` on `ZeroViewport` and re-probed `PAINT_READINESS_FN` on non-minimized `TabHidden` so recovered tabs pass cleanly, and added a `doc_generation` / `nav_phase` / `discarded` / `window_minimized` TOCTOU guard across `.await` (P2-1). Verified with viewport & visibility recovery assertions in `presence_paint_tests.rs`.
+2. **P1-2 — `ArchiveTeardownScheduler::cancel` skipping in-flight token when `pending` also exists (`archive_teardown.rs`):** Updated `cancel()` to remove any pending entry AND unconditionally cancel any in-flight `CancellationToken` under the same lock, plus drained remaining `in_flight` entries on early `run_loop` shutdown (P2-4). Verified with `cancel_signals_in_flight_even_when_target_was_also_rearchived_into_pending`.
+3. **P2-2 — Immediate post-`refresh_branch` cancel exit (`push.rs`):** Short-circuited `push::execute` with `GitActionError::Cancelled` right after `refresh_branch` when cancelled so no extra git spawns or `.git/config` writes run.
+
 ## Verification
 
 - `cargo fmt --check` — pass
 - `cargo clippy --locked -p goat2-host-kit -p goat2-host-service -p goat2-host-screen -p goat2-host-worktree -p goat2-host-forge -p goat2-host-core --all-targets -- -D warnings` — pass (0 warnings)
 - `cargo test --locked -p goat2-host-screen --lib -- direct_cdp::presence_lease:: direct_cdp::paint_guard:: direct_cdp::presence_paint_tests:: direct_cdp::e1_abstraction_tests:: direct_cdp::stability_transport_tests::` — 27 passed, 0 failed
-- `cargo test --locked -p goat2-host-kit --lib -- cancel:: archive_teardown::` — 6 passed, 0 failed
+- `cargo test --locked -p goat2-host-kit --lib -- cancel:: archive_teardown::` — 7 passed, 0 failed
 - `cargo test --locked -p goat2-host-worktree --lib -- worktree::git::cancel_push_tests:: worktree::git::tests::` — 5 passed, 0 failed (proves hung child + grandchild terminated promptly with 0 zombies)
 - `cargo test --locked -p goat2-host-forge --lib -- forge::git_actions::push::cancel_tests:: forge::git_actions::push::pinned_url_tests::` — 6 passed, 0 failed
 - `cargo test --locked -p goat2-host-core --lib -- core::commands::thread_change::archive_teardown_tests:: terminal::host_tests::archiving_a_thread_via_host_closes_its_terminals_and_leaves_others_running terminal::host_tests::wedged_terminal_daemon_never_blocks_archive_or_delete_or_following_commands` — 3 passed, 0 failed
 - `pnpm check:ratchets` — pass (`host-core-src-lines: 91488 / 91495`, `host-core-inner-fields: 50 / 50`, `rust-file-lines-over-1000: 133 / 134`, `rust-production-unwrap-expect: 1901 / 1943`, `goat2-host-src-lines: 14326 / 14339` untouched)
-- `node scripts/check-discipline.ts origin/goat2 HEAD` — verified after commit (0 findings)
+- `node scripts/check-discipline.ts origin/goat2 HEAD` — pass (0 findings)

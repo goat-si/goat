@@ -177,22 +177,26 @@ impl ArchiveTeardownScheduler {
         self.schedule_at(target_id, Instant::now())
     }
 
-    /// Reverses pending (or signals in-flight) archive teardown when a thread/workspace is unarchived
-    /// or reopened.
+    /// Reverses pending (and signals any in-flight) archive teardown when a thread/workspace is
+    /// unarchived or reopened.
     pub fn cancel(&self, target_id: &str) -> CancelOutcome {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(removed) = state.pending.remove(target_id) {
-            drop(state);
+        let removed_pending = state.pending.remove(target_id);
+        let active_in_flight = state.in_flight.get(target_id).cloned();
+        drop(state);
+
+        if removed_pending.is_some() {
             self.wake.notify_one();
-            return CancelOutcome::CancelledPending {
-                generation: removed.generation,
-            };
         }
-        if let Some(active) = state.in_flight.get(target_id).cloned() {
-            drop(state);
+        if let Some(active) = active_in_flight {
             active.cancel.cancel();
             return CancelOutcome::CancelledInFlight {
                 generation: active.generation,
+            };
+        }
+        if let Some(removed) = removed_pending {
+            return CancelOutcome::CancelledPending {
+                generation: removed.generation,
             };
         }
         CancelOutcome::NotPending
@@ -310,9 +314,13 @@ impl ArchiveTeardownScheduler {
             }
             let due = self.drain_due_at(Instant::now(), max_batch);
             if !due.is_empty() {
-                for item in due {
+                let mut iter = due.into_iter();
+                while let Some(item) = iter.next() {
                     if self.shutdown.is_cancelled() {
                         self.complete_in_flight(&item.target_id, item.generation);
+                        for remaining in iter {
+                            self.complete_in_flight(&remaining.target_id, remaining.generation);
+                        }
                         return;
                     }
                     let target = item.target_id.clone();
@@ -487,6 +495,38 @@ mod tests {
             CancelOutcome::CancelledInFlight { generation: g2 }
         );
         sched.complete_in_flight("t1", g2);
+        assert_eq!(sched.cancel("t1"), CancelOutcome::NotPending);
+    }
+
+    #[test]
+    fn cancel_signals_in_flight_even_when_target_was_also_rearchived_into_pending() {
+        let sched = ArchiveTeardownScheduler::new(Duration::from_secs(60));
+        let t0 = Instant::now();
+
+        let ScheduleOutcome::Scheduled { generation: g1, .. } = sched.schedule_at("t1", t0) else {
+            panic!("expected Scheduled");
+        };
+        let due = sched.drain_due_at(t0 + Duration::from_secs(60), 1);
+        assert_eq!(due.len(), 1);
+        assert!(!due[0].cancel.is_cancelled());
+
+        // Repeat archive arrives while g1 is still in-flight, queuing g2 in pending.
+        let ScheduleOutcome::Scheduled { generation: g2, .. } =
+            sched.schedule_at("t1", t0 + Duration::from_secs(61))
+        else {
+            panic!("expected second Scheduled");
+        };
+        assert!(g2 > g1);
+        assert!(sched.is_pending("t1"));
+
+        // Unarchive must clear pending g2 AND cancel in-flight g1.
+        assert_eq!(
+            sched.cancel("t1"),
+            CancelOutcome::CancelledInFlight { generation: g1 }
+        );
+        assert!(!sched.is_pending("t1"));
+        assert!(due[0].cancel.is_cancelled());
+        sched.complete_in_flight("t1", g1);
         assert_eq!(sched.cancel("t1"), CancelOutcome::NotPending);
     }
 
