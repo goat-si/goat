@@ -5,6 +5,7 @@
 
 mod backoff;
 mod dispatch;
+mod dispatch_uploads;
 mod engine;
 mod mutations;
 mod snapshot;
