@@ -53,17 +53,33 @@ struct UsageChartCard: View {
                 }
             } else if series.columns.contains(where: { $0.total > 0 }) {
                 if let inspected = selection.inspected {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(inspected.label)
-                        Text(viewModel.metric == .cost ? UsageFormatting.formatUsd(inspected.total) : UsageFormatting.formatTokens(inspected.total))
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(inspected.label)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.foreground.color)
+                            Spacer()
+                            Text(viewModel.metric == .cost ? UsageFormatting.formatUsd(inspected.total) : UsageFormatting.formatTokens(inspected.total))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.foreground.color)
+                                .monospacedDigit()
+                        }
                         ForEach(inspected.segments) { segment in
-                            HStack(spacing: 4) {
+                            HStack(spacing: 6) {
                                 Circle().fill(usageProviderInk(segment.provider, palette: palette)).frame(width: 6, height: 6)
                                 Text("\(segment.provider.label): \(viewModel.metric == .cost ? UsageFormatting.formatUsd(segment.value) : UsageFormatting.formatTokens(segment.value))")
+                                    .foregroundStyle(palette.foregroundMuted.color)
                             }
                         }
                     }
                     .font(GoatTokens.Typography.caption)
+                    .padding(10)
+                    .background(palette.screen.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                    )
                 }
                 UsageColumnChart(
                     columns: series.columns,
@@ -79,7 +95,7 @@ struct UsageChartCard: View {
                 }
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
-                HStack {
+                SettingsWrapFlowLayout(spacing: 12, lineSpacing: 6) {
                     ForEach(usageProviderBands(series.columns)) { band in
                         HStack(spacing: 4) {
                             Circle().fill(usageProviderInk(band.provider, palette: palette)).frame(width: 8, height: 8)
@@ -93,12 +109,12 @@ struct UsageChartCard: View {
                 Text("No activity in this window.")
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
-                    .frame(maxWidth: .infinity, minHeight: 160)
+                    .frame(maxWidth: .infinity, minHeight: 180)
             }
         }
-        .padding(GoatTokens.Layout.cardPadding)
+        .padding(16)
         .background(palette.card.color)
-        .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous))
     }
 
     private var headline: String {
@@ -277,12 +293,20 @@ struct UsageHeatmapGrid: View {
             if let picked = heatmap.days.first(where: { $0.date == selectedDayKey && $0.inRange }) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(UsageFormatting.formatDayLong(picked.date))
-                        .font(GoatTokens.Typography.caption)
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.foreground.color)
                     Text("\(UsageFormatting.formatTokens(picked.totalTokens)) tokens · \(UsageFormatting.formatUsd(picked.costUsd)) · \(sessionCount(picked.sessions))")
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.screen.color)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
             }
             HStack {
                 Text(heatmap.activeDays == 1 ? "1 active day" : "\(heatmap.activeDays) active days")

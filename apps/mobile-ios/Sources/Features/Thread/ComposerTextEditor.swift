@@ -57,6 +57,14 @@ struct ComposerTextEditor: UIViewRepresentable {
     /// A caret to apply after a programmatic insert (an @ mention); cleared through onCursorApplied.
     var cursorRequest: Int?
     var onCursorApplied: () -> Void = {}
+    /// A one-shot request to take focus and move the caret (e.g. after "Use template"); cleared through onFocusApplied.
+    var focusRequest: ComposerFocusRequest? = nil
+    var onFocusApplied: (UInt64) -> Void = { _ in }
+    /// Each new value asks this text view, and nothing else, to give up the keyboard (a feed tap, RN collapseComposer).
+    var blurRequests = 0
+    /// False while the composer slot is hidden (a question is pending): the text view takes no focus, no typing and no
+    /// hardware Return.
+    var acceptsInput = true
     let onSubmit: (_ alternate: Bool) -> Void
 
     static let font = UIFont.systemFont(ofSize: 16)
@@ -77,11 +85,14 @@ struct ComposerTextEditor: UIViewRepresentable {
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.addSubview(view.placeholderLabel)
         view.placeholderLabel.font = Self.font
+        // Requests made before this view existed are not for it.
+        context.coordinator.lastBlurRequests = blurRequests
         return view
     }
 
     func updateUIView(_ view: ComposerKeyTextView, context: Context) {
         context.coordinator.parent = self
+        view.acceptsInput = acceptsInput
         // Never overwrite while IME composition (Korean, Japanese) is marked, or the syllable is lost.
         if view.markedTextRange == nil, view.text != text {
             view.text = text
@@ -90,6 +101,26 @@ struct ComposerTextEditor: UIViewRepresentable {
             let length = (view.text as NSString).length
             view.selectedRange = NSRange(location: min(max(request, 0), length), length: 0)
             DispatchQueue.main.async { onCursorApplied() }
+        }
+        if blurRequests != context.coordinator.lastBlurRequests {
+            context.coordinator.lastBlurRequests = blurRequests
+            // Only its own focus: a feed tap while Find or a card field holds the keyboard ends nothing (RN blur is a
+            // no-op on an unfocused editor).
+            if view.isFirstResponder { view.resignFirstResponder() }
+        }
+        if let request = focusRequest, context.coordinator.lastAppliedFocusRequestID != request.id {
+            context.coordinator.lastAppliedFocusRequestID = request.id
+            // A hidden composer consumes the request without taking focus.
+            if acceptsInput, !view.isFirstResponder {
+                view.becomeFirstResponder()
+            }
+            if acceptsInput, view.markedTextRange == nil,
+               let offset = ComposerFocusSelectionResolver.utf16Offset(for: request.selection, text: view.text) {
+                view.selectedRange = NSRange(location: offset, length: 0)
+                onSelectionChange(offset)
+            }
+            let requestID = request.id
+            DispatchQueue.main.async { onFocusApplied(requestID) }
         }
         view.textColor = textColor
         view.tintColor = tintColor
@@ -120,6 +151,8 @@ struct ComposerTextEditor: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ComposerTextEditor
+        var lastAppliedFocusRequestID: UInt64?
+        var lastBlurRequests = 0
         init(_ parent: ComposerTextEditor) { self.parent = parent }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -144,8 +177,21 @@ struct ComposerTextEditor: UIViewRepresentable {
 final class ComposerKeyTextView: UITextView {
     let placeholderLabel = UILabel()
     var onReturn: ((ComposerReturnKeyModifiers) -> Void)?
+    /// False while the composer slot is hidden: no focus (hardware Tab included), no typing, no Return key commands.
+    var acceptsInput = true {
+        didSet {
+            guard acceptsInput != oldValue else { return }
+            isEditable = acceptsInput
+            if !acceptsInput, isFirstResponder { resignFirstResponder() }
+        }
+    }
+
+    override var canBecomeFirstResponder: Bool {
+        acceptsInput && super.canBecomeFirstResponder
+    }
 
     override var keyCommands: [UIKeyCommand]? {
+        guard acceptsInput else { return [] }
         let combos: [(UIKeyModifierFlags, ComposerReturnKeyModifiers)] = [
             ([], []), (.shift, .shift), (.command, .command), ([.command, .shift], [.command, .shift]),
         ]
@@ -157,6 +203,7 @@ final class ComposerKeyTextView: UITextView {
     }
 
     @objc private func handleReturn(_ sender: UIKeyCommand) {
+        guard acceptsInput else { return }
         // Return while IME text is marked commits the composition (Korean syllable), it never sends.
         if markedTextRange != nil {
             unmarkText()

@@ -8,6 +8,20 @@ private struct ThreadTestBiometricAuthorizer: BiometricApprovalAuthorizer {
 }
 
 final class ThreadDetailComposerTests: XCTestCase {
+    @MainActor
+    func testP8B104OpenThreadUsesChangedSettings() throws {
+        let suite = "P8B104-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsPreferences(storage: UserDefaultsPreferenceStorage(defaults: defaults))
+        let vm = ThreadDetailViewModel(threadID: "t", client: PreviewGoatCoreClient(), settingsPreferences: settings)
+        XCTAssertEqual(vm.effectiveFollowUp, .steer)
+        XCTAssertEqual(ComposerReturnKeyDecision.decide(enterBehavior: vm.preferences.enterBehavior, modifiers: []), .send(alternate: false))
+        settings.update { $0.followUpBehavior = .queue; $0.composerEnterBehavior = .newline }
+        XCTAssertEqual(vm.effectiveFollowUp, .queue)
+        XCTAssertEqual(ComposerReturnKeyDecision.decide(enterBehavior: vm.preferences.enterBehavior, modifiers: []), .newline)
+    }
+
     func testMarkdownBlockParserExtractsHeadingsCodeBulletsQuotesAndParagraphs() {
         let sample = """
         ## Summary
@@ -121,7 +135,7 @@ final class ThreadDetailComposerTests: XCTestCase {
 
     @MainActor
     func testOfflineOutboxPreventsDoubleEnqueuePreservesNewerDraftAndResolvesApprovalsWithoutBiometrics() async {
-        let client = PreviewGoatCoreClient()
+        let client = PreviewGoatCoreClient().settlingPendingQuestions()
         client.simulateOfflineForThreadIDs.insert("thr-keychain")
 
         // Unknown decision IDs fail closed; a known thread approval resolves with no biometric prompt, as in RN
@@ -199,7 +213,7 @@ final class ThreadDetailComposerTests: XCTestCase {
         await vm.sendDraft() // Must be ignored because isSending == true
 
         client.resumePausedSend()
-        await firstEnqueue.value
+        _ = await firstEnqueue.value
 
         // Exactly 1 outbox entry created and newer draft text survived untouched!
         XCTAssertEqual(vm.outboxEntries.count, 1)

@@ -577,12 +577,14 @@ public enum PullRequestStackMergeEvaluator {
             guard let sha = layer.headSha, !sha.isEmpty else { return nil }
             return PullRequestStackExpectedHead(number: layer.number, headSha: sha)
         }
+        let isOpenLayer: (PullRequestStackLayer) -> Bool = { $0.state == .open || $0.state == .draft }
+        let isDraftLayer: (PullRequestStackLayer) -> Bool = { $0.isDraft || $0.state == .draft }
         let reason: String?
-        if stack.layers[pos].state != .open || layers.isEmpty {
+        if !isOpenLayer(stack.layers[pos]) || layers.isEmpty {
             reason = "There are no open layers to merge through this \(singular)."
-        } else if layers.contains(where: { $0.state != .open }) {
+        } else if layers.contains(where: { !isOpenLayer($0) }) {
             reason = "Reopen the closed layers before merging this stack."
-        } else if layers.contains(where: \.isDraft) {
+        } else if layers.contains(where: isDraftLayer) {
             reason = "Mark every layer being merged ready for review."
         } else if heads.count != layers.count {
             reason = "Refresh the stack to load its latest revisions before merging."

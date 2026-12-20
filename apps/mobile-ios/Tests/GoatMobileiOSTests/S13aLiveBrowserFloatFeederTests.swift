@@ -4,11 +4,7 @@ import XCTest
 @MainActor
 final class S13aLiveBrowserFloatFeederTests: XCTestCase {
     private func waitFor(_ predicate: @MainActor () async -> Bool) async -> Bool {
-        for _ in 0..<50_000 {
-            if await predicate() { return true }
-            await Task.yield()
-        }
-        return false
+        return await waitUntilPolled("browser feeder condition", predicate)
     }
 
     func testTabsFramesDisconnectReconnectAndRelease() async {

@@ -5,6 +5,7 @@ import { useEnabledNavigationTabs } from "./navigation-tabs";
 import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
 import {
   DeferredNewTerminalSheet,
+  DeferredSplitBotsEmptyDetail,
   DeferredWorkspaceExtraTab,
 } from "./deferred-workspace-parts.android";
 import { useNavigation } from "@react-navigation/native";
@@ -74,7 +75,13 @@ export function WorkspaceRootScreen(props: {
   const tab = workspace.state.selectedTab;
   const showsComposer = !workspace.settingsOpen && (tab === "bots" || tab === "threads");
   useConnectionSurfaceTab(tab, workspace.settingsOpen);
-  const shouldPreloadBots = !workspace.settingsOpen && tab !== "bots" && enabled.includes("bots");
+  const { usesMuseDock } = resolveWorkspaceChrome({
+    platform: "android",
+    deviceType: "phone",
+    layout,
+  });
+
+  const shouldPreloadBots = usesMuseDock && !workspace.settingsOpen && tab !== "bots" && enabled.includes("bots");
   // oxlint-disable-next-line goat/react-effect-budget -- warms BotsTabScreen during idle time when a link opened another tab
   useEffect(() => {
     if (!shouldPreloadBots) return;
@@ -93,12 +100,6 @@ export function WorkspaceRootScreen(props: {
     },
   );
 
-  const { usesMuseDock } = resolveWorkspaceChrome({
-    platform: "android",
-    deviceType: "phone",
-    layout,
-  });
-
   if (!usesMuseDock) {
     if (enabled.length === 0) return <View className="flex-1 bg-screen" />;
     return (
@@ -110,7 +111,7 @@ export function WorkspaceRootScreen(props: {
           prewarm={prewarmTabs}
           renderTab={(currentTab) =>
             currentTab === "bots" ? (
-              <DeferredBotsTabScreen onOpenAccountMenu={openAccountMenu} />
+              <DeferredSplitBotsEmptyDetail />
             ) : currentTab === "threads" ? (
               <HomeRouteScreen />
             ) : (

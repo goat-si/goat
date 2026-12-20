@@ -3,6 +3,7 @@ import Observation
 
 /// Navigation the GOAT Bot screens hand to their host (artifact viewer, thread, URL, bot Home, Settings › Channels).
 public struct GoatBotFullNavigation {
+    var fileOpener: @MainActor (GoatThreadRef) -> (@MainActor @Sendable (String, Int?) -> Void)? = { _ in nil }
     public var openArtifact: @MainActor (GoatBotArtifactRef) -> Void
     public var openThread: @MainActor (String) -> Void
     public var openURL: @MainActor (URL) -> Void
@@ -10,6 +11,11 @@ public struct GoatBotFullNavigation {
     public var openChannels: @MainActor () -> Void
     /// Whether Settings › Channels can open; the Home sheet's Channels action shows only then (P7T1a-05).
     public var channelsAvailable: @MainActor () -> Bool
+    /// R16-15: closes Home and pushes Settings › Scheduled tasks over the chat, so Back returns to the bot
+    /// (GoatBotScreen.tsx:709-720,1042-1049).
+    public var openScheduledTasks: @MainActor () -> Void
+    /// Whether Settings › Scheduled tasks can open. A routine's Edit shows only then.
+    public var scheduledTasksAvailable: @MainActor () -> Bool
 
     public init(
         openArtifact: @escaping @MainActor (GoatBotArtifactRef) -> Void = { _ in },
@@ -17,7 +23,9 @@ public struct GoatBotFullNavigation {
         openURL: @escaping @MainActor (URL) -> Void = { _ in },
         openHome: @escaping @MainActor () -> Void = {},
         openChannels: @escaping @MainActor () -> Void = {},
-        channelsAvailable: @escaping @MainActor () -> Bool = { true }
+        channelsAvailable: @escaping @MainActor () -> Bool = { true },
+        openScheduledTasks: @escaping @MainActor () -> Void = {},
+        scheduledTasksAvailable: @escaping @MainActor () -> Bool = { false }
     ) {
         self.openArtifact = openArtifact
         self.openThread = openThread
@@ -25,6 +33,8 @@ public struct GoatBotFullNavigation {
         self.openHome = openHome
         self.openChannels = openChannels
         self.channelsAvailable = channelsAvailable
+        self.openScheduledTasks = openScheduledTasks
+        self.scheduledTasksAvailable = scheduledTasksAvailable
     }
 }
 
@@ -55,7 +65,9 @@ public final class GoatBotFullViewModel {
     public internal(set) var loadPhase: LoadPhase = .idle
     public internal(set) var rows: [GoatBotChatRow] = []
     public internal(set) var feedItems: [GoatBotFeedItem] = []
-    /// Parsed markdown of rows that finished streaming; streaming rows render plain text until then.
+    /// Only replies containing cards need a segmented presentation during streaming.
+    var cardReplies: [String: [GoatBotReplyPart]] = [:]
+    /// Ordinary replies use the existing block cache once streaming finishes.
     public internal(set) var markdownByRowID: [String: [MarkdownBlock]] = [:]
     /// A recoverable failure while rows stay on screen.
     public internal(set) var banner: String?
@@ -103,6 +115,8 @@ public final class GoatBotFullViewModel {
     public var routinesShowAll = false
     public internal(set) var expandedRoutineIDs: Set<String> = []
     public internal(set) var openRunByRoutineID: [String: String] = [:]
+    /// R16-10, R16-11: routine create, edit and delete (access, the check-in draft, delete confirmation and errors).
+    public internal(set) var routineEdit = GoatBotRoutineEditState()
 
     // MARK: Internals
 
@@ -152,19 +166,21 @@ public final class GoatBotFullViewModel {
     var dismissedTriggerMinLength = 0
     /// The bot the route asked for (RN `botId`); nil opens the main bot, the first listed.
     public var requestedBotID: String?
-    /// The machine the roster named for that bot (RN `rosterEnvironmentId`, as its machine name).
-    public var requestedMachineName: String?
+    /// The machine id the roster named for that bot (RN `rosterEnvironmentId`). It is matched by id only: machines can
+    /// share or change names (useMobileBotRoster.ts:534,555-577).
+    public var requestedMachineID: String?
 
     /// P6G3-05: the route named a bot the loaded list does not have (RN "This bot isn't available.").
     public var botUnavailable: Bool {
         guard let requestedBotID, bot == nil, loadPhase == .loaded else { return false }
         // The named machine decides: the same id on another machine is a different bot.
-        return !bots.contains { $0.id == requestedBotID && (requestedMachineName == nil || $0.machineName == requestedMachineName) }
+        return !bots.contains { isRequested($0, id: requestedBotID) }
     }
 
-    /// P6G3-03: the header, chat tabs and composer belong to an open bot; the roster retry and the unavailable notice
-    /// stand alone (GoatBotRouteScreen.tsx:266-286).
-    public var showsChatChrome: Bool { !showsRosterRetry && !botUnavailable }
+    /// P6G3-03, P8A1-08: the header, chat tabs and composer belong to an open bot. While the roster loads, when it lists
+    /// no bot, and for the roster retry and the unavailable notice, the screen shows no chrome
+    /// (GoatBotRouteScreen.tsx:266-286).
+    public var showsChatChrome: Bool { bot != nil && !showsRosterRetry && !botUnavailable }
 
     /// The bot list could not be read, so no bot is open: RN's syncing line with Try again.
     public var showsRosterRetry: Bool {
@@ -183,7 +199,7 @@ public final class GoatBotFullViewModel {
             bots = listed
             // A named bot never falls back to another one (GoatBotRouteScreen.tsx:266-274).
             let target = requestedBotID.map { id in
-                listed.first { $0.id == id && (requestedMachineName == nil || $0.machineName == requestedMachineName) }
+                listed.first { isRequested($0, id: id) }
             } ?? listed.first
             guard let first = target else {
                 loadPhase = .loaded
@@ -199,6 +215,15 @@ public final class GoatBotFullViewModel {
     public func open(botID: String) {
         guard let target = bots.first(where: { $0.id == botID }) else { return }
         open(bot: target)
+    }
+
+    /// The named bot on the named machine; a bot whose machine is unknown never stands in for a named machine.
+    private func isRequested(_ candidate: GoatBotFullBot, id: String) -> Bool {
+        guard requestedMachineID == nil || candidate.machineID == requestedMachineID else { return false }
+        if candidate.id == id { return true }
+        guard let machine = requestedMachineID,
+              let scoped = HostScopedThreadID.parse(candidate.id), scoped.environmentID == machine else { return false }
+        return scoped.threadID == id
     }
 
     /// Opens this bot (two machines can list the same id; the roster's machine picks between them).
@@ -218,6 +243,7 @@ public final class GoatBotFullViewModel {
         openRunByRoutineID = [:]
         expandedRoutineIDs = []
         routinesShowAll = false
+        routineEdit = GoatBotRoutineEditState()
         switchChat(to: target.chats.first?.id, clearRows: true)
         reloadHome()
     }
@@ -354,6 +380,7 @@ public final class GoatBotFullViewModel {
     /// Applies one host feed operation (goatBotNativeRowMapper.ts:538-548 / feed reducer exact-end rule).
     func apply(_ event: GoatBotStreamEvent) {
         switch event {
+        case .snapshot(let snapshot): apply(snapshot: snapshot)
         case .insertRow(let row):
             if rowIndexByID[row.id] != nil {
                 resync()
@@ -369,6 +396,7 @@ public final class GoatBotFullViewModel {
             }
             rows[index].text += text
             heldUTF16[rowID, default: 0] += text.utf16.count
+            parseMarkdown(rows[index])
             refreshFeedRow(at: index)
         case .replaceText(let rowID, let text):
             guard let index = rowIndexByID[rowID] else {
@@ -377,7 +405,7 @@ public final class GoatBotFullViewModel {
             }
             rows[index].text = text
             heldUTF16[rowID] = text.utf16.count
-            if !rows[index].isStreaming { parseMarkdown(rows[index]) }
+            parseMarkdown(rows[index])
             refreshFeedRow(at: index)
         case .finishRow(let rowID):
             guard let index = rowIndexByID[rowID] else {
@@ -416,14 +444,17 @@ public final class GoatBotFullViewModel {
     }
 
     func replaceRows(_ next: [GoatBotChatRow]) {
+        let previous = rows
+        let previousIndices = rowIndexByID
         rows = next
         rowIndexByID = Dictionary(uniqueKeysWithValues: next.enumerated().map { ($1.id, $0) })
         heldUTF16 = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0.text.utf16.count) })
-        var parsed: [String: [MarkdownBlock]] = [:]
-        for row in next where row.kind == .bot && !row.isStreaming {
-            parsed[row.id] = markdownByRowID[row.id] ?? MarkdownBlockParser.parse(row.text)
+        markdownByRowID = markdownByRowID.filter { rowIndexByID[$0.key] != nil }
+        cardReplies = cardReplies.filter { rowIndexByID[$0.key] != nil }
+        for row in next {
+            if let old = previousIndices[row.id], previous[old] == row { continue }
+            parseMarkdown(row)
         }
-        markdownByRowID = parsed
         rebuildFeed()
     }
 
@@ -447,8 +478,10 @@ public final class GoatBotFullViewModel {
     }
 
     func parseMarkdown(_ row: GoatBotChatRow) {
-        guard row.kind == .bot else { return }
-        markdownByRowID[row.id] = MarkdownBlockParser.parse(row.text)
+        let parts = GoatBotReplyPart.split(row)
+        cardReplies[row.id] = parts
+        markdownByRowID[row.id] = row.kind == .bot && parts == nil && !row.isStreaming
+            ? MarkdownBlockParser.parse(row.text) : nil
     }
 
     // MARK: - Approvals

@@ -5,6 +5,7 @@ import Foundation
 /// Production app launch (`GoatMobileiOSApp` / `GoatAppRootView`) ALWAYS defaults to `UnconfiguredGoatCoreClient`
 /// until `M3-INT` attaches live UniFFI + `GoatMobileKit` handles.
 public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
+    var previewMcpStatus = "Ready"
     var previewBotProfiles: [SettingsBotProfile] = [
         .init(id: "main", name: "GOAT Bot", isMain: true, archived: false, sessionThreadID: "thr-ios-scaffold"),
         .init(id: "member", name: "Research", isMain: false, archived: false),
@@ -46,9 +47,29 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     var appearancePreference: AppearancePreference = .system
     var storageBreakdown: StorageCacheBreakdown
     let devSurfaces = PreviewDevSurfaceBacking()
+    let memorySettings = PreviewMemorySettingsBacking()
+    let memoryFiles = PreviewMemoryFilesBacking()
+    let legacyMemoryConversation = PreviewLegacyMemoryConversationBacking()
+    let legacyMemorySuggestions = PreviewLegacyMemorySuggestionBacking()
+    let legacyMemoryImport = PreviewLegacyMemoryImportBacking()
+    let legacyMemoryHub = PreviewLegacyMemoryHubBacking()
+    let legacyMemoryProjects = PreviewLegacyMemoryProjectBacking()
+    let legacyMemoryOwner = PreviewLegacyMemoryOwnerBacking()
+    let legacyMemoryAccess = PreviewLegacyMemoryAccessBacking()
+    let legacyMemory: PreviewLegacyMemoryCollection
     let prV2State = PreviewPullRequestV2Backing()
     let reviewAndGit = PreviewReviewAndGitBacking()
     let mediaStudioBacking = PreviewMediaStudioClient()
+    let newTask = PreviewNewTaskBacking()
+    let providerAccounts = PreviewProviderAccountsBacking()
+    let workspaceProviderAccounts = Dictionary(uniqueKeysWithValues: PreviewGoatCoreFixtures.sampleMachines.map {
+        ($0.id, PreviewProviderAccountsBacking(machine: $0))
+    })
+    let backgroundWork = PreviewBackgroundWorkBacking()
+    let scheduledTasks = PreviewScheduledTasksBacking()
+    let hostNotifications = PreviewHostNotificationsBacking()
+    let threadSettings = PreviewThreadSettingsBacking()
+    let agentChildren = PreviewAgentChildren()
     var previewChannelSnapshot: SettingsBotChannelsSnapshot = .available(computer: "Studio", connections: [
         .init(id: "slack", platform: .slack, name: "Slack", status: "connected"),
     ])
@@ -59,7 +80,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
         .init(id: "bot", name: "GOAT Bot", defaultAccess: .readWrite, connectorAccess: [:]),
     ]
     var previewConnectorGrants: [SettingsConnectorGrant] = []
-    var previewConnectorApprovals: [SettingsConnectorApproval] = []
+    var previewConnectorApprovals: [SettingsConnectorApproval] = PreviewGoatCoreClient.demoConnectorApprovals()
     var previewConnectorSecrets: [String: String] = [:]
     var botAlertComputers: [SettingsBotAlertComputer] = [
         .init(id: "studio", label: "Studio", connected: true, supportsAttention: true,
@@ -86,8 +107,11 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     public init(
         snapshot: WorkspaceSnapshot = PreviewGoatCoreFixtures.sampleSnapshot,
         page2Threads: [ThreadSummary] = PreviewGoatCoreFixtures.samplePage2Threads,
-        messagesByThreadID: [String: [ThreadMessageItem]] = PreviewGoatCoreFixtures.sampleMessagesByThreadID
+        messagesByThreadID: [String: [ThreadMessageItem]] = PreviewGoatCoreFixtures.sampleMessagesByThreadID,
+        legacyMemoryFixture: PreviewLegacyMemoryFixture = .userAuthored,
+        legacyMemoryNow: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.legacyMemory = PreviewLegacyMemoryCollection(fixture: legacyMemoryFixture, now: legacyMemoryNow)
         self.snapshot = snapshot
         self.page2Threads = page2Threads
         self.messagesByThreadID = messagesByThreadID
@@ -163,7 +187,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
             let remainingThreads = snapshot.threads.filter { $0.machineID != id && $0.machineName != removedName }
             page2Threads = page2Threads.filter { $0.machineID != id && $0.machineName != removedName }
             let remainingThreadIDs = Set((remainingThreads + page2Threads).map(\.id))
-            let remainingBots = snapshot.bots.filter { $0.machineName != removedName && $0.machineName != id }
+            let remainingBots = snapshot.bots.filter { $0.machineID != id }
             let remainingInbox = snapshot.inboxItems.filter { remainingThreadIDs.contains($0.threadID) }
             let active = snapshot.activeMachine?.id == id ? remaining.first : snapshot.activeMachine
             snapshot = copySnapshot(
@@ -220,7 +244,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
             let threadID = "thr-\(bot.id)-\(snapshot.threads.count + 1)"
             let title = String(trimmed.prefix(48))
             let thread = PreviewThreadRecord(
-                environmentID: bot.machineName, threadID: threadID, projectID: PreviewGoatCoreFixtures.goatProjectID,
+                environmentID: bot.machineID, threadID: threadID, projectID: PreviewGoatCoreFixtures.goatProjectID,
                 title: title, status: .working, isOwnedAgent: bot.isOwnedAgent, updatedAtMs: PreviewGoatCoreFixtures.agoMs(0)
             ).summary(projects: PreviewGoatCoreFixtures.sampleProjects, machines: snapshot.machines)
             snapshot = copySnapshot(threads: [thread] + snapshot.threads)

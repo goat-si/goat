@@ -2,11 +2,51 @@ import SwiftUI
 
 /// Composer @ mentions (P5B2-03, RN ThreadComposer.tsx:209,381 + use-composer-command-menu.ts:771-916) through lane
 /// 12B's trigger engine and ComposerTriggerMenuView (PR #6538). Native supplies Files & folders from
-/// client.searchFiles. Capabilities, skills, apps, threads and models are not ported yet (no native data or
-/// context seam), so their category rows are left out instead of shown inert.
+/// `client.searchFiles`. `capabilityCandidates` provides the RN capability row models/icons once the native
+/// composer carries typed `ComposerContextRecord` payloads and host CUA availability; until that seam lands,
+/// `ComposerMentionMenu` does not mount unwired capability rows or categories without a native source.
 public enum ComposerMentionSource {
     /// 12B's bare-@ categories that have no native source yet.
     public static let unsupportedCategoryIDs: Set<String> = ["category:skill", "category:app", "category:thread"]
+
+    /// RN `@` capabilities (`Computer`, `Browser`, `Phone`, matching `use-composer-command-menu.ts:771-799`,
+    /// `composerCapabilityItems.ts:62-66`, and `turnCapabilities.ts:25-39` canonical context hrefs).
+    public static func capabilityCandidates(
+        computerUnavailableReason: String? = nil
+    ) -> [ComposerTriggerCandidate] {
+        let computerUnavailable = computerUnavailableReason != nil
+        return [
+            ComposerTriggerCandidate(
+                id: "capability:computer-use",
+                kind: .capability,
+                title: "Computer",
+                subtitle: computerUnavailableReason ?? "See and use apps on this computer for this turn",
+                symbol: "surface:computer",
+                aliases: ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps"],
+                action: .insert("[Computer](goat-context://v1/capability/capability_computer-use)"),
+                isInactive: computerUnavailable,
+                isInert: computerUnavailable
+            ),
+            ComposerTriggerCandidate(
+                id: "capability:browser",
+                kind: .capability,
+                title: "Browser",
+                subtitle: "Use the built-in browser for this turn",
+                symbol: "surface:browser",
+                aliases: ["browser", "web", "preview"],
+                action: .insert("[Browser](goat-context://v1/capability/capability_browser)")
+            ),
+            ComposerTriggerCandidate(
+                id: "capability:phone",
+                kind: .capability,
+                title: "Phone",
+                subtitle: "See and operate a connected device or simulator for this turn",
+                symbol: "surface:phone",
+                aliases: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile"],
+                action: .insert("[Phone](goat-context://v1/phone-capability/capability_phone)")
+            ),
+        ]
+    }
 
     public static func fileCandidates(_ matches: [FileSearchMatchItem]) -> [ComposerTriggerCandidate] {
         matches.map { match in
@@ -62,21 +102,42 @@ public enum ComposerMentionSource {
 @MainActor
 @Observable
 final class ComposerMentionSearch {
+    typealias Sleep = @Sendable (Duration) async throws -> Void
+
+    /// RN `COMPOSER_PATH_SEARCH_DEBOUNCE_MS` (`state/queries.ts:108,524`).
+    static let debounceDuration: Duration = .milliseconds(200)
+
     private(set) var candidates: [ComposerTriggerCandidate] = []
     private(set) var isLoading = false
     private(set) var errorMessage: String?
     private var lastQuery: String?
     /// Only the newest load or retry writes results, errors and the loading flag.
     private var generation: UInt64 = 0
+    @ObservationIgnored private let debounceDuration: Duration
+    @ObservationIgnored private let sleep: Sleep
     @ObservationIgnored private let search: @Sendable (String) async throws -> [FileSearchMatchItem]
 
-    init(search: @escaping @Sendable (String) async throws -> [FileSearchMatchItem]) {
+    init(
+        debounceDuration: Duration = ComposerMentionSearch.debounceDuration,
+        sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
+        search: @escaping @Sendable (String) async throws -> [FileSearchMatchItem]
+    ) {
+        self.debounceDuration = debounceDuration
+        self.sleep = sleep
         self.search = search
     }
 
     var canRetry: Bool { errorMessage != nil && lastQuery != nil }
 
     func load(_ query: String?) async {
+        await runLoad(query, debounce: true)
+    }
+
+    func retry() async {
+        await runLoad(lastQuery, debounce: false)
+    }
+
+    private func runLoad(_ query: String?, debounce: Bool) async {
         generation &+= 1
         let current = generation
         lastQuery = query
@@ -89,6 +150,10 @@ final class ComposerMentionSearch {
         }
         isLoading = true
         do {
+            if debounce, debounceDuration > .zero {
+                try await sleep(debounceDuration)
+                guard current == generation, !Task.isCancelled else { return }
+            }
             let matches = try await search(query)
             guard current == generation else { return }
             isLoading = false
@@ -102,10 +167,6 @@ final class ComposerMentionSearch {
             guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
-    }
-
-    func retry() async {
-        await load(lastQuery)
     }
 
     func emptyMessage(for trigger: ComposerTrigger) -> String {
@@ -139,10 +200,13 @@ struct ComposerMentionMenu: View {
     var body: some View {
         Group {
             if let trigger, trigger.rangeStart != dismissedStart {
+                // Only mount candidates backed by a live native seam (file search); capability rows wait for
+                // typed ComposerContextRecord + host CUA availability wiring so no dead rows ship.
                 ComposerTriggerMenuView(
                     kind: trigger.kind,
                     rows: ComposerMentionSource.rows(trigger: trigger, candidates: search.candidates),
                     emptyMessage: search.emptyMessage(for: trigger),
+                    errorMessage: search.errorMessage,
                     onSelect: { row in
                         let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.draftText)
                         onApply(applied.text, applied.cursorUTF16)

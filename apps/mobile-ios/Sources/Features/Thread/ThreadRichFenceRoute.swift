@@ -25,30 +25,33 @@ public enum ThreadRichFenceRoute: Equatable, Sendable {
     }
 
     /// The `title=` a `live-html` fence names after its language, quoted or bare, trimmed; blank is none
-    /// (RN `parseLiveVisualFenceMeta`, `packages/goat2-client/src/liveVisualFence.ts:15-30`).
+    /// (RN `parseLiveVisualFenceMeta`, `packages/goat2-client/src/liveVisualFence.ts:15-30`). A scan: the regex ran out
+    /// of ICU's backtracking stack on a long info string and lost the title.
     public static func fenceTitle(_ info: String?) -> String? {
-        guard let info,
-              let regex = try? NSRegularExpression(pattern: #"(?:^|\s)title=(?:"([^"]*)"|'([^']*)'|(\S+))"#, options: [.caseInsensitive]),
-              let match = regex.firstMatch(in: info, range: NSRange(info.startIndex..., in: info)) else { return nil }
-        let title = (1...3).lazy.compactMap { Range(match.range(at: $0), in: info).map { String(info[$0]) } }.first?
+        guard let info else { return nil }
+        var counter = MarkdownScanCounter()
+        let title = RichLineScanners.fenceTitle(in: info, quotedMayBeEmpty: true, counter: &counter)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return title?.isEmpty == false ? title : nil
+    }
+
+    // RN codeBlockMarkdown.ts accepts backticks in info but excludes all JS dot line terminators.
+    static func streamingFence(_ line: String) -> FenceOpenerScan.Opener? {
+        FenceOpenerScan.parse(line, indent: .threeSpaces, forbidden: "\n\r\u{2028}\u{2029}")
     }
 
     /// True when the markdown ends inside a fence that has not closed yet.
     public static func endsInsideOpenFence(_ markdown: String) -> Bool {
         var open: (char: Character, length: Int)?
-        for rawLine in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard let first = line.first, first == "\u{60}" || first == "~" else { continue }
-            let run = line.prefix { $0 == first }.count
-            guard run >= 3 else { continue }
+        for rawLine in markdown.components(separatedBy: "\n") {
+            guard let fence = streamingFence(rawLine) else { continue }
             if let current = open {
-                if first == current.char, run >= current.length, line.dropFirst(run).trimmingCharacters(in: .whitespaces).isEmpty {
+                if fence.marker == current.char, fence.length >= current.length,
+                   fence.info.unicodeScalars.allSatisfy(isJSWhitespace) {
                     open = nil
                 }
             } else {
-                open = (first, run)
+                open = (fence.marker, fence.length)
             }
         }
         return open != nil

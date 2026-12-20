@@ -180,6 +180,7 @@ impl Host {
             rt.manager().clone(),
         ) {
             Ok(mgr) => {
+                mgr.set_app_event_sink(self.scheduled_tasks().clone());
                 mgr.start(Arc::new(HostUnifiedChannelSink(Arc::downgrade(
                     &self.inner,
                 ))));

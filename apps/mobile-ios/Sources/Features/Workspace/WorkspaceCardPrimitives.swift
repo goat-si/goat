@@ -3,6 +3,11 @@ import SwiftUI
 /// RN Recessed Precision derived surface colors that complement `GoatColorPalette`
 /// without mutating read-only `GoatTokens.swift`.
 public enum RNWorkspaceSurfaces {
+    /// The flat Threads and Inbox lists use a white canvas without changing grouped screens.
+    static func listCanvas(for palette: GoatColorPalette) -> GoatHexColor {
+        isDark(palette) ? palette.screen : GoatHexColor(hex: 0xFFFFFF)
+    }
+
     /// Returns true when the resolved palette is dark mode.
     public static func isDark(_ palette: GoatColorPalette) -> Bool {
         palette.screen.relativeLuminance < 0.5
@@ -20,6 +25,36 @@ public enum RNWorkspaceSurfaces {
         isDark(palette)
             ? GoatHexColor(hex: 0x2B2E35).color
             : GoatHexColor(hex: 0xFDFDFE).color
+    }
+
+    /// Exact RN `--color-card` (`#EFF1F5` Light / `#24262C` Dark): soft surface fill for Inbox grouped card rows
+    /// and the active segment of the Grouped/Focus toggle (`generated-uniwind-default-theme-variables.json`).
+    public static func rnCardHex(for palette: GoatColorPalette) -> GoatHexColor {
+        isDark(palette) ? palette.card : palette.groupedCard
+    }
+
+    public static func rnCard(for palette: GoatColorPalette) -> Color {
+        rnCardHex(for: palette).color
+    }
+
+    /// Exact RN `--color-grouped-card` (`#FDFDFE` Light / `#2B2E35` Dark): raised white header surface for Inbox
+    /// machine group headers, unselected Inbox filter pills, the Grouped/Focus outer track, and Bots status chips.
+    public static func rnGroupedCardHex(for palette: GoatColorPalette) -> GoatHexColor {
+        isDark(palette) ? palette.groupedCard : palette.card
+    }
+
+    public static func rnGroupedCard(for palette: GoatColorPalette) -> Color {
+        rnGroupedCardHex(for: palette).color
+    }
+
+    /// Exact RN `--color-secondary` (`#EFF1F5` Light / `#24262C` Dark): borderless secondary pill fill for
+    /// Inbox Focus approval actions (`Allow session`, `Decline`) and footer controls (`Next`, `Open thread`).
+    public static func rnSecondaryPillHex(for palette: GoatColorPalette) -> GoatHexColor {
+        isDark(palette) ? palette.card : palette.groupedCard
+    }
+
+    public static func rnSecondaryPill(for palette: GoatColorPalette) -> Color {
+        rnSecondaryPillHex(for: palette).color
     }
 
     /// Exact RN `borderSubtle` (`70%` opacity hairline) for flat row and inset group separators.
@@ -174,6 +209,9 @@ struct GoatCardActionButton: View {
     let isDestructive: Bool
     let isFullWidth: Bool
     let isDisabled: Bool
+    let horizontalPadding: CGFloat
+    let minHeight: CGFloat
+    let backgroundOverride: Color?
     let action: () -> Void
 
     init(
@@ -182,6 +220,9 @@ struct GoatCardActionButton: View {
         isDestructive: Bool = false,
         isFullWidth: Bool = false,
         isDisabled: Bool = false,
+        horizontalPadding: CGFloat = 14,
+        minHeight: CGFloat = GoatTokens.Layout.minTouchTarget,
+        background: Color? = nil,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -189,6 +230,9 @@ struct GoatCardActionButton: View {
         self.isDestructive = isDestructive
         self.isFullWidth = isFullWidth
         self.isDisabled = isDisabled
+        self.horizontalPadding = horizontalPadding
+        self.minHeight = minHeight
+        self.backgroundOverride = background
         self.action = action
     }
 
@@ -203,10 +247,10 @@ struct GoatCardActionButton: View {
                     .font(GoatTokens.Typography.pill)
             }
             .foregroundStyle(isDestructive ? palette.danger.color : palette.foreground.color)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, horizontalPadding)
             .frame(maxWidth: isFullWidth ? .infinity : nil)
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            .background(palette.groupedCard.color)
+            .frame(minHeight: minHeight)
+            .background(backgroundOverride ?? palette.groupedCard.color)
             .clipShape(Capsule())
             .opacity(isDisabled ? 0.45 : 1.0)
             .contentShape(Rectangle())

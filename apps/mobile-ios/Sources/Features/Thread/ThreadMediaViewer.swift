@@ -32,11 +32,12 @@ final class ThreadMediaLoader: ObservableObject {
 
     func hasFailed(_ item: ThreadMediaItem) -> Bool { failed.contains(item.sourceKey) }
 
-    /// The URL Copy image and Save or share may use: a web image once it has drawn, a web video at once (it never reports an
-    /// image load; sharing downloads it), a workspace file once the client delivered it, an exported file always (RN disables
-    /// these actions until the media can be read, `state/mediaActions.ts:217-232`).
+    /// The URL Copy image and Save or share may use: a web image the viewer decodes once it has drawn, other web items at once
+    /// (a video, document or web-view image never reports an image load; sharing downloads it), a workspace file once the
+    /// client delivered it, an exported file always (RN disables these actions until the media can be read,
+    /// `state/mediaActions.ts:217-232`).
     func actionURL(for item: ThreadMediaItem) -> URL? {
-        if case .web = item.source, item.kind == .image, !loaded.contains(item.sourceKey) { return nil }
+        if case .web = item.source, item.page == .image, !loaded.contains(item.sourceKey) { return nil }
         return url(for: item)
     }
 
@@ -140,11 +141,12 @@ struct ThreadMediaViewer: View {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 20)
                     .onChanged { value in
-                        guard !zoomed, abs(value.translation.height) > abs(value.translation.width) else { return }
+                        // A PDF scrolls vertically itself; its page does not swipe to close.
+                        guard !zoomed, current?.scrollsItself != true, abs(value.translation.height) > abs(value.translation.width) else { return }
                         dragOffset = value.translation.height
                     }
                     .onEnded { value in
-                        if !zoomed, abs(value.translation.height) > 120 { dismiss() } else { withAnimation(.snappy) { dragOffset = 0 } }
+                        if !zoomed, current?.scrollsItself != true, abs(value.translation.height) > 120 { dismiss() } else { withAnimation(.snappy) { dragOffset = 0 } }
                     }
             )
             ThreadMediaViewerHeader(
@@ -158,7 +160,12 @@ struct ThreadMediaViewer: View {
     @ViewBuilder
     private func page(_ item: ThreadMediaItem) -> some View {
         Group {
-            if let url = loader.url(for: item), item.kind == .video {
+            if item.page != .image && item.page != .video {
+                // The Files lane's viewers (#6651) on the app's surface, as RN's file preview shows them.
+                ThreadDocumentPage(item: item, url: loader.url(for: item), failed: loader.hasFailed(item)) {
+                    Task { await loader.retry(item) }
+                }
+            } else if let url = loader.url(for: item), item.kind == .video {
                 #if canImport(AVKit)
                 ThreadVideoPage(url: url, title: item.title)
                 #endif
@@ -306,5 +313,84 @@ private struct ThreadMediaViewerPresenter: ViewModifier {
 extension View {
     func threadMediaViewer(isPresented: Binding<Bool>, items: [ThreadMediaItem], index: Int, loader: ThreadMediaLoader) -> some View {
         modifier(ThreadMediaViewerPresenter(isPresented: isPresented, items: items, index: index, loader: loader))
+    }
+}
+
+/// A PDF, audio, table or web page of the viewer: the Files lane's `FilePdfPreview`, `FileAudioPreview`,
+/// `DelimitedTableView` and `FileWebPreview` (#6651) on the app's surface, under the viewer's header. RN opens documents and
+/// PDFs in Quick Look on iOS (`components/FilePreview.ios.tsx`); the web view draws Office files with the same system engine.
+private struct ThreadDocumentPage: View {
+    @Environment(\.goatPalette) private var palette
+    let item: ThreadMediaItem
+    let url: URL?
+    let failed: Bool
+    let onRetry: () -> Void
+
+    var body: some View {
+        Group {
+            if item.page == .audio {
+                FileAudioPreview(url: failed ? nil : url, onRetry: onRetry)
+            } else if let url {
+                switch item.page {
+                case .table(let delimiter): ThreadDelimitedTablePage(url: url, delimiter: delimiter)
+                case .webView: FileWebPreview(url: url)
+                default: FilePdfPreview(url: url)
+                }
+            } else if failed {
+                VStack(spacing: 8) {
+                    Text("Preview failed").bold()
+                    Button("Retry", action: onRetry)
+                }
+            } else {
+                ProgressView("Preparing preview…")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.screen.color)
+        .padding(.top, 56)
+    }
+}
+
+/// A CSV or TSV behind a URL: its first megabyte downloaded once and drawn by the Files lane's table, which stops at its own
+/// row and column limits (the Files screen reads the same first megabyte).
+private struct ThreadDelimitedTablePage: View {
+    static let byteLimit = 1_048_576
+    let url: URL
+    let delimiter: Character
+    @State private var contents: String?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    var body: some View {
+        Group {
+            if let contents {
+                DelimitedTableView(contents: contents, delimiter: delimiter)
+            } else if failed {
+                VStack(spacing: 8) {
+                    Text("Preview failed").bold()
+                    Button("Retry") { failed = false; attempt += 1 }
+                }
+            } else {
+                ProgressView("Preparing preview…")
+            }
+        }
+        .task(id: attempt) {
+            guard contents == nil else { return }
+            do {
+                // Reads no more than the first megabyte, however large the file is.
+                let (bytes, response) = try await URLSession.shared.bytes(from: url)
+                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { throw URLError(.badServerResponse) }
+                var data = Data()
+                data.reserveCapacity(Self.byteLimit)
+                for try await byte in bytes {
+                    data.append(byte)
+                    if data.count >= Self.byteLimit { break }
+                }
+                bytes.task.cancel()
+                contents = String(decoding: data, as: UTF8.self)
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
     }
 }

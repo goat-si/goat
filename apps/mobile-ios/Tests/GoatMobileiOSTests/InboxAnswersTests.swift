@@ -17,8 +17,7 @@ final class InboxAnswersTests: XCTestCase {
 
     private func item(_ questions: [InboxQuestion]) -> InboxDecisionItem {
         InboxDecisionItem(
-            id: "ask-1", threadID: "t", kind: .userInput, title: "Pick", summary: "", sourceLabel: "m", ageLabel: "now",
-            requiresBiometricApproval: false, machineID: "m", questions: questions
+            id: "ask-1", threadID: "t", kind: .userInput, title: "Pick", summary: "", requiresBiometricApproval: false, machineID: "m", questions: questions
         )
     }
 

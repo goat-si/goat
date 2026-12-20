@@ -10,9 +10,18 @@ public enum SettingsDiagnosticsPreviewFixtures {
             frames: ["start (main.js)", "render (App.js)"],
             detail: "Description: Unhandled JS Exception: boom"
         )
+        let streamBlock = """
+        Thread thr_519119e35ede42d69c7e3f793bc7acf6 (environment f42ae25a-ef21-4616-8161-135aa70276b1), closed 01:39:48 UTC
+          status: live
+          subscriptions: 1, last 01:39:14 UTC, started by up to date
+          events: 0 replayed, 1 live, 0 unclear, 0 unknown types; last #7 turn-item.updated at 01:39:14 UTC
+          snapshots: 0
+          latest reply: none received while open
+          recent: opened 01:39:14 UTC, live 01:39:14 UTC, subscribe after #6 01:39:14 UTC, synchronized 01:39:14 UTC, closed 01:39:48 UTC
+        """
         return SettingsDiagnosticsViewModel(
             crashes: FixedCrashes(CrashLogSnapshot(records: [record], startupLog: .kept, recordedLog: true)),
-            streams: FixedStreams(report: "env:studio thread:1 replies=2", rows: ["env:studio thread:1 replies=2"]),
+            streams: FixedStreams(report: streamBlock, rows: [streamBlock]),
             copier: IgnoringCopier(), version: "1.2.3", build: "9"
         )
     }

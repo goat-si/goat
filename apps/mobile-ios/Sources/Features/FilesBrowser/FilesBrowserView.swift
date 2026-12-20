@@ -29,18 +29,11 @@ public struct FilesBrowserView: View {
             prompt: "Search files"
         )
         .navigationTitle("Files")
+        .modifier(FilesHeaderTitleModifier(title: "Files", subtitle: viewModel.headerSubtitle, mutedColor: palette.foregroundMuted.color))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text("Files").font(.headline)
-                    if let project = viewModel.context?.projectName {
-                        Text(project).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
-                    }
-                }
-            }
             ToolbarItemGroup(placement: .primaryAction) {
                 if viewModel.canWriteFiles {
                     Button { showNewFolder = true } label: { Image(systemName: "folder.badge.plus").foregroundStyle(palette.foreground.color) }

@@ -11,6 +11,33 @@ struct SettingsChecklistSection: View {
         let checklist = model.checklist
         Section {
             if !model.isChecklistCollapsed {
+                if let recoveryMessage = model.checklistRecoveryMessage {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(recoveryMessage)
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button {
+                            model.resetChecklistRecovery()
+                        } label: {
+                            Text("Reset progress")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.foreground.color)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                                .background(palette.card.color)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                                )
+                        }
+                        .buttonStyle(.settingsRowAction)
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(palette.card.color)
+                }
                 ForEach(checklist.items) { item in
                     Group {
                         // A step whose destination is not registered stays readable but is not a button.
@@ -21,9 +48,48 @@ struct SettingsChecklistSection: View {
                             stepRow(item, opens: false)
                         }
                     }
-                        .listRowBackground(palette.groupedCard.color)
+                        .listRowBackground(palette.card.color)
                         .accessibilityLabel("\(item.title), \(item.statusLabel)")
                         .accessibilityHint(item.description)
+                }
+                if let errored = model.erroredMachine, let errorText = errored.connectionError, !errorText.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(palette.danger.color)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(errored.label)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.foreground.color)
+                                Text(errorText)
+                                    .font(.caption)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        if model.canReconnectErroredMachine {
+                            Button {
+                                Task { await model.reconnectErroredMachine() }
+                            } label: {
+                                Text("Try again")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(palette.foreground.color)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                                    .background(palette.card.color)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                                    )
+                            }
+                            .buttonStyle(.settingsRowAction)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(palette.card.color)
                 }
             }
         } header: {
@@ -56,13 +122,24 @@ struct SettingsChecklistSection: View {
     }
 
     private var toggleButton: some View {
-        Button(model.isChecklistCollapsed ? "Show checklist" : "Hide checklist") {
+        Button {
             model.toggleChecklist()
+        } label: {
+            Text(model.isChecklistCollapsed ? "Show checklist" : "Hide checklist")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.foreground.color)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .background(palette.card.color)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
         }
-        .font(.caption.weight(.medium))
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.roundedRectangle(radius: 12))
-        .tint(palette.foreground.color)
+        .buttonStyle(.plain)
+        .accessibilityLabel(model.isChecklistCollapsed ? "Show checklist" : "Hide checklist")
         .accessibilityValue(model.isChecklistCollapsed ? "Collapsed" : "Expanded")
     }
 

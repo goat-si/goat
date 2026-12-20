@@ -25,6 +25,7 @@ public final class FilesBrowserViewModel {
     public private(set) var searchOpen = false
     public var selectedFilePath: String?
     public private(set) var treeState: FilesBrowserLoadState = .idle
+    public private(set) var loadingDirectories: Set<String> = []
     public private(set) var previewState: FilePreviewLoadState = .idle
     public private(set) var searchResults: [FileSearchMatchItem] = []
     public private(set) var isSearching: Bool = false
@@ -94,6 +95,18 @@ public final class FilesBrowserViewModel {
 
     public var isSearchActive: Bool {
         !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// RN `ThreadFilesHeaders.tsx`: project title, or cwd basename when no title was supplied.
+    public var headerSubtitle: String? {
+        if let name = context?.projectName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        if let cwd = (context?.cwd ?? scope.cwd)?.trimmingCharacters(in: .whitespacesAndNewlines), !cwd.isEmpty {
+            let parts = cwd.replacingOccurrences(of: "\\", with: "/").split(separator: "/").map(String.init)
+            return parts.last ?? cwd
+        }
+        return nil
     }
 
     public func load() async {
@@ -184,11 +197,14 @@ public final class FilesBrowserViewModel {
         treeGeneration &+= 1
         let gen = treeGeneration
         actionErrorMessage = nil
+        let expanding = !entry.expanded
+        if expanding { loadingDirectories.insert(entry.path) }
+        defer { loadingDirectories.remove(entry.path) }
         do {
             let updated = try await client.setDirectoryExpanded(
                 scope: scope,
                 dirPath: entry.path,
-                expanded: !entry.expanded
+                expanded: expanding
             )
             guard gen == treeGeneration else { return }
             treeState = .loaded(updated)

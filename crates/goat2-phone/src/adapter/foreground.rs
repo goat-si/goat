@@ -6,7 +6,10 @@ use super::home_escape::{
     is_accessibility_busy, is_unreadable_foreground_code,
 };
 use super::*;
-use crate::guards::{detail_has_attested_surface_metadata, detect_sensitive_surface_leak};
+use crate::guards::{
+    detail_has_attested_surface_metadata, detect_sensitive_surface_leak,
+    detect_sensitive_surface_leak_excluding_unattested,
+};
 use std::time::Instant;
 
 impl Goat2PhoneAdapter {
@@ -242,6 +245,7 @@ impl Goat2PhoneAdapter {
         }
 
         let prev_fg = self.last_foreground_bundle(device_id);
+        let mut probe_unknown_started: Option<Instant> = None;
 
         // Fast lightweight foreground probe (`probe_foreground`) when advertised, full AX
         // secure-box screening is not required, AND the probe carries attested multi-surface /
@@ -261,9 +265,15 @@ impl Goat2PhoneAdapter {
                             "sidecar daemon identity changed during foreground probe; retry",
                         ));
                     }
-                    if let Some(leak) =
-                        detect_sensitive_surface_leak(&self.sensitive_denylist, &probe_raw)
-                    {
+                    // Fail closed immediately on malformed surface metadata (including conflicting
+                    // `surfaceAttested` aliases) and explicit leaks (overlays, Recents, split
+                    // screen, notification shade), while allowing plain `surfaceAttested: false`
+                    // (e.g. physical iOS `FrontMostApp` probes) to fall through to full
+                    // `observe_background` attestation below.
+                    if let Some(leak) = detect_sensitive_surface_leak_excluding_unattested(
+                        &self.sensitive_denylist,
+                        &probe_raw,
+                    ) {
                         return Err(refused(leak.code, leak.reason));
                     }
                     if probe.privacy_curtain_active {
@@ -305,6 +315,7 @@ impl Goat2PhoneAdapter {
                         unlocked_home_escape = true;
                     }
                     let platform = self.resolve_device_platform(device_id).await;
+                    let mut probe_fg_unknown_fallback = false;
                     if let PolicyDecision::Deny { code, reason } =
                         self.policy_guard.evaluate(&PolicyContext {
                             device_id: device_id.clone(),
@@ -339,23 +350,38 @@ impl Goat2PhoneAdapter {
                                     )
                                     .await;
                             }
-                            return Err(foreground_unread_refusal(
-                                method,
-                                unread,
-                                probe_started.elapsed(),
-                            ));
+                            if !detail_has_attested_surface_metadata(&probe_raw)
+                                && probe.locked == Some(false)
+                                && curtain_clear
+                            {
+                                // Lightweight unattested `probe_foreground` could not identify the
+                                // foreground app (e.g. physical iOS `FrontMostApp(4)` 2s timeout),
+                                // while explicitly reporting unlocked with privacy curtain clear;
+                                // fall through to full attested `observe_background` below.
+                                probe_fg_unknown_fallback = true;
+                                probe_unknown_started = Some(probe_started);
+                            } else {
+                                return Err(foreground_unread_refusal(
+                                    method,
+                                    unread,
+                                    probe_started.elapsed(),
+                                ));
+                            }
+                        } else {
+                            return Err(refused(&code, &reason));
                         }
-                        return Err(refused(&code, &reason));
+                    }
+                    if !unlocked_home_escape && fg_changed {
+                        return Err(refused(
+                            "foreground_changed",
+                            "foreground app changed since last observation; re-observe before acting",
+                        ));
                     }
                     // Only short-circuit past full background observe when the probe explicitly
                     // carried typed multi-surface / Recents / notification-shade / overlay state.
-                    if detail_has_attested_surface_metadata(&probe_raw) {
-                        if !unlocked_home_escape && fg_changed {
-                            return Err(refused(
-                                "foreground_changed",
-                                "foreground app changed since last observation; re-observe before acting",
-                            ));
-                        }
+                    if !probe_fg_unknown_fallback
+                        && detail_has_attested_surface_metadata(&probe_raw)
+                    {
                         return Ok(VerifiedSidecarForeground {
                             bundle: fresh_fg,
                             expected_peer: Some(probe_peer),
@@ -411,7 +437,7 @@ impl Goat2PhoneAdapter {
         }
 
         // Live security verification via `observe_background_with_identity` (`background: true`).
-        let observe_started = Instant::now();
+        let observe_started = probe_unknown_started.unwrap_or_else(Instant::now);
         let (fresh_obs, probe_peer) = match self
             .sidecar
             .observe_background_with_identity(target)

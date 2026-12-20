@@ -8,6 +8,10 @@ struct BotsRosterColumn: View {
     let sections: BotRosterSections
     let onlyBot: Bool
     let showAll: Bool
+    /// The current minute; working times are counted to it.
+    let now: Date
+    /// The workspace's machines; a bot's machine is named from them by id.
+    let machines: [MachineSummary]
     let onOpen: (BotRosterEntry) -> Void
     let onPin: (BotRosterEntry) -> Void
     let onUnpin: (BotRosterEntry) -> Void
@@ -31,7 +35,7 @@ struct BotsRosterColumn: View {
                     if let bot = botsByID[entry.id] {
                         BotRosterRow(
                             bot: bot,
-                            status: BotStatusLine.resolve(bot, isMain: entry.kind == .main),
+                            status: status(bot, isMain: entry.kind == .main),
                             canPin: sections.canPinMore && entry.kind == .member,
                             showsPin: entry.kind == .member,
                             onOpen: { onOpen(entry) },
@@ -49,6 +53,10 @@ struct BotsRosterColumn: View {
         }
     }
 
+    private func status(_ bot: BotRosterItem, isMain: Bool) -> BotStatusLine {
+        BotStatusLine.resolve(bot, isMain: isMain, now: now, machines: machines)
+    }
+
     @ViewBuilder
     private var pinned: some View {
         if onlyBot, let entry = sections.pinned.first, let bot = botsByID[entry.id] {
@@ -56,12 +64,12 @@ struct BotsRosterColumn: View {
                 Spacer(minLength: 0)
                 PinnedBotFace(
                     bot: bot,
-                    status: BotStatusLine.resolve(bot, isMain: true),
+                    status: status(bot, isMain: true),
                     showsStatus: true,
                     onUnpin: nil,
                     onOpen: { onOpen(entry) }
                 )
-                .frame(maxWidth: 280)
+                .frame(maxWidth: 320)
                 Spacer(minLength: 0)
             }
         } else {
@@ -71,7 +79,7 @@ struct BotsRosterColumn: View {
                     if let bot = botsByID[entry.id] {
                         PinnedBotFace(
                             bot: bot,
-                            status: BotStatusLine.resolve(bot, isMain: entry.kind == .main),
+                            status: status(bot, isMain: entry.kind == .main),
                             showsStatus: false,
                             onUnpin: entry.kind == .member ? { onUnpin(entry) } : nil,
                             onOpen: { onOpen(entry) }
@@ -96,9 +104,9 @@ struct PinnedBotFace: View {
             Button(action: onOpen) {
                 VStack(spacing: 10) {
                     BotFaceMark(bot: bot, status: status, size: 66, dot: 12)
-                    VStack(spacing: 2) {
+                    VStack(spacing: 3) {
                         Text(bot.name)
-                            .font(.system(size: 14, weight: .medium))
+                            .font(.system(size: showsStatus ? 15 : 14, weight: showsStatus ? .semibold : .medium))
                             .foregroundStyle(palette.foreground.color)
                             .lineLimit(1)
                         if showsStatus {
@@ -125,7 +133,7 @@ struct PinnedBotFace: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, 10)
                     .frame(minHeight: 36)
-                    .background(palette.groupedCard.color, in: Capsule())
+                    .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette), in: Capsule())
                     .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: 1))
                     .frame(minWidth: 48, minHeight: 48)
                 }
@@ -134,7 +142,7 @@ struct PinnedBotFace: View {
                 .accessibilityLabel("Unpin " + bot.name)
             }
         }
-        .frame(minWidth: showsStatus ? nil : 96, maxWidth: showsStatus ? 280 : 112)
+        .frame(minWidth: showsStatus ? nil : 96, maxWidth: showsStatus ? 320 : 112)
     }
 
     private var openLabel: String {
@@ -201,15 +209,21 @@ struct BotRosterRow: View {
     @ViewBuilder
     private var statusLine: some View {
         if status.needsYou || status.working {
+            // RN `MobileBotMetaChip` (`BotsTabScreen.tsx:287-297`, `GoatBotRosterCoreView.swift:175-184`):
+            // bordered capsule chip with 8pt semantic dot and single-line status text.
             HStack(spacing: 6) {
                 Circle()
                     .fill(status.needsYou ? palette.attention.color : palette.statusOnline.color)
                     .frame(width: 8, height: 8)
                 Text(status.subtitle)
-                    .font(.system(size: 12, weight: status.needsYou ? .medium : .regular))
+                    .font(.system(size: 13, weight: status.needsYou ? .medium : .regular))
                     .foregroundStyle(status.needsYou ? palette.foreground.color : palette.foregroundMuted.color)
                     .lineLimit(1)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette), in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
         } else {
             Text(status.subtitle)
                 .font(.system(size: 13))
@@ -227,14 +241,21 @@ struct ShowMoreChip: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(palette.foreground.color)
-                .frame(maxWidth: .infinity, minHeight: 48)
+        HStack {
+            Button(action: action) {
+                Text(label)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 48)
+                    .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette), in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
     private var label: String {

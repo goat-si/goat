@@ -1,0 +1,606 @@
+{
+  "baselineCommit": "262794c8b54",
+  "description": "Open super-linear regexes in rich-content text code (scripts/check-regex-linear.ts). Entries only go down: fix one with a linear scanner and run node scripts/check-regex-linear.ts --update-baseline.",
+  "findings": [
+    {
+      "file": "apps/mobile/src/features/conversation-find/conversationFindMatches.ts",
+      "pattern": "/!\\[([^\\]]*)\\]\\([^)]*\\)/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/mobile/src/features/conversation-find/conversationFindMatches.ts",
+      "pattern": "/\\[([^\\]]+)\\]\\([^)]*\\)/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/mobile/src/features/threads/new-task-project-picker.ts",
+      "pattern": "/(.)[\\\\/]+$/",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/mobile/src/features/threads/new-task-start-locations.ts",
+      "pattern": "/[/\\\\]+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "apps/mobile/src/features/threads/PendingApprovalCard.tsx",
+      "pattern": "/accessibility|screen\\s*(?:&|and)?\\s*(?:system\\s+audio\\s+)?recording|computer[\\s-]use\\s+permission|helper\\s+(?:did\\s+not|didn't)\\s+(?:answer|respond)|wayland[_\\s-]*portal|desktop\\s+portal|at[\\s_-]*spi|toolkit-accessibility|uac[_\\s-]*secure[_\\s-]*desktop|secure\\s+desktop|session[\\s_-]*0|uia[_\\s-]*helper|ui\\s+automation/i",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/mobile/src/features/threads/screenCellPresentation.ts",
+      "pattern": "/(?:bearer\\s+[A-Za-z0-9._~+/-]{8,}|(?:password|passwd|secret|token|api[_-]?key|authorization|typed[_-]?text|auth[_-]?token|pty[_-]?auth[_-]?token|trace[_-]?auth[_-]?token)\\s*[:=]\\s*\\S+|\\b(?:sk-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{12,}\\.[A-Za-z0-9_-]{8,})\\b)/iu",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/mobile/src/features/threads/screenCellPresentation.ts",
+      "pattern": "/\\s+(ms|s)$/u",
+      "count": 1,
+      "family": "unanchored-run"
+    },
+    {
+      "file": "apps/mobile/src/features/threads/screenCellPresentation.ts",
+      "pattern": "/\\s+at\\s+(?:[A-Za-z0-9_$.<>]+\\s+\\(|\\/|[A-Za-z]:\\\\)/u",
+      "count": 1,
+      "family": "unanchored-run"
+    },
+    {
+      "file": "apps/mobile/src/lib/markdownDocument.ts",
+      "pattern": "/([\\w:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))/g",
+      "count": 1,
+      "family": "unanchored-run"
+    },
+    {
+      "file": "apps/mobile/src/lib/markdownDocument.ts",
+      "pattern": "/(`+)[\\s\\S]*?\\1|\\\\*[[\\]]/g",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/mobile/src/lib/markdownDocument.ts",
+      "pattern": "/[ \\t]*(?:\\\\?(?:\\r\\n?|\\n)[ \\t]*)?$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "apps/mobile/src/lib/markdownDocument.ts",
+      "pattern": "/\\\\+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "apps/mobile/src/lib/markdownDocument.ts",
+      "pattern": "/^([ \\t>]*)([^\\r\\n]*)(\\r\\n|\\r|\\n)([ \\t>]*)/",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/mobile/src/lib/markdownDocument.ts",
+      "pattern": "/<!--[\\s\\S]*?-->|<\\/?[a-z](?:[^>\"']|\"[^\"]*\"|'[^']*')*>/gi",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/mobile/src/native/nativeMathMarkdown.ts",
+      "pattern": "/^[ \\t]*(?:>[ \\t]*|(?:[-+*]|\\d{1,9}[.)])[ \\t]+)*(`{3,}|~{3,})([^\\n]*)|^(?: {4}|\\t)[^\\n]*|\\n[ \\t]*\\n|<[^\\s<>`]+[:@][^\\s<>`]*>|(?:https?:\\/\\/|www\\.)[^\\s<>`]+|\\]\\((?:\\\\.|[^()\\\\\\n]|\\([^()\\\\\\n]*\\))*\\)|`+|\\\\.|\\$+/gim",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/web/src/components/chat/ChatMarkdownMedia.tsx",
+      "pattern": "/[\\\\/]+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "apps/web/src/components/chat/markdownStreamBlocks.ts",
+      "pattern": "/^(?:[ \\t]*(?:>|[-*+](?=[ \\t])|\\d{1,9}[.)](?=[ \\t])))*[ \\t]*#{1,6}(?:[ \\t]+(.*?))?(?:[ \\t]+#+)?[ \\t]*$/",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/web/src/composer/composerMarkdown.ts",
+      "pattern": "/(?<!!)\\[((?:\\\\.|[^\\]\\n])+?)\\]\\(([^\\s)\\n]+)\\)|(?:^|[\\s([\"'])(model:([A-Za-z0-9._-]+)\\/([A-Za-z0-9._:@-]+))(?=$|[\\s.,;:!?)}\\]\"'])|(?:^|[\\s([\"'])(\\$([A-Za-z0-9][A-Za-z0-9._:-]*))(?=$|[\\s.,;:!?)}\\]\"'])/g",
+      "count": 1,
+      "family": "ambiguous-loop"
+    },
+    {
+      "file": "apps/web/src/files/markdownWysiwygCodec.ts",
+      "pattern": "/!\\[[^\\]]*\\]\\([^)\\n]+\\)/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/files/markdownWysiwygCodec.ts",
+      "pattern": "/\\[!\\[[^\\]]*\\]\\([^)\\n]+\\)\\]\\([^)\\s\\n]+\\)/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/files/markdownWysiwygCodec.ts",
+      "pattern": "/\\[([^\\]\\n]+)\\]\\(([^)\\s\\n]+)\\)/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/files/markdownWysiwygCodec.ts",
+      "pattern": "/\\[\\^[^\\]\\s]+\\]/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/files/markdownWysiwygCodec.ts",
+      "pattern": "/^(\\s*)(?:([-*+])|(\\d+)\\.)\\s+(.*)$/",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/web/src/files/markdownWysiwygCodec.ts",
+      "pattern": "/^(\\s*)[-*+]\\s+\\[([ xX])\\]\\s+(.*)$/",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/web/src/files/markdownWysiwygCodec.ts",
+      "pattern": "/^(#{1,6})\\s+(.*)$/",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/web/src/files/markdownWysiwygCodec.ts",
+      "pattern": "/^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)*\\|?\\s*$/",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/web/src/files/markdownWysiwygCodec.ts",
+      "pattern": "/<[a-zA-Z][\\w-]*(?:\\s[^>\\n]*)?>[^<\\n]*<\\/[a-zA-Z][\\w-]*>|<[a-zA-Z][\\w-]*(?:\\s[^>\\n]*)?\\s*\\/>/g",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/web/src/markdown-clipboard.ts",
+      "pattern": "/ +$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "apps/web/src/markdown-clipboard.ts",
+      "pattern": "/[ \\t]+(?=\\n)/g",
+      "count": 1,
+      "family": "unanchored-run"
+    },
+    {
+      "file": "apps/web/src/markdown-clipboard.ts",
+      "pattern": "/^(\\s*)([\\s\\S]*?)(\\s*)$/",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/web/src/proposedPlan.ts",
+      "pattern": "/^-+|-+$/g",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "apps/web/src/settings/memory/memoryMarkdownCodec.ts",
+      "pattern": "/!\\[[^\\]\\n]*\\]\\([^)\\n]*\\)/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/settings/memory/memoryMarkdownCodec.ts",
+      "pattern": "/^(\\s*)(?:([-*+])|(\\d+)\\.)\\s+(.*)$/",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/web/src/settings/memory/memoryMarkdownCodec.ts",
+      "pattern": "/^(#{1,6})\\s+(.*)$/",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/web/src/speech/markdownToSpeech.ts",
+      "pattern": "/!\\[([^\\]]*)\\]\\([^)]*\\)/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/speech/markdownToSpeech.ts",
+      "pattern": "/(\\*\\*|__|~~)(.*?)\\1/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/speech/markdownToSpeech.ts",
+      "pattern": "/(`+)([^`]+?)\\1/g",
+      "count": 1,
+      "family": "unanchored-run"
+    },
+    {
+      "file": "apps/web/src/speech/markdownToSpeech.ts",
+      "pattern": "/\\[([^\\]]+)\\]\\([^)]*\\)/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/speech/markdownToSpeech.ts",
+      "pattern": "/\\[([^\\]]+)\\]\\[[^\\]]*\\]/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/speech/markdownToSpeech.ts",
+      "pattern": "/\\[\\^[^\\]]+\\]/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/speech/markdownToSpeech.ts",
+      "pattern": "/^\\s*\\|?(?:\\s*:?-{3,}:?\\s*\\|)+\\s*:?-{3,}:?\\s*\\|?\\s*$/",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "apps/web/src/speech/markdownToSpeech.ts",
+      "pattern": "/<!--[\\s\\S]*?-->/g",
+      "count": 2,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/speech/markdownToSpeech.ts",
+      "pattern": "/<(script|style)\\b[^>]*>[\\s\\S]*?<\\/\\1>/gi",
+      "count": 2,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/speech/markdownToSpeech.ts",
+      "pattern": "/<\\/?[A-Za-z][^>]*>/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "apps/web/src/speech/markdownToSpeech.ts",
+      "pattern": "/<https?:\\/\\/[^>\\s]+>/gi",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/composerTrigger.ts",
+      "pattern": "/^\\.?[0-9][0-9,._]*(?:[kKmMbBtT]|[eE][0-9]+)?[.,;:!?)]*$/",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/diffFileOrder.ts",
+      "pattern": "/(?:\\bfrom|\\bimport|\\brequire\\s*\\()\\s*\\(?\\s*[\"']([^\"']+)[\"']/g",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/diffFileOrder.ts",
+      "pattern": "/\\?.*$/",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/diffFileOrder.ts",
+      "pattern": "/\\.(?:test|spec)\\..*$/",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/fileLinks.ts",
+      "pattern": "/[\\\\/]+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/fileLinks.ts",
+      "pattern": "/\\/+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/fleetHostHealth.ts",
+      "pattern": "/did not answer .* within \\d+s\\.?$/u",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/goatMcpToolLabel.ts",
+      "pattern": "/\\s+(?:complete|completed)\\s*$/i",
+      "count": 1,
+      "family": "unanchored-run"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/hostClassification.ts",
+      "pattern": "/\\.+$/u",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/htmlRenderLinkGuard.ts",
+      "pattern": "/^[\\u0000-\\u0020]+|[\\u0000-\\u0020]+$/g",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/markdownImages.ts",
+      "pattern": "/[\\\\/]+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/markdownLinks.ts",
+      "pattern": "/[/\\\\]+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/markdownLinks.ts",
+      "pattern": "/\\/+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/modelShortName.ts",
+      "pattern": "/\\(.*?\\)/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/oklabMix.ts",
+      "pattern": "/^oklch\\(\\s*([\\d.]+)(%?)\\s+([\\d.]+)\\s+(-?[\\d.]+)(?:deg)?(?:\\s*\\/[^)]+)?\\s*\\)$/i",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/oklabMix.ts",
+      "pattern": "/^rgba?\\(\\s*([\\d.]+%?)[,\\s]+([\\d.]+%?)[,\\s]+([\\d.]+%?)(?:\\s*[,/][^)]+)?\\s*\\)$/i",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/path.ts",
+      "pattern": "/-+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/path.ts",
+      "pattern": "/(?:'((?:[^']|'\\\\'')+)'|\"([^\"]+)\")\\s*$/",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/path.ts",
+      "pattern": "/[/\\\\]+$/",
+      "count": 2,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/path.ts",
+      "pattern": "/[\\\\/]+$/g",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/path.ts",
+      "pattern": "/\\/+$/",
+      "count": 3,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/path.ts",
+      "pattern": "/\\/+$/g",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/path.ts",
+      "pattern": "/\\\\+$/u",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/projectFavicon.ts",
+      "pattern": "/\\/+$/u",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/providerInstanceIds.ts",
+      "pattern": "/^_+|_+$/g",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/remoteReports.ts",
+      "pattern": "/\\[([^\\]]*)\\]\\([^)]*\\)/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/remoteReports.ts",
+      "pattern": "/^\\n+|\\s+$/g",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/threadLinkPaste.ts",
+      "pattern": "/[.,;:!?'\"]+$/",
+      "count": 2,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/threadLinkPaste.ts",
+      "pattern": "/\\[(?<wrappedLabel>[^[\\]\\n]*)\\]\\(<(?:goat-thread|t3-thread):\\/\\/v1\\/(?<wrappedId>[^<>\\s]+)>\\)|\\[(?<label>[^[\\]\\n]*)\\]\\((?:goat-thread|t3-thread):\\/\\/v1\\/(?<id>[^\\s()<>[\\]]+)\\)|\\[Thread:\\s*(?<chipLabel>[^[\\]\\n]*)\\]\\(thread:(?<chipFirst>[^\\s():]+)(?::(?<chipSecond>[^\\s()]+))?\\)|(?:goat-thread|t3-thread):\\/\\/v1\\/(?<bareId>[^\\s()<>[\\]]+)/g",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/vizChartRuntime.ts",
+      "pattern": "/<script\\b[^>]*\\bsrc\\s*=\\s*(?:\"[^\"]*(?:cdn\\.jsdelivr\\.net\\/npm\\/chart\\.js|cdnjs\\.cloudflare\\.com\\/ajax\\/libs\\/Chart\\.js|unpkg\\.com\\/chart\\.js|chart(?:\\.umd)?(?:\\.min)?\\.js)[^\"]*\"|'[^']*(?:cdn\\.jsdelivr\\.net\\/npm\\/chart\\.js|cdnjs\\.cloudflare\\.com\\/ajax\\/libs\\/Chart\\.js|unpkg\\.com\\/chart\\.js|chart(?:\\.umd)?(?:\\.min)?\\.js)[^']*')[^>]*>\\s*<\\/script>/gi",
+      "count": 1,
+      "family": "overlapping-quantifiers"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/workspaceFileRead.ts",
+      "pattern": "/[/\\\\]+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/workspaceFileRead.ts",
+      "pattern": "/[\\\\/]+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/workspaceFileRead.ts",
+      "pattern": "/\\/+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/workspaceFileRead.ts",
+      "pattern": "/\\\\+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/zipArchiveSafety.ts",
+      "pattern": "/[. ]+$/u",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/goat2-client/src/shared/zipArchiveSafety.ts",
+      "pattern": "/\\/+$/u",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/shared/src/assistantReplyText.ts",
+      "pattern": "/^[\\s\\u0085\\uFEFF]+|[\\s\\u0085\\uFEFF]+$/g",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/shared/src/codexFileCitations.ts",
+      "pattern": "/\\/+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/shared/src/composerContextLegacy.ts",
+      "pattern": "/([a-zA-Z][a-zA-Z0-9_-]*)=\"([^\"]*)\"/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "packages/shared/src/composerContextLegacy.ts",
+      "pattern": "/\\n*<element_context>\\n((?:(?!\\n<\\/element_context>)[\\s\\S])*)\\n<\\/element_context>\\s*$/",
+      "count": 1,
+      "family": "unanchored-run"
+    },
+    {
+      "file": "packages/shared/src/composerContextLegacy.ts",
+      "pattern": "/\\n*<preview_annotation>\\n((?:(?!\\n<\\/preview_annotation>)[\\s\\S])*)\\n<\\/preview_annotation>\\s*$/",
+      "count": 1,
+      "family": "unanchored-run"
+    },
+    {
+      "file": "packages/shared/src/composerContextLegacy.ts",
+      "pattern": "/\\n*<terminal_context>\\n((?:(?!\\n<\\/terminal_context>)[\\s\\S])*)\\n<\\/terminal_context>\\s*$/",
+      "count": 1,
+      "family": "unanchored-run"
+    },
+    {
+      "file": "packages/shared/src/composerContextLegacy.ts",
+      "pattern": "/\\n+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/shared/src/composerContextLegacy.ts",
+      "pattern": "/<element_context>\\n([\\s\\S]*?)\\n<\\/element_context>/g",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "packages/shared/src/composerContextLegacy.ts",
+      "pattern": "/<review_comment\\b([^>]*)>|^<(terminal_context|element_context|preview_annotation)>\\n[\\s\\S]*?\\n<\\/\\2>/gm",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "packages/shared/src/composerContextReferences.ts",
+      "pattern": "/\\n+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/shared/src/composerContextReferences.ts",
+      "pattern": "/^-+|-+$/g",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/shared/src/markdownAssistantInsights.ts",
+      "pattern": "/[\\r\\n]+$/u",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/shared/src/markdownPipeline.ts",
+      "pattern": "/,+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/shared/src/markdownPipeline.ts",
+      "pattern": "/[ \\t]*(?:\\r\\n|\\r|\\n)[ \\t]*$/",
+      "count": 1,
+      "family": "unanchored-run"
+    },
+    {
+      "file": "packages/shared/src/markdownPipeline.ts",
+      "pattern": "/[!\"'*,.:;?_~]+$/",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/shared/src/markdownWindowsPaths.ts",
+      "pattern": "/(?:^|\\W)[A-Za-z]:(?:[\\\\/]\\S*)?$/",
+      "count": 1,
+      "family": "unanchored-scan"
+    },
+    {
+      "file": "packages/shared/src/paletteSearch.ts",
+      "pattern": "/^\\s*[\"'`“”‘’]+|[\"'`“”‘’]+\\s*$/g",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/shared/src/threadLinks.ts",
+      "pattern": "/[\\r\\n]+$/u",
+      "count": 1,
+      "family": "trailing-run-trim"
+    },
+    {
+      "file": "packages/shared/src/threadLinks.ts",
+      "pattern": "/\\[\\^[^\\]\\r\\n]+\\]/",
+      "count": 1,
+      "family": "unanchored-scan"
+    }
+  ]
+}

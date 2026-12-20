@@ -187,6 +187,7 @@ impl DeviceService {
             onboarding_completed: config.onboarding_completed,
             agent_access_enabled: config.enable_agent_device_access,
             block_sensitive_apps: config.block_sensitive_apps,
+            phone_secure_screen_curtain: config.phone_secure_screen_curtain,
             project_agent_access: (!config.project_agent_access.is_empty())
                 .then(|| config.project_agent_access.clone()),
             hub_base_path: DEVICE_HUB_ROUTE_PREFIX.to_owned(),
@@ -195,7 +196,10 @@ impl DeviceService {
         let (events_tx, _) = broadcast::channel(128);
         let (media_stop_tx, _) = watch::channel(false);
         let (media_revocations, _) = watch::channel(0u64);
-        let initial_block_sensitive_apps = config.block_sensitive_apps;
+        let phone_guards = service_phone_guards::PhoneGuardState::new(
+            config.block_sensitive_apps,
+            config.phone_secure_screen_curtain,
+        );
         let inner = Arc::new(StdMutex::new(DeviceServiceInner {
             config,
             state,
@@ -216,9 +220,9 @@ impl DeviceService {
             physical_ios_factory: StdRwLock::new(physical_ios_factory),
             physical_ios_injected,
             #[cfg(feature = "native-rust-ios")]
-            shared_phone_daemon,
+            shared_phone_daemon: shared_phone_daemon.clone(),
             allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool::new(false),
-            block_sensitive_apps: std::sync::atomic::AtomicBool::new(initial_block_sensitive_apps),
+            phone_guards,
             host,
             data_dir,
             local_host_base_url: StdMutex::new(None),
@@ -273,6 +277,14 @@ impl DeviceService {
             phone_bridge: StdRwLock::new(None),
             human_input_sink: StdRwLock::new(None),
         });
+        // The shared sidecar daemon starts with, and follows, the person's choice.
+        #[cfg(feature = "native-rust-ios")]
+        if let Some(toggles) = shared_phone_daemon
+            .as_deref()
+            .and_then(goat2_phone::SidecarDaemonProvider::guard_toggles)
+        {
+            service.follow_phone_guards(toggles);
+        }
         service.start_idle_sweeper();
         service.start_presence_watch();
         service

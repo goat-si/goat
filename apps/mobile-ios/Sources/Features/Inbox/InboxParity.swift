@@ -53,26 +53,14 @@ public func inboxFilterStripVisible(queueCount: Int, machineCount: Int) -> Bool 
     queueCount > 0 && (queueCount > 1 || machineCount > 1)
 }
 
+/// The machine a request is grouped and filtered under: its machine id, named from the workspace's machines, or the
+/// id itself when the machine is unknown (RN resolveMachineLabel, InboxTabScreen.tsx:601-608).
 public func inboxMachineKey(
     for item: InboxDecisionItem,
     machines: [MachineSummary]
 ) -> (id: String, label: String) {
-    if let machineID = item.machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !machineID.isEmpty {
-        let name = machines.first { $0.id == machineID }?.name
-        let label = (name?.isEmpty == false) ? name! : machineID
-        return (machineID, label)
-    }
-    let segments = item.sourceLabel
-        .components(separatedBy: "·")
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
-    for segment in segments.reversed() {
-        if let machine = machines.first(where: { $0.id == segment || $0.name == segment }) {
-            return (machine.id, machine.name)
-        }
-    }
-    let fallback = segments.last ?? item.sourceLabel
-    return (fallback, fallback)
+    let name = machines.first { $0.id == item.machineID }?.name
+    return (item.machineID, name.flatMap { $0.isEmpty ? nil : $0 } ?? item.machineID)
 }
 
 public func inboxMachineGroups(

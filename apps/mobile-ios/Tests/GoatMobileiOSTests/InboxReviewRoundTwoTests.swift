@@ -7,8 +7,7 @@ import XCTest
 final class InboxReviewRoundTwoTests: XCTestCase {
     private func item(_ id: String, kind: InboxDecisionKind, secretKind: InboxSecretRequestKind = .value) -> InboxDecisionItem {
         InboxDecisionItem(
-            id: id, threadID: "thr-" + id, kind: kind, title: id, summary: "", sourceLabel: "mac-studio",
-            ageLabel: "now", requiresBiometricApproval: false, machineID: "mac-studio",
+            id: id, threadID: "thr-" + id, kind: kind, title: id, summary: "", requiresBiometricApproval: false, machineID: "mac-studio",
             secret: kind == .secret ? InboxSecretRequest(label: id, reason: "", requestKind: secretKind) : nil
         )
     }

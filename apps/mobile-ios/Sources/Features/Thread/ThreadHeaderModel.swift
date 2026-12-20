@@ -130,9 +130,9 @@ public enum ThreadHeaderItem: Sendable, Equatable, Hashable, Identifiable {
 
 /// Pure rules for the thread header (RN `ThreadHeader.tsx`, `ThreadGitControls.tsx`, `useThreadHeaderOptions.tsx`).
 public enum ThreadHeaderLogic {
-    /// The nav-bar items in visual order, leading to trailing. RN's array order is the visual order because
-    /// `@react-navigation/native-stack` reverses `headerRightItems` before UIKit lays them out
-    /// (`useHeaderConfigProps.tsx:397-401`).
+    /// The nav-bar items in RN `unstable_headerRightItems` array order (trailing-to-leading in UIKit
+    /// `rightBarButtonItems`); `ThreadHeaderToolbar.visualTrailingItems(from:)` reverses this for
+    /// SwiftUI's leading-to-trailing `ToolbarItemGroup` layout (`[ •••  >_  folder  branch ]` on phone).
     public static func items(
         snapshot: ThreadChromeSnapshot,
         layout: ThreadHeaderLayout,
@@ -384,18 +384,46 @@ public enum ThreadHeaderLogic {
     }
 
     /// RN title: "Side chat" for a side chat, else the thread title (`useSideChatHeader.ts:97-100`).
-    public static func title(snapshot: ThreadChromeSnapshot, threadTitle: String) -> String {
+    /// `threadID` and `firstPrompt` name a thread the host has not titled yet (RN shows the unsent title).
+    public static func title(
+        snapshot: ThreadChromeSnapshot,
+        threadTitle: String,
+        threadID: String? = nil,
+        firstPrompt: ThreadUnsentTitle.Prompt? = nil
+    ) -> String {
         if case .sideChat = snapshot.sideChat { return "Side chat" }
-        return threadTitle
+        let trimmed = threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A thread the host has not titled yet: no title, or its own id where the live client has nothing else.
+        let untitled = trimmed.isEmpty || threadID.map { id in
+            trimmed == id || trimmed == HostScopedThreadID.rawThreadID(from: id)
+        } == true
+        guard untitled else { return threadTitle }
+        // RN shows the unsent title from the first message (pending-thread-creation.ts:224), and `?? "Thread"` only
+        // when there is nothing to derive it from (ThreadRouteScreen.tsx:279, 1196).
+        return firstPrompt.map(ThreadUnsentTitle.derive) ?? "Thread"
+    }
+
+    /// The thread's first user message, as RN derives the unsent title from it.
+    public static func firstPrompt(in messages: [ThreadMessageItem]) -> ThreadUnsentTitle.Prompt? {
+        messages.first { $0.role == .user }.map { ThreadUnsentTitle.Prompt(text: $0.body, attachmentCount: $0.attachments.count) }
     }
 
     /// RN subtitle (iOS 26 glass header only): sync label, remote notice, side-chat line, then project · machine
     /// (`ThreadRouteScreen.tsx:616-623,1230-1232`).
-    public static func subtitle(snapshot: ThreadChromeSnapshot, projectName: String, machineName: String) -> String? {
+    /// RN `headerSubtitle` (`ThreadRouteScreen.tsx:616-623`): the project record's title and the machine. The project
+    /// label is the Threads lane's folder label, which is nil for an id or an unknown project (P10T1-06).
+    public static func subtitle(snapshot: ThreadChromeSnapshot, projectLabel: String?, machineName: String) -> String? {
         if let sync = snapshot.syncLabel { return sync }
         if let remote = snapshot.remoteManagementReason { return remote }
         if case .sideChat(_, _, let line?) = snapshot.sideChat { return line }
-        let line = [projectName, machineName].filter { !$0.isEmpty }.joined(separator: " · ")
+        let line = [projectLabel ?? "", machineName].filter { !$0.isEmpty }.joined(separator: " · ")
         return line.isEmpty ? nil : line
+    }
+
+    /// The project View PR opens in: the chrome's, else the loaded thread's (RN `useOpenPullRequest.ts:66-72`
+    /// reads `thread.projectId`; P10T1-02).
+    public static func pullRequestProjectID(snapshot: ThreadChromeSnapshot, threadProjectID: String) -> String? {
+        if let id = snapshot.projectId, !id.isEmpty { return id }
+        return threadProjectID.isEmpty ? nil : threadProjectID
     }
 }

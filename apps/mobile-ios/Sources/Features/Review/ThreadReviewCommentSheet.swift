@@ -85,6 +85,10 @@ public struct ThreadReviewCommentSheet: View {
             Task { await loadPickedPhotos(picked) }
         }
         #endif
+        .reviewCommentImagePreview(
+            attachments: viewModel.attachments,
+            selectedID: $viewModel.previewedAttachmentID
+        )
     }
 
     // MARK: - Header
@@ -93,10 +97,10 @@ public struct ThreadReviewCommentSheet: View {
         HStack {
             Button(action: dismissSheet) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 17, weight: .regular))
                     .foregroundStyle(palette.icon.color)
                     .frame(width: 44, height: 44)
-                    .background(Circle().fill(palette.groupedCard.color))
+                    .background(Circle().fill(palette.card.color.opacity(0.75)))
                     .contentShape(Circle())
             }
             .buttonStyle(GoatPlainChromeButtonStyle())
@@ -105,7 +109,7 @@ public struct ThreadReviewCommentSheet: View {
             Spacer()
 
             Text("Add Comment")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 18, weight: .bold))
                 .foregroundStyle(palette.foreground.color)
 
             Spacer()
@@ -118,13 +122,14 @@ public struct ThreadReviewCommentSheet: View {
     // MARK: - Empty State
 
     private var emptySelectionCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             Text("No selection")
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(palette.foreground.color)
             Text("Select a diff line or range first.")
-                .font(GoatTokens.Typography.body)
+                .font(.system(size: 14, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
@@ -243,13 +248,19 @@ public struct ThreadReviewCommentSheet: View {
             HStack(spacing: 10) {
                 ForEach(viewModel.attachments) { attachment in
                     ZStack(alignment: .topTrailing) {
-                        attachmentThumbnail(attachment)
-                            .frame(width: 60, height: 60)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
-                            )
+                        Button {
+                            viewModel.openAttachmentPreview(id: attachment.id)
+                        } label: {
+                            attachmentThumbnail(attachment)
+                                .frame(width: 60, height: 60)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
+                                )
+                        }
+                        .buttonStyle(GoatPlainChromeButtonStyle())
+                        .accessibilityLabel("Preview \(attachment.filename)")
 
                         Button {
                             viewModel.removeAttachment(id: attachment.id)
@@ -259,9 +270,11 @@ public struct ThreadReviewCommentSheet: View {
                                 .foregroundStyle(palette.primaryForeground.color)
                                 .frame(width: 22, height: 22)
                                 .background(Circle().fill(palette.primary.color))
+                                .frame(width: 34, height: 34)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(GoatPlainChromeButtonStyle())
-                        .offset(x: 5, y: -5)
+                        .offset(x: 11, y: -11)
                         .accessibilityLabel("Remove \(attachment.filename)")
                     }
                     .padding(.top, 6)
@@ -387,13 +400,8 @@ public struct ThreadReviewCommentSheet: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .padding(.vertical, 8)
         .background(palette.sheet.color)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(palette.hairlineColor)
-                .frame(height: GoatTokens.Layout.hairlineWidth)
-        }
     }
 
     // MARK: - Actions

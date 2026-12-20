@@ -1,10 +1,11 @@
 import SwiftUI
 
 /// Header menu "Settings scope" (RN SettingsEnvironmentFilterHeader.tsx:21-124): an environment submenu and a
-/// project submenu with checkmarks. Selection lives in the view model and resets when Settings closes.
-struct SettingsScopeMenu: View {
+/// project submenu with checkmarks. The selection lives in the shared SettingsScopeStore (RN keeps one filter for the
+/// Settings stack), so the hub and pages that list environments show the same menu.
+struct SettingsScopeMenu<Source: SettingsScopeMenuSource>: View {
     @Environment(\.goatPalette) private var palette
-    @Bindable var model: SettingsHubViewModel
+    let model: Source
 
     var body: some View {
         Menu {
@@ -54,5 +55,63 @@ struct SettingsScopeMenu: View {
                 .foregroundStyle(palette.icon.color)
         }
         .accessibilityLabel(SettingsScopeSelection.accessibilityLabel)
+    }
+}
+
+/// What the scope menu reads and changes: the hub, or a page that lists environments.
+@MainActor
+protocol SettingsScopeMenuSource: AnyObject {
+    var scope: SettingsScopeSelection { get }
+    var connectedMachines: [SettingsHubMachine] { get }
+    var projectGroups: [SettingsProjectGroup] { get }
+    func toggleEnvironment(_ id: String)
+    func selectAllEnvironments()
+    func selectProject(_ key: String?)
+}
+
+extension SettingsHubViewModel: SettingsScopeMenuSource {}
+
+/// The scope menu for a Settings page: the shared store and the machines the page context knows.
+@MainActor
+final class SettingsPageScopeSource: SettingsScopeMenuSource {
+    private let store: SettingsScopeStore
+    private let machines: @MainActor () -> [SettingsMachineRecord]
+    init(store: SettingsScopeStore, machines: @escaping @MainActor () -> [SettingsMachineRecord]) {
+        self.store = store
+        self.machines = machines
+    }
+    var scope: SettingsScopeSelection { store.selection }
+    /// The client has no project groups yet (the hub's capabilities.projectGroups is nil too).
+    var projectGroups: [SettingsProjectGroup] { [] }
+    var connectedMachines: [SettingsHubMachine] {
+        machines().filter { $0.status == .online || $0.status == .degraded }.map {
+            SettingsHubMachine(id: $0.id, label: $0.label, hostAddress: $0.hostAddress, isOnline: true, hasConnectionError: false)
+        }
+    }
+    func toggleEnvironment(_ id: String) {
+        store.selection.toggleEnvironment(id, connected: connectedMachines.map(\.id), known: machines().map(\.id))
+    }
+    func selectAllEnvironments() { store.selection.selectAllEnvironments() }
+    func selectProject(_ key: String?) { store.selection.selectProject(key) }
+}
+
+/// RN resets the Settings filter when Settings closes (settings-environment-filter.tsx:71-90). The scope is shared
+/// with pages and outlives the view, and the app unmounts Settings on close, so each newly mounted Settings starts
+/// from every environment. Pushing and popping pages keeps the mount, so the scope stays during a visit.
+struct SettingsScopeSessionModifier: ViewModifier {
+    let store: SettingsScopeStore
+    @State private var started = false
+    func body(content: Content) -> some View {
+        content.onAppear {
+            guard !started else { return }
+            started = true
+            store.selection.reset()
+        }
+    }
+}
+
+extension View {
+    func settingsScopeSession(_ store: SettingsScopeStore) -> some View {
+        modifier(SettingsScopeSessionModifier(store: store))
     }
 }

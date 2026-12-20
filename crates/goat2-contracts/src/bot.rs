@@ -9,6 +9,10 @@ use crate::GOAT_SKILL_NAME_PREFIX;
 use crate::ids::{BotId, ThreadId};
 use crate::model::ModelSelection;
 
+#[path = "bot_chat_tabs.rs"]
+mod chat_tabs_order;
+pub use chat_tabs_order::{closed_at_order_key, parse_rfc3339_utc};
+
 #[path = "bot_turn_economy.rs"]
 mod turn_economy;
 pub use turn_economy::*;
@@ -554,14 +558,28 @@ impl BotProfile {
         self.chat_tabs
             .iter()
             .enumerate()
-            .filter_map(|(i, t)| t.closed_at.as_deref().map(|at| (at, i, &t.thread_id)))
-            .max_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)))
+            .filter_map(|(i, t)| {
+                t.closed_at
+                    .as_deref()
+                    .map(|at| (closed_at_order_key(at), i, &t.thread_id))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)))
             .map(|(_, _, id)| id)
     }
 }
 
 /// At most this many chat tabs per bot (open and closed), beside its session thread.
-pub const BOT_CHAT_TABS_MAX: usize = 32;
+///
+/// Headroom math:
+/// - Each `BotChatTab` serializes to ~52 B open / ~92 B closed (~110 B worst-case).
+/// - At 512 tabs, `chatTabs` adds ~55 KiB; even with maximal `BotProfile` instructions (16 KiB)
+///   and metadata (~8 KiB), one `BotProfile` / `BotChanged` WS frame stays around ~80 KiB —
+///   under 1% of [`crate::limits::HOST_FRAME_MAX_BYTES`] (8 MiB).
+/// - In Fleet Hub archives (`auto_hub/archive.rs`), 512 per bot is 1/4 of `MAX_CHATS = 2048`
+///   across the whole roster and well within `MAX_BYTES = 128 MiB`.
+/// - `PoolReplicaProfile` (`pool_sync`) does not carry `chat_tabs`, and `phone_roster` strips
+///   closed tabs before sending the roster to phones.
+pub const BOT_CHAT_TABS_MAX: usize = 512;
 
 /// `bot_chat_tab` (#4246): what to do with one of a bot's chat tabs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

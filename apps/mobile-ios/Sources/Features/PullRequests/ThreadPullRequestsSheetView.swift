@@ -74,17 +74,13 @@ public struct ThreadPullRequestsContentView: View {
                     }
                 }
                 .background(palette.card.color)
-                .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
-                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                )
+                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .padding(.horizontal, 8)
                 .padding(.bottom, 18)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.screen.color)
+        .background(palette.sheet.color)
     }
 }
 
@@ -188,29 +184,31 @@ public struct ThreadLinkedPullRequestRowView: View {
             }
         }
         .contextMenu {
-            Button(action: onCopyLink) {
-                Label("Copy link", systemImage: "link")
-            }
-
-            Button(action: onOpenInBrowser) {
-                Label("Open in browser", systemImage: "safari")
-            }
-
-            if canShowWatchAction {
-                Button(action: onToggleWatch) {
-                    Label(
-                        link.isWatching ? "Stop watching" : "Watch for changes",
-                        systemImage: link.isWatching ? "eye.slash" : "eye"
-                    )
+            Section(PullRequestNumberFormatting.targetSubtitle(number: link.number, repository: link.repository)) {
+                Button(action: onCopyLink) {
+                    Label("Copy link", systemImage: "link")
                 }
-            }
 
-            if link.canEdit {
-                Button(role: .destructive, action: onUnlink) {
-                    Label(
-                        link.source == "stack" ? "Dismiss from thread" : "Unlink from thread",
-                        systemImage: "xmark"
-                    )
+                Button(action: onOpenInBrowser) {
+                    Label("Open in browser", systemImage: "safari")
+                }
+
+                if canShowWatchAction {
+                    Button(action: onToggleWatch) {
+                        Label(
+                            link.isWatching ? "Stop watching" : "Watch for changes",
+                            systemImage: link.isWatching ? "eye.slash" : "eye"
+                        )
+                    }
+                }
+
+                if link.canEdit {
+                    Button(role: .destructive, action: onUnlink) {
+                        Label(
+                            link.source == "stack" ? "Dismiss from thread" : "Unlink from thread",
+                            systemImage: "xmark"
+                        )
+                    }
                 }
             }
         }
@@ -230,7 +228,7 @@ public struct ThreadLinkedPullRequestRowView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("#\(link.number)")
+                Text(PullRequestNumberFormatting.numberTag(link.number))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.iconMuted.color)
                     .goatTabularDigits()
@@ -348,7 +346,7 @@ public struct ThreadPullRequestsSheetView: View {
     ) {
         self.init(
             thread: thread,
-            client: coordinator.client,
+            client: coordinator.underlyingClient,
             initialLinks: initialLinks,
             onDismiss: onDismiss
         )
@@ -368,7 +366,7 @@ public struct ThreadPullRequestsSheetView: View {
                 onUnlink: { link in Task { await unlink(link) } }
             )
         }
-        .background(palette.screen.color.ignoresSafeArea())
+        .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle("Linked pull requests")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

@@ -26,8 +26,7 @@ final class InboxUnavailableActionsTests: XCTestCase {
         withoutCall.answerUserInput = nil
         let model = InboxViewModel(scheduler: ManualInboxUndoScheduler())
         let question = InboxDecisionItem(
-            id: "q1", threadID: "t", kind: .userInput, title: "Pick", summary: "", sourceLabel: "m", ageLabel: "now",
-            requiresBiometricApproval: false, machineID: "m",
+            id: "q1", threadID: "t", kind: .userInput, title: "Pick", summary: "", requiresBiometricApproval: false, machineID: "m",
             questions: [InboxQuestion(id: "a", header: "H", question: "Q", options: [InboxQuestionOption(label: "A")])]
         )
         model.questionSelections[InboxViewModel.draftKey(itemID: "q1", questionID: "a")] = ["A"]
@@ -42,8 +41,7 @@ final class InboxUnavailableActionsTests: XCTestCase {
         XCTAssertTrue(try source("InboxRowBodies.swift").contains("if routes.answerSecretRequest != nil {"))
         let model = InboxViewModel(scheduler: ManualInboxUndoScheduler())
         let secret = InboxDecisionItem(
-            id: "s1", threadID: "t", kind: .secret, title: "token", summary: "", sourceLabel: "m", ageLabel: "now",
-            requiresBiometricApproval: false, machineID: "m",
+            id: "s1", threadID: "t", kind: .secret, title: "token", summary: "", requiresBiometricApproval: false, machineID: "m",
             secret: InboxSecretRequest(label: "token", reason: "", requestKind: .value)
         )
         model.secretValues["s1"] = "npm_abc"
@@ -58,8 +56,7 @@ final class InboxUnavailableActionsTests: XCTestCase {
         XCTAssertTrue(try source("InboxRowBodies.swift").contains("if routes.respondHandoff != nil {"))
         let model = InboxViewModel(scheduler: ManualInboxUndoScheduler())
         let handoff = InboxDecisionItem(
-            id: "h1", threadID: "t", kind: .handoff, title: "probe", summary: "", sourceLabel: "m", ageLabel: "now",
-            requiresBiometricApproval: false, machineID: "m"
+            id: "h1", threadID: "t", kind: .handoff, title: "probe", summary: "", requiresBiometricApproval: false, machineID: "m"
         )
         let sent = await model.respondHandoff(item: handoff, response: .review, routes: routes)
         XCTAssertFalse(sent)

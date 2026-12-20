@@ -8,12 +8,10 @@ import XCTest
 
 @MainActor
 final class Wave11BDevicePreviewViewModelTests: XCTestCase {
-    private func waitUntil(_ what: String, _ condition: () -> Bool) async {
-        for _ in 0..<20_000 {
-            if condition() { return }
-            await Task.yield()
-        }
-        XCTFail("Timed out waiting for: \(what)")
+    /// Bounded by wall time (`waitUntilPolled`), not by a count of yields: some conditions read plain fakes such as
+    /// `ManualTimer`, so there is no Observation change to wait on.
+    private func waitUntil(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async {
+        await waitUntilPolled(what, file: file, line: line) { condition() }
     }
 
     private func makeLoaded(
@@ -108,9 +106,9 @@ final class Wave11BDevicePreviewViewModelTests: XCTestCase {
         }
         await waitUntil("first send held") { model.pendingCommands.count == 2 }
         var held = await client.isSendHeld
-        for _ in 0..<20_000 where !held {
-            await Task.yield()
+        await waitUntilPolled("the client holds the call") {
             held = await client.isSendHeld
+            return held
         }
         XCTAssertTrue(held)
 
@@ -201,9 +199,9 @@ final class Wave11BDevicePreviewViewModelTests: XCTestCase {
         await streamLive(model, client, key: DevicePreviewFixtures.physicalKey)
         await client.emit(.unauthorized, deviceKey: DevicePreviewFixtures.physicalKey)
         var opens = await openCount(client, DevicePreviewFixtures.physicalKey)
-        for _ in 0..<20_000 where opens < 2 {
-            await Task.yield()
+        await waitUntilPolled("the viewer opened 2 times") {
             opens = await openCount(client, DevicePreviewFixtures.physicalKey)
+            return opens >= 2
         }
         XCTAssertEqual(opens, 2, "unauthorized reopens with fresh access")
         XCTAssertNotNil(model.displayedImage, "a physical iPhone keeps its last picture while it polls again")
@@ -215,9 +213,9 @@ final class Wave11BDevicePreviewViewModelTests: XCTestCase {
         XCTAssertEqual(after, 2, "a second unauthorized before streaming again does not loop")
 
         await client.emit(.retry, deviceKey: DevicePreviewFixtures.physicalKey)
-        for _ in 0..<20_000 where opens < 3 {
-            await Task.yield()
+        await waitUntilPolled("the viewer opened 3 times") {
             opens = await openCount(client, DevicePreviewFixtures.physicalKey)
+            return opens >= 3
         }
         XCTAssertEqual(opens, 3, "the viewer's retry message reopens it")
     }
@@ -230,9 +228,9 @@ final class Wave11BDevicePreviewViewModelTests: XCTestCase {
         await client.holdNextLoad()
         let load = Task { await model.load() }
         var held = await client.isLoadHeld
-        for _ in 0..<20_000 where !held {
-            await Task.yield()
+        await waitUntilPolled("the client holds the call") {
             held = await client.isLoadHeld
+            return held
         }
         XCTAssertTrue(held)
         model.stop()
@@ -264,21 +262,21 @@ final class Wave11BDevicePreviewViewModelTests: XCTestCase {
         let (model, client) = await makeLoaded()
         await waitUntil("open") { model.streamStatus == .connecting }
         var opens = await openCount(client, DevicePreviewFixtures.simKey)
-        for _ in 0..<20_000 where opens < 1 {
-            await Task.yield()
+        await waitUntilPolled("the viewer opened once") {
             opens = await openCount(client, DevicePreviewFixtures.simKey)
+            return opens >= 1
         }
         await client.finishStream(deviceKey: DevicePreviewFixtures.simKey)
-        for _ in 0..<20_000 where opens < 2 {
-            await Task.yield()
+        await waitUntilPolled("the viewer opened 2 times") {
             opens = await openCount(client, DevicePreviewFixtures.simKey)
+            return opens >= 2
         }
         XCTAssertEqual(opens, 2, "the viewer is reopened once")
         XCTAssertEqual(model.streamStatus, .connecting)
         var stillOpen = await client.openStreamKeys
-        for _ in 0..<20_000 where stillOpen.isEmpty {
-            await Task.yield()
+        await waitUntilPolled("a stream is open") {
             stillOpen = await client.openStreamKeys
+            return !stillOpen.isEmpty
         }
         await client.finishStream(deviceKey: DevicePreviewFixtures.simKey)
         await waitUntil("stopped") { model.streamStatus == .error(DevicePreviewViewModel.streamStoppedMessage) }

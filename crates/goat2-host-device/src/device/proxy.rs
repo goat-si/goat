@@ -454,27 +454,19 @@ async fn post_list(
 }
 
 #[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 struct ConfigureRequestBody {
-    #[serde(default)]
     enabled: Option<bool>,
-    #[serde(default)]
     enable_device_support: Option<bool>,
-    #[serde(default)]
     agent_access_enabled: Option<bool>,
-    #[serde(default)]
     enable_agent_device_access: Option<bool>,
-    #[serde(default)]
     onboarding_completed: Option<bool>,
-    #[serde(default)]
     device_onboarding_completed: Option<bool>,
-    #[serde(default)]
     block_sensitive_apps: Option<bool>,
-    #[serde(default)]
+    phone_secure_screen_curtain: Option<bool>,
     project_agent_access: Option<std::collections::BTreeMap<String, Option<bool>>>,
     /// Agents on other machines may use this machine's physical phones (local UI only: the remote
     /// `device_settings` configure has no such field).
-    #[serde(default)]
     remote_agent_physical_devices: Option<bool>,
 }
 
@@ -495,6 +487,7 @@ async fn post_configure(
             .onboarding_completed
             .or(body.device_onboarding_completed),
         block_sensitive_apps: body.block_sensitive_apps,
+        phone_secure_screen_curtain: body.phone_secure_screen_curtain,
         project_agent_access: body.project_agent_access,
     };
     if let Some(allowed) = body.remote_agent_physical_devices

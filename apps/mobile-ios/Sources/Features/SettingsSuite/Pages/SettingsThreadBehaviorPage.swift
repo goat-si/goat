@@ -57,6 +57,7 @@ public struct SettingsThreadBehaviorPage: View {
                 } header: {
                     Text("Usage limits")
                 }
+                .disabled(model.hostControlsDisabled)
             }
             if model.showsAutoSettle {
                 Section {
@@ -88,15 +89,13 @@ public struct SettingsThreadBehaviorPage: View {
                 } header: {
                     Text("Auto-settle")
                 }
+                .disabled(model.hostControlsDisabled)
             }
             if model.showsAcrossEnvironments {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Auto-settle defaults differ").font(.body)
-                        Text(model.mismatchSummary).font(.subheadline)
-                        Button("Apply auto-settle defaults") { Task { await model.applyAutoSettleDefaults() } }
+                    SettingsAutoSettleMismatchRow(summary: model.mismatchSummary, disabled: model.hostControlsDisabled) {
+                        Task { await model.applyAutoSettleDefaults() }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 } header: {
                     Text("Across environments")
                 }
@@ -126,7 +125,26 @@ public struct SettingsThreadBehaviorPage: View {
             }
         }
         .toolbar { ToolbarItem(placement: .primaryAction) { toolbar } }
-        .task { await model.loadHostSettings() }
+        .task(id: model.hostTargetKey) { await model.loadHostSettings() }
+        .alert(item: Binding(get: { model.hostError }, set: { if $0 == nil { model.dismissHostError() } })) { error in
+            Alert(title: Text(error.title), message: Text(error.message))
+        }
     }
 }
 
+/// "Auto-settle defaults differ" with its Apply action (Settings > Threads, across environments).
+struct SettingsAutoSettleMismatchRow: View {
+    let summary: String
+    var disabled = false
+    let apply: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Auto-settle defaults differ").font(.body)
+            Text(summary).font(.subheadline)
+            Button("Apply auto-settle defaults", action: apply).disabled(disabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Text shares the row with the button: only the button acts (pass-12, RN runs only the pressed control).
+        .buttonStyle(.settingsRowAction)
+    }
+}

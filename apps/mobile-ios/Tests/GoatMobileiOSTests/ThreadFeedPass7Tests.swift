@@ -42,17 +42,17 @@ final class ThreadFeedPass7Tests: XCTestCase {
 
     // MARK: P7C-01: direct web media links
 
-    /// RN resolveMarkdownMediaPreview (lib/markdownMedia.ts:58-120,158-185) previews a direct image or video URL in the app;
-    /// a kind the native viewer cannot show (PDF, audio, SVG) stays a normal web link, and so does a page.
+    /// RN resolveMarkdownMediaPreview (lib/markdownMedia.ts:58-120,158-185) previews a direct image or video URL in the app
+    /// (SVG through the Files lane's web view since P9O2-04); a page stays a normal web link.
     func testADirectImageOrVideoLinkOpensTheViewer() {
         let image = ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/shots/a.png?v=2")!)
         XCTAssertEqual(image?.source, .web(URL(string: "https://x.dev/shots/a.png?v=2")!))
         XCTAssertEqual(image?.kind, .image)
         XCTAssertEqual(image?.title, "a.png")
         XCTAssertEqual(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/demo.MP4")!)?.kind, .video)
-        XCTAssertNil(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/report.pdf")!))
-        XCTAssertNil(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/take.mp3")!))
-        XCTAssertNil(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/logo.svg")!))
+        XCTAssertEqual(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/report.pdf")!)?.kind, .pdf, "#6651 viewers")
+        XCTAssertEqual(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/take.mp3")!)?.kind, .audio)
+        XCTAssertEqual(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/logo.svg")!)?.page, .webView)
         XCTAssertNil(ThreadMediaItem.webPreview(for: URL(string: "https://x.dev/docs/page")!))
         XCTAssertNil(ThreadMediaItem.webPreview(for: URL(string: "mailto:a@b.c")!))
     }

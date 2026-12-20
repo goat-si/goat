@@ -45,8 +45,16 @@ public struct WorkspaceShellView: View {
                 }
             }
             .animation(.easeOut(duration: 0.16), value: viewModel.isAccountMenuPresented)
-            .onAppear { viewModel.navigator.usesColumns = layout.usesColumns }
+            .onAppear {
+                viewModel.navigator.usesColumns = layout.usesColumns
+                viewModel.inspectorViewportWidth = windowWidth(proxy)
+                viewModel.inspectorHorizontalSafeArea = proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing
+            }
             .onChange(of: layout) { _, next in viewModel.navigator.usesColumns = next.usesColumns }
+            .onChange(of: windowWidth(proxy)) { _, width in viewModel.inspectorViewportWidth = width }
+            .onChange(of: proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing) { _, inset in
+                viewModel.inspectorHorizontalSafeArea = inset
+            }
         }
         .goatPresentations(viewModel.navigator)
         .environment(viewModel.navigator)
@@ -74,7 +82,8 @@ public struct WorkspaceShellView: View {
             // Pair machine closes Machines first, then opens Add Environment (FleetSwitcherSheet.tsx:135-138).
             if pairAfterMachinesDismiss {
                 pairAfterMachinesDismiss = false
-                viewModel.presentPairing()
+                let hasMachines = !(viewModel.snapshot?.machines.isEmpty ?? true)
+                viewModel.presentPairing(route: AddEnvironmentRoute(intent: hasMachines ? .addServer : .hub))
             }
         }) {
             // Machines sheet (lane S1b). Library lists no "All machines" row (LibraryTabScreen.tsx:711).
@@ -127,6 +136,11 @@ public struct WorkspaceShellView: View {
                 await viewModel.refresh()
             }
         }
+    }
+
+    /// The whole window's width, safe areas included (RN `useWindowDimensions`, used by the inspector rule).
+    private func windowWidth(_ proxy: GeometryProxy) -> CGFloat {
+        proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing
     }
 
     private func resolvedLayout(_ proxy: GeometryProxy) -> WorkspaceShellLayout {

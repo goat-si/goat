@@ -266,5 +266,82 @@ final class FilesPresentationTests: XCTestCase {
         await granted.retryPreview()
         XCTAssertEqual(granted.mediaActions?.canReadMedia, false, "each load refreshes the grant")
     }
+
+    /// Fix-check P2: a reload that fails still refreshes the grant, so a revoked grant never leaves Copy image and
+    /// Save or share enabled until they are tried.
+    @MainActor
+    func testAFailedReloadStillRefreshesTheReadGrant() async throws {
+        let client = TestGoatCoreClient()
+        let image = FileScreenViewModel(scope: FilesScope(environmentId: "mac", threadId: "t1"), client: client, path: "assets/goat-icon.png", line: nil)
+        await image.load()
+        XCTAssertEqual(image.mediaActions?.canReadMedia, true)
+        client.fileReadAllowed = false
+        client.forcedError = .rpcFailure(message: "host unreachable")
+        await image.retryPreview()
+        guard case .failed = image.state else { return XCTFail("the reload fails") }
+        XCTAssertEqual(image.mediaActions?.canReadMedia, false)
+    }
+
+    /// O1-6651-04: RN resolves the asset URL whatever the mode (`ThreadFilesRouteScreen.tsx:636-649,683-686`), so
+    /// Open in Safari and Open PDF stay in the menu after switching to Source (`:826-849`).
+    @MainActor
+    func testSourceModeKeepsOpenInSafariAndOpenPDF() async throws {
+        let html = FileScreenViewModel(scope: .thread("t1"), client: PreviewGoatCoreClient(), path: "fixtures/example.html", line: nil)
+        await html.load()
+        XCTAssertTrue(html.actions.contains(.openSafari))
+        html.mode = .source
+        await html.load()
+        guard case .content = html.state else { return XCTFail("Source shows the file's text") }
+        XCTAssertTrue(html.actions.contains(.openSafari), "Open in Safari stays in Source")
+
+        let pdf = FileScreenViewModel(scope: .thread("t1"), client: PreviewGoatCoreClient(), path: "fixtures/example.pdf", line: nil)
+        pdf.mode = .source
+        await pdf.load()
+        XCTAssertTrue(pdf.actions.contains(.openPDF), "Open PDF stays in Source")
+    }
+
+    /// O1-6651-10: Retry now on a disconnected machine asks it to reconnect and retries the preview
+    /// (RN `WorkspaceFilePreviewError.tsx:20-24`); the notice names the machine, else "Environment" (`:30`).
+    @MainActor
+    func testRetryNowReconnectsTheMachineAndRetriesThePreview() async {
+        let client = TestGoatCoreClient()
+        let image = FileScreenViewModel(scope: FilesScope(environmentId: "mac", threadId: "t1"), client: client, path: "assets/goat-icon.png", line: nil)
+        XCTAssertEqual(image.environmentLabel, "Environment")
+        await image.retryConnection()
+        await waitUntilPolled("machine reconnected") { !client.reconnectedMachineIDs.isEmpty }
+        XCTAssertEqual(client.reconnectedMachineIDs, ["mac"])
+        XCTAssertEqual(image.previewRevision, 1, "the preview retries with a fresh URL")
+    }
+
+    /// #6666 review P2: RN builds the media source when metadata resolves, whether or not the URL mint works
+    /// (`ThreadFilesRouteScreen.tsx:636-668`), so the path copies stay when it fails.
+    @MainActor
+    func testMediaActionsDoNotWaitForTheAssetURL() async throws {
+        let client = TestGoatCoreClient()
+        client.failsAssetURL = true
+        let image = FileScreenViewModel(scope: FilesScope(environmentId: "mac", threadId: "t1", cwd: "/repo"), client: client, path: "assets/goat-icon.png", line: nil)
+        await image.load()
+        guard case .failed = image.state else { return XCTFail("the preview fails without a URL") }
+        let media = try XCTUnwrap(image.mediaActions)
+        XCTAssertEqual(media.actions.first?.title, "Copy full path")
+    }
+
+    /// #6666 review P2: Source shows the text while the asset URL is still pending (RN runs the reads independently,
+    /// `ThreadFilesRouteScreen.tsx:596-613,636-648`).
+    @MainActor
+    func testSourceTextDoesNotWaitForTheAssetURL() async throws {
+        let client = TestGoatCoreClient()
+        client.holdsAssetURL = true
+        let html = FileScreenViewModel(scope: .thread("t1"), client: client, path: "fixtures/example.html", line: nil)
+        html.mode = .source
+        let loading = Task { await html.load() }
+        await waitUntilPolled("asset URL held") { client.hasHeldAssetURL }
+        await waitUntilPolled("HTML content loaded") { if case .content = html.state { return true }; return false }
+        guard case .content = html.state else { client.releaseAssetURL(); await loading.value; return XCTFail("text waits for the URL") }
+        XCTAssertFalse(html.actions.contains(.openSafari), "Open in Safari waits for its URL")
+        client.releaseAssetURL()
+        await loading.value
+        XCTAssertTrue(html.actions.contains(.openSafari))
+    }
 }
 

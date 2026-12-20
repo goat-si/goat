@@ -1,22 +1,23 @@
 // Server core archive checks for verify-release-artifacts.ts (mac, linux, windows): the pieces a headless host
-// needs beside goat2-host (rt.requiredServerArchiveEntries).
+// needs beside goat2-host (rt.releaseServerArchiveEntries: rt.requiredServerArchiveEntries and the Rust Pen 2 node).
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, ReleasePlatform } from "./release-types.ts";
-import { WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS, auditWindowsPeForbiddenImports } from "./verify-abi-floor.ts";
+import { WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS, WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, auditWindowsPeForbiddenImports } from "./verify-abi-floor.ts";
 import { inspectElfArch, inspectMachOArch, inspectPeMachine, readBundledPublicKeySha256 } from "./verify-binary-format.ts";
 
 /**
- * The server pieces of an extracted host archive (rt.requiredServerArchiveEntries): every helper tree, the bundled Node,
- * hc (+ conpty on Windows), the Pen 2 node goat2-pen, ONNX Runtime (Linux/Windows), and release-public-key.pem must be
- * present as regular files or real directories, built for the target, runnable (node --version, hc --version,
- * goat2-pen version printing this release's version), and key-matched. Fail-closed.
+ * The server pieces of an extracted host archive (rt.releaseServerArchiveEntries): every helper tree, the bundled Node,
+ * hc (+ conpty on Windows), the Pen 2 nodes goat2-pen and goat2-pen-rust, ONNX Runtime (Linux/Windows), and
+ * release-public-key.pem must be present as regular files or real directories, built for the target, runnable
+ * (node --version, hc --version, goat2-pen version and goat2-pen-rust version printing this release's version), and
+ * key-matched. Fail-closed.
  */
 export async function checkServerPieces(params: {
   readonly rootDir: string; readonly cliName: string; readonly platform: ReleasePlatform; readonly arch: CrossArch;
   readonly runNode: boolean; readonly runner: CommandRunner; readonly problems: string[]; readonly checks: string[];
-  /** The release version goat2-pen must report (`pen <version>`, scripts/release/build-pen.sh --version). */
+  /** The release version both Pen 2 nodes must report (`pen <version>`, build-pen.sh and build-pen-rust.sh --version). */
   readonly version: string;
   /** sha256 of each key the server key must equal, with where it came from. */
   readonly expectedKeys: ReadonlyArray<{ readonly sha256: string; readonly source: string }>;
@@ -24,7 +25,7 @@ export async function checkServerPieces(params: {
   const { rootDir, cliName, platform, arch, problems, checks } = params;
   const already = new Set(["LICENSE", "NOTICE", "runtime-manifest.json", ...rt.GOAT2_CLI_BINARIES.flatMap((b) => [b, `${b}.exe`])]);
   const present = new Set<string>();
-  for (const rel of [...rt.requiredServerArchiveEntries(platform, arch), ...rt.legacyUpdateCompatEntries(platform, arch)]) {
+  for (const rel of [...rt.releaseServerArchiveEntries(platform, arch), ...rt.legacyUpdateCompatEntries(platform, arch)]) {
     if (already.has(rel)) continue;
     const wantDir = rel.endsWith("/");
     let info;
@@ -43,11 +44,11 @@ export async function checkServerPieces(params: {
   }
   const nodeRel = rt.serverNodeRelPath(platform);
   const hcRel = rt.serverHcRelPath(platform);
-  const penRel = rt.serverPenRelPath(platform);
+  const penRels = rt.serverPenRelPaths(platform);
   const ortRel = rt.serverOrtRelPath(platform);
   let nodeArchOk = false;
   let hcArchOk = false;
-  let penArchOk = false;
+  const penArchOk = new Map<string, boolean>();
 
   const checkBin = async (rel: string, expectedArch: CrossArch, requireExecUnix: boolean): Promise<boolean> => {
     if (!present.has(rel)) return false;
@@ -76,7 +77,15 @@ export async function checkServerPieces(params: {
   nodeArchOk = await checkBin(nodeRel, arch, true);
   // Windows herdr-core 0.1.22 ships x64 only (native on x64, Windows 11 ARM64 emulation on arm64).
   hcArchOk = await checkBin(hcRel, platform === "windows" ? "x64" : arch, true);
-  penArchOk = await checkBin(penRel, arch, true);
+  for (const penRel of penRels) penArchOk.set(penRel, await checkBin(penRel, arch, true));
+  // goat2-pen-rust.exe is a Rust binary like goat2-host.exe: static CRT, the same forbidden hard imports.
+  const penRustRel = rt.serverPenRustRelPath(platform);
+  if (platform === "windows" && penArchOk.get(penRustRel) === true) {
+    await auditWindowsPeForbiddenImports({
+      filePath: join(rootDir, penRustRel), relLabel: `${cliName}: ${penRustRel}`, expectedMachine: arch,
+      forbiddenDlls: WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, problems, checks,
+    });
+  }
   if (ortRel !== null && present.has(ortRel)) {
     const ortOk = await checkBin(ortRel, arch, false);
     if (ortOk && platform === "windows") {
@@ -100,7 +109,8 @@ export async function checkServerPieces(params: {
     if (res.exitCode !== 0) problems.push(`${cliName}: ${hcRel} --version failed (exit ${res.exitCode})`);
     else checks.push(`${cliName}: ${hcRel} --version (${res.stdout.trim() || "ok"})`);
   }
-  if (params.runNode && penArchOk) {
+  for (const penRel of penRels) {
+    if (!params.runNode || penArchOk.get(penRel) !== true) continue;
     const want = `pen ${params.version}`;
     const res = await params.runner(join(rootDir, penRel), ["version"]);
     const got = res.stdout.trim();

@@ -9,7 +9,6 @@ async fn sim14_adapter_resume_all_clears_global_estop_and_daemon_pause() {
     use std::sync::Arc;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
-
     let tmp = tempfile::tempdir().unwrap();
     let sock_path = tmp.path().join("resume-all.sock");
     let calls: Arc<std::sync::Mutex<Vec<(String, Value)>>> =
@@ -746,6 +745,7 @@ async fn unlocked_home_button_escapes_secure_screen_with_foreground_binding_and_
     // 1) Unlocked FLAG_SECURE screen + foregroundBinding capability + non-denied foreground:
     //    single-action Button("home") succeeds and binds expectedForegroundBundle atomically.
     let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    adapter.guard_toggles().set_block_sensitive_apps(true);
     let ok = adapter.act(target.clone(), home_cmd()).await;
     assert_eq!(ok.verdict, CommandVerdict::Confirmed, "{ok:?}");
     let acts = seen_acts.lock().unwrap().clone();
@@ -838,7 +838,6 @@ async fn unlocked_home_button_escapes_secure_screen_with_foreground_binding_and_
         r_no_fg.error_code.as_deref(),
         Some("secure_screen_detected")
     );
-
     // 6) Sidecar without foregroundBinding capability MUST stay refused.
     {
         let mut s = state.lock().unwrap();

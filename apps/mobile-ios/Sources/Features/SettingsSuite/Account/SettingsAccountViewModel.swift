@@ -80,15 +80,19 @@ public final class SettingsAccountViewModel {
     public private(set) var meshDevices: SettingsMeshDevicesPresentation?
     public private(set) var revealedAccountID = false
     public private(set) var copiedAccountID = false
+    public private(set) var actionError: String?
+    public private(set) var deletedNotice: SettingsAccountDeletedNotice?
 
     @ObservationIgnored private let machine: SettingsMachineRecord?
     @ObservationIgnored private let service: (any SettingsAccountServing)?
     @ObservationIgnored private let copier: any SettingsTextCopying
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     @ObservationIgnored private let now: @MainActor () -> Date
+    /// Whether a route's page exists; a row whose page cannot open is not drawn (Delete account).
+    @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
 
     private var status: SettingsAccountStatus?
-    private var deletedNotice: SettingsAccountDeletedNotice?
+    private var copiedResetTask: Task<Void, Never>?
     private var isLoading = false
     private var busy: Busy?
     private var webState = SettingsWebSessionsState()
@@ -109,8 +113,10 @@ public final class SettingsAccountViewModel {
         service: (any SettingsAccountServing)?,
         copier: any SettingsTextCopying,
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void,
-        now: @escaping @MainActor () -> Date = { Date() }
+        now: @escaping @MainActor () -> Date = { Date() },
+        canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true }
     ) {
+        self.canOpen = canOpen
         self.machine = machine
         self.service = service
         self.copier = copier
@@ -134,6 +140,12 @@ public final class SettingsAccountViewModel {
 
     public var showsProfile: Bool { phase == .ready && status?.authenticated == true && status?.account != nil }
     public var profileName: String { status?.account?.displayName ?? "" }
+    public var profileInitial: String {
+        let source = profileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (profileEmail ?? "")
+            : profileName
+        return source.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "G"
+    }
     public var profileEmail: String? { status?.account?.email }
     public var displayedAccountID: String {
         guard let id = status?.account?.accountID else { return "" }
@@ -145,6 +157,14 @@ public final class SettingsAccountViewModel {
     public var meshBindingLabel: String { status?.meshBound == true ? SettingsAccountCopy.bound : SettingsAccountCopy.notBound }
     public var machineLabel: String { machine?.label ?? "" }
 
+    public var showsPendingDeletion: Bool {
+        phase == .ready && status?.deletionPending == true
+    }
+    public var pendingDeletionIdentity: String? {
+        if let email = status?.pendingDeletionEmail, !email.isEmpty { return email }
+        if let id = status?.pendingDeletionAccountID, !id.isEmpty { return SettingsAccountIDMask.mask(id) }
+        return nil
+    }
     public var showsNotSignedIn: Bool {
         phase == .ready && status != nil && status?.authenticated != true && status?.deletionPending != true
     }
@@ -154,10 +174,16 @@ public final class SettingsAccountViewModel {
         return status.authenticated || status.meshBound
     }
     public var showsUnbind: Bool { showsDanger && status?.meshBound == true }
-    public var showsDelete: Bool { showsDanger && !afterDeletionUnbindOnly }
+    public var canOpenDelete: Bool { canOpen(.settingsAccountDelete) }
+    public var showsDelete: Bool { showsDanger && !afterDeletionUnbindOnly && canOpenDelete }
     public var unbindLabel: String {
         if busy == .unbind { return "Unbinding mesh…" }
         return afterDeletionUnbindOnly ? "Finish unbinding mesh" : "Unbind mesh from account"
+    }
+    public var unbindSubtitle: String {
+        afterDeletionUnbindOnly
+            ? "Finish detaching this local mesh from the deleted cloud account."
+            : "Detach this mesh from your GOAT Cloud account without deleting local files."
     }
 
     public func openPairing() { onOpen(SettingsRouteRequest(.settingsEnvironments)) }
@@ -167,6 +193,22 @@ public final class SettingsAccountViewModel {
         guard let id = status?.account?.accountID, !id.isEmpty else { return }
         copier.copy(id)
         copiedAccountID = true
+        copiedResetTask?.cancel()
+        copiedResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1800))
+            guard !Task.isCancelled else { return }
+            self?.copiedAccountID = false
+        }
+    }
+
+    public func retryWebSessions() async {
+        guard let service, let machine else { return }
+        await loadSideData(service: service, machineID: machine.id)
+    }
+
+    public func tickWebSessionsClock() {
+        guard webSessions != nil else { return }
+        publishSideData()
     }
 
     public func requestSignOut() {
@@ -187,13 +229,15 @@ public final class SettingsAccountViewModel {
         guard let machine, let service, signOutPrompt != nil, busy == nil else { return }
         signOutPrompt = nil
         busy = .logout
+        actionError = nil
         defer { busy = nil }
         do {
             status = try await service.logout(machineID: machine.id)
             clearSideData()
             phase = .ready
         } catch {
-            phase = .failed(SettingsHostErrorText.message(error, fallback: "Could not sign out."))
+            // Preserve signed-in UI on action error (SettingsAccountRouteScreen.tsx:212).
+            actionError = SettingsHostErrorText.message(error, fallback: "Could not sign out.")
         }
     }
 
@@ -214,6 +258,7 @@ public final class SettingsAccountViewModel {
         guard let machine, let service, unbindPrompt != nil, busy == nil else { return }
         unbindPrompt = nil
         busy = .unbind
+        actionError = nil
         defer { busy = nil }
         do {
             status = try await service.unbind(machineID: machine.id)
@@ -224,7 +269,8 @@ public final class SettingsAccountViewModel {
             clearSideData()
             phase = .ready
         } catch {
-            phase = .failed(SettingsHostErrorText.message(error, fallback: "Could not unbind mesh."))
+            // Preserve signed-in UI on action error (SettingsAccountRouteScreen.tsx:244).
+            actionError = SettingsHostErrorText.message(error, fallback: "Could not unbind mesh.")
         }
     }
 
@@ -325,6 +371,7 @@ public final class SettingsAccountViewModel {
     public func revokeWebSession(_ id: String) async {
         guard let service, let machine, revokingSessionID == nil, !revokingAll else { return }
         revokingSessionID = id
+        publishSideData()
         defer { revokingSessionID = nil; publishSideData() }
         do {
             let result = try await service.revokeWebSession(machineID: machine.id, sessionID: id)
@@ -343,6 +390,7 @@ public final class SettingsAccountViewModel {
     public func revokeAllWebSessions() async {
         guard let service, let machine, revokingSessionID == nil, !revokingAll else { return }
         revokingAll = true
+        publishSideData()
         defer { revokingAll = false; publishSideData() }
         do {
             let result = try await service.revokeAllWebSessions(machineID: machine.id)
@@ -381,6 +429,7 @@ public final class SettingsAccountViewModel {
         let name = devices.first { $0.id == id }?.name ?? "Unnamed device"
         pendingMeshID = nil
         revokingDeviceID = id
+        publishSideData()
         defer { revokingDeviceID = nil; publishSideData() }
         do {
             try await service.revokeMeshDevice(machineID: machine.id, deviceID: id)
@@ -396,10 +445,10 @@ public final class SettingsAccountViewModel {
 enum SettingsWebSessionClock {
     static func label(expiresAt: Date?, now: Date) -> String {
         guard let expiresAt else { return "Active" }
-        let seconds = Int(expiresAt.timeIntervalSince(now))
-        if seconds == 0 { return "Expired" }
-        if seconds < 60 { return "< 1m left" }
-        let minutes = seconds / 60
+        let remaining = expiresAt.timeIntervalSince(now)
+        if remaining <= 0 { return "Expired" }
+        if remaining < 60 { return "< 1m left" }
+        let minutes = Int(ceil(remaining / 60.0))
         if minutes < 60 { return "\(minutes)m left" }
         let hours = minutes / 60
         let rest = minutes % 60

@@ -21,6 +21,7 @@ public struct PreviewThreadRecord: Sendable, Equatable {
     public var archived = false
     public var unread = false
     public var isOwnedAgent = true
+    public var providerID: String? = nil
     public let updatedAtMs: Int64
 
     public func summary(projects: [PreviewProjectRecord], machines: [MachineSummary]) -> ThreadSummary {
@@ -41,7 +42,8 @@ public struct PreviewThreadRecord: Sendable, Equatable {
             projectID: projectID,
             projectTitle: project?.title,
             projectWorkspaceRoot: project?.workspaceRoot,
-            updatedAt: Date(timeIntervalSince1970: TimeInterval(updatedAtMs) / 1000)
+            updatedAt: Date(timeIntervalSince1970: TimeInterval(updatedAtMs) / 1000),
+            providerID: providerID
         )
     }
 }
@@ -74,18 +76,18 @@ extension PreviewGoatCoreFixtures {
     static var sampleThreadRecords: [PreviewThreadRecord] {
         [
             PreviewThreadRecord(environmentID: "mac-studio", threadID: "thr-ios-scaffold", projectID: goatProjectID,
-                                title: "M3-A SwiftUI Core Interactive MVP", status: .working, pinned: true, unread: true,
+                                title: "M3-A SwiftUI Core Interactive MVP", status: .working, pinned: true, unread: true, providerID: "codex",
                                 updatedAtMs: agoMs(120)),
             PreviewThreadRecord(environmentID: "mac-studio", threadID: "thr-keychain", projectID: goatProjectID,
-                                title: "Keychain Cutover Contract", status: .approval, unread: true,
+                                title: "Keychain Cutover Contract", status: .approval, unread: true, providerID: "codex",
                                 updatedAtMs: agoMs(1_080)),
             PreviewThreadRecord(environmentID: "macbookpro2", threadID: "thr-pen-route", projectID: penProjectID,
-                                title: "Direct Tailscale Route Diagnostics", status: .input, updatedAtMs: agoMs(2_460)),
+                                title: "Direct Tailscale Route Diagnostics", status: .input, providerID: "claude", updatedAtMs: agoMs(2_460)),
             PreviewThreadRecord(environmentID: "cc-linux-01", threadID: "thr-ci-nightly", projectID: unrecordedProjectID,
                                 title: "Nightly Simulator Build Regression", status: .failed, unread: true,
-                                isOwnedAgent: false, updatedAtMs: agoMs(3_600)),
+                                isOwnedAgent: false, providerID: "antigravity", updatedAtMs: agoMs(3_600)),
             PreviewThreadRecord(environmentID: "mac-studio", threadID: "thr-archived-m2a", projectID: goatProjectID,
-                                title: "M2-B App Identity & Entitlements Archive", status: .ready, archived: true,
+                                title: "M2-B App Identity & Entitlements Archive", status: .ready, archived: true, providerID: "codex",
                                 updatedAtMs: agoMs(172_800)),
         ]
     }
@@ -93,9 +95,9 @@ extension PreviewGoatCoreFixtures {
     static var samplePage2ThreadRecords: [PreviewThreadRecord] {
         [
             PreviewThreadRecord(environmentID: "mac-studio", threadID: "thr-page2-markdown", projectID: goatProjectID,
-                                title: "Markdown Diff Renderer Benchmarks", status: .ready, updatedAtMs: agoMs(259_200)),
+                                title: "Markdown Diff Renderer Benchmarks", status: .ready, providerID: "codex", updatedAtMs: agoMs(259_200)),
             PreviewThreadRecord(environmentID: "macbookpro2", threadID: "thr-page2-push", projectID: penProjectID,
-                                title: "Safe Generic Lock-Screen Push Audit", status: .ready, updatedAtMs: agoMs(345_600)),
+                                title: "Safe Generic Lock-Screen Push Audit", status: .ready, providerID: "claude", updatedAtMs: agoMs(345_600)),
         ]
     }
 }

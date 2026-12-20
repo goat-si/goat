@@ -3,8 +3,10 @@ import Foundation
 extension PreviewGoatCoreClient {
     public func runPullRequestAction(target: GoatPullRequestTarget, action: PullRequestMutationAction) async throws -> PullRequestDetailRecord {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return try lock.withLock {
-            guard let detail = prV2State.detailsByKey[target.storageKey] else {
+            let key = prV2State.canonicalKey(for: target)
+            guard let detail = prV2State.detailsByKey[key] else {
                 throw GoatCoreError.rpcFailure(message: "Pull request #\(target.number) not found.")
             }
             let e = detail.entry
@@ -38,8 +40,8 @@ extension PreviewGoatCoreClient {
                 autoMergeMethod: nextAuto, mergeBlockedReason: detail.mergeBlockedReason,
                 behindBy: detail.behindBy, reactions: detail.reactions, capabilities: detail.capabilities, isConnected: detail.isConnected
             )
-            prV2State.detailsByKey[target.storageKey] = updated
-            if let idx = prV2State.entries.firstIndex(where: { $0.target.storageKey == target.storageKey }) {
+            prV2State.detailsByKey[key] = updated
+            if let idx = prV2State.entries.firstIndex(where: { $0.target.storageKey == key }) {
                 prV2State.entries[idx] = updatedEntry
             }
             return updated
@@ -48,8 +50,10 @@ extension PreviewGoatCoreClient {
 
     public func updatePullRequest(target: GoatPullRequestTarget, update: PullRequestFieldUpdate) async throws -> PullRequestDetailRecord {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return try lock.withLock {
-            guard let detail = prV2State.detailsByKey[target.storageKey] else {
+            let key = prV2State.canonicalKey(for: target)
+            guard let detail = prV2State.detailsByKey[key] else {
                 throw GoatCoreError.rpcFailure(message: "Pull request #\(target.number) not found.")
             }
             let e = detail.entry
@@ -70,8 +74,8 @@ extension PreviewGoatCoreClient {
                 autoMergeMethod: detail.autoMergeMethod, mergeBlockedReason: detail.mergeBlockedReason,
                 behindBy: detail.behindBy, reactions: detail.reactions, capabilities: detail.capabilities, isConnected: detail.isConnected
             )
-            prV2State.detailsByKey[target.storageKey] = updated
-            if let idx = prV2State.entries.firstIndex(where: { $0.target.storageKey == target.storageKey }) {
+            prV2State.detailsByKey[key] = updated
+            if let idx = prV2State.entries.firstIndex(where: { $0.target.storageKey == key }) {
                 prV2State.entries[idx] = updatedEntry
             }
             return updated
@@ -80,8 +84,10 @@ extension PreviewGoatCoreClient {
 
     public func submitPullRequestReview(target: GoatPullRequestTarget, submission: PRReviewSubmission) async throws {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         lock.withLock {
-            var activity = prV2State.activitiesByKey[target.storageKey] ?? PullRequestActivityRecord()
+            let key = prV2State.canonicalKey(for: target)
+            var activity = prV2State.activitiesByKey[key] ?? PullRequestActivityRecord()
             prV2State.nextIDCounter += 1
             let stateText: String = switch submission.verdict {
             case .approve: "APPROVED"
@@ -109,14 +115,16 @@ extension PreviewGoatCoreClient {
                 discussions.append(PullRequestActivityThread(id: id, thread: thread, starter: PullRequestActor(login: "you"), createdAtMs: 1_766_100_000_000))
             }
             activity = PullRequestActivityRecord(comments: comments, discussions: discussions, commits: activity.commits, prReactions: activity.prReactions, truncated: activity.truncated)
-            prV2State.activitiesByKey[target.storageKey] = activity
+            prV2State.activitiesByKey[key] = activity
         }
     }
 
     public func postPullRequestComment(target: GoatPullRequestTarget, body: String) async throws {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         lock.withLock {
-            let activity = prV2State.activitiesByKey[target.storageKey] ?? PullRequestActivityRecord()
+            let key = prV2State.canonicalKey(for: target)
+            let activity = prV2State.activitiesByKey[key] ?? PullRequestActivityRecord()
             prV2State.nextIDCounter += 1
             var comments = activity.comments
             comments.append(PullRequestActivityComment(
@@ -127,7 +135,7 @@ extension PreviewGoatCoreClient {
                 createdAtMs: 1_766_100_000_000,
                 canEdit: true
             ))
-            prV2State.activitiesByKey[target.storageKey] = PullRequestActivityRecord(
+            prV2State.activitiesByKey[key] = PullRequestActivityRecord(
                 comments: comments, discussions: activity.discussions, commits: activity.commits,
                 prReactions: activity.prReactions, truncated: activity.truncated
             )
@@ -136,8 +144,10 @@ extension PreviewGoatCoreClient {
 
     public func updatePullRequestComment(target: GoatPullRequestTarget, commentID: String, kind: PullRequestCommentKind, body: String) async throws {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         lock.withLock {
-            let activity = prV2State.activitiesByKey[target.storageKey] ?? PullRequestActivityRecord()
+            let key = prV2State.canonicalKey(for: target)
+            let activity = prV2State.activitiesByKey[key] ?? PullRequestActivityRecord()
             let updatedComments = activity.comments.map { item in
                 item.id == commentID ? PullRequestActivityComment(
                     id: item.id, kind: item.kind, author: item.author, body: body, path: item.path,
@@ -154,7 +164,7 @@ extension PreviewGoatCoreClient {
                     nextCommentsCursor: disc.nextCommentsCursor, commentMetadataByID: disc.commentMetadataByID
                 )
             }
-            prV2State.activitiesByKey[target.storageKey] = PullRequestActivityRecord(
+            prV2State.activitiesByKey[key] = PullRequestActivityRecord(
                 comments: updatedComments, discussions: updatedDiscussions, commits: activity.commits,
                 prReactions: activity.prReactions, truncated: activity.truncated
             )
@@ -163,10 +173,12 @@ extension PreviewGoatCoreClient {
 
     public func replyToPullRequestThread(target: GoatPullRequestTarget, threadID: String, body: String) async throws -> ReviewThreadComment {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
+            let key = prV2State.canonicalKey(for: target)
             prV2State.nextIDCounter += 1
             let reply = ReviewThreadComment(id: "rep-\(prV2State.nextIDCounter)", authorLogin: "you", body: body, createdAtMs: 1_766_100_000_000)
-            let activity = prV2State.activitiesByKey[target.storageKey] ?? PullRequestActivityRecord()
+            let activity = prV2State.activitiesByKey[key] ?? PullRequestActivityRecord()
             let updated = activity.discussions.map { disc -> PullRequestActivityThread in
                 guard disc.id == threadID else { return disc }
                 var thread = disc.thread
@@ -178,7 +190,7 @@ extension PreviewGoatCoreClient {
                     nextCommentsCursor: disc.nextCommentsCursor, commentMetadataByID: meta
                 )
             }
-            prV2State.activitiesByKey[target.storageKey] = PullRequestActivityRecord(
+            prV2State.activitiesByKey[key] = PullRequestActivityRecord(
                 comments: activity.comments, discussions: updated, commits: activity.commits,
                 prReactions: activity.prReactions, truncated: activity.truncated
             )
@@ -188,8 +200,10 @@ extension PreviewGoatCoreClient {
 
     public func setPullRequestThreadResolution(target: GoatPullRequestTarget, threadID: String, resolved: Bool) async throws -> ReviewThread {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return try lock.withLock {
-            let activity = prV2State.activitiesByKey[target.storageKey] ?? PullRequestActivityRecord()
+            let key = prV2State.canonicalKey(for: target)
+            let activity = prV2State.activitiesByKey[key] ?? PullRequestActivityRecord()
             var found: ReviewThread?
             let updated = activity.discussions.map { disc -> PullRequestActivityThread in
                 guard disc.id == threadID else { return disc }
@@ -202,7 +216,7 @@ extension PreviewGoatCoreClient {
                 )
             }
             guard let found else { throw GoatCoreError.rpcFailure(message: "This discussion is no longer available.") }
-            prV2State.activitiesByKey[target.storageKey] = PullRequestActivityRecord(
+            prV2State.activitiesByKey[key] = PullRequestActivityRecord(
                 comments: activity.comments, discussions: updated, commits: activity.commits,
                 prReactions: activity.prReactions, truncated: activity.truncated
             )
@@ -212,6 +226,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestThreadComments(target: GoatPullRequestTarget, threadID: String, cursor: String) async throws -> PullRequestThreadCommentsPage {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return PullRequestThreadCommentsPage(
             comments: [
                 ReviewThreadComment(id: "extra-1", authorLogin: "alex", body: "Verified with the concurrency stress test.", createdAtMs: 1_766_050_000_000),
@@ -223,6 +238,7 @@ extension PreviewGoatCoreClient {
 
     public func setPullRequestReaction(target: GoatPullRequestTarget, subjectID: String?, content: PullRequestReactionKind, reacted: Bool) async throws {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         lock.withLock {
             func toggled(_ list: [PullRequestReactionSummary]) -> [PullRequestReactionSummary] {
                 var next = list
@@ -235,8 +251,9 @@ extension PreviewGoatCoreClient {
                 }
                 return next
             }
-            if subjectID == nil, let detail = prV2State.detailsByKey[target.storageKey] {
-                prV2State.detailsByKey[target.storageKey] = PullRequestDetailRecord(
+            let key = prV2State.canonicalKey(for: target)
+            if subjectID == nil, let detail = prV2State.detailsByKey[key] {
+                prV2State.detailsByKey[key] = PullRequestDetailRecord(
                     entry: detail.entry, body: detail.body, checks: detail.checks, checksUrl: detail.checksUrl,
                     reviewers: detail.reviewers, maintainerCanModify: detail.maintainerCanModify,
                     autoMergeMethod: detail.autoMergeMethod, mergeBlockedReason: detail.mergeBlockedReason,
@@ -248,8 +265,10 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestLabelCandidates(target: GoatPullRequestTarget) async throws -> PullRequestLabelCandidatesResult {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
-            let applied = Set(prV2State.detailsByKey[target.storageKey]?.entry.labels.map(\.name) ?? [])
+            let key = prV2State.canonicalKey(for: target)
+            let applied = Set(prV2State.detailsByKey[key]?.entry.labels.map(\.name) ?? [])
             let list = prV2State.labelCatalog.map {
                 PullRequestLabelItem(name: $0.name, color: $0.color, description: $0.description, isApplied: applied.contains($0.name))
             }
@@ -259,8 +278,10 @@ extension PreviewGoatCoreClient {
 
     public func setPullRequestLabels(target: GoatPullRequestTarget, labels: [String], applied: Bool) async throws -> [PullRequestLabelItem] {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
-            guard let detail = prV2State.detailsByKey[target.storageKey] else { return [] }
+            let key = prV2State.canonicalKey(for: target)
+            guard let detail = prV2State.detailsByKey[key] else { return [] }
             var current = detail.entry.labels
             for name in labels {
                 if applied {
@@ -284,7 +305,7 @@ extension PreviewGoatCoreClient {
                 additions: e.additions, deletions: e.deletions, changedFiles: e.changedFiles, stack: e.stack,
                 createdAtMs: e.createdAtMs, updatedAtMs: e.updatedAtMs, canWrite: e.canWrite
             )
-            prV2State.detailsByKey[target.storageKey] = PullRequestDetailRecord(
+            prV2State.detailsByKey[key] = PullRequestDetailRecord(
                 entry: nextEntry, body: detail.body, checks: detail.checks, checksUrl: detail.checksUrl,
                 reviewers: detail.reviewers, maintainerCanModify: detail.maintainerCanModify,
                 autoMergeMethod: detail.autoMergeMethod, mergeBlockedReason: detail.mergeBlockedReason,
@@ -296,9 +317,11 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestReviewerCandidates(target: GoatPullRequestTarget, query: String?) async throws -> PullRequestReviewerCandidatesResult {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
+            let key = prV2State.canonicalKey(for: target)
             let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-            let current = prV2State.detailsByKey[target.storageKey]?.reviewers ?? prV2State.reviewerCatalog
+            let current = prV2State.detailsByKey[key]?.reviewers ?? prV2State.reviewerCatalog
             let filtered = current.filter {
                 needle.isEmpty || $0.login.lowercased().contains(needle) || ($0.name?.lowercased().contains(needle) ?? false)
             }
@@ -308,8 +331,10 @@ extension PreviewGoatCoreClient {
 
     public func requestPullRequestReviewers(target: GoatPullRequestTarget, reviewers: [PullRequestReviewerInput], requested: Bool) async throws {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         lock.withLock {
-            guard let detail = prV2State.detailsByKey[target.storageKey] else { return }
+            let key = prV2State.canonicalKey(for: target)
+            guard let detail = prV2State.detailsByKey[key] else { return }
             let ids = Set(reviewers.map(\.id))
             let next = detail.reviewers.map { entry -> PullRequestReviewerEntry in
                 guard ids.contains(entry.id) || ids.contains(entry.login) else { return entry }
@@ -318,7 +343,7 @@ extension PreviewGoatCoreClient {
                     isTeam: entry.isTeam, reviewState: entry.reviewState, isOutdated: entry.isOutdated, isRequested: requested
                 )
             }
-            prV2State.detailsByKey[target.storageKey] = PullRequestDetailRecord(
+            prV2State.detailsByKey[key] = PullRequestDetailRecord(
                 entry: detail.entry, body: detail.body, checks: detail.checks, checksUrl: detail.checksUrl,
                 reviewers: next, maintainerCanModify: detail.maintainerCanModify,
                 autoMergeMethod: detail.autoMergeMethod, mergeBlockedReason: detail.mergeBlockedReason,
@@ -330,8 +355,13 @@ extension PreviewGoatCoreClient {
     public func loadThreadLinkedPullRequests(thread: GoatThreadRef) async throws -> [ThreadLinkedPullRequestRecord] {
         try checkForcedError()
         return lock.withLock {
-            prV2State.threadLinksByThread["\(thread.environmentId)|\(thread.threadId)"]
-                ?? []
+            if let exact = prV2State.threadLinksByThread["\(thread.environmentId)|\(thread.threadId)"] {
+                return exact
+            }
+            if let byThreadID = prV2State.threadLinksByThread.first(where: { $0.key.hasSuffix("|\(thread.threadId)") }) {
+                return byThreadID.value
+            }
+            return []
         }
     }
 

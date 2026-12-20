@@ -55,8 +55,9 @@ struct ArtifactContentView: View {
                 LiveHtmlWebView(
                     fragment: ArtifactsModel.sandboxDocument(kind: kind, text: text),
                     mode: kind == "svg" ? .svg : .liveHtml,
+                    displayMode: .wide,
                     isFinal: true,
-                    chromeStyle: .embedded,
+                    chromeStyle: .card,
                     title: title,
                     slotID: "artifact:" + (model.currentVersion?.versionId ?? model.route.artifactID)
                 )
@@ -64,6 +65,9 @@ struct ArtifactContentView: View {
                 NativeChartCardView(rawJSON: text, title: title, isFinal: true)
             case .markdown:
                 ThreadMarkdownRendererView(markdown: text)
+                    // RN GoatBotMarkdown with no follow-up, prefill or thread (ArtifactsBrowser.tsx:726-732): cards with
+                    // their own intents only; the host's buttons render disabled.
+                    .environment(\.genUiHost, GenUiHostActions())
             case .source:
                 ArtifactSourceTextView(text: text, kind: kind, title: title)
             }
@@ -71,14 +75,23 @@ struct ArtifactContentView: View {
     }
 }
 
-/// RN `ArtifactSourceText` (`ArtifactsBrowser.tsx:158-173`): language capsule, line numbers, selectable mono text.
+/// RN `ArtifactSourceText` (`ArtifactsBrowser.tsx:158-173`): language capsule, line numbers, selectable syntax-highlighted mono text.
 struct ArtifactSourceTextView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     let text: String
     let kind: String
     let title: String
 
     var body: some View {
+        let languageTag = ArtifactsModel.language(kind: kind, title: title)
+        let syntaxLanguage = SourceSyntaxLanguage.detect(languageTag: languageTag)
+        let highlighted = SourceCodeSyntaxHighlighter.attributedDocument(
+            text,
+            language: syntaxLanguage,
+            palette: palette,
+            isDark: colorScheme == .dark
+        )
         VStack(alignment: .leading, spacing: 12) {
             Text(ArtifactsModel.sourceLabel(kind: kind, title: title))
                 .font(.caption)
@@ -91,12 +104,12 @@ struct ArtifactSourceTextView: View {
                 HStack(alignment: .top, spacing: 16) {
                     Text(ArtifactsModel.lineNumbers(text))
                         .font(.caption.monospaced())
+                        .monospacedDigit()
                         .foregroundStyle(palette.foregroundMuted.color)
                         .multilineTextAlignment(.trailing)
                         .accessibilityHidden(true)
-                    Text(text)
+                    Text(highlighted)
                         .font(.caption.monospaced())
-                        .foregroundStyle(palette.foreground.color)
                         .textSelection(.enabled)
                         .accessibilityIdentifier("artifact-source-text")
                 }

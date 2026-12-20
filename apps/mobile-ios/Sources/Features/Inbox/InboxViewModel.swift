@@ -42,34 +42,27 @@ public final class InboxViewModel {
 
     public enum InboxThreadOpenResolution: Sendable, Equatable {
         case resolved(threadID: String, machineID: String?)
-        case ambiguous(message: String)
     }
 
+    /// The thread a request opens, on the request's own machine (RN opens `item.ref`).
     public func resolveThreadOpen(
         for item: InboxDecisionItem,
         in snapshot: WorkspaceSnapshot?
     ) -> InboxThreadOpenResolution {
-        let state = resolveHostState(for: item, in: snapshot)
-        if let exactMachineID = state.resolved {
-            return .resolved(threadID: item.threadID, machineID: exactMachineID)
-        }
-        if state.isAmbiguous {
-            return .ambiguous(
-                message: "Cannot open \"\(item.title)\" because multiple machines match thread \(item.threadID)."
-            )
-        }
-        return .resolved(threadID: item.threadID, machineID: snapshot?.activeMachine?.id)
+        .resolved(threadID: item.threadID, machineID: item.machineID)
     }
 
     public func reportActionError(_ message: String) {
         actionErrorMessage = message
     }
 
+    /// The machine a request belongs to: always its own machine id (L8-10). The snapshot is not consulted, so a thread
+    /// id shared by two hosts or two machines with one name never move a request.
     public func resolvedMachineID(
         for item: InboxDecisionItem,
         in snapshot: WorkspaceSnapshot?
     ) -> String? {
-        resolveHostState(for: item, in: snapshot).resolved
+        item.machineID
     }
 
     public func filteredItems(
@@ -317,69 +310,4 @@ public final class InboxViewModel {
             return false
         }
     }
-
-    private func resolveHostState(
-        for item: InboxDecisionItem,
-        in snapshot: WorkspaceSnapshot?
-    ) -> (resolved: String?, isAmbiguous: Bool) {
-        if let machineID = item.machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !machineID.isEmpty {
-            return (machineID, false)
-        }
-        let machines = snapshot?.machines ?? []
-        let threads = snapshot?.threads ?? []
-
-        func canonicalIDs(for raw: String) -> Set<String> {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return [] }
-            let byID = machines.filter { $0.id == trimmed }.map(\.id)
-            if !byID.isEmpty { return Set(byID) }
-            let byName = machines.filter { $0.name == trimmed }.map(\.id)
-            if !byName.isEmpty { return Set(byName) }
-            return [trimmed]
-        }
-
-        let segments = item.sourceLabel
-            .components(separatedBy: "·")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        var sourceMachineIDs = Set<String>()
-        for segment in segments {
-            let matched = machines
-                .filter { $0.id == segment || $0.name == segment }
-                .map(\.id)
-            sourceMachineIDs.formUnion(matched)
-        }
-
-        var linkedMachineIDs = Set<String>()
-        for thread in threads where thread.id == item.threadID && !thread.machineID.isEmpty {
-            linkedMachineIDs.formUnion(canonicalIDs(for: thread.machineID))
-        }
-
-        if !linkedMachineIDs.isEmpty {
-            if !sourceMachineIDs.isEmpty {
-                let intersection = sourceMachineIDs.intersection(linkedMachineIDs)
-                if intersection.count == 1, let exact = intersection.first {
-                    return (exact, false)
-                }
-                return (nil, true)
-            }
-            if linkedMachineIDs.count == 1, let uniqueLinked = linkedMachineIDs.first {
-                return (uniqueLinked, false)
-            }
-            return (nil, true)
-        }
-
-        if sourceMachineIDs.count == 1, let exactSource = sourceMachineIDs.first {
-            return (exactSource, false)
-        }
-        if sourceMachineIDs.count > 1 {
-            return (nil, true)
-        }
-        if machines.isEmpty {
-            return (segments.last, false)
-        }
-        return (nil, false)
-    }
 }
-

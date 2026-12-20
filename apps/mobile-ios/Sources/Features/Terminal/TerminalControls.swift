@@ -3,39 +3,83 @@ import SwiftUI
 import UIKit
 #endif
 
-/// RN TerminalOverlayControls.tsx:36-69,208-258 and terminalInput.ts:18-24.
+/// RN TerminalOverlayControls.tsx:36-69,313-355 and terminalInput.ts:18-24.
 struct TerminalKeyBar: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var viewModel: TerminalViewModel
     @Binding var showCompose: Bool
     let dismissKeyboard: () -> Void
-    /// RN colors the key bar from the terminal theme (`TerminalOverlayControls.tsx:221-240`), so it follows Light and Dark.
+    /// RN colors the key bar from the terminal theme (`TerminalOverlayControls.tsx:318-324`), so it follows Light and Dark.
     private var theme: TerminalThemeSpec { .make(dark: colorScheme == .dark) }
 
     var body: some View {
-        HStack(spacing: 0) {
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(terminalToolbarKeys(isMac: viewModel.access.isMac), id: \.self) { key in
-                    Button(key) { activate(key) }
-                        // RN upper-cases modifier and clear labels (TerminalOverlayControls.tsx:336-340).
-                        .textCase(["ctrl", "alt", "cmd", "clear"].contains(key) ? .uppercase : nil)
-                        .font(GoatTokens.Typography.mono)
-                        .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
-                        .foregroundStyle(theme.foregroundColor.color)
-                        .background(isActive(key) ? theme.mutedForegroundColor.color.opacity(0.35) : .clear)
-                        .accessibilityAddTraits(isActive(key) ? .isSelected : [])
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(terminalToolbarKeys(isMac: viewModel.access.isMac), id: \.self) { key in
+                        let active = isActive(key)
+                        let isMultiChar = key.count > 1
+                        Button {
+                            activate(key)
+                        } label: {
+                            Text(key)
+                                // RN upper-cases modifier and clear labels (TerminalOverlayControls.tsx:336-340).
+                                .textCase(["ctrl", "alt", "cmd", "clear"].contains(key) ? .uppercase : nil)
+                                .font(.system(size: isMultiChar ? 14 : 15, weight: .medium))
+                                .foregroundStyle(active ? palette.primaryForeground.color : theme.foregroundColor.color)
+                                .padding(.horizontal, isMultiChar ? 12 : 0)
+                                .frame(minWidth: isMultiChar ? 56 : GoatTokens.Layout.minTouchTarget,
+                                       minHeight: GoatTokens.Layout.minTouchTarget)
+                                .background(
+                                    active ? palette.primary.color : palette.card.color,
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        active ? Color.clear : palette.border.color,
+                                        lineWidth: GoatTokens.Layout.hairlineWidth
+                                    )
+                                )
+                                .shadow(
+                                    color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.06),
+                                    radius: 2,
+                                    x: 0,
+                                    y: 1
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                    }
                 }
-            }.padding(.horizontal, 8)
-          }
-          Button(action: dismissKeyboard) {
-              Image(systemName: "keyboard.chevron.compact.down")
-                  .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
-          }.accessibilityLabel("Dismiss keyboard")
+                .padding(.leading, 8)
+                .padding(.trailing, 4)
+                .padding(.vertical, 4)
+            }
+            Button(action: dismissKeyboard) {
+                Image(systemName: "keyboard.chevron.compact.down")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(theme.foregroundColor.color)
+                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                    .background(palette.card.color, in: Circle())
+                    .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
+                    .shadow(
+                        color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.06),
+                        radius: 2,
+                        x: 0,
+                        y: 1
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss keyboard")
+            .padding(.trailing, 8)
+        }
+        .frame(minHeight: 53)
+        .background(theme.backgroundColor.color)
+        .overlay(alignment: .top) {
+            Rectangle().fill(palette.border.color).frame(height: GoatTokens.Layout.hairlineWidth)
         }
         .disabled(!viewModel.access.canOperate)
-        .terminalGlass(palette: palette)
     }
 
     private func isActive(_ key: String) -> Bool {
@@ -74,38 +118,92 @@ struct TerminalKeyBar: View {
 
 }
 
-/// RN TerminalComposeSheet.tsx:18-44,73-94 sends one bracketed paste.
+/// RN TerminalComposeSheet.tsx:18-44,50-98 sends one bracketed paste.
 struct TerminalComposeView: View {
+    @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Bindable var viewModel: TerminalViewModel
     @State private var text = ""
     /// RN disables both buttons while a send is in flight (TerminalComposeSheet.tsx:25-34,77-93).
     @State private var sending = false
 
+    private var canSend: Bool { !text.isEmpty && !sending }
+
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Type or dictate multi-line input, then send as a single paste.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
                 TextEditor(text: $text)
-                    .frame(minHeight: 168)
+                    .font(.system(size: 16))
+                    .foregroundStyle(palette.foreground.color)
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .frame(height: 168)
+                    .background(palette.card.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                    )
                     .accessibilityLabel("Terminal input")
                     .overlay(alignment: .topLeading) {
                         if text.isEmpty {
                             Text("Write a command or message…")
-                                .foregroundStyle(.secondary)
-                                .padding(.top, 8).padding(.leading, 5)
+                                .font(.system(size: 16))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .padding(.top, 16)
+                                .padding(.leading, 13)
                                 .allowsHitTesting(false)
                         }
                     }
-                HStack {
-                    Button("Paste") { send(false) }.disabled(text.isEmpty || sending)
-                    Spacer()
-                    Button("Send & Enter") { send(true) }.disabled(text.isEmpty || sending)
+                HStack(spacing: 12) {
+                    Button { send(false) } label: {
+                        Text("Paste")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                            .background(palette.groupedCard.color, in: Capsule())
+                            .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .opacity(canSend ? 1 : 0.45)
+
+                    Button { send(true) } label: {
+                        HStack(spacing: 6) {
+                            if sending { ProgressView().controlSize(.small).tint(palette.primaryForeground.color) }
+                            Text("Send & Enter")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(palette.primaryForeground.color)
+                        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                        .background(palette.primary.color, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .opacity(canSend ? 1 : 0.45)
                 }
-                Spacer()
-            }.padding().navigationTitle("Compose command")
+                .padding(.top, 4)
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .background(palette.sheet.color.ignoresSafeArea())
+            .navigationTitle("Compose command")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .foregroundStyle(palette.icon.color)
+                    }
+                    .accessibilityLabel("Close Compose command")
+                }
+            }
         }
+        .presentationDetents([.medium, .large])
     }
 
     private func send(_ enter: Bool) {
@@ -120,19 +218,60 @@ struct TerminalComposeView: View {
     }
 }
 
+/// iOS 26 uses native `.navigationSubtitle` so Title + Subtitle sit left-aligned next to the circular glass back button
+/// (matching RN `AppBar` in Screenshots 1–2); earlier systems fall back to `.principal`.
+struct TerminalHeaderTitleModifier: ViewModifier {
+    let subtitle: String?
+    let theme: TerminalThemeSpec
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            if let subtitle {
+                content.navigationSubtitle(subtitle)
+            } else {
+                content
+            }
+        } else {
+            content.toolbar {
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 0) {
+                        Text("Terminal").font(.headline).foregroundStyle(theme.foregroundColor.color)
+                        if let subtitle {
+                            Text(subtitle).font(.caption).foregroundStyle(theme.mutedForegroundColor.color).lineLimit(1)
+                        }
+                    }
+                }
+            }
+        }
+        #else
+        content.toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text("Terminal").font(.headline).foregroundStyle(theme.foregroundColor.color)
+                    if let subtitle {
+                        Text(subtitle).font(.caption).foregroundStyle(theme.mutedForegroundColor.color).lineLimit(1)
+                    }
+                }
+            }
+        }
+        #endif
+    }
+}
+
 /// Floating chrome uses native glass on iOS 26 and a material rim on older systems.
-private struct TerminalGlass: ViewModifier {
+private struct TerminalGlassCircle: ViewModifier {
     let palette: GoatColorPalette
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 26, macOS 26, *) {
-            GlassEffectContainer { content.glassEffect(.regular, in: .capsule) }
+            GlassEffectContainer { content.glassEffect(.regular, in: .circle) }
         } else {
-            content.background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+            content.background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
         }
     }
 }
 
 extension View {
-    func terminalGlass(palette: GoatColorPalette) -> some View { modifier(TerminalGlass(palette: palette)) }
+    func terminalGlassCircle(palette: GoatColorPalette) -> some View { modifier(TerminalGlassCircle(palette: palette)) }
 }

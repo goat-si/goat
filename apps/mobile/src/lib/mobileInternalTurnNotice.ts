@@ -6,6 +6,7 @@ import {
 import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 
 import { isBoardWakeText } from "./threadBoardEntry";
+import { scanFenceRun } from "@goat2/client/fence-opener";
 
 export type MobileInternalTurnKind =
   | "remote_reports"
@@ -39,8 +40,51 @@ const RUNTIME_NOTE_PREFIX_RE = /^\[GOAT runtime note:\s*([\s\S]*?)\](?:\s|$)/;
 const DECISION_CLOSED_RE = /^Decision (?:expired|withdrawn): [\s\S]*?\nDecision id: /;
 const NO_REPLY_FIRST_LINE_RE =
   /^[\s`"'()*[\]<>*_.\-—–]*NO_REPLY[\s`"'()*[\]<>*_.!…\-—–。]*$/u;
-const NO_REPLY_FENCED_BLOCK_RE =
-  /^(`{3,}|~{3,})[^\r\n]*\r?\n[\s`"'()*[\]<>*_.\-—–]*NO_REPLY[\s`"'()*[\]<>*_.!…\-—–。]*\r?\n\1[ \t]*(?:\r?\n|$)/u;
+const NO_REPLY_BEFORE = /[\s`"'()*[\]<>*_.\-—–]/u;
+const NO_REPLY_AFTER = /[\s`"'()*[\]<>*_.!…\-—–。]/u;
+
+/** The length of a line break ("\r\n" or "\n") at text[i], else 0. */
+function lineBreakAt(text: string, i: number): number {
+  if (text[i] === "\n") return 1;
+  return text[i] === "\r" && text[i + 1] === "\n" ? 2 : 0;
+}
+
+/**
+ * The length of a fenced NO_REPLY block at the start of text, else null. Same result as the former
+ * regex "^(`{3,}|~{3,})[^\r\n]*\r?\n BEFORE* NO_REPLY AFTER* \r?\n\1[ \t]*(?:\r?\n|$)" (u flag),
+ * which retried every shorter opening fence and was O(n^2) on a long first line. The closing fence
+ * must be exactly as long as the opening run it pairs with, so the regex took the longest closing
+ * run that fits, then the latest line break before it.
+ */
+export function noReplyFencedBlockLength(text: string): number | null {
+  const run = scanFenceRun(text, 0);
+  if (!run) return null;
+  let i = run.end;
+  while (i < text.length && text[i] !== "\r" && text[i] !== "\n") i += 1;
+  const firstBreak = lineBreakAt(text, i);
+  if (firstBreak === 0) return null;
+  i += firstBreak;
+  while (i < text.length && NO_REPLY_BEFORE.test(text.charAt(i))) i += 1;
+  if (!text.startsWith("NO_REPLY", i)) return null;
+  const afterStart = i + "NO_REPLY".length;
+  let afterEnd = afterStart;
+  while (afterEnd < text.length && NO_REPLY_AFTER.test(text.charAt(afterEnd))) afterEnd += 1;
+  let best: { readonly run: number; readonly end: number } | null = null;
+  for (let k = afterEnd - 1; k >= afterStart; k -= 1) {
+    const lineBreak = lineBreakAt(text, k);
+    if (lineBreak === 0) continue;
+    const close = k + lineBreak;
+    let length = 0;
+    while (text[close + length] === run.marker) length += 1;
+    if (length < 3 || length > run.fence.length || (best && length <= best.run)) continue;
+    let t = close + length;
+    while (text[t] === " " || text[t] === "\t") t += 1;
+    const tailBreak = lineBreakAt(text, t);
+    if (tailBreak === 0 && t !== text.length) continue;
+    best = { run: length, end: t + tailBreak };
+  }
+  return best?.end ?? null;
+}
 const SILENT_FIRST_LINE_RE = /^[\s`"'()*]*\[SILENT\](?:\s|$)/;
 const STANDALONE_ROLE_HEADER_RE = /^(?:user|assistant|model|system)$/i;
 const LEAKED_REMOTE_REPORTS_BLOCK_RE =
@@ -346,9 +390,9 @@ export function isSuppressedMobileAssistantMessage(
 
   // Completed fenced `NO_REPLY` block (e.g. ```\nNO_REPLY\n``` or ```text\nNO_REPLY\n```) followed
   // only by empty/internal protocol tails (held during both streaming and settled renders).
-  const fencedNoReplyMatch = NO_REPLY_FENCED_BLOCK_RE.exec(trimmed);
-  if (fencedNoReplyMatch !== null) {
-    const rawTail = trimmed.slice(fencedNoReplyMatch[0].length);
+  const fencedNoReplyLength = noReplyFencedBlockLength(trimmed);
+  if (fencedNoReplyLength !== null) {
+    const rawTail = trimmed.slice(fencedNoReplyLength);
     if (rawTail.trim().length === 0 || isInternalTailAfterNoReply(rawTail, streaming)) {
       return true;
     }

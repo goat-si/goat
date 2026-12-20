@@ -15,14 +15,12 @@ final class InboxOperateStateTests: XCTestCase {
 
     func testModelCarriesOperateAndPausedState() {
         let item = InboxDecisionItem(
-            id: "a1", threadID: "t", kind: .approval, title: "codesign", summary: "", sourceLabel: "m", ageLabel: "now",
-            requiresBiometricApproval: false, machineID: "m", canOperate: false, isPaused: true
+            id: "a1", threadID: "t", kind: .approval, title: "codesign", summary: "", requiresBiometricApproval: false, machineID: "m", canOperate: false, isPaused: true
         )
         XCTAssertFalse(item.canOperate)
         XCTAssertTrue(item.isPaused)
         let defaults = InboxDecisionItem(
-            id: "a2", threadID: "t", kind: .approval, title: "x", summary: "", sourceLabel: "m", ageLabel: "now",
-            requiresBiometricApproval: false
+            id: "a2", threadID: "t", kind: .approval, title: "x", summary: "", requiresBiometricApproval: false, machineID: "m"
         )
         XCTAssertTrue(defaults.canOperate)
         XCTAssertFalse(defaults.isPaused)

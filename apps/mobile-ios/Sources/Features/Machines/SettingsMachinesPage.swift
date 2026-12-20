@@ -34,16 +34,14 @@ public struct SettingsMachinesPage: View {
                     Button(action: model.openPairing) {
                         SettingsHostValueRow(title: model.pairingLabel, value: model.pairingHubLabel, showsChevron: true)
                     }
-                    .buttonStyle(.plain)
                     .disabled(!model.pairingEnabled)
-                    .listRowBackground(palette.groupedCard.color)
+                    .listRowBackground(palette.card.color)
                 }
                 if model.retryMachineID != nil {
                     Button(action: { Task { await model.reconnectRetry() } }) {
                         Text(model.retryTitle).font(.body).foregroundStyle(palette.foreground.color)
                     }
-                    .buttonStyle(.plain)
-                    .listRowBackground(palette.groupedCard.color)
+                    .listRowBackground(palette.card.color)
                 }
             }
             }
@@ -61,7 +59,7 @@ public struct SettingsMachinesPage: View {
                         }
                         Text(model.hubCopy).font(.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
-                    .listRowBackground(palette.groupedCard.color)
+                    .listRowBackground(palette.card.color)
                 }
             }
             if model.showsFleet {
@@ -69,14 +67,13 @@ public struct SettingsMachinesPage: View {
                     Group {
                         if model.fleetOpens {
                             Button(action: model.openFleet) { fleetSummary }
-                                .buttonStyle(.plain)
                         } else {
                             // No fleet sheet yet: a summary, never another sheet in its place.
                             fleetSummary.accessibilityElement(children: .combine)
                         }
                     }
                     .accessibilityLabel(model.fleetAccessibilityLabel)
-                    .listRowBackground(palette.groupedCard.color)
+                    .listRowBackground(palette.card.color)
                 }
             }
             if !model.rows.isEmpty {
@@ -85,9 +82,8 @@ public struct SettingsMachinesPage: View {
                         Button { model.openDetail(row.id) } label: {
                             SettingsMachineRowLabel(row: row)
                         }
-                        .buttonStyle(.plain)
                         .accessibilityLabel(row.accessibilityLabel)
-                        .listRowBackground(palette.groupedCard.color)
+                        .listRowBackground(palette.card.color)
                     }
                 }
             }
@@ -96,10 +92,12 @@ public struct SettingsMachinesPage: View {
                     Button(action: model.openAddAnother) {
                         SettingsHostValueRow(title: model.pairAnotherTitle, value: nil, showsChevron: true)
                     }
-                    .buttonStyle(.plain)
-                    .listRowBackground(palette.groupedCard.color)
+                    .listRowBackground(palette.card.color)
                 } header: {
                     Text(model.advancedTitle)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .textCase(nil)
                 }
             }
             if let execution = model.hostExecution {
@@ -142,12 +140,21 @@ public struct SettingsMachinesPage: View {
         .task { await model.load() }
     }
 
+    /// RN MachinePill + "{online}/{total} online" (SettingsEnvironmentsRouteScreen.tsx:241-255): the pill's chevron
+    /// shows it opens the fleet sheet; without the sheet it is a plain summary.
     private var fleetSummary: some View {
-        HStack {
+        HStack(spacing: 6) {
             Text(model.hubLabel).font(.body).foregroundStyle(palette.foreground.color)
+            if model.fleetOpens {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
             Spacer()
             Text(model.onlineSummary).font(.caption).foregroundStyle(palette.foregroundMuted.color)
         }
+        .contentShape(Rectangle())
     }
 
     private var fleetPresented: Binding<Bool> {
@@ -239,7 +246,6 @@ struct SettingsHostExecutionSection: View {
                         }
                     }
                 }
-                .buttonStyle(.plain)
                 .disabled(execution.disabled)
                 .listRowBackground(palette.groupedCard.color)
             }
@@ -247,7 +253,6 @@ struct SettingsHostExecutionSection: View {
                 Button(action: reset) {
                     Text(execution.resetTitle).font(.body).foregroundStyle(palette.foreground.color)
                 }
-                .buttonStyle(.plain)
                 .disabled(execution.disabled)
                 .listRowBackground(palette.groupedCard.color)
             }
@@ -285,7 +290,6 @@ struct SettingsPullRequestRoutingSection: View {
                         Text(row.subtitle).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                     }
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel(row.accessibilityLabel)
                 .listRowBackground(palette.groupedCard.color)
                 if row.expanded {
@@ -302,7 +306,6 @@ struct SettingsPullRequestRoutingSection: View {
                                 }
                             }
                         }
-                        .buttonStyle(.plain)
                         .disabled(!option.enabled)
                         .listRowBackground(palette.groupedCard.color)
                     }

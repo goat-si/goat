@@ -271,7 +271,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     /// RN `canExpand` (`lib/threadActivity.ts:585-589`): failed provider errors never expand.
     public var canExpand: Bool {
         if isSevereProviderError || notifiedChildThreadID != nil { return false }
-        return hasText(callText) || hasText(detail) || hasText(inlineDiff) || questionAnswer != nil
+        return hasText(callText) || hasText(detail) || hasText(inlineDiff) || questionAnswer != nil || (exitCode ?? 0) != 0
     }
 
     /// RN `getCopyText` (`lib/threadActivity.ts:568-577`).
@@ -422,7 +422,7 @@ public struct ThreadFeedRetainedItem: Identifiable, Sendable, Equatable, Hashabl
         /// A message the agent sent on, shown as assistant markdown.
         case sentMessage(text: String)
         /// An MCP app view the host serves as an attachment.
-        case mcpApp(attachmentID: String, title: String)
+        case mcpApp(attachmentID: String, title: String, reference: GoatMcpAppReference? = nil)
     }
 
     public let id: String

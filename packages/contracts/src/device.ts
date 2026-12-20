@@ -223,6 +223,10 @@ const deviceServiceStateFields = {
   ),
   onboardingCompleted: Schema.Boolean,
   agentAccessEnabled: Schema.Boolean,
+  /** Opt-in Phone Use sensitive-app blocking (Tier A); hosts that omit it have it off. */
+  blockSensitiveApps: Schema.optional(Schema.Boolean),
+  /** Opt-in Android `FLAG_SECURE` privacy curtain for Phone Use; hosts that omit it have it off. */
+  phoneSecureScreenCurtain: Schema.optional(Schema.Boolean),
   hubBasePath: Schema.String,
   revision: Schema.Int,
 };

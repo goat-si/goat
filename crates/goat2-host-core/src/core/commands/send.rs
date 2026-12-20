@@ -45,7 +45,7 @@ pub(super) async fn create_attachment_upload(
     .map_err(|_| command_error(Reason::Internal, "the upload could not be prepared"))?;
     match made {
         Ok(url) => Ok(CommandValue {
-            attachment_upload: Some(url),
+            attachment_upload: Some(Box::new(url)),
             ..Default::default()
         }),
         Err(CreateError::ThreadNotFound) => {

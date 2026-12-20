@@ -172,3 +172,69 @@ fn a_stale_in_flight_sync_never_overwrites_a_newer_signing_secret() {
         Some(super::digest_webhook_secret("key-2").as_str())
     );
 }
+
+/// W2-B09 with #6383: a phone's signing-secret rotation goes through the same guarded gateway sync,
+/// so the live gateway verifies the new secret at once and refuses the old one.
+#[test]
+fn a_signing_secret_rotation_is_live_on_the_gateway_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = ScheduledTaskService::open(dir.path(), None).unwrap();
+    let clock: goat2_host_gateway::gateway::share_links::ClockFn = Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64)
+    });
+    let db = Arc::new(GatewayStore::open(dir.path().join("gateway.sqlite")).unwrap());
+    let gateway = Arc::new(WebhookIngressGateway::with_store(clock.clone(), db.clone()).unwrap());
+    svc.install_webhook_sync(Arc::new(GatewayRoutineSync::new(
+        gateway.clone(),
+        db,
+        clock,
+    )));
+    let id = svc
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Signed".into(),
+            prompt: "Handle {{body.action}}".into(),
+            enabled: true,
+            schedule: StoredSchedule::Webhook {
+                signature: Some(StoredWebhookSignature {
+                    header: "x-sig".into(),
+                    prefix: None,
+                    encoding: Some("hex".into()),
+                    required: None,
+                    secret_set: true,
+                    secret_ref: None,
+                    scheme: Some("hmac".into()),
+                }),
+                max_delivery_age_minutes: None,
+                dedupe: None,
+                filters: None,
+                allow_checks_without_pull_request: None,
+                capture_mode: None,
+            },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            webhook_secret: Some("key-0".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .scheduled_task_id;
+    assert_eq!(
+        verdict(&gateway, &id, b"key-0", r#"{"n":0}"#),
+        WebhookIngressVerdict::Accepted
+    );
+
+    let out =
+        super::pending_rotations::rotate_webhook_token(dir.path(), &svc, "rot-live", &id).unwrap();
+    let secret = out.webhook_secret_once.expect("live secret");
+    assert_eq!(
+        verdict(&gateway, &id, secret.as_bytes(), r#"{"n":1}"#),
+        WebhookIngressVerdict::Accepted,
+        "the gateway verifies the rotated secret"
+    );
+    assert_eq!(
+        verdict(&gateway, &id, b"key-0", r#"{"n":2}"#),
+        WebhookIngressVerdict::RejectedInvalidSignature,
+        "the old secret stops working at once"
+    );
+}

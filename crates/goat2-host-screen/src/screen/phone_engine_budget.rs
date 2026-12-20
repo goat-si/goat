@@ -143,6 +143,10 @@ impl PhoneEngine for Goat2PhoneEngine {
         Goat2PhoneEngine::attach_access_policy(self, policy);
     }
 
+    fn attach_state_change_notifier(&self, notifier: Arc<dyn Fn() + Send + Sync>) {
+        self.adapter.set_pause_state_listener(notifier);
+    }
+
     async fn pause_device(&self, device_id: &str) {
         self.sync_device_paused(device_id).await;
     }
@@ -161,6 +165,10 @@ impl PhoneEngine for Goat2PhoneEngine {
 
     fn is_device_stopped(&self, device_id: &str) -> bool {
         Goat2PhoneEngine::is_device_stopped(self, device_id)
+    }
+
+    fn phone_guard_sink(&self) -> Option<crate::screen::phone_port::PhoneGuardSink> {
+        Some(self.guard_toggles_sink())
     }
 
     fn note_human_input(

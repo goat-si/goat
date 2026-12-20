@@ -16,7 +16,7 @@ extension PairingViewModel {
         case .payload(let payload):
             guard !payload.pairingTrimmed.isEmpty else { return }
             // Every path that dials classifies again here, as RN startPenPairing does (ConnectionsNewRouteScreen.tsx:372-384).
-            switch PairingInputClassifier.classify(payload, currentChannel: currentChannel) {
+            switch classifyPairingInput(payload) {
             case .penLink(_, _, let mismatch?):
                 showPenError(PairingCopy.channelMismatch(mismatch))
                 return
@@ -29,7 +29,10 @@ extension PairingViewModel {
         case .resume(let nodeId):
             invite = nodeId
         }
-        if penHeldInvite == invite { return }
+        if penHeldInvite == invite {
+            revealPairingCard()
+            return
+        }
         penHeldInvite = invite
         penAttempt &+= 1
         let current = penAttempt
@@ -43,6 +46,10 @@ extension PairingViewModel {
         identityState = .idle
         confirmedMachine = machine
         penView = .dialling(replacing: false)
+        revealPairingCard()
+        // RN starts the cancel of the running attempt here, before the new attempt waits for it (:409-411), so a
+        // queued older attempt can never cancel a newer one.
+        cancelRunningPen(discardPending: !resumingPen)
 
         activePenTask = Task { [weak self] in
             await self?.runPenAttempt(input, attempt: current)
@@ -57,10 +64,7 @@ extension PairingViewModel {
 
     private func runPenAttempt(_ input: PenInput, attempt: UInt64) async {
         let pen = services.pen
-        if penRunning {
-            penRunning = false
-            await pen.cancelActivePairing(discardPending: !resumingPen)
-        }
+        await pendingPenCancel?.value
         guard isCurrentPen(attempt) else { return }
 
         let onView: @MainActor (PenPairingView) -> Void = { [weak self] view in
@@ -199,14 +203,35 @@ extension PairingViewModel {
         scanComplete = false
         scannerLocked = false
         let pen = services.pen
-        let wasRunning = penRunning
-        penRunning = false
-        Task { [weak self] in
-            if wasRunning { await pen.cancelActivePairing(discardPending: discardStuck) }
-            if discardStuck {
+        var discard: (@MainActor () async -> Void)?
+        if discardStuck {
+            discard = { [weak self] in
                 await pen.discardPending(nodeId: pendingNode)
                 await self?.refreshPairedMachines()
             }
+        }
+        cancelRunningPen(discardPending: discardStuck, then: discard)
+    }
+
+    /// RN `cancelRunningPenController` (ConnectionsNewRouteScreen.tsx:234-245): cancels the running attempt, if any, and
+    /// chains that cancel, and `then` after it, into `pendingPenCancel`, which the next attempt awaits before dialling
+    /// (:410-411). Cancel chains the discard of a stuck machine the same way (:513-519).
+    func cancelRunningPen(discardPending: Bool, then follow: (@MainActor () async -> Void)? = nil) {
+        // Every caller makes the running attempt stale (a new attempt, Cancel, Scan again, leaving the page); its task
+        // stops here instead of running to its end (P18C-01).
+        activePenTask?.cancel()
+        let wasRunning = penRunning
+        penRunning = false
+        guard wasRunning || follow != nil else { return }
+        let pen = services.pen
+        let previous = pendingPenCancel
+        let cancelling = Task { @MainActor in
+            if wasRunning { await pen.cancelActivePairing(discardPending: discardPending) }
+        }
+        pendingPenCancel = Task { @MainActor in
+            await previous?.value
+            await cancelling.value
+            await follow?()
         }
     }
 
@@ -233,9 +258,13 @@ extension PairingViewModel {
         if showLoading { pairedMachinesLoading = true }
         defer { pairedMachinesLoading = false }
         do {
+            let before = pairedMachines.map(\.nodeId)
             pairedMachines = try await services.pen.pairedMachines()
             pendingNodeIds = await services.pen.pendingNodeIds()
             pairedMachinesError = nil
+            let changed = pairedMachinesLoaded && before != pairedMachines.map(\.nodeId)
+            pairedMachinesLoaded = true
+            if changed { await onMachinesChanged?() }
         } catch {
             pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? "Could not load paired machines."
         }
@@ -257,7 +286,7 @@ extension PairingViewModel {
     /// Inspects an OS-camera invite before anything dials (IncomingPenLinkCard.tsx:16-31).
     func inspectIncomingLink() async {
         guard let link = route.penDeepLink else { return }
-        guard case .penLink(let payload, _, nil) = PairingInputClassifier.classify(link, currentChannel: currentChannel) else {
+        guard let payload = incomingPenPayload(link) else {
             incomingLink = .invalid
             return
         }
@@ -271,9 +300,24 @@ extension PairingViewModel {
 
     public func confirmIncomingLink() {
         guard case .ready(let machine) = incomingLink, let link = route.penDeepLink,
-              case .penLink(let payload, _, nil) = PairingInputClassifier.classify(link, currentChannel: currentChannel) else { return }
+              let payload = incomingPenPayload(link) else { return }
         incomingLink = nil
         startPenPairing(.payload(payload), confirmedMachine: machine)
+    }
+
+    /// RN `resolvePenPairingDeepLink` (`penPairingLink.ts:18-34`): the OS camera link carries only the `pen` value.
+    /// A full payload is used as is; a bare one gets the scheme of this build's Pen channel, then the classifier checks
+    /// the payload and the channel. Blank or malformed values are invalid.
+    func incomingPenPayload(_ penParam: String) -> String? {
+        let trimmed = withPenScheme(penParam).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let rebuilt = "\(PairingInputClassifier.canonicalScheme(for: currentChannel))://pair?pen=\(trimmed)"
+        // Whole-string checks only (RN `isPenPairingQrPayload`): prose around a link is not an invite.
+        guard let link = [trimmed, rebuilt].first(where: PairingInputClassifier.isPenPairingQrPayload) else { return nil }
+        guard case .penLink(let payload, _, nil) = PairingInputClassifier.classify(link, currentChannel: currentChannel) else {
+            return nil
+        }
+        return payload
     }
 
     public func cancelIncomingLink() {

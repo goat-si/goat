@@ -277,7 +277,7 @@ final class ThreadWorkLogFoldingTests: XCTestCase {
         ])
         let merged = ThreadFeedSourceResolver.merge(feed, messages: [committed])
         guard case .message(let message) = merged.entries.first else { return XCTFail("message missing") }
-        XCTAssertEqual(message.item, committed)
+        XCTAssertEqual(message.item, committed.withFeedDates(createdAt: at(1), updatedAt: at(1)), "the committed copy, with the feed message's times (P10CD-05)")
         XCTAssertEqual(message.runID, "r1")
         XCTAssertEqual(message.phase, .finalAnswer)
         XCTAssertEqual(message.checkpoint, checkpoint)

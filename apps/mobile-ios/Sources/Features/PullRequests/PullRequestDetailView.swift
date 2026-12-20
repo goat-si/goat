@@ -79,7 +79,7 @@ public struct PullRequestDetailView: View {
         }
         .background(palette.screen.color.ignoresSafeArea())
         .safeAreaInset(edge: .bottom, spacing: 0) { floatingBottomToolbar }
-        .navigationTitle("#\(viewModel.target.number)")
+        .navigationTitle(PullRequestNumberFormatting.numberTag(viewModel.target.number))
         .modifier(PullRequestNavigationSubtitleModifier(subtitle: subtitleText))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -300,12 +300,13 @@ public struct PullRequestDetailView: View {
             }
 
             if entry != nil, !isMerged, viewModel.canWrite {
+                let singular = entry?.changeRequestSingular ?? "pull request"
                 Divider()
                 Button(role: isOpen ? .destructive : nil) {
                     viewModel.requestConfirmation(for: isOpen ? .close : .reopen)
                 } label: {
                     Label(
-                        isOpen ? "Close pull request" : "Reopen pull request",
+                        isOpen ? "Close \(singular)" : "Reopen \(singular)",
                         systemImage: isOpen ? "xmark.circle" : "arrow.uturn.left.circle"
                     )
                 }
@@ -413,7 +414,8 @@ public struct PullRequestDetailView: View {
     @ViewBuilder
     private var primaryToolbarButton: some View {
         let threads = drawableLinkedThreads
-        let workPrompt = "Work on pull request #\(viewModel.target.number) in \(viewModel.target.repository)."
+        let singular = viewModel.detail?.entry.changeRequestSingular ?? "pull request"
+        let workPrompt = "Work on \(singular) #\(viewModel.target.number) in \(viewModel.target.repository)."
         if showSubmitReview {
             GoatPrimaryButton("Submit review · \(viewModel.pendingReviewCommentCount)", systemImage: "text.bubble", isFullWidth: true) {
                 navigator?.navigate(.pullRequestReview(.init(target: viewModel.target, mode: .review)))

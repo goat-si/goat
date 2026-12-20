@@ -265,7 +265,7 @@ pub struct BoardWake {
     /// The input's request id: one per delivery or waiter, so a repeated hand-off is one input.
     pub request_id: String,
     pub text: String,
-    /// The emergency fast path ([fast_path]) applies.
+    /// Eligible to steer a normal turn (emergency or directed owner update).
     pub urgent: bool,
     pub confirm: WakeConfirm,
     /// The event this wake is for: a delivery's event, or the first event that satisfied a waiter
@@ -277,6 +277,14 @@ pub struct BoardWake {
 }
 
 impl BoardWake {
+    /// Shared by local and remote delivery so the actor can identify a queued board
+    /// after a restart. Only validated ids cross into the turn, never event text.
+    pub fn delivery_text(board_id: &BoardId, event_id: &BoardEventId) -> String {
+        format!(
+            "{BOARD_WAKE_TEXT_PREFIX}{DELIVERY_TEXT}{board_id} has event {event_id} for you. Read it with board.read."
+        )
+    }
+
     pub fn delivery(board_id: &BoardId, delivery: &DeliveryIntent) -> Self {
         Self {
             board_id: board_id.clone(),
@@ -285,10 +293,7 @@ impl BoardWake {
                 "{BOARD_WAKE_REQUEST_PREFIX}{board_id}:{}:{}",
                 delivery.event_id, delivery.member_id
             ),
-            text: format!(
-                "{BOARD_WAKE_TEXT_PREFIX}{DELIVERY_TEXT}{board_id} has event {} for you. Read it with board.read.",
-                delivery.event_id
-            ),
+            text: Self::delivery_text(board_id, &delivery.event_id),
             urgent: delivery.urgent,
             confirm: WakeConfirm::Delivery(delivery.clone()),
             event: Some(delivery.event_id.clone()),

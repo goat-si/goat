@@ -88,7 +88,7 @@ final class ParityPassSevenTests: XCTestCase {
         let member = try XCTUnwrap(GoatBotFullFixtures.bots.last)
         let viewModel = GoatBotFullViewModel(service: ScriptedGoatBotService())
         viewModel.requestedBotID = member.id
-        viewModel.requestedMachineName = "not-\(member.machineName)"
+        viewModel.requestedMachineID = "not-\(member.machineID ?? "")"
         await viewModel.start()
         XCTAssertNil(viewModel.bot)
         XCTAssertTrue(viewModel.botUnavailable)
@@ -134,15 +134,15 @@ final class ParityPassSevenTests: XCTestCase {
     func testRequestedMachinePicksTheBotOnThatMachine() async throws {
         let base = try XCTUnwrap(GoatBotFullFixtures.bots.last)
         let twin = GoatBotFullBot(
-            id: base.id, name: base.name, machineName: "laptop", isConnected: true, chats: base.chats,
+            id: base.id, name: base.name, machineName: "laptop", machineID: "laptop", isConnected: true, chats: base.chats,
             chatTabsSupported: base.chatTabsSupported, isMain: false, acceptsAttachments: base.acceptsAttachments,
             maxUploadBytes: base.maxUploadBytes
         )
         let service = ScriptedGoatBotService(bots: GoatBotFullFixtures.bots + [twin])
         let viewModel = GoatBotFullViewModel(service: service)
         viewModel.requestedBotID = base.id
-        viewModel.requestedMachineName = "laptop"
+        viewModel.requestedMachineID = "laptop"
         await viewModel.start()
-        XCTAssertEqual(viewModel.bot?.machineName, "laptop")
+        XCTAssertEqual(viewModel.bot?.machineID, "laptop")
     }
 }

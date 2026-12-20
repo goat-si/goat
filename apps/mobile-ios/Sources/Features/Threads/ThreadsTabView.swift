@@ -6,13 +6,23 @@ public struct ThreadsTabView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Bindable public var workspace: WorkspaceViewModel
     private let destinationsOverride: ThreadsTabDestinations?
-    @State private var viewModel = ThreadsViewModel()
+    @State private var viewModel: ThreadsViewModel
     @State private var scrollOffset = ThreadsScrollOffsetHandle()
     @State private var scrollTarget: CGFloat?
+    @State private var draftToDiscard: NewTaskPendingDraft?
 
     public init(workspace: WorkspaceViewModel, destinations: ThreadsTabDestinations? = nil) {
         self.workspace = workspace
         self.destinationsOverride = destinations
+        self._viewModel = State(initialValue: Self.makeViewModel(for: workspace))
+    }
+
+    /// The tab's view model, attached to the shared Machines sheet pick before its first host fetch (a cold start
+    /// with a persisted pick must not read the stale list preference first).
+    static func makeViewModel(for workspace: WorkspaceViewModel) -> ThreadsViewModel {
+        let viewModel = ThreadsViewModel()
+        viewModel.fleetUI = workspace.fleetUI
+        return viewModel
     }
 
     /// Starts on a prepared view model (previews and snapshot evidence of states reached by gestures).
@@ -33,6 +43,43 @@ public struct ThreadsTabView: View {
     /// RN: enabled and connected environments (`ThreadsTerminalsView.tsx:30-40`).
     var connectedMachineIDs: Set<String> { Set(machines.filter { $0.status.countsAsOnline }.map(\.id)) }
 
+    /// RN's Unsent drafts, under the list's machine, project and search filters (`useThreadListV2.ts:350-367`).
+    private var pendingDrafts: [NewTaskPendingDraft] {
+        let projectScope = viewModel.showsTerminals
+            ? nil
+            : viewModel.scopedProjectKey(in: viewModel.projectOptions(from: threads))
+        return Self.filteredPendingDrafts(
+            workspace.pendingNewTaskDrafts?.drafts ?? [],
+            machineID: viewModel.selectedMachineID,
+            scopedProjectKey: projectScope,
+            searchQuery: viewModel.isSearchPresented ? viewModel.searchQuery : ""
+        )
+    }
+
+    /// Filters unsent drafts under the resolved Threads filter scope, translating `ThreadProjectOption.noProjectKey`
+    /// to scratch drafts (`newTaskNoProjectStartLocationID`) and falling back cleanly when a stale key resolves to nil.
+    static func filteredPendingDrafts(
+        _ drafts: [NewTaskPendingDraft],
+        machineID: String?,
+        scopedProjectKey: String?,
+        searchQuery: String
+    ) -> [NewTaskPendingDraft] {
+        if scopedProjectKey == ThreadProjectOption.noProjectKey {
+            return NewTaskPendingDrafts.filtered(
+                drafts,
+                machineID: machineID,
+                projectKey: nil,
+                searchQuery: searchQuery
+            ).filter { $0.projectId == newTaskNoProjectStartLocationID }
+        }
+        return NewTaskPendingDrafts.filtered(
+            drafts,
+            machineID: machineID,
+            projectKey: scopedProjectKey,
+            searchQuery: searchQuery
+        )
+    }
+
     public var body: some View {
         let layout = viewModel.layout(threads: threads, selectedThreadID: workspace.selectedThreadID)
         VStack(spacing: 0) {
@@ -46,6 +93,7 @@ public struct ThreadsTabView: View {
                 WorkspaceCompactBrandTitle(
                     connectionSubtitle: quietConnectionSubtitle,
                     isDegraded: workspace.connectionIsDegraded,
+                    penChannel: workspace.identity.penChannel,
                     onStatusTap: workspace.openEnvironmentSettingsAction
                 )
             }
@@ -59,9 +107,26 @@ public struct ThreadsTabView: View {
                 list(layout)
             }
         }
-        .background(palette.screen.color)
+        .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
         .overlay(alignment: .bottom) { undoToast }
         .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refreshAll))
+        .alert(draftToDiscard?.destructiveAlertTitle ?? "Discard draft?", isPresented: Binding(
+            get: { draftToDiscard != nil }, set: { if !$0 { draftToDiscard = nil } }
+        ), presenting: draftToDiscard) { draft in
+            Button("Cancel", role: .cancel) {}
+            Button(draft.destructiveActionLabel ?? "Discard", role: .destructive) {
+                Task {
+                    if let error = await workspace.pendingNewTaskDrafts?.remove(draft) {
+                        viewModel.alert = ThreadsAlert(
+                            title: draft.canDelete ? "Could not delete pending task" : "Could not discard draft",
+                            message: error
+                        )
+                    }
+                }
+            }
+        } message: { draft in
+            Text(draft.destructiveAlertMessage ?? "“\(draft.title)” will be removed.")
+        }
         .onChange(of: layout.priorityThreadIDs) { _, ids in viewModel.notePriorityRows(ids) }
         .onChange(of: workspace.snapshot, initial: true) { _, snapshot in viewModel.noteWorkspace(snapshot) }
         .onChange(of: viewModel.pager.isPending) { _, pending in
@@ -77,6 +142,7 @@ public struct ThreadsTabView: View {
         .task(id: viewModel.rowDataKey(threads: threads)) {
             await viewModel.refreshRowData(threads: threads, client: workspace.client)
         }
+        .onChange(of: viewModel.pageWindowScope) { _, _ in viewModel.syncPageWindow() }
         .onChange(of: [workspace.navigator.presentations.count, workspace.navigator.path.count], initial: true) { _, depth in
             viewModel.noteNavigation(presentations: depth[0], pathDepth: depth[1])
         }
@@ -89,6 +155,13 @@ public struct ThreadsTabView: View {
         }
         .task {
             await viewModel.loadTerminals(client: workspace.client)
+        }
+        .task(id: pendingMachineStatusKey) {
+            await workspace.pendingNewTaskDrafts?.refreshSubmissionStates()
+            await workspace.pendingNewTaskDrafts?.loadMissingBranches()
+        }
+        .task(id: pendingMissingBranchKey) {
+            await workspace.pendingNewTaskDrafts?.loadMissingBranches()
         }
     }
 
@@ -117,7 +190,8 @@ public struct ThreadsTabView: View {
             showsTerminalsChip: viewModel.showsTerminalsChip(terminalRouteAvailable: terminalRoute),
             terminalsSelected: viewModel.showsTerminalsRoster(terminalRouteAvailable: terminalRoute),
             projects: projectOptions,
-            selectedProject: viewModel.selectedProjectName,
+            // RN marks the chip selected only for a listed project (`ThreadListFilters.tsx:320-322,405`).
+            selectedProject: viewModel.scopedProjectKey(in: projectOptions),
             selectedProjectLabel: viewModel.selectedProjectLabel(in: projectOptions),
             showsReset: viewModel.showsResetFilters,
             onMachines: destinations.openMachines,
@@ -145,7 +219,17 @@ public struct ThreadsTabView: View {
 
     @ViewBuilder
     private func list(_ layout: ThreadListLayout) -> some View {
-        if case .loaded(let snapshot) = workspace.loadState, viewModel.hasAnyThreads(layout: layout, snapshot: snapshot) {
+        let allPending = workspace.pendingNewTaskDrafts?.drafts ?? []
+        let pending = pendingDrafts
+        if case .loaded(let snapshot) = workspace.loadState,
+           Self.showsList(
+               hasThreads: viewModel.hasAnyThreads(layout: layout, snapshot: snapshot),
+               hasPending: !allPending.isEmpty,
+               pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
+           ) {
+                let displayItems = ThreadsListDisplayItems.build(
+                    items: layout.items, pending: pending, pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
+                )
                 List {
                     // RN DecisionInboxRow heads the split-view thread sidebar (ThreadNavigationSidebar.tsx:775).
                     if Self.showsDecisionsRow(usesColumns: workspace.navigator.usesColumns) {
@@ -154,26 +238,26 @@ public struct ThreadsTabView: View {
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                     }
-                    ForEach(layout.items) { item in
-                        itemView(item, layout: layout)
+                    ForEach(displayItems) { item in
+                        displayItemView(item, layout: layout)
                             .threadsScrollOffset(scrollOffset)
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
+                            .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
-                    if layout.items.isEmpty, let empty = listEmpty() {
+                    if displayItems.isEmpty, let empty = listEmpty() {
                         ThreadsMessageView(title: empty.title, detail: empty.detail,
                                            actionTitle: empty.offersNewThread && destinations.newThread != nil ? "New thread" : nil,
                                            onAction: destinations.newThread)
                             .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
+                            .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
                     if let paging = viewModel.paging(layout: layout) {
                         ThreadListPagingRow(paging: paging, onMore: { viewModel.showMore() },
                                             onLess: { viewModel.showLess() })
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
+                            .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
                 }
                 .listStyle(.plain)
@@ -208,19 +292,73 @@ public struct ThreadsTabView: View {
     /// The Decisions row heads the thread list in split view only (RN sidebar); it hides itself with nothing pending.
     static func showsDecisionsRow(usesColumns: Bool) -> Bool { usesColumns }
 
+    /// Whether the list (and not the empty state) is drawn.
+    static func showsList(hasThreads: Bool, hasPending: Bool, pendingError: String?) -> Bool {
+        // A failed pending listing keeps the list so its error and Retry are shown (P18B-03).
+        hasThreads || hasPending || pendingError != nil
+    }
+
+    /// RN `showTrailingDivider` (`threadListV2ListItems.ts:396-404`): divider between consecutive pending rows and
+    /// before a following thread row, never before a section/shelf header or at the end of the list.
+    static func pendingTrailingDivider(at index: Int, count: Int, nextItem: ThreadListItem?) -> Bool {
+        if index + 1 < count { return true }
+        if case .row? = nextItem { return true }
+        return false
+    }
+
+    /// Where RN puts the Unsent rows (`threadListV2ListItems.ts:360-364`): after Priority and the Threads label, before
+    /// the active rows and shelves. With Priority rows but no Threads label yet, RN adds that label above them.
+    static func pendingInsertion(in items: [ThreadListItem], hasPending: Bool) -> (index: Int, addsThreadsLabel: Bool) {
+        if let divider = items.firstIndex(of: .threadsDivider) { return (divider + 1, false) }
+        guard case .priorityHeader? = items.first else { return (0, false) }
+        let end = items.firstIndex { if case .shelfHeader = $0 { return true } else { return false } } ?? items.endIndex
+        return (end, hasPending)
+    }
+
     @ViewBuilder
-    private func itemView(_ item: ThreadListItem, layout: ThreadListLayout) -> some View {
+    private func displayItemView(_ item: ThreadsListDisplayItem, layout: ThreadListLayout) -> some View {
         switch item {
         case .priorityHeader(let count):
             ThreadListPriorityHeader(
                 count: count,
-                canMarkAllRead: false,
+                canMarkAllRead: viewModel.canMarkAllRead(threads: threads),
                 canClearRead: viewModel.canClearRead(threads: threads),
-                onMarkAllRead: {},
-                onClearRead: { viewModel.clearReadThreads(threads: threads) }
+                onMarkAllRead: {
+                    Task { await viewModel.markAllRead(threads: threads, client: workspace.client, refresh: refreshAll) }
+                },
+                onClearRead: {
+                    Task { await viewModel.clearReadThreads(threads: threads, client: workspace.client, refresh: refreshAll) }
+                }
             )
         case .threadsDivider:
             ThreadListSectionLabel(label: "Threads")
+        case .unsentHeader:
+            ThreadListSectionLabel(label: "Unsent")
+        case .pendingLoadError(let message):
+            ThreadPendingLoadErrorRow(message: message) {
+                Task { await workspace.pendingNewTaskDrafts?.retryPendingCreations() }
+            }
+        case .pending(let draft, let showTrailingDivider):
+            let pendingList = workspace.pendingNewTaskDrafts
+            let machineLabel = machines.count > 1 ? machines.first { $0.id == draft.environmentId }?.name : nil
+            ThreadPendingDraftRow(
+                draft: draft,
+                hasProject: pendingList?.hasProject(for: draft) ?? false,
+                projectTitle: pendingList?.projectTitle(for: draft),
+                fallbackBranch: pendingList?.resolvedBranch(for: draft),
+                machineLabel: machineLabel,
+                machineKind: pendingList?.environmentKind(for: draft),
+                showTrailingDivider: showTrailingDivider,
+                onOpen: { pendingList?.open(draft) },
+                onDiscard: { draftToDiscard = draft },
+                onRetryUpload: draft.canRetryUpload ? {
+                    Task {
+                        if let error = await pendingList?.retryUpload(draft) {
+                            viewModel.alert = ThreadsAlert(title: "Upload failed", message: error)
+                        }
+                    }
+                } : nil
+            )
         case .shelfHeader(let shelf, let count, let expanded):
             ThreadListShelfHeader(shelf: shelf, count: count, expanded: expanded) { viewModel.toggleShelf(shelf) }
         case .row(let row):
@@ -248,6 +386,10 @@ public struct ThreadsTabView: View {
             pullRequest: ThreadRowPullRequest.resolve(for: row.thread, links: viewModel.linkedPullRequests[row.thread.id] ?? [],
                                                       canOpen: destinations.canOpenRoute),
             onOpenPullRequest: destinations.openRoute,
+            showsMachineLabel: machines.count > 1,
+            canDismissWoke: context.canDismissWoke,
+            isSelected: workspace.navigator.usesColumns && workspace.selectedThreadID == row.thread.id,
+            showsTrailingDivider: !workspace.navigator.usesColumns,
             onOpen: { open(row.thread) },
             onAction: { action in
                 Task {
@@ -324,9 +466,24 @@ public struct ThreadsTabView: View {
 
     private func refreshAll() async {
         await workspace.refresh()
+        await workspace.pendingNewTaskDrafts?.refreshSubmissionStates()
         await viewModel.loadPage(fetch: hostFetch)
         await viewModel.refreshRowData(threads: threads, client: workspace.client)
         await viewModel.loadTerminals(client: workspace.client)
+    }
+
+    /// Refreshes outbox-backed creations when machine connectivity changes; outbox, workspace, and draft live-state
+    /// changes drive `NewTaskPendingDraftList` directly (never gated on visible/filtered row IDs).
+    private var pendingMachineStatusKey: String {
+        machines.map { "\($0.id):\($0.status.rawValue)" }.joined(separator: ",")
+    }
+
+    /// Loads default/current fallback branches only when draft rows without a stored branch appear.
+    private var pendingMissingBranchKey: String {
+        (workspace.pendingNewTaskDrafts?.drafts ?? [])
+            .filter { !$0.isPendingCreation && ($0.branch ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map(\.draftId)
+            .joined(separator: ",")
     }
 
     /// Quiet connection subtitle shown only when connectivity is not healthy (`PHIL-02`).

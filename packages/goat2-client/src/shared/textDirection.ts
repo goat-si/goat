@@ -43,6 +43,7 @@ export function textDirection(text: string): TextDirection | undefined {
   );
 }
 
+// regex-linear-ok: a code span stops at the next backtick run of its length, and every repeated opener of that length also passes the closer's lookarounds, so no start scans past the next run
 const MARKDOWN_CODE_OR_URL =
   /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|(`{1,2})(?!`)[\s\S]*?(?<!`)\2(?!`)|https?:\/\/\S+/g;
 

@@ -73,19 +73,23 @@ public struct SettingsThreadHostSnapshot: Equatable, Sendable {
     public var autoSettleOnMerge: Bool
     public var inactiveDays: Int?
     public var mismatchLabels: [String]
+    /// Every selected computer grants settings:write (RN canWriteSettings, SettingsThreadsRouteScreen.tsx:86-88).
+    public var canWrite: Bool
 
     public init(
         autoResumeLimitedThreads: Bool,
         snoozeLimitedThreads: Bool,
         autoSettleOnMerge: Bool,
         inactiveDays: Int?,
-        mismatchLabels: [String]
+        mismatchLabels: [String],
+        canWrite: Bool = true
     ) {
         self.autoResumeLimitedThreads = autoResumeLimitedThreads
         self.snoozeLimitedThreads = snoozeLimitedThreads
         self.autoSettleOnMerge = autoSettleOnMerge
         self.inactiveDays = inactiveDays
         self.mismatchLabels = mismatchLabels
+        self.canWrite = canWrite
     }
 }
 
@@ -94,6 +98,15 @@ public protocol SettingsThreadHostSettingsServing: AnyObject {
     func load() async -> SettingsThreadHostSnapshot?
     func update(_ snapshot: SettingsThreadHostSnapshot) async
     func applyAutoSettleDefaults() async
+    /// The computers that refused the last write, one "label: reason" line each; nil when every write landed.
+    var lastWriteFailure: String? { get }
+    /// Identifies the computers the service reads now; a change means the page should read again.
+    var targetKey: String { get }
+}
+
+public extension SettingsThreadHostSettingsServing {
+    var lastWriteFailure: String? { nil }
+    var targetKey: String { "" }
 }
 
 public enum SettingsMicrophonePermission: String, Equatable, Sendable {

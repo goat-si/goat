@@ -104,6 +104,7 @@ async fn clipboard_rig() -> ClipboardRig {
     let desk = Arc::new(Desk::default());
     *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
     let mut engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+    engine.set_strict_input_guards(true);
     let board = Arc::new(FakeBoard {
         app_writes: app_writes.clone(),
         external: std::sync::atomic::AtomicI64::new(0),

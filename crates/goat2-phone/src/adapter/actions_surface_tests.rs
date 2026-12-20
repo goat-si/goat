@@ -27,6 +27,7 @@ async fn sidecar_open_url_and_clipboard_enforce_fail_closed_security_parity() {
     let act_dispatches = Arc::new(AtomicUsize::new(0));
     let flip_curtain_on_read = Arc::new(AtomicBool::new(false));
     let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock_path));
+    adapter.guard_toggles().set_block_sensitive_apps(true); // Tier A is opt-in (blockSensitiveApps).
     let curtain_srv = adapter.privacy_curtain();
 
     let obs_mode_srv = Arc::clone(&obs_mode);

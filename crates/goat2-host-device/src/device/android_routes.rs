@@ -805,10 +805,7 @@ mod tests {
         // Device support off: the route answers 403 and grants nothing.
         svc.configure(crate::device::DeviceConfigureInput {
             enabled: Some(false),
-            agent_access_enabled: None,
-            onboarding_completed: None,
-            block_sensitive_apps: None,
-            project_agent_access: None,
+            ..Default::default()
         })
         .await
         .unwrap();

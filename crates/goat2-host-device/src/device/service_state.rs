@@ -601,23 +601,4 @@ impl DeviceService {
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         guard.config.enable_device_support && !guard.shutting_down
     }
-
-    pub fn block_sensitive_apps(&self) -> bool {
-        self.block_sensitive_apps
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    pub fn set_block_sensitive_apps(&self, enabled: bool) {
-        self.block_sensitive_apps
-            .store(enabled, std::sync::atomic::Ordering::Release);
-        let phys = self
-            .inner
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .physical_ios
-            .clone();
-        if let Some(phys) = phys {
-            phys.set_block_sensitive_apps(enabled);
-        }
-    }
 }

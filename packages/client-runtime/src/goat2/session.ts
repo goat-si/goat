@@ -276,6 +276,8 @@ export type Goat2PhoneCapability =
 export const GOAT2_PHONE_CAPABILITIES_METHOD = "goat2.phoneCapabilities" as const;
 /** The paired host's `host_status.softDeleteReceipts` (true, false, or null before a status / from an older host). */
 export const GOAT2_SOFT_DELETE_RECEIPTS_METHOD = "goat2.softDeleteReceipts" as const;
+/** The paired host's `host_status.mobileRoutineCrud` (true, false, or null before a status / from an older host). */
+export const GOAT2_MOBILE_ROUTINE_CRUD_METHOD = "goat2.mobileRoutineCrud" as const;
 /** The paired host's `host_status.lanConnections` (Part 8 TS-4): `{ known: false }` before a status, else the status or null. */
 export const GOAT2_LAN_CONNECTIONS_METHOD = "goat2.lanConnections" as const;
 export const GOAT2_OPEN_MACHINE_METHOD = "goat2.openMachine" as const;
@@ -795,9 +797,8 @@ interface Goat2ServerSettingsInput {
   readonly disabledGlobalSkills: ReadonlyArray<string>;
 }
 
-// Every person switch the host reports is projected; a missing key would decode to the v1
-// default instead (cuaStrictInputGuards: false), so mobile showed the opposite of the host.
-// Absent keys take the GOAT 2 host defaults (crates/goat2-contracts/src/settings.rs).
+// Every person switch the host reports is projected, so mobile shows what the host runs. Absent
+// keys take the GOAT 2 host defaults (crates/goat2-contracts/src/settings.rs).
 function toV1ServerSettingsInput(
   hostSettings: HostSettings,
   keepsFavorites: boolean,
@@ -816,7 +817,7 @@ function toV1ServerSettingsInput(
         }
       : {}),
     enableCua: hostSettings.computerUseEnabled ?? true,
-    cuaStrictInputGuards: hostSettings.cuaStrictInputGuards ?? true,
+    cuaStrictInputGuards: hostSettings.cuaStrictInputGuards ?? false,
     finalConfirm: hostSettings.finalConfirm ?? false,
     enableAgentBrowserAccess: hostSettings.enableAgentBrowserAccess ?? true,
     blockedBrowserHosts: [...(hostSettings.blockedBrowserHosts ?? [])],
@@ -902,6 +903,7 @@ export const registerGoat2MemoryLibraryMethods = () => ({
 export const registerGoat2MachineMethods = () => ({
   [GOAT2_PHONE_CAPABILITIES_METHOD]: (wire: Wire) => readGoat2PhoneCapabilities(wire),
   [GOAT2_SOFT_DELETE_RECEIPTS_METHOD]: (wire: Wire) => Effect.sync(() => wire.softDeleteReceipts()),
+  [GOAT2_MOBILE_ROUTINE_CRUD_METHOD]: (wire: Wire) => wire.awaitMobileRoutineCrud(),
   [GOAT2_LAN_CONNECTIONS_METHOD]: (wire: Wire) => Effect.sync(() => wire.lanConnections()),
   [GOAT2_OPEN_MACHINE_METHOD]: (wire: Wire, input: unknown) =>
     openGoat2Machine(wire, input as OpenGoat2MachineInput),
@@ -1219,7 +1221,7 @@ export const makeGoat2RpcSession = (
       providerHandoff: false,
       settingsInput: {
         enableCua: true,
-        cuaStrictInputGuards: true,
+        cuaStrictInputGuards: false,
         finalConfirm: false,
         enableAgentBrowserAccess: true,
         blockedBrowserHosts: [],

@@ -128,12 +128,16 @@ public final class GitBranchesViewModel {
                 branches.append(entry)
             }
             nextCursor = page.nextCursor
+        } catch is CancellationError {
+            return
         } catch {
-            feedbackStore.recordFailure(
-                title: "Could not load more branches",
-                description: error.localizedDescription,
-                for: thread
-            )
+            if !feedbackStore.isRunning(for: thread) {
+                feedbackStore.recordFailure(
+                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
+                    description: error.localizedDescription,
+                    for: thread
+                )
+            }
         }
     }
 
@@ -147,16 +151,22 @@ public final class GitBranchesViewModel {
 
         isBusy = true
         defer { isBusy = false }
-        feedbackStore.dismiss(for: thread)
+        let token = feedbackStore.beginRunning(label: "Creating branch", for: thread)
         do {
             status = try await client.createThreadGitBranch(thread: thread, branchName: sanitized)
             newBranchName = ""
+            feedbackStore.recordStatusChange(for: thread)
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             return true
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return false
         } catch {
             feedbackStore.recordFailure(
-                title: "Could not create branch",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
-                for: thread
+                for: thread,
+                actionToken: token
             )
             return false
         }
@@ -171,19 +181,25 @@ public final class GitBranchesViewModel {
 
         isBusy = true
         defer { isBusy = false }
-        feedbackStore.dismiss(for: thread)
+        let token = feedbackStore.beginRunning(label: "Creating worktree", for: thread)
         do {
             status = try await client.createThreadGitWorktree(
                 thread: thread,
                 input: ThreadGitCreateWorktreeInput(baseBranch: baseBranch, newBranch: newBranch)
             )
             worktreeBranchName = ""
+            feedbackStore.recordStatusChange(for: thread)
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             return true
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return false
         } catch {
             feedbackStore.recordFailure(
-                title: "Could not create worktree",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
-                for: thread
+                for: thread,
+                actionToken: token
             )
             return false
         }
@@ -194,15 +210,21 @@ public final class GitBranchesViewModel {
         guard !isBranchDisabled(branch) else { return false }
         isBusy = true
         defer { isBusy = false }
-        feedbackStore.dismiss(for: thread)
+        let token = feedbackStore.beginRunning(label: "Switching branch", for: thread)
         do {
             status = try await client.checkoutThreadGitBranch(thread: thread, branchName: branch.name)
+            feedbackStore.recordStatusChange(for: thread)
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             return true
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return false
         } catch {
             feedbackStore.recordFailure(
-                title: "Could not switch branch",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
-                for: thread
+                for: thread,
+                actionToken: token
             )
             return false
         }

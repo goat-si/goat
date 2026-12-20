@@ -100,10 +100,7 @@ async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
                 continue;
             }
         };
-        let input = NewInput {
-            creation_source: Some(CreationSource::Server),
-            ..NewInput::system(wake.text.clone(), wake.request_id.clone())
-        };
+        let input = NewInput::system(wake.text.clone(), wake.request_id.clone());
         let make = |reply| Msg::BoardWake(input, wake.urgent, reply);
         let asked = crate::core::commands::ask(h, &wake.thread.clone(), make).await;
         if let Ok(ack) = asked {
@@ -141,7 +138,7 @@ impl BoardEffects for Listener {
 impl Actor {
     /// [Msg::BoardWake]: automatic, admitted once per request id, never releasing a Stop or usage-limit
     /// hold. A board with a wake still queued keeps that one row (made urgent by an urgent wake).
-    /// Only an urgent wake, or any wake during a goal run, steers into a running turn; any other
+    /// Urgent deliveries (including direct owner updates) and goal wakes may steer. Any other
     /// waits for the turn to end, so a working turn is not interrupted.
     pub(super) async fn board_wake(
         &mut self,
@@ -151,6 +148,8 @@ impl Actor {
         if let Some(ack) = self.prior_wake(&input.client_request_id).await? {
             return Ok(ack);
         }
+        // Local and peer deliveries share the same automatic queue and restart marker.
+        input.creation_source = Some(CreationSource::Server);
         let mut queued = self.pending().into_iter();
         let joins = queued.find(|q| thread_rules::same_board_wake(q, &input.text));
         if let Some(q) = joins.filter(|_| !self.bot_conversation) {

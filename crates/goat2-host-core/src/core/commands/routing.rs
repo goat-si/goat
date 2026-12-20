@@ -579,7 +579,7 @@ pub(super) async fn handle_read_command(host: &Host, key: String, frame: Command
         return crate::mcp::remote_dispatch::ui_new_thread_options(host, machine)
             .await
             .map(|options| CommandValue {
-                machine_new_thread_options: Some(options),
+                machine_new_thread_options: Some(Box::new(options)),
                 ..CommandValue::default()
             })
             .map_err(|refusal| refusal.error);

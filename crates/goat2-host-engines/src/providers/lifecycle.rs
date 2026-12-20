@@ -398,14 +398,14 @@ impl Providers {
     ) -> Option<Result<CommandValue, SetupRefusal>> {
         let auth = |r: Result<ProviderAuthState, ProviderRefusal>| {
             r.map(|s| CommandValue {
-                auth_state: Some(s),
+                auth_state: Some(Box::new(s)),
                 ..Default::default()
             })
             .map_err(SetupRefusal::Passing)
         };
         let install = |r: Result<ProviderInstallState, ProviderRefusal>| {
             r.map(|s| CommandValue {
-                install_state: Some(s),
+                install_state: Some(Box::new(s)),
                 ..Default::default()
             })
             .map_err(SetupRefusal::Plain)
@@ -419,7 +419,7 @@ impl Providers {
                 .auth_start(host, instance_id.as_str(), method_id)
                 .await
                 .map(|(s, created)| CommandValue {
-                    auth_state: Some(s),
+                    auth_state: Some(Box::new(s)),
                     auth_flow_created: Some(created),
                     ..Default::default()
                 })

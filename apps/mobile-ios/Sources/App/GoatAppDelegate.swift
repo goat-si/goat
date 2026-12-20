@@ -14,7 +14,8 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         self.bootstrap = GoatAppBootstrap(
             identity: .current(),
             protectedDataGate: ProtectedDataGate(),
-            taskRunner: UIKitSuspensionBackgroundTaskRunner.shared
+            taskRunner: UIKitSuspensionBackgroundTaskRunner.shared,
+            postCutoverHook: GoatAppBootstrap.rnPreferencesCutover
         )
         super.init()
     }
@@ -30,6 +31,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     public func applicationWillResignActive(_ application: UIApplication) {
+        ComposerDraftStore.live.flushIfPending()
         bootstrap.suspensionDriver.handleWillResignActive()
     }
 

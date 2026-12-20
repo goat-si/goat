@@ -8,48 +8,79 @@ struct WorkspacePadShell: View {
     @Environment(\.goatPalette) private var palette
     let viewModel: WorkspaceViewModel
     let collapsed: Bool
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var columnVisibility: NavigationSplitViewVisibility = WorkspaceSidebarChoice.visible
+    /// Bumped when the split view must be told the suppressed visibility again.
+    @State private var visibilityReasserts = 0
 
     var body: some View {
         @Bindable var navigator = viewModel.navigator
+        // Read here so a change re-renders the split view with the suppressed visibility; the binding's getter runs
+        // outside `body`, where Observation does not track it.
+        let suppressed = viewModel.inspectorSuppressesSidebar
+        let _ = visibilityReasserts
         if collapsed {
             NavigationStack(path: $navigator.path) {
                 primaryColumn
                     .goatRouteDestinations()
             }
         } else {
-            NavigationSplitView(columnVisibility: $columnVisibility) {
+            NavigationSplitView(columnVisibility: splitVisibility(suppressed: suppressed)) {
                 primaryColumn
                     .toolbar(removing: .sidebarToggle)
+                    .navigationSplitViewColumnWidth(
+                        min: WorkspaceInspectorLayout.listPaneMinWidth,
+                        ideal: listPaneWidth,
+                        max: max(WorkspaceInspectorLayout.listPaneMaxWidth, listPaneWidth)
+                    )
             } detail: {
                 // The first workspace page is the detail column's root, with no Back to the empty detail: RN
                 // detaches the empty screen while a page is open (`createWorkspaceStackNavigator.ios.tsx:401-403`).
                 NavigationStack(path: detailTail) {
                     detailRoot
-                    .toolbar {
-                        ToolbarItem(placement: .navigation) {
-                            Button {
-                                withAnimation {
-                                    columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+                        .toolbar {
+                            ToolbarItem(placement: .navigation) {
+                                Button {
+                                    withAnimation {
+                                        columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility)
+                                    }
+                                } label: {
+                                    Image(systemName: "sidebar.left")
                                 }
-                            } label: {
-                                Image(systemName: "sidebar.left")
+                                .accessibilityLabel("Toggle sidebar")
                             }
-                            .accessibilityLabel("Toggle sidebar")
                         }
-                    }
-                    .goatRouteDestinations()
+                        .goatRouteDestinations()
                 }
             }
             .navigationSplitViewStyle(.balanced)
+            // The split view's own trailing column, as RN's UIKit inspector column is the split controller's
+            // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
+            .workspaceFilesInspector(viewModel)
         }
+    }
+
+    /// RN's list column width for this window (`createWorkspaceStackNavigator.ios.tsx:314,373-377`).
+    private var listPaneWidth: CGFloat {
+        WorkspaceInspectorLayout.listPaneWidth(viewportWidth: viewModel.inspectorViewportWidth)
+    }
+
+    /// The person's sidebar choice, except while the inspector needs the room (RN suppresses the sidebar without
+    /// changing the person's choice, `lib/layout.ts:308-322`).
+    private func splitVisibility(suppressed: Bool) -> Binding<NavigationSplitViewVisibility> {
+        Binding(
+            get: { WorkspaceSidebarChoice.shown(preferred: columnVisibility, suppressed: suppressed) },
+            set: {
+                if WorkspaceSidebarChoice.needsReassert(written: $0, suppressed: suppressed) { visibilityReasserts += 1 }
+                columnVisibility = WorkspaceSidebarChoice.afterWrite($0, preferred: columnVisibility, suppressed: suppressed)
+            }
+        )
     }
 
     @ViewBuilder
     private var detailRoot: some View {
         if let first = viewModel.navigator.path.first {
             GoatRouteView(route: first)
-                .id(first)
+                .id(first.screenIdentity)
         } else {
             WorkspaceEmptyDetail(
                 slot: viewModel.navigator.activeSlot,

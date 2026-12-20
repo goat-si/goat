@@ -9,7 +9,7 @@ import { packDirectoryToAsar } from "../../apps/desktop/scripts/pack-app-asar.ts
 import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
-  GOAT2_PEN_BINARY,
+  GOAT2_PEN_BINARIES,
   GOAT2_SERVER_HELPERS,
   cliArchiveFileName,
   cliArchiveStem,
@@ -117,7 +117,7 @@ async function seedFullMockMacApp(
   await writeFile(join(appDir, "Contents", "Helpers", "GOAT 2 Computer Use (Nightly).app", "Contents", "Info.plist"), "helper");
   const asarHash = await stageAppAsarWithChunks(appDir, chunks);
   const machBuf = buildMinimalMachOBuffer("arm64");
-  for (const bin of [...GOAT2_CLI_BINARIES, "hc", GOAT2_PEN_BINARY]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...GOAT2_PEN_BINARIES]) {
     await writeFile(join(appDir, "Contents", "Resources", "bin", bin), machBuf);
   }
   await writeFile(join(appDir, "Contents", "Resources", "release-public-key.pem"), TEST_PUB_PEM, "utf8");
@@ -186,19 +186,19 @@ function mockMacVerifyRunner(cacheMode: "valid" | "missing-chunk" | "stray" | "w
       const rootDir = join(dest, cliStem);
       await mkdir(rootDir, { recursive: true });
       const machBuf = buildMinimalMachOBuffer("arm64");
-      for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, "hc"]) await writeFile(join(rootDir, bin), machBuf, { mode: 0o755 });
+      for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, "hc"]) await writeFile(join(rootDir, bin), machBuf, { mode: 0o755 });
       await writeFile(join(rootDir, "LICENSE"), "MIT\n");
       await writeFile(join(rootDir, "NOTICE"), "Notice\n");
       await writeFile(join(rootDir, "runtime-manifest.json"), JSON.stringify({
         schemaVersion: 1, version: NIGHTLY_VERSION, channel: "nightly", commit: TEST_SHA,
-        platform: "darwin", arch: "arm64", binaries: [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY],
+        platform: "darwin", arch: "arm64", binaries: [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES],
       }));
       await seedServerPieces(rootDir, "darwin", "arm64", machBuf, TEST_PUB_PEM);
       return { exitCode: 0, stdout: "", stderr: "" };
     }
     if (program.endsWith("/node")) return { exitCode: 0, stdout: "v26.12.1\n", stderr: "" };
     if (program.endsWith("/hc")) return { exitCode: 0, stdout: "hc 0.1.22\n", stderr: "" };
-    if (program.endsWith("/goat2-pen")) return { exitCode: 0, stdout: `pen ${NIGHTLY_VERSION}\n`, stderr: "" };
+    if (program.endsWith("/goat2-pen") || program.endsWith("/goat2-pen-rust")) return { exitCode: 0, stdout: `pen ${NIGHTLY_VERSION}\n`, stderr: "" };
     if (program.endsWith("/goat2-host")) return { exitCode: 0, stdout: JSON.stringify({ version: `goat2-v${NIGHTLY_VERSION}` }), stderr: "" };
     return { exitCode: 0, stdout: "ok\n", stderr: "" };
   };
@@ -260,7 +260,7 @@ describe("packageMacRelease pre-notarization compile cache and hygiene checks (P
     const binDir = join(resDir, "bin");
     await mkdir(binDir, { recursive: true });
     await writeFile(join(appPath, "Contents", "Info.plist"), "<plist version=\"1.0\"><dict/></plist>");
-    for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, "hc"]) {
+    for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, "hc"]) {
       await writeFile(join(binDir, bin), `#!/bin/sh\necho ${bin}\n`, { mode: 0o755 });
     }
     await mkdir(join(resDir, "herdr-core"), { recursive: true });

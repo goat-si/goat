@@ -114,6 +114,8 @@ public enum ThreadWorkLogMetrics {
     public static let rowGap: CGFloat = 1
     public static let blockBottomMargin: CGFloat = 4
     public static let groupMaxHeight: CGFloat = 256
+    /// RN `ThreadWorkLog` reasoning-only group detail (`max-h-96`, `thread-work-log.tsx:587`).
+    public static let reasoningGroupMaxHeight: CGFloat = 384
     public static let groupEdgeFadeHeight: CGFloat = 12
     public static let detailMaxHeight: CGFloat = 240
     public static let detailIndent: CGFloat = 28
@@ -224,7 +226,8 @@ extension ThreadFeedActivity {
         case .subagent: return .fanout
         case .fileChange: return .diff
         case .approvalRequest: return .symbol("lock")
-        case .notification, .handoff, .humanHandoff: return .symbol("bubble.left")
+        // RN draws a question with the message icon (`lib/threadActivityIcons.ts:77-80`).
+        case .notification, .handoff, .humanHandoff, .userInputRequest: return .symbol("bubble.left")
         case .systemNotice: return .symbol("exclamationmark.triangle")
         default: break
         }

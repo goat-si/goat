@@ -682,6 +682,302 @@
       ],
       "type": "string"
     },
+    "AppEventAttemptOutcome": {
+      "description": "What happened to one app event for one routine.",
+      "oneOf": [
+        {
+          "const": "started",
+          "description": "A run started for this event.",
+          "type": "string"
+        },
+        {
+          "const": "joined",
+          "description": "The event joined a run that was already waiting (coalesced).",
+          "type": "string"
+        },
+        {
+          "const": "filtered",
+          "description": "The routine's filters did not match.",
+          "type": "string"
+        },
+        {
+          "const": "duplicate",
+          "description": "The same event was seen before.",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "Nothing ran on purpose (a gate script said there was nothing to do, or a source overflow).",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "Refused: sender not allowed, unverified, loop guard, or permission revoked before the run.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The run could not be started.",
+          "type": "string"
+        }
+      ]
+    },
+    "AppEventAttemptView": {
+      "description": "One recorded app event attempt of a routine (newest first, at most 200 per routine).",
+      "properties": {
+        "eventType": {
+          "type": "string"
+        },
+        "firingId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/AppEventAttemptOutcome"
+        },
+        "provider": {
+          "$ref": "#/$defs/AppEventProvider"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "receivedAt": {
+          "type": "string"
+        },
+        "summary": {
+          "description": "A short redacted summary of the event (sender and first words), never the full text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "taskId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "taskId",
+        "provider",
+        "eventType",
+        "receivedAt",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "AppEventCatalogItem": {
+      "description": "One connection that can trigger app event routines on this host.",
+      "properties": {
+        "accountId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "connectionId": {
+          "type": "string"
+        },
+        "eventTypes": {
+          "description": "Event types this connection produces, such as `message` or `pull_request`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "label": {
+          "description": "Human label of the connection (workspace, bot handle, endpoint or repository).",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/AppEventProvider"
+        },
+        "transport": {
+          "$ref": "#/$defs/AppEventTransport"
+        },
+        "unavailableReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "connectionId",
+        "label",
+        "eventTypes",
+        "transport",
+        "available"
+      ],
+      "type": "object"
+    },
+    "AppEventProvider": {
+      "description": "Where an app event comes from.",
+      "oneOf": [
+        {
+          "enum": [
+            "slack",
+            "discord",
+            "telegram"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "Inbound email through a gateway webhook endpoint (an email relay).",
+          "type": "string"
+        },
+        {
+          "const": "github",
+          "description": "Repository events through a gateway webhook endpoint (instant).",
+          "type": "string"
+        },
+        {
+          "const": "sidecar",
+          "description": "An external bot sidecar slot on this host.",
+          "type": "string"
+        },
+        {
+          "const": "connector",
+          "description": "A connected app connector.",
+          "type": "string"
+        }
+      ]
+    },
+    "AppEventSourceConfig": {
+      "additionalProperties": false,
+      "description": "Provider-specific filters of an app event trigger. Every field is optional; a field that does\nnot apply to the provider is refused when the routine is saved.",
+      "properties": {
+        "allowedSenders": {
+          "description": "Email: senders allowed to trigger (`alice@example.com` or `@example.com`). Empty or\nomitted: the routine's rule file under the data folder is used; no rule rejects every email.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "branches": {
+          "description": "GitHub: only these branches (push and pull request base).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "channelIds": {
+          "description": "Chat: only these channel or chat ids. Omitted: every channel the connection may read.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "emoji": {
+          "description": "Chat: only reactions with one of these emoji names.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "keywords": {
+          "description": "Chat: only messages containing one of these words (case-insensitive).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recipientFilter": {
+          "description": "Email: only mail sent to this address.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repositories": {
+          "description": "GitHub: only these `owner/repo` repositories.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "requireVerifiedAuth": {
+          "description": "Email: only mail whose sender authentication the relay attested inside a signed request.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "selfAddress": {
+          "description": "Email: the bot's own address; mail from it never triggers.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subjectContains": {
+          "description": "Email: only subjects containing this text (case-insensitive).",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppEventTransport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "GitHub: `push` (gateway webhook, instant). Omitted: push."
+        }
+      },
+      "type": "object"
+    },
+    "AppEventTransport": {
+      "description": "How events reach this host. Hosts offer `push` (events arrive as they happen); `poll` is\nreserved for polled sources and is refused on save until a host offers one.",
+      "enum": [
+        "push",
+        "poll"
+      ],
+      "type": "string"
+    },
     "AppearanceLayoutSlots": {
       "additionalProperties": false,
       "description": "Typed, additive layout slots an agent may set with `appearance.theme_set` `layout`. Every slot is\noptional; an absent slot is today's look. Decoded strictly on input; persisted copies are read\nleniently ([AppearanceLayoutSlots::from_lenient_value]) so a value from a newer build is dropped,\nnever a reason to refuse the settings file.",
@@ -6864,6 +7160,37 @@
           ],
           "description": "Result of `list_acp_registry_sessions`."
         },
+        "appEventAttempt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppEventAttemptView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `test_app_event_task`: the attempt the test event produced."
+        },
+        "appEventAttempts": {
+          "description": "Result of `list_app_event_attempts`.",
+          "items": {
+            "$ref": "#/$defs/AppEventAttemptView"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "appEventCatalog": {
+          "description": "Result of `list_app_event_catalog`.",
+          "items": {
+            "$ref": "#/$defs/AppEventCatalogItem"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "appearance": {
           "$ref": "#/$defs/ClientAppearanceSettings",
           "description": "Result of `read_appearance` and `update_appearance`: this machine's appearance settings\n(`<dataDir>/settings/client.json`) as saved, agent-owned `environmentTheme` and\n`machineColor` included. Absent-only; null is invalid."
@@ -7779,6 +8106,10 @@
         "scheduledTaskRun": {
           "$ref": "#/$defs/ScheduledTaskRunResult",
           "description": "Result of `run_scheduled_task`."
+        },
+        "scheduledTaskWebhookRotation": {
+          "$ref": "#/$defs/RotateWebhookTokenResult",
+          "description": "Result of `rotate_scheduled_task_webhook_token`."
         },
         "scheduledTasks": {
           "description": "Result of `list_scheduled_tasks`.",
@@ -13884,8 +14215,8 @@
           "type": "boolean"
         },
         "cuaStrictInputGuards": {
-          "default": true,
-          "description": "Whether strict computer-use input guards (paste block, chat send confirmation, table-cell\nedit guard) are enforced on this host (default true; persisted in settings.json) (`DF-411`).",
+          "default": false,
+          "description": "Whether strict computer-use input guards (paste block, chat send confirmation, table-cell\nedit guard) are enforced on this host (opt-in, default false; persisted in settings.json).",
           "type": "boolean"
         },
         "cursorNameLabel": {
@@ -20010,6 +20341,21 @@
         }
       ]
     },
+    "PenImplBlocked": {
+      "description": "Why the selected Rust implementation is not running (`host_status.penImpl.blocked`, Phase 4a-2). The host's\ndiagnostics name the precise reason.",
+      "oneOf": [
+        {
+          "const": "binaryMissing",
+          "description": "This machine has no `goat2-pen-rust` (beside the host, on PATH or in `~/.local/bin`): Pen stays off.",
+          "type": "string"
+        },
+        {
+          "const": "notRunning",
+          "description": "No Rust daemon has passed the health check yet: it is starting, it failed, or the host waits because another\nPen node holds this machine (a Go daemon or service, or a stopped node).",
+          "type": "string"
+        }
+      ]
+    },
     "PenImplChoice": {
       "description": "Which Pen 2 implementation a host runs: Go `goat2-pen` (the default) or the opt-in Rust `goat2-pen-rust`.",
       "enum": [
@@ -20043,6 +20389,17 @@
       "properties": {
         "active": {
           "$ref": "#/$defs/PenImplChoice"
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PenImplBlocked"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set only while Rust is selected and not running, so the UI never reports Rust as running when it is not;\nomitted otherwise (Go selected, or a healthy Rust daemon)."
         },
         "source": {
           "$ref": "#/$defs/PenImplSource"
@@ -27171,6 +27528,30 @@
         }
       ]
     },
+    "RotateWebhookTokenResult": {
+      "description": "Outcome of `rotate_scheduled_task_webhook_token`: the signed webhook routine with its new signing\nsecret in place (its URL token unchanged).\n\n`webhook_secret_once` carries the new plaintext signing secret only in the live reply to the\nrequest that minted it. The host never stores it: the routine keeps a digest, and the\nclientRequestId receipt keeps this result with `webhook_secret_once: None` and\n`secret_already_revealed: true`, so a retry, a duplicate request or a crash recovery answers\nwithout the secret and never mints a second one.",
+      "properties": {
+        "secretAlreadyRevealed": {
+          "type": "boolean"
+        },
+        "task": {
+          "$ref": "#/$defs/ScheduledTaskView"
+        },
+        "webhookSecretOnce": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "task",
+        "secretAlreadyRevealed"
+      ],
+      "type": "object"
+    },
     "RunAccepted": {
       "description": "`run.accepted`: the engine acknowledged the turn. On restart, a run with `run.accepted` or\nany item/request settles as `interrupted`; a run with only `run.started` settles as\n`unknown` and is never re-sent automatically.",
       "properties": {
@@ -27646,6 +28027,76 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Runs when an event happens in a connected app (email, chat, repository, sidecar,\nconnector). The event reaches the prompt only inside a nonce-delimited untrusted frame.",
+          "properties": {
+            "accountId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "coalesceWindowSeconds": {
+              "description": "Collect events for this many seconds into one run (at most 20 events). Omitted or 0:\nrun per event.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "config": {
+              "$ref": "#/$defs/AppEventSourceConfig",
+              "default": {}
+            },
+            "connectionId": {
+              "description": "The connection the event comes from: a chat connection, a gateway webhook endpoint\n(email, GitHub push), a sidecar slot or a connector id. See `list_app_event_catalog`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "eventType": {
+              "description": "Event type, such as `message`, `app_mention`, `pull_request` or `*` for every type.",
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "filters": {
+              "description": "JSON-path filters over the event payload (`body.<path>`), all must match.",
+              "items": {
+                "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+              },
+              "maxItems": 16,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "provider": {
+              "$ref": "#/$defs/AppEventProvider"
+            },
+            "sameConversation": {
+              "default": false,
+              "description": "Keep one chat per source conversation instead of one per run.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "app_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "provider",
+            "connectionId",
+            "eventType"
           ],
           "type": "object"
         }
@@ -40587,6 +41038,10 @@
         },
         "machineInvite": {
           "description": "True when this host answers `machine_invite_create` and `machine_join_invite` (Pen 2 desktop-to-desktop\ninvite token pairing). Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "mobileRoutineCrud": {
+          "description": "This host lets a paired owner phone create, edit and delete scheduled tasks and\nrotate a webhook routine's token (`create_scheduled_task`, `update_scheduled_task`\nbeyond `enabled`, `delete_scheduled_task`, `rotate_scheduled_task_webhook_token`\nwith `orchestration:operate` and `settings:write`). Phones offer those controls only\nwhen this is true. Omitted when false, which is also what a host before it sends.",
           "type": "boolean"
         },
         "penImpl": {

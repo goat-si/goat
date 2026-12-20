@@ -94,9 +94,16 @@ public enum ThreadTurnArtifactProjection {
 enum GoatMcpToolName {
     private static let serverAliases: Set<String> = ["goat", "goatdirect", "goat-direct", "goat_direct", "t3-code", "t3_code", "t3code"]
 
+    /// The old pattern \s+(?:complete|completed)\s*$ retried \s+ from every space of a long run, which was quadratic. A
+    /// match can only start where a run of whitespace starts, so the lookbehind skips the other starts and the possessive
+    /// quantifiers never give back: the same matches (ICU's own \s and end anchor), one pass per run.
+    static func withoutCompletionSuffix(_ name: String) -> String {
+        name.replacingOccurrences(of: #"(?<!\s)\s++(?:complete|completed)\s*+$"#, with: "",
+                                  options: [.regularExpression, .caseInsensitive])
+    }
+
     static func isGoatCall(_ toolName: String) -> Bool {
-        var label = toolName.replacingOccurrences(of: #"\s+(?:complete|completed)\s*$"#, with: "", options: [.regularExpression, .caseInsensitive])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var label = withoutCompletionSuffix(toolName).trimmingCharacters(in: .whitespacesAndNewlines)
         if let run = captures(#"^(?:Run|Running|Ran) (mcp_\S+?)\??$"#, in: label, caseInsensitive: false)?.first { label = run }
         if label == "goat_call" { return true }
         if let parts = captures(#"^mcp__(.+?)__(.+)$"#, in: label, caseInsensitive: true), parts.count == 2 {

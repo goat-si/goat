@@ -97,13 +97,10 @@ enum DevicePreviewFixtures {
         DevicePreviewFrame(seq: seq, width: width, height: height, imageData: png(width: width, height: height))
     }
 
-    /// Waits (bounded, by yielding) until the client really holds the device's stream, so emitted events arrive.
+    /// Waits until the client really holds the device's stream, so emitted events arrive. Bounded by wall time
+    /// (`waitUntilPolled`), not by a count of yields, so a slow runner does not fail it early.
     static func waitForStream(_ client: PreviewDevicePreviewClient, key: String) async {
-        for _ in 0..<20_000 {
-            if await client.openStreamKeys.contains(key) { return }
-            await Task.yield()
-        }
-        XCTFail("Stream for \(key) never opened")
+        await waitUntilPolled("stream for \(key) opened") { await client.openStreamKeys.contains(key) }
     }
 }
 

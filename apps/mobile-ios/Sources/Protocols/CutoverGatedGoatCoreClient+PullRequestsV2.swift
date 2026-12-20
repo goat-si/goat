@@ -166,3 +166,29 @@ extension CutoverGatedGoatCoreClient {
         return try await underlying.setThreadPullRequestWatch(thread: thread, pullRequestURL: pullRequestURL, watching: watching)
     }
 }
+
+extension CutoverGatedGoatCoreClient: PullRequestRoutingVerifying {
+    public var supportsPullRequestRoutingVerification: Bool {
+        cutoverGate.allowsClientStartupSync
+            ? ((underlying as? any PullRequestRoutingVerifying)?.supportsPullRequestRoutingVerification == true)
+            : false
+    }
+
+    public func loadPullRequestRoutingOrigin(target: GoatPullRequestTarget) async throws -> PullRequestRoutingOriginIdentity? {
+        try await ensureCutoverAllowed(operation: "verifying pull request routing origin")
+        guard let verifier = underlying as? any PullRequestRoutingVerifying else { return nil }
+        return try await verifier.loadPullRequestRoutingOrigin(target: target)
+    }
+
+    public func loadPullRequestRoutingIdentity(environmentID: String, host: String) async throws -> PullRequestRoutingAccountIdentity? {
+        try await ensureCutoverAllowed(operation: "verifying pull request routing identity")
+        guard let verifier = underlying as? any PullRequestRoutingVerifying else { return nil }
+        return try await verifier.loadPullRequestRoutingIdentity(environmentID: environmentID, host: host)
+    }
+
+    public func reportPullRequestRoutedState(target: GoatPullRequestTarget, state: PrState, isDraft: Bool) async {
+        guard (try? await ensureCutoverAllowed(operation: "reporting pull request state")) != nil,
+              let verifier = underlying as? any PullRequestRoutingVerifying else { return }
+        await verifier.reportPullRequestRoutedState(target: target, state: state, isDraft: isDraft)
+    }
+}

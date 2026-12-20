@@ -288,3 +288,60 @@ fn element_not_actionable_rows_switch_route_and_never_retry() {
         RecoveryAction::UseDifferentTool
     );
 }
+
+#[test]
+fn denylist_input_cancelled_hyprland_abi_and_fresh_view_routing() {
+    // Tier 1 HardBlocks
+    for code in [
+        "computer_denylist_refused",
+        "hard_denied_app",
+        "app_excluded",
+    ] {
+        assert_eq!(
+            classify_refusal_tier(Some(code), "app_excluded"),
+            RefusalTier::HardBlock,
+            "{code}"
+        );
+        assert_eq!(
+            recovery_action_for_refusal_code(Some(code)),
+            RecoveryAction::AskUser,
+            "{code}"
+        );
+    }
+    assert!(static_app_error_text("app_excluded").is_some());
+
+    assert_eq!(
+        classify_refusal_tier(Some("input_cancelled"), "stopped_by_person"),
+        RefusalTier::HardBlock
+    );
+    assert_eq!(
+        recovery_action_for_refusal_code(Some("input_cancelled")),
+        RecoveryAction::Stop
+    );
+
+    // Tier 2 PassThrough: Hyprland >= 0.57 plugin ABI mismatch
+    for code in ["linux_hyprland_plugin_abi", "linux-hyprland-plugin-abi"] {
+        assert_eq!(
+            classify_refusal_tier(Some(code), "unavailable"),
+            RefusalTier::PassThrough,
+            "{code}"
+        );
+        let guidance = pass_through_guidance(code);
+        assert_eq!(guidance.recovery_action, RecoveryAction::UseDifferentTool);
+        assert!(
+            guidance.next_step.contains("window->backend().pid()")
+                && guidance.next_step.contains("0.57"),
+            "{guidance:?}"
+        );
+    }
+
+    // Tier 2 PassThrough: inter_field_fresh_view_blocked
+    assert_eq!(
+        classify_refusal_tier(Some("inter_field_fresh_view_blocked"), "stale_reference"),
+        RefusalTier::PassThrough
+    );
+    let fresh = pass_through_guidance("inter_field_fresh_view_blocked");
+    assert_eq!(fresh.recovery_action, RecoveryAction::UseDifferentTool);
+    assert_eq!(fresh.next_call, Some("await app.observe()"));
+    assert_ne!(fresh, pass_through_guidance("future_unknown_code_xyz"));
+}

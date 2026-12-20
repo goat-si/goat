@@ -12,6 +12,8 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
     case invalidPairingInput(reason: String)
     /// Backend/RPC failure returned from Rust core.
     case rpcFailure(message: String)
+    case mcpAppRefused(reason: String)
+    case remoteOutdated
 
     public var errorDescription: String? {
         switch self {
@@ -25,6 +27,19 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
             return reason
         case .rpcFailure(let message):
             return message
+        case .mcpAppRefused(let reason):
+            // RN `McpAppRequestError.message` (`packages/contracts/src/mcpApps.ts:78-93`); an unknown reason reads as a failed request.
+            switch reason {
+            case "not-an-app": return "This tool call has no MCP app."
+            case "provider-unsupported": return "This thread's provider cannot run MCP app requests."
+            case "session-stopped":
+                return "The app's thread is not running. Send a message in the thread that created it to use the app again."
+            case "tool-not-callable": return "This app cannot call that tool."
+            case "unsupported-content": return "Only text and structured content are supported."
+            default: return "The app's MCP server request failed."
+            }
+        case .remoteOutdated:
+            return "The remote machine needs an update."
         }
     }
 }
@@ -74,6 +89,10 @@ public struct MachineSummary: Identifiable, Sendable, Equatable, Hashable {
     public let activeThreadCount: Int
     public let hostAddress: String
     public let latencyMillis: Int?
+    /// Cached per-machine counts from Rust `shell_summary` for non-live machines (`R7-06`, RN `useFleetMachines.ts:317-366`).
+    /// Nil for live machines (whose counts come from live host frames) or when unavailable.
+    public let waitingCount: Int?
+    public let runningCount: Int?
 
     public init(
         id: String,
@@ -83,7 +102,9 @@ public struct MachineSummary: Identifiable, Sendable, Equatable, Hashable {
         activeThreadCount: Int,
         routeKind: ConnectionRouteKind? = nil,
         hostAddress: String = "",
-        latencyMillis: Int? = nil
+        latencyMillis: Int? = nil,
+        waitingCount: Int? = nil,
+        runningCount: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -93,6 +114,8 @@ public struct MachineSummary: Identifiable, Sendable, Equatable, Hashable {
         self.activeThreadCount = activeThreadCount
         self.hostAddress = hostAddress
         self.latencyMillis = latencyMillis
+        self.waitingCount = waitingCount
+        self.runningCount = runningCount
     }
 }
 
@@ -103,62 +126,51 @@ public enum BotActivityState: String, Sendable, Equatable, Codable {
     case offline
 }
 
-public struct BotScheduleSummary: Sendable, Equatable, Hashable {
-    public let cadenceLabel: String
-    public let nextRunLabel: String
-    public let isEnabled: Bool
-    public let lastOutcomeLabel: String
-
-    public init(
-        cadenceLabel: String,
-        nextRunLabel: String,
-        isEnabled: Bool,
-        lastOutcomeLabel: String
-    ) {
-        self.cadenceLabel = cadenceLabel
-        self.nextRunLabel = nextRunLabel
-        self.isEnabled = isEnabled
-        self.lastOutcomeLabel = lastOutcomeLabel
-    }
-}
-
 public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let name: String
     public let roleSummary: String
-    public let machineName: String
+    /// The machine the bot lives on (RN roster `environmentId`); the view names it from the workspace's machines.
+    public let machineID: String
     public let activityState: BotActivityState
+    /// The bot's own conversation waits on the person (RN `isThreadWaitingForUser`, BotsTabScreen.rosterStatus.ts:30-38).
     public let needsYou: Bool
     public let unreadCount: Int
     public let activeThreadID: String?
     public let isOwnedAgent: Bool
-    public let defaultModelLabel: String
-    public let scheduleSummary: BotScheduleSummary?
+    /// Asks the bot owns that wait on the person (RN `countBotOwnedAsks`, BotsTabScreen.tsx:485-492).
+    public let ownedAskCount: Int
+    /// When the bot's current run started (RN `resolveWorkingStartedAtMs`, BotsTabScreen.rosterStatus.ts:40-65).
+    public let workingStartedAt: Date?
+    /// The latest answer in the bot's conversation, as markdown (RN `source.latestAnswerExcerpt`).
+    public let latestAnswerExcerpt: String?
 
     public init(
         id: String,
         name: String,
         roleSummary: String,
-        machineName: String,
+        machineID: String,
         activityState: BotActivityState,
         needsYou: Bool,
         unreadCount: Int,
         activeThreadID: String?,
         isOwnedAgent: Bool = true,
-        defaultModelLabel: String = "Default",
-        scheduleSummary: BotScheduleSummary? = nil
+        ownedAskCount: Int = 0,
+        workingStartedAt: Date? = nil,
+        latestAnswerExcerpt: String? = nil
     ) {
         self.id = id
         self.name = name
         self.roleSummary = roleSummary
-        self.machineName = machineName
+        self.machineID = machineID
         self.activityState = activityState
         self.needsYou = needsYou
         self.unreadCount = unreadCount
         self.activeThreadID = activeThreadID
         self.isOwnedAgent = isOwnedAgent
-        self.defaultModelLabel = defaultModelLabel
-        self.scheduleSummary = scheduleSummary
+        self.ownedAskCount = ownedAskCount
+        self.workingStartedAt = workingStartedAt
+        self.latestAnswerExcerpt = latestAnswerExcerpt
     }
 }
 
@@ -211,6 +223,9 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let previewText: String
     /// When the thread last changed (`FfiThreadSummary.updated_at_ms`); the row formats it. Nil when unknown.
     public let updatedAt: Date?
+    /// The thread's provider driver (RN `runtime.providerInstanceId ?? modelSelection.instanceId` resolved to its driver,
+    /// e.g. "codex"); nil when the client does not send it (e.g. `FfiThreadSummary` cache records do not carry it).
+    public let providerID: String?
     /// The host status (`FfiThreadSummary.status`).
     public let status: ThreadListStatus
     /// The host project id (`FfiThreadSummary.project_id`).
@@ -223,6 +238,18 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public private(set) var isPinned: Bool
     public private(set) var isArchived: Bool
     public let isOwnedAgent: Bool
+    /// True when the card is a bot's session thread (`kind == "bot"` / `botId != nil`).
+    public let botSession: Bool?
+    /// Host `botWorkKind` (`"coding"` / `"general"`), nil when absent.
+    public let botWorkKind: String?
+    /// Origin launcher kind or thread id from `launchedBy`, nil when started directly.
+    public let launchedBy: String?
+    /// Parent thread id from `parent.threadId` or `launchedBy.threadId`.
+    public let lineageParentThreadID: String?
+    /// Lineage relationship kind (`parent.relationship` / `launchedBy.kind`), nil when absent.
+    public let lineageRelationship: String?
+    /// Main thread id for a side chat (`sideChatOf`), nil when not a side chat.
+    public let sideChatOfThreadID: String?
 
     public var runState: ThreadRunState { status.runState }
 
@@ -264,7 +291,14 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         projectID: String = "",
         projectTitle: String? = nil,
         projectWorkspaceRoot: String? = nil,
-        updatedAt: Date? = nil
+        updatedAt: Date? = nil,
+        providerID: String? = nil,
+        botSession: Bool? = nil,
+        botWorkKind: String? = nil,
+        launchedBy: String? = nil,
+        lineageParentThreadID: String? = nil,
+        lineageRelationship: String? = nil,
+        sideChatOfThreadID: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -273,6 +307,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.machineName = machineName
         self.previewText = previewText
         self.updatedAt = updatedAt
+        self.providerID = providerID
         self.status = status ?? ThreadListStatus(runState: runState)
         self.projectID = projectID
         self.projectTitle = projectTitle
@@ -281,6 +316,12 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.isPinned = isPinned
         self.isArchived = isArchived
         self.isOwnedAgent = isOwnedAgent
+        self.botSession = botSession
+        self.botWorkKind = botWorkKind
+        self.launchedBy = launchedBy
+        self.lineageParentThreadID = lineageParentThreadID
+        self.lineageRelationship = lineageRelationship
+        self.sideChatOfThreadID = sideChatOfThreadID
     }
 }
 
@@ -299,12 +340,12 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
     public let kind: InboxDecisionKind
     public let title: String
     public let summary: String
-    public let sourceLabel: String
-    public let ageLabel: String
     /// Read by `WorkspaceViewModel.resolveDecision`. The Inbox tab does not prompt for it.
     public let requiresBiometricApproval: Bool
-    /// RN `threadMachineKey`. Nil falls back to the source-label machine resolver.
-    public let machineID: String?
+    /// The machine the request lives on (RN `DecisionItem.ref.environmentId` through `threadMachineKey`). The view
+    /// names it from the workspace's machines; the client hands over the id, never a display label.
+    public let machineID: String
+    /// The title the request carried (RN `routing.threadTitle`); the workspace's own thread title wins.
     public let threadTitle: String?
     /// RN `routing.routedTo == "parent"`.
     public let routedToParent: Bool
@@ -319,6 +360,8 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
     public let canOperate: Bool
     /// RN `isItemPaused`: the request is being re-checked before it can be answered (InboxTabScreen.tsx:1306).
     public let isPaused: Bool
+    /// When the request opened (RN `DecisionItem.createdAt`); the queue is ordered by it.
+    public let createdAt: Date?
 
     public init(
         id: String,
@@ -326,10 +369,8 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
         kind: InboxDecisionKind,
         title: String,
         summary: String,
-        sourceLabel: String,
-        ageLabel: String,
         requiresBiometricApproval: Bool,
-        machineID: String? = nil,
+        machineID: String,
         threadTitle: String? = nil,
         routedToParent: Bool = false,
         parentTitle: String? = nil,
@@ -340,15 +381,14 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
         handoff: InboxHandoffRequest? = nil,
         secret: InboxSecretRequest? = nil,
         canOperate: Bool = true,
-        isPaused: Bool = false
+        isPaused: Bool = false,
+        createdAt: Date? = nil
     ) {
         self.id = id
         self.threadID = threadID
         self.kind = kind
         self.title = title
         self.summary = summary
-        self.sourceLabel = sourceLabel
-        self.ageLabel = ageLabel
         self.requiresBiometricApproval = requiresBiometricApproval
         self.machineID = machineID
         self.threadTitle = threadTitle
@@ -362,6 +402,7 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
         self.secret = secret
         self.canOperate = canOperate
         self.isPaused = isPaused
+        self.createdAt = createdAt
     }
 }
 

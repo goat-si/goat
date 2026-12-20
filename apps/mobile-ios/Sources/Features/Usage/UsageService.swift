@@ -1,10 +1,91 @@
 import Foundation
 
-/// The usage screen's data seam. The packaged app boots `UnconfiguredGoatCoreClient` and passes nil.
+/// The usage screen's data seam.
 public protocol UsageServiceProtocol: Sendable {
     /// Usage for the selected range window (RN useUsage(window), UsageRouteScreen.tsx:133-136).
     func loadUsage(window: UsageWindow) async throws -> UsageSnapshot
     func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome
+}
+
+/// Live client-backed Usage service adapting the paired workspace snapshot so Usage always reflects
+/// paired environments, top-right filter menu, and RN empty/populated limit states.
+public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable {
+    private let client: any GoatCoreClientProtocol
+
+    public init(client: any GoatCoreClientProtocol) {
+        self.client = client
+    }
+
+    public func loadUsage(window: UsageWindow) async throws -> UsageSnapshot {
+        let snapshot = try await client.loadWorkspaceSnapshot()
+        let liveClient = try? await mobileLiveClient(client)
+        var environments: [UsageEnvironmentRecord] = []
+        for machine in snapshot.machines {
+            let online = machine.status == .online || machine.status == .degraded
+            if online, let liveClient {
+                do {
+                    let liveRecord = try await liveClient.queryUsageLedgerRecord(
+                        environmentID: machine.id,
+                        label: machine.name,
+                        window: window
+                    )
+                    environments.append(liveRecord)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    let msg = error.localizedDescription
+                    let lower = msg.lowercased()
+                    let missingScope = lower.contains("diagnostics")
+                        || lower.contains("permission")
+                        || lower.contains("scope")
+                        || lower.contains("denied")
+                        || lower.contains("forbidden")
+                    environments.append(UsageEnvironmentRecord(
+                        id: machine.id,
+                        label: machine.name,
+                        enabled: true,
+                        connected: true,
+                        hubEnabled: false,
+                        canReadDiagnostics: !missingScope,
+                        error: msg,
+                        hasSummary: false,
+                        totals: .zero,
+                        limits: []
+                    ))
+                }
+            } else {
+                environments.append(UsageEnvironmentRecord(
+                    id: machine.id,
+                    label: machine.name,
+                    enabled: true,
+                    connected: online,
+                    hubEnabled: false,
+                    hasSummary: false,
+                    totals: .zero,
+                    limits: []
+                ))
+            }
+        }
+        let fleetMachines: [UsageFleetMachine] = snapshot.machines.map { machine in
+            let online = machine.status == .online || machine.status == .degraded
+            return UsageFleetMachine(
+                id: machine.id,
+                name: machine.name,
+                online: online,
+                runningCount: machine.activeThreadCount,
+                statusLabel: online ? "Connected" : "Offline"
+            )
+        }
+        return UsageSnapshot(
+            environments: environments,
+            fleetMachines: fleetMachines
+        )
+    }
+
+    public func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome {
+        _ = accountID
+        throw GoatCoreError.coreBindingNotAttached(operation: "consumeResetCredit")
+    }
 }
 
 #if DEBUG

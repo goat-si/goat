@@ -69,7 +69,8 @@ final class S8bReviewFixTests: XCTestCase {
         XCTAssertTrue(vm.sideChatAllowed)
     }
 
-    /// R2 P1: sending a restored draft must not delete its saved attachment bytes before dispatch or outbox use them.
+    /// R2 P1 + P8B1-15: sending a restored draft keeps its saved attachment bytes readable while dispatch is
+    /// in flight after the draft clears, and prunes the unpinned copy once dispatch finishes.
     @MainActor
     func testClearingOnSendKeepsSavedAttachmentBytes() async throws {
         let staged = directory.appendingPathComponent("cache/log.txt")
@@ -77,14 +78,22 @@ final class S8bReviewFixTests: XCTestCase {
         try Data("log".utf8).write(to: staged)
         let fileURL = directory.appendingPathComponent("drafts/composer-drafts/drafts.json")
         let store = ComposerDraftStore(fileURL: fileURL, scheduler: ManualDraftScheduler().schedule)
-        let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient(), draftStore: store)
+        let client = TestGoatCoreClient()
+        let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client, draftStore: store)
         await vm.load()
         vm.stagedAttachments = [ComposerAttachmentItem(id: "l1", fileName: "log.txt", mimeType: "text/plain", sizeLabel: "3 B", localURI: staged.absoluteString)]
         vm.draftText = "see log"
         let saved = try XCTUnwrap(URL(string: try XCTUnwrap(store.draft(for: vm.draftKey)?.attachments.first?.localURI)))
-        await vm.sendDraft()
+
+        client.pauseNextSend = true
+        let send = Task { await vm.sendDraft() }
+        await client.waitUntilSendPaused()
         XCTAssertNil(store.draft(for: vm.draftKey))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: saved.path), "Saved bytes outlive the cleared draft")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: saved.path), "Saved bytes stay readable while dispatch is in flight")
+
+        client.resumePausedSend()
+        _ = await send.value
+        XCTAssertFalse(FileManager.default.fileExists(atPath: saved.path), "Unpinned durable copy is pruned once send completes")
     }
 
     /// R2 P1: a failed background write reaches the composer without another edit.
@@ -98,14 +107,14 @@ final class S8bReviewFixTests: XCTestCase {
         vm.draftText = "x"
         XCTAssertNil(vm.draftPersistenceError)
         scheduler.fireAll()
-        for _ in 0..<20 where vm.draftPersistenceError == nil { await Task.yield() }
+        await waitUntilPolled("draft persistence error") { vm.draftPersistenceError != nil }
         XCTAssertNotNil(vm.draftPersistenceError)
     }
 
     /// R2 P1: a typed /side without an opener is refused with the RN title, never sent into the parent thread.
     @MainActor
     func testTypedSideWithoutOpenerIsRefused() async {
-        let client = PreviewGoatCoreClient()
+        let client = PreviewGoatCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         await vm.load()
         vm.draftText = "/side hello"

@@ -10,21 +10,37 @@ public struct TerminalView: View {
     @Environment(\.threadHeaderLayout) private var headerLayout
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Bindable public var viewModel: TerminalViewModel
-    private let attachOutput: (() -> Void)?
+    /// Optional thread project title for the header subtitle (RN `ThreadTerminalRouteScreen.tsx:419`).
+    private let projectTitle: String?
+    /// Attaches the lines picked from the captured visible output; nil hides Attach output.
+    private let attachOutput: ((TerminalContextSelection) -> Void)?
     @State private var showClose = false
     @State private var showCompose = false
     @State private var keyboardVisible = false
     @State private var focusRequest = 0.0
     @State private var localGrid: TerminalDimensions?
     @State private var terminalVisible = false
+    @State private var captureSequence = 0.0
+    @State private var captureRequest = 0.0
+    @State private var capturedSelection: TerminalContextSelection?
+    @State private var showNoVisibleOutput = false
 
     @Environment(\.colorScheme) private var colorScheme
 
     /// RN follows the app's appearance (`ThreadTerminalRouteScreen.tsx` `getMobileTerminalTheme`).
     private var theme: TerminalThemeSpec { .make(dark: colorScheme == .dark) }
 
-    public init(viewModel: TerminalViewModel, attachOutput: (() -> Void)? = nil) {
+    private var headerSubtitle: String? {
+        terminalHeaderSubtitle(projectTitle: projectTitle, cwd: viewModel.activeSession?.cwd)
+    }
+
+    public init(
+        viewModel: TerminalViewModel,
+        projectTitle: String? = nil,
+        attachOutput: ((TerminalContextSelection) -> Void)? = nil
+    ) {
         self.viewModel = viewModel
+        self.projectTitle = projectTitle
         self.attachOutput = attachOutput
     }
 
@@ -33,6 +49,7 @@ public struct TerminalView: View {
             .background(theme.backgroundColor.color.ignoresSafeArea())
             .tint(theme.foregroundColor.color)
             .navigationTitle("Terminal")
+            .modifier(TerminalHeaderTitleModifier(subtitle: headerSubtitle, theme: theme))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(showsBackToChat)
@@ -43,15 +60,9 @@ public struct TerminalView: View {
                         Button("Back to chat", systemImage: "chevron.left") { leave() }
                     }
                 }
-                ToolbarItem(placement: .principal) {
-                    VStack(spacing: 0) {
-                        Text("Terminal").font(.headline).foregroundStyle(theme.foregroundColor.color)
-                        if let cwd = viewModel.activeSession?.cwd {
-                            Text(cwd).font(.caption).foregroundStyle(theme.mutedForegroundColor.color).lineLimit(1)
-                        }
-                    }
-                }
+                // RN `TerminalHeader.tsx` groups `[terminal options | browse mode]` left-to-right in the trailing glass pill.
                 ToolbarItemGroup(placement: .primaryAction) {
+                    options.tint(palette.foreground.color)
                     if viewModel.access.canOperate {
                         Button {
                             viewModel.browseMode.toggle()
@@ -60,9 +71,6 @@ public struct TerminalView: View {
                         .accessibilityLabel(viewModel.browseMode ? "Resume typing" : "Browse mode")
                         .tint(palette.foreground.color)
                     }
-                    // RN header items take native-stack's `colors.primary`, the primary text ink
-                    // (`useMobileNavigationTheme.ts:16`), as the thread header does.
-                    options.tint(palette.foreground.color)
                 }
             }
             .task(id: ObjectIdentifier(viewModel)) {
@@ -86,6 +94,18 @@ public struct TerminalView: View {
                 Button("OK", role: .cancel) { }
             } message: { Text("Check the connection and try again.") }
             .sheet(isPresented: $showCompose) { TerminalComposeView(viewModel: viewModel) }
+            // RN ThreadTerminalRouteScreen.tsx:799-811, 941-950: the captured visible output opens the line picker.
+            .sheet(isPresented: Binding(get: { capturedSelection != nil }, set: { if !$0 { capturedSelection = nil } })) {
+                if let selection = capturedSelection {
+                    TerminalContextSheet(selection: selection) { picked in
+                        capturedSelection = nil
+                        attachOutput?(picked)
+                    }
+                }
+            }
+            .alert("No terminal output", isPresented: $showNoVisibleOutput) {
+                Button("OK", role: .cancel) { }
+            } message: { Text("There is no visible output to attach.") }
             .onChange(of: viewModel.browseMode) { _, browsing in
                 if browsing { keyboardVisible = false }
             }
@@ -112,6 +132,31 @@ public struct TerminalView: View {
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
+    }
+
+    /// RN shows the capture entries only over the native surface (hasNativeSurface).
+    private var showsAttachVisibleOutput: Bool {
+        #if canImport(UIKit) && canImport(GhosttyKit)
+        attachOutput != nil
+        #else
+        false
+        #endif
+    }
+
+    /// Each request is a new positive value (RN ThreadTerminalRouteScreen.tsx:214-220).
+    private func requestCapture() {
+        captureSequence += 1
+        captureRequest = captureSequence
+    }
+
+    /// RN onCapture (ThreadTerminalRouteScreen.tsx:942-950): text opens the picker, nothing visible says so.
+    private func receiveCapture(_ text: String) {
+        captureRequest = 0
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            showNoVisibleOutput = true
+        } else {
+            capturedSelection = TerminalContextSelection(capturedText: text)
+        }
     }
 
     private var closeCopy: (title: String, message: String) {
@@ -144,7 +189,7 @@ public struct TerminalView: View {
                 if viewModel.browseMode { keyboardVisible = false }
             } label: {
                 Label { Text(viewModel.browseMode ? "Resume typing" : "Browse mode"); Text("Scroll and inspect without typing") }
-                    icon: { Image(systemName: "eye") }
+                    icon: { Image(systemName: viewModel.browseMode ? "keyboard" : "eye") }
             }
                 .disabled(!viewModel.access.canOperate)
             Button { Task { await viewModel.openSession(nextOpenTerminalId(listed: viewModel.sessions.map(\.sessionID), active: viewModel.activeSession?.sessionID)) } } label: {
@@ -192,6 +237,8 @@ public struct TerminalView: View {
                     readOnly: !viewModel.access.canOperate || viewModel.browseMode,
                     focusRequest: focusRequest,
                     theme: theme,
+                    captureRequest: captureRequest,
+                    onCapture: receiveCapture,
                     onInput: { text in viewModel.enqueueInput { await viewModel.writeTerminal(text) } },
                     onResize: { localGrid = $0 }, onError: { viewModel.showOutputError($0) },
                     onCompositionHandler: { viewModel.flushComposition = $0 })
@@ -203,56 +250,156 @@ public struct TerminalView: View {
             #endif
                 if session.status == .reconnecting || viewModel.isReconnecting || viewModel.queuedReconnectInputCount > 0 {
                     let count = viewModel.queuedReconnectInputCount
-                    Label(count > 0 ? "Reconnecting… (\(count) queued)" : "Reconnecting…", systemImage: "arrow.clockwise")
-                        .font(.caption).padding(8).terminalGlass(palette: palette).padding(8)
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.mutedForegroundColor.color)
+                        Text(count > 0 ? "Reconnecting… (\(count) queued)" : "Reconnecting…")
+                            .font(.system(size: 12))
+                            .monospacedDigit()
+                            .foregroundStyle(theme.foregroundColor.color)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(theme.backgroundColor.color, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                    .padding(.top, 8)
+                    .padding(.leading, 12)
                 }
             }
             .overlay(alignment: .topTrailing) {
                 if let grid = localGrid, session.dimensions != grid, viewModel.access.canOperate {
-                    Button("Tap to fit (\(grid.cols)×\(grid.rows))") {
+                    Button {
                         Task { await viewModel.fitTerminal(cols: grid.cols, rows: grid.rows) }
-                    }.padding(8).terminalGlass(palette: palette).padding(8)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "rectangle.and.arrow.up.right.and.arrow.down.left")
+                                .font(.system(size: 13))
+                            Text("Tap to fit (\(grid.cols)×\(grid.rows))")
+                                .font(.system(size: 12, weight: .medium))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(theme.foregroundColor.color)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                        .background(theme.backgroundColor.color, in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                    .padding(.trailing, 12)
                 }
             }
             if viewModel.browseMode {
-                HStack {
+                // RN `TerminalOverlayControls.tsx:214-260`: full-width docked bottom bar over terminal surface.
+                HStack(spacing: 10) {
                     Image(systemName: "eye")
-                    VStack(alignment: .leading) {
-                        Text("Browse mode").font(.subheadline.weight(.semibold))
-                        Text("Scroll and inspect without typing").font(.caption).foregroundStyle(theme.mutedForegroundColor.color)
+                        .font(.system(size: 16))
+                        .foregroundStyle(theme.mutedForegroundColor.color)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Browse mode")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(theme.foregroundColor.color)
+                            .lineLimit(1)
+                        Text("Scroll and inspect without typing")
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.mutedForegroundColor.color)
+                            .lineLimit(1)
                     }
-                    Spacer()
-                    if let attachOutput { Button("Attach output", action: attachOutput) }
-                    Button("Type") { viewModel.browseMode = false; focusRequest += 1 }
-                }.padding().terminalGlass(palette: palette)
+                    Spacer(minLength: 8)
+                    #if canImport(UIKit) && canImport(GhosttyKit)
+                    // RN shows Attach output only over the native surface (TerminalOverlayControls.tsx:245-251).
+                    if attachOutput != nil {
+                        Button(action: requestCapture) {
+                            Text("Attach output")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(palette.foreground.color)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 36)
+                                .background(palette.groupedCard.color, in: Capsule())
+                                .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    #endif
+                    Button {
+                        viewModel.browseMode = false
+                        focusRequest += 1
+                    } label: {
+                        Text("Type")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.primaryForeground.color)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .background(palette.primary.color, in: Capsule())
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .frame(minHeight: 56)
+                .background(theme.backgroundColor.color)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(palette.border.color).frame(height: GoatTokens.Layout.borderWidth)
+                }
             } else {
                 if keyboardVisible {
                     TerminalKeyBar(viewModel: viewModel, showCompose: $showCompose, dismissKeyboard: dismissKeyboard)
-                } else if viewModel.access.canOperate && session.status.isInteractive {
-                    // RN iOS row while the keyboard is down (TerminalOverlayControls.tsx:289-318). "Attach visible
-                    // output" needs the thread composer's attachment hand-off, which the native composer lacks.
-                    HStack {
-                        Button { showCompose = true } label: {
-                            Label("Compose", systemImage: "square.and.pencil").font(.system(size: 13))
+                } else if showsAttachVisibleOutput || (viewModel.access.canOperate && session.status.isInteractive) {
+                    // RN iOS row while the keyboard is down (TerminalOverlayControls.tsx:276-310): Attach visible output
+                    // over the native surface, then Compose while the terminal runs and can be operated.
+                    HStack(spacing: 16) {
+                        if showsAttachVisibleOutput {
+                            Button("Attach visible output") {
+                                dismissKeyboard()
+                                requestCapture()
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 13))
+                            .foregroundStyle(theme.foregroundColor.color)
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                         }
-                        .foregroundStyle(theme.foregroundColor.color)
-                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                        Spacer()
-                    }.padding(.horizontal, 12)
+                        if viewModel.access.canOperate && session.status.isInteractive {
+                            Button { showCompose = true } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "square.and.pencil")
+                                        .font(.system(size: 14))
+                                    Text("Compose")
+                                        .font(.system(size: 13))
+                                }
+                                .foregroundStyle(theme.foregroundColor.color)
+                                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, 72)
+                    .padding(.vertical, 4)
                 }
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            // RN's floating glass Show keyboard button (TerminalOverlayControls.tsx:356-372).
+            // RN's floating 48×48 glass Show keyboard button (TerminalOverlayControls.tsx:356-380).
             if viewModel.access.canOperate && !viewModel.browseMode && !showCompose && !keyboardVisible {
                 Button { focusRequest += 1 } label: {
-                    Image(systemName: "keyboard").font(.system(size: 20))
-                        .frame(width: 56, height: 56)
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 20))
+                        .foregroundStyle(theme.foregroundColor.color)
+                        .frame(width: 48, height: 48)
                 }
-                .foregroundStyle(theme.foregroundColor.color)
-                .terminalGlass(palette: palette)
+                .buttonStyle(.plain)
+                .terminalGlassCircle(palette: palette)
                 .accessibilityLabel("Show keyboard")
-                .padding(.trailing, 16).padding(.bottom, 16)
+                .padding(.trailing, 16)
+                .padding(.bottom, 16)
             }
         }
         .task(id: session.sessionID) {

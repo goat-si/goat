@@ -8,7 +8,7 @@ private final class PullRequestCompletionState {
     var activeToken: PullRequestMentionDetector.ActiveToken?; var items: [PullRequestFilterOptionItem] = []
     var isLoading = false; var errorMessage: String?; private var generation: UInt64 = 0
 
-    func update(text: String, target: GoatPullRequestTarget, capabilities: PullRequestCapabilities?, client: any GoatCoreClientProtocol) {
+    func update(text: String, target: GoatPullRequestTarget, capabilities: PullRequestCapabilities?, client: PullRequestRoutingClient) {
         let allowMentions = capabilities?.mentions ?? true; let sigils = capabilities?.referenceSigils ?? ["#"]
         guard let token = PullRequestMentionDetector.detect(in: text, allowMentions: allowMentions, referenceSigils: sigils) else {
             activeToken = nil; items = []; isLoading = false; errorMessage = nil; return
@@ -173,7 +173,7 @@ public struct PullRequestReviewSheetContentView: View {
     private var isReviewing: Bool { mode == .review }
 
     public var body: some View {
-        let subtitle = isReviewing ? PRReviewRules.reviewSubtitle(number: number, headSHA: headSha) : "#\(number) \u{00B7} \(repository)"
+        let subtitle = isReviewing ? PRReviewRules.reviewSubtitle(number: number, headSHA: headSha, repository: repository) : PullRequestNumberFormatting.targetSubtitle(number: number, repository: repository)
         let cta = isBusy ? "Submitting\u{2026}" : (isReviewing ? PRReviewRules.submitTitle(verdict: selectedVerdict, isBusy: false) : "Post comment")
         let placeholder = isReviewing ? PRReviewRules.summaryPlaceholder(summaryRequired: summaryRequired) : "Write a comment\u{2026}"
         return VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
@@ -235,7 +235,7 @@ public struct PullRequestReviewRouteScreenView: View {
         VStack(alignment: .leading, spacing: 0) {
             PRSheetTitleHeader(
                 title: isReviewing ? PRReviewRules.submitSheetTitle : "Add comment",
-                subtitle: isReviewing ? PRReviewRules.reviewSubtitle(number: params.target.number, headSHA: detail?.entry.headSha) : "#\(params.target.number) \u{00B7} \(params.target.repository)"
+                subtitle: isReviewing ? PRReviewRules.reviewSubtitle(number: params.target.number, headSHA: detail?.entry.headSha, repository: params.target.repository) : PullRequestNumberFormatting.targetSubtitle(number: params.target.number, repository: params.target.repository)
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {

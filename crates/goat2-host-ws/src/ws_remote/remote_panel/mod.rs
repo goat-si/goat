@@ -387,7 +387,7 @@ async fn execute_workspace_panel(
             .map_err(|_| command_error(Reason::Internal, "the file read did not finish"))?
             .map_err(|e| e.to_command_error())?;
             serde_json::to_value(CommandValue {
-                workspace_file: Some(file),
+                workspace_file: Some(Box::new(file)),
                 ..Default::default()
             })
             .map_err(|e| command_error(Reason::Internal, e.to_string()))
@@ -500,7 +500,7 @@ async fn execute_workspace_panel(
             .map_err(|e| command_error(Reason::Internal, e.to_string()))?
             .map_err(|e| e.to_command_error())?;
             serde_json::to_value(CommandValue {
-                workspace_search_contents: Some(found),
+                workspace_search_contents: Some(Box::new(found)),
                 ..Default::default()
             })
             .map_err(|e| command_error(Reason::Internal, e.to_string()))
@@ -937,7 +937,7 @@ async fn execute_vcs_panel(
                 .map_err(|e| command_error(Reason::Internal, e.to_string()))?
                 .map_err(|e| crate::vcs_refs::error_reply(&e))?;
             serde_json::to_value(CommandValue {
-                list_refs: Some(list),
+                list_refs: Some(Box::new(list)),
                 ..Default::default()
             })
             .map_err(|e| command_error(Reason::Internal, e.to_string()))
