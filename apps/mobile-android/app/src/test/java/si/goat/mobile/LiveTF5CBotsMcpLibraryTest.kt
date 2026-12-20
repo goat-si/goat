@@ -246,7 +246,7 @@ class LiveTF5CBotsMcpLibraryTest {
                                         .put("attachmentId", "att-app-1")
                                         .put(
                                             "permissions",
-                                            JSONObject().put("camera", true).put("clipboardWrite", true),
+                                            JSONObject().put("camera", JSONObject()).put("clipboardWrite", JSONObject()),
                                         )
                                         .put(
                                             "csp",

@@ -1347,11 +1347,13 @@ internal class LiveGoatRichContentHost(
 
     private fun buildMcpAppAllowAttribute(permissions: JSONObject?): String {
         if (permissions == null) return ""
+        fun granted(key: String): Boolean =
+            permissions.optJSONObject(key) != null || permissions.optBoolean(key, false)
         val features = ArrayList<String>(4)
-        if (permissions.optBoolean("camera", false)) features.add("camera")
-        if (permissions.optBoolean("microphone", false)) features.add("microphone")
-        if (permissions.optBoolean("geolocation", false)) features.add("geolocation")
-        if (permissions.optBoolean("clipboardWrite", false)) features.add("clipboard-write")
+        if (granted("camera")) features.add("camera")
+        if (granted("microphone")) features.add("microphone")
+        if (granted("geolocation")) features.add("geolocation")
+        if (granted("clipboardWrite")) features.add("clipboard-write")
         return features.joinToString("; ")
     }
 
