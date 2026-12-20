@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import java.util.UUID
 import kotlinx.coroutines.launch
+import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
@@ -181,6 +182,33 @@ class NewTaskDraftController(
     /** RN flow.setRuntimeMode (NewTaskThreadSettings' Runtime menu). */
     fun setRuntimeMode(requestId: String, mode: NewTaskRuntimeMode) {
         store.update(requestId) { it.copy(runtimeMode = mode) }
+    }
+
+    /** Appends validated attachments up to [NEW_TASK_MAX_ATTACHMENTS]; returns the rejected overflow count. */
+    fun addAttachments(requestId: String, added: List<ComposerAttachment>): Int {
+        if (added.isEmpty()) return 0
+        var rejected = 0
+        store.update(requestId) { state ->
+            val remaining = (NEW_TASK_MAX_ATTACHMENTS - state.attachments.size).coerceAtLeast(0)
+            val accepted = added.take(remaining)
+            rejected = (added.size - accepted.size).coerceAtLeast(0)
+            if (accepted.isEmpty()) return@update state
+            val existingIds = state.attachments.mapTo(HashSet()) { it.id }
+            var seq = state.nextAttachmentSeq
+            val normalized = accepted.map { item ->
+                var uniqueId = item.id
+                while (uniqueId.isBlank() || uniqueId in existingIds) {
+                    uniqueId = "att-${seq++}"
+                }
+                existingIds += uniqueId
+                item.copy(id = uniqueId)
+            }
+            state.copy(
+                attachments = state.attachments + normalized,
+                nextAttachmentSeq = seq,
+            )
+        }
+        return rejected
     }
 
     fun removeAttachment(requestId: String, attachmentId: String) {

@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -122,13 +123,18 @@ fun NewTaskProjectScreen(
             onBack = { navigator.goBack() },
             actions = listOfNotNull(onAddProject?.let { NewTaskHeaderAction(Icons.Rounded.Add, "Add project", it) }),
             below = {
-                GoatSearchField(query = search, placeholder = "Search projects", onQueryChange = { search = it }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                GoatSearchField(
+                    query = search,
+                    placeholder = "Search projects",
+                    onQueryChange = { search = it },
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                )
             },
         )
         LazyColumn(
             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (startTarget != null) {
                 item("start-locations") {
@@ -163,7 +169,8 @@ fun NewTaskProjectScreen(
                             NewTaskNavigationRow(
                                 title = row.title,
                                 subtitle = row.subtitle,
-                                leading = { Icon(Icons.Outlined.Folder, null, tint = colors.foregroundMuted, modifier = Modifier.size(22.dp)) },
+                                leading = { Icon(Icons.Rounded.Folder, null, tint = colors.foregroundMuted, modifier = Modifier.size(22.dp)) },
+                                middleTruncateSubtitle = true,
                                 onClick = { selectProject(projectScopeSelectionTarget(row.projects, preferredEnvironmentId, connectedIds)) },
                             )
                         }

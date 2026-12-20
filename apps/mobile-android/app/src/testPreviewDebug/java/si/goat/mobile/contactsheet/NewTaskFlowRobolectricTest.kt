@@ -17,15 +17,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
+import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.DemoLaunch
@@ -74,8 +77,19 @@ class NewTaskFlowRobolectricTest {
         ui.rootViews().forEach { remove.invoke(global, it, true) }
     }
 
+    // Material DropdownMenu (the composer + menu) polls its position every frame; pause Choreographer so
+    // ShadowLooper.idle() does not spin infinitely (same rule as DemoContactSheetTest).
+    @Before
+    fun pauseChoreographer() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+    }
+
     @After
-    fun closeWindows() = removeAllWindows()
+    fun closeWindows() {
+        removeAllWindows()
+        ShadowChoreographer.reset()
+    }
 
     private class Session(val navigator: GoatNavigator, val activity: MainActivity, val close: () -> Unit)
 
@@ -140,8 +154,16 @@ class NewTaskFlowRobolectricTest {
         assertTrue(nav.startNewTask(client.newTaskCatalog.value))
         ui.assertShows("What should we build")
         ui.assertShows("on Mac Studio (Office)")
-        // Review finding 6: no attach control until a real photo or file import exists.
-        assertTrue("Add attachment" !in ui.describeClickables())
+        // Draft header 3-icon action pill + composer '+' menu are wired on New thread drafts.
+        val draftClickables = ui.describeClickables()
+        assertTrue("Expected composer + button on draft", "Add attachment" in draftClickables)
+        assertTrue("Expected Terminal action in draft header pill", "Terminal" in draftClickables)
+        assertTrue("Expected Files action in draft header pill", "Files" in draftClickables)
+        assertTrue("Expected Git action in draft header pill", "Git" in draftClickables)
+        ui.click("Add attachment")
+        ui.assertShows("Photo Library")
+        ui.assertShows("Take Photo")
+        ui.dismissTopmost()
         shot("01-draft", dark)
 
         ui.click("goat")

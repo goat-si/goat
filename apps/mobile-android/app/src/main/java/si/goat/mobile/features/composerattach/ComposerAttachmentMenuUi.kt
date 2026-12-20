@@ -44,8 +44,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.theme.GoatType
 
 /** Circular `+` composer trigger matching RN `ComposerAttachmentButton.tsx:60-76`. */
 @Composable
@@ -73,7 +75,7 @@ fun ComposerPlusButton(
     }
 }
 
-/** Anchored Material `DropdownMenu` styled with Recessed Precision card chrome. */
+/** Anchored floating menu matching RN `Thread--composer-plus-menu` popover chrome. */
 @Composable
 fun ComposerAttachmentDropdownMenu(
     expanded: Boolean,
@@ -86,14 +88,14 @@ fun ComposerAttachmentDropdownMenu(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
-        offset = DpOffset(x = 0.dp, y = 4.dp),
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
+        offset = DpOffset(x = 0.dp, y = (-6).dp),
+        shape = RoundedCornerShape(GoatRadius.PairingCard),
         containerColor = colors.card,
         tonalElevation = 0.dp,
-        shadowElevation = 6.dp,
+        shadowElevation = 8.dp,
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         modifier = modifier
-            .widthIn(min = 248.dp, max = 304.dp)
+            .widthIn(min = 232.dp, max = 288.dp)
             // TalkBack's Dismiss closes the menu like the system back gesture (RN's native menu offers both).
             .semantics { dismiss { onDismissRequest(); true } },
     ) {
@@ -113,11 +115,11 @@ fun ComposerAttachmentMenuCard(
 ) {
     val colors = GoatTheme.colors
     Surface(
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
+        shape = RoundedCornerShape(GoatRadius.PairingCard),
         color = colors.card,
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        shadowElevation = 6.dp,
-        modifier = modifier.widthIn(min = 248.dp, max = 304.dp),
+        shadowElevation = 8.dp,
+        modifier = modifier.widthIn(min = 232.dp, max = 288.dp),
     ) {
         ComposerAttachmentMenuRows(
             items = items,
@@ -132,7 +134,7 @@ private fun ComposerAttachmentMenuRows(
     onSelectAction: (ComposerAttachmentMenuActionId) -> Unit,
 ) {
     val colors = GoatTheme.colors
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         items.forEachIndexed { index, item ->
             if (index > 0 && item.id == ComposerAttachmentMenuActionId.PERSISTENCE) {
                 HorizontalDivider(
@@ -161,15 +163,15 @@ private fun ComposerAttachmentMenuRows(
                         onSelectAction(item.id)
                     }
                     .semantics(mergeDescendants = true) { contentDescription = spoken }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Icon(
                     imageVector = menuIconFor(item.id),
                     contentDescription = null,
                     tint = colors.foreground,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(22.dp),
                 )
                 Column(
                     modifier = Modifier.weight(1f),
@@ -177,7 +179,7 @@ private fun ComposerAttachmentMenuRows(
                 ) {
                     Text(
                         text = titleText,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = GoatType.Input,
                         color = colors.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -205,11 +207,12 @@ private fun ComposerAttachmentMenuRows(
     }
 }
 
-private fun menuIconFor(id: ComposerAttachmentMenuActionId): ImageVector = when (id) {
-    ComposerAttachmentMenuActionId.PHOTOS -> Icons.Outlined.PhotoLibrary
+/** Matches RN ComposerAttachmentButton.tsx icons: photo -> Photo, photo.on.rectangle -> PhotoLibrary. */
+internal fun menuIconFor(id: ComposerAttachmentMenuActionId): ImageVector = when (id) {
+    ComposerAttachmentMenuActionId.PHOTOS -> Icons.Outlined.Photo
     ComposerAttachmentMenuActionId.CAMERA -> Icons.Outlined.PhotoCamera
     ComposerAttachmentMenuActionId.FILES -> Icons.Outlined.Folder
-    ComposerAttachmentMenuActionId.MEDIA_STUDIO -> Icons.Outlined.Photo
+    ComposerAttachmentMenuActionId.MEDIA_STUDIO -> Icons.Outlined.PhotoLibrary
     ComposerAttachmentMenuActionId.PERSISTENCE -> Icons.Rounded.Repeat
 }
 
