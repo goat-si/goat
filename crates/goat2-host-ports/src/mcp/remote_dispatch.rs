@@ -567,6 +567,18 @@ pub fn precheck_thread_send(args: &ThreadSendArgs) -> Result<(), SurfaceResult> 
             false,
         ));
     }
+    let has_attachments = args
+        .attachments
+        .as_ref()
+        .is_some_and(|a| a.iter().any(|p| !p.trim().is_empty()));
+    if args.text.trim().is_empty() && !has_attachments {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "text must not be empty unless attachments are provided",
+            false,
+        ));
+    }
     if args.text.len() > BLOB_THRESHOLD_BYTES {
         return Err(SurfaceResult::err(
             ErrorCode::InvalidRequest,

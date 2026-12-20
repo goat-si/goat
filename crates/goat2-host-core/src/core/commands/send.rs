@@ -201,10 +201,10 @@ pub(crate) async fn settle_tentative_bindings(host: &Host, older_than_ms: Option
 pub(super) fn check_draft_attachments(
     host: &Host,
     attachments: &[ChatAttachment],
-) -> Option<Box<Refused>> {
+) -> Result<Vec<ChatAttachment>, Box<Refused>> {
     resolve_attachments(host, None, attachments.to_vec(), false, None)
-        .err()
-        .map(Box::new)
+        .map(|resolved| resolved.attachments)
+        .map_err(Box::new)
 }
 
 /// An input's attachments resolved from the host's upload records (C5-36, assets/uploads.rs):
@@ -303,8 +303,12 @@ pub(super) async fn prevalidate_user_send(
     host: &Host,
     thread_id: &ThreadId,
     text: &str,
+    has_attachments: bool,
     context_records: &[goat2_contracts::ComposerContextRecord],
 ) -> Result<(), Refused> {
+    use goat2_host_kit::media_turn::validate_turn_content;
+    validate_turn_content(text, has_attachments, !context_records.is_empty())
+        .map_err(|msg| command_error(Reason::InvalidRequest, msg))?;
     if let Err(msg) = goat2_contracts::validate_composer_context_records(context_records) {
         return Err(command_error(Reason::InvalidRequest, msg).into());
     }
@@ -365,7 +369,14 @@ pub(super) async fn send_with_attachments(
     model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
     ui: Option<crate::core::actor::UiSend>,
 ) -> Executed {
-    prevalidate_user_send(host, &thread_id, &text, &context_records).await?;
+    prevalidate_user_send(
+        host,
+        &thread_id,
+        &text,
+        !attachments.is_empty(),
+        &context_records,
+    )
+    .await?;
     // Before anything is marked sent: a run that already ended, was stopped, fenced or belongs to
     // an earlier engine process writes nothing (the actor's check below is the one that holds;
     // this one keeps such a run from marking uploads sent at all). The same published-runtime

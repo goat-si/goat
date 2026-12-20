@@ -29,6 +29,7 @@ pub mod lan_switch;
 pub mod lightweight_model;
 pub mod live_access;
 pub mod low_memory_watchdog;
+pub mod media_turn;
 pub mod net;
 pub mod owner_log;
 // Moved to goat2-engine-api (layer 0) so engine drivers share it; re-exported at its old path.

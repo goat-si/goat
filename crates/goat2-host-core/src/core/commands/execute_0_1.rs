@@ -403,9 +403,7 @@ pub(super) async fn execute_1(
             // C5-36: the first message's attachments are draft uploads no thread bound yet,
             // checked before the thread is made; bound to it right before its first input.
             let mut attachments = attachments.unwrap_or_default();
-            if let Some(refused) = check_draft_attachments(host, &attachments) {
-                return Err(*refused);
-            }
+            let resolved_drafts = check_draft_attachments(host, &attachments).map_err(|r| *r)?;
             // C5-22: a thread in a project (v1 thread.create projectId): unknown -> project_not_found,
             // archived -> project_archived; it starts in the project's folder unless `cwd` is given.
             let project = match &project_id {
@@ -455,7 +453,10 @@ pub(super) async fn execute_1(
             };
             let title = title.unwrap_or_else(|| match &main {
                 Some(card) => format!("Side chat: {}", card.title),
-                None => first_line_title(text.as_deref().unwrap_or("")),
+                None => goat2_host_kit::media_turn::first_line_or_media_title(
+                    text.as_deref().unwrap_or(""),
+                    &resolved_drafts,
+                ),
             });
             let (workspace_strategy, managed_repo_cwd) =
                 goat2_host_ports::mcp::remote_dispatch::resolve_start_thread_repo_strategy(
