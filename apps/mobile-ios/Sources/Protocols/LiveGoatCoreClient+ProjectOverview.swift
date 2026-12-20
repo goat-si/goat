@@ -217,7 +217,7 @@ extension LiveGoatCoreClient {
                 return SettingsProjectFileResult(status: .missing, relativePath: "goat.json")
             }
             guard let contents = (fileObj["contents"] as? String) ?? (fileObj["content"] as? String) else {
-                return SettingsProjectFileResult(status: .missing, relativePath: "goat.json")
+                return SettingsProjectFileResult(status: .unreadable, relativePath: "goat.json")
             }
             guard let jsonObj = LiveGoatCoreClientProjections.parseJSONObject(contents) else {
                 return SettingsProjectFileResult(status: .invalid, relativePath: "goat.json")
@@ -228,11 +228,15 @@ extension LiveGoatCoreClient {
                 relativePath: "goat.json",
                 setupScript: setupScript
             )
-        } catch let err as LiveStructuredRPCError where err.reason == "not_found" || err.reason == "missing" {
+        } catch let err as LiveStructuredRPCError where err.reason == "not_found" || err.reason == "missing" || err.reason == "deleted_on_disk" {
             return SettingsProjectFileResult(status: .missing, relativePath: "goat.json")
         } catch {
             let lower = error.localizedDescription.lowercased()
-            if lower.contains("not found") || lower.contains("enoent") || lower.contains("missing") || lower.contains("no such file") {
+            if lower.contains("not found")
+                || lower.contains("enoent")
+                || lower.contains("missing")
+                || lower.contains("no such file")
+                || lower.contains("deleted on disk") {
                 return SettingsProjectFileResult(status: .missing, relativePath: "goat.json")
             }
             return SettingsProjectFileResult(status: .unreadable, relativePath: "goat.json")

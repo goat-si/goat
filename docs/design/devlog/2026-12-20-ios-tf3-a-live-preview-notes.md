@@ -18,6 +18,26 @@
    - Ported `SettingsProjectOverview` views, models, builders, hub scope integration, and test suites from `origin/goat2_nt_ios_s9_project_overview`, plus live `LiveGoatCoreClient+ProjectOverview.swift`, `DeferredLiveGoatCoreClient+ProjectOverview.swift`, and lazy post-cutover registration `registerLiveProjectOverview`.
 4. **Pager untouched**: `ThreadListPager.swift` and `ThreadsViewModel+Paging.swift` were not modified.
 
+## C-Gate Independent Review Log
+
+- **Round 1 (`d834153763b`, FAIL — 1 P0, 5 P1):**
+  - Fixed P0 (`writeNote` hijacking an unrelated thread's `threadId` for `workspace_write_file`): `LiveGoatCoreClient.canEditNotes = false`, `loadNotesFeed` reports `canEdit: false`, and `writeNote` fails closed honestly until the host exposes a standalone notes-write frame (`apps/mobile-ios/Sources/Protocols/GoatCoreClientProtocol+Notes.swift`).
+  - Fixed P1 (`fetchRelayDeviceFrame` missing `PhoneRelayImage.dataBase64` and `PhoneRelayFrame.reason`, plus silent no-op on unsupported `PhoneRelayInput` buttons/keys): decoded `dataBase64` first, surfaced `reason` / `secureScreen`, and threw honest refusals for unsupported inputs (`apps/mobile-ios/Sources/Protocols/LiveGoatCoreClient+LivePreview.swift`).
+  - Fixed P1 (`SettingsTabRootView` capturing `canLoadProjectOverview` synchronously at init): replaced with an unconditional async `projectGroupsLoader` refreshed under `hostGeneration` fencing (`apps/mobile-ios/Sources/Features/SettingsSuite/SettingsTabRootView.swift`, `SettingsHubViewModel.swift`).
+  - Fixed P1 (`liveViewSubscribePreviewFrames` dropping initial `.connected` when subscribed before `phone_hello`): tracked `attachedGeneration` on `ActivePreviewSubBox`.
+  - Fixed P1 (`SettingsProjectOverview` unpaired fleet peers & `repositoryActionsEnabled: false` persistence): kept unpaired fleet peers read-only, tracked `hasCustomTitle` and `repositoryActionsEnabled` on `LiveProjectDetail`, and projected `repositoryActionsEnabled == false` as `.override([])`.
+  - Fixed P2 findings: ignored cross-host `machine` frames in `browser_tab_owner`/`live_view_control_changed`, removed fabricated UUID fallback in `startWorkFromNote`, enforced strict per-host model/project lookups in Notes, and added `.onAppear` refresh on `NoteDetailView` and `NotesRouteScreen`.
+- **Round 2 (`607bfaec042`, FAIL — 0 P0, 1 P1):**
+  - Fixed P1 (real-device thread-ordering race where `LiveGoatCoreClientFrames.handleInboundFrame` recorded `CommandError.reason` *after* `UniFFINativeClientBridge` called `ingestRawFrame`): extracted structured `(reason, message)` synchronously inside `UniFFINativeClientBridge.extractRpcErrorDetail(from:)` / `recordInboundRpcErrorIfPresent` *before* `ingestRawFrame`, carried `resolvedCode` on `NativeClientChange.rpcResponseReceived`, and propagated `LiveStructuredRPCError` directly in `LiveGoatCoreClient+Transport.swift` (`performCanonicalRPCWithStructuredError` preserves it; `performCanonicalRPC` unwraps to `GoatCoreError.rpcFailure`). Removed the racy side-table in `LiveGoatCoreClientFrames.swift`.
+  - Fixed P2 (`goat.json` legacy refusal): classified `deleted_on_disk` / `"deleted on disk"` as `.missing` and `exists: true` with omitted `contents` as `.unreadable`.
+  - Added end-to-end async drain-loop refusal and legacy `deleted_on_disk` tests in `apps/mobile-ios/Tests/GoatMobileiOSTests/LiveTF3APreviewNotesOverviewTests.swift`.
+- **Round 3:** Pending final C-Gate re-review on the commit below.
+
 ## Verification
 
-- Pending final post-C-Gate re-run (filled in before push).
+- `cd apps/mobile-ios && swift test -j 2 -Xswiftc -warnings-as-errors --filter 'LiveTF3APreviewNotesOverviewTests|M3IntiOSBotSettingsDeviceFixesTests|SettingsProjectOverview|S13aLiveSurfaceWiringTests|S13aDevicePreview|NewTaskMemoryBotParityTests|CutoverGatePreCutoverSafetyTests|GoatNavigationTests|LiveTF2UnwiredSweepTests|SettingsHub|NativeDesignGateTests|RemoteBrowser|DevicePreview|ThreadFloatingControl'`:
+  - PASS (0 warnings, 0 failures): `LiveTF3APreviewNotesOverviewTests` 7/7 passed; XCTest 181 tests executed (0 failures, 5 existing macOS/UIKit-conditional skips in unrelated suites); Swift Testing 44 tests in 6 suites passed.
+- `git diff --check`: PASS (exit 0).
+- `node --experimental-strip-types scripts/check-discipline.ts origin/goat2_ios_tf2_base HEAD`: verified after final commit.
+- Verified untouched: `ThreadListPager.swift` and `ThreadsViewModel+Paging.swift`.
+- `NOT RUN: xcodebuild / iOS Simulator runtime / TestFlight archive / full workspace Rust cargo test` (per lane brief: SPM Swift tests + discipline + Neon C-Gate only; no Simulator/Xcode build).

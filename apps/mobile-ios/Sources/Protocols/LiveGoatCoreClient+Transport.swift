@@ -115,13 +115,8 @@ extension LiveGoatCoreClient {
             } onCancel: { [weak self] in
                 self?.resolvePendingRPCOnly(requestID: requestID, result: .failure(CancellationError()))
             }
-        } catch {
-            if preserveStructuredReason,
-               let reason = frames.consumeRPCErrorReason(for: requestID) {
-                throw LiveStructuredRPCError(reason: reason, message: error.localizedDescription)
-            }
-            _ = frames.consumeRPCErrorReason(for: requestID)
-            throw error
+        } catch let err as LiveStructuredRPCError where !preserveStructuredReason {
+            throw GoatCoreError.rpcFailure(message: err.message)
         }
     }
 
@@ -338,14 +333,24 @@ extension LiveGoatCoreClient {
 
     private func handleChange(_ change: NativeClientChange) {
         switch change {
-        case .rpcResponseReceived(_, let requestID, let ok, let resultJSON, _, let errorMessage):
+        case .rpcResponseReceived(_, let requestID, let ok, let resultJSON, let errorCode, let errorMessage):
             if ok {
                 deliverRPCResponse(requestID: requestID, result: .success(resultJSON))
             } else {
-                deliverRPCResponse(
-                    requestID: requestID,
-                    result: .failure(GoatCoreError.rpcFailure(message: errorMessage ?? "Host RPC failed."))
-                )
+                let message = errorMessage ?? "Host RPC failed."
+                let trimmedCode = errorCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let structuredReason: String? = (!trimmedCode.isEmpty && Int(trimmedCode) == nil) ? trimmedCode : nil
+                if let structuredReason {
+                    deliverRPCResponse(
+                        requestID: requestID,
+                        result: .failure(LiveStructuredRPCError(reason: structuredReason, message: message))
+                    )
+                } else {
+                    deliverRPCResponse(
+                        requestID: requestID,
+                        result: .failure(GoatCoreError.rpcFailure(message: message))
+                    )
+                }
             }
         case .socketStateChanged(let envID, let socketID, let state, let detail):
             let lower = state.lowercased()

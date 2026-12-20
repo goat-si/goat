@@ -524,13 +524,36 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
         }
         XCTAssertTrue(attached)
 
-        // Verify CommandError.reason is preserved and mapped to RemoteBrowserServiceError.refused(reason:).
-        stack.live.frames.recordRPCErrorReason(requestID: "req-test-refusal", reason: "live_access_view_only")
-        XCTAssertEqual(stack.live.frames.consumeRPCErrorReason(for: "req-test-refusal"), "live_access_view_only")
-        let mapped = LiveGoatCoreClient.mapLiveViewError(
-            LiveStructuredRPCError(reason: "live_access_view_only", message: "View only")
-        )
-        XCTAssertEqual(mapped, .refused(reason: "live_access_view_only", message: "View only"))
+        // Verify UniFFINativeClientBridge extracts structured `error.reason` synchronously before ingestRawFrame.
+        let refusalFrame = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "command_result",
+            "reqId": "req-test-refusal",
+            "ok": false,
+            "error": [
+                "code": "permission_denied",
+                "reason": "live_access_view_only",
+                "message": "View only",
+            ],
+        ])
+        let extracted = UniFFINativeClientBridge.extractRpcErrorDetail(from: refusalFrame)
+        XCTAssertEqual(extracted?.requestID, "req-test-refusal")
+        XCTAssertEqual(extracted?.reason, "live_access_view_only")
+        XCTAssertEqual(extracted?.message, "View only")
+
+        // Verify end-to-end async RPC rejection preserves `errorCode` reason through the drain loop
+        // into RemoteBrowserServiceError.refused(reason:message:) with zero side-table race.
+        stack.bridge.rpcStructuredResponder = { method, _ in
+            guard method == "live_view_take_control" else {
+                return (true, "{}", nil, nil)
+            }
+            return (false, nil, "live_access_view_only", "View only")
+        }
+        do {
+            _ = try await browser.takeControl(surface: .browser, threadId: tid, tabId: "tab-early")
+            XCTFail("Expected RemoteBrowserServiceError.refused")
+        } catch let error as RemoteBrowserServiceError {
+            XCTAssertEqual(error, .refused(reason: "live_access_view_only", message: "View only"))
+        }
     }
 
     // MARK: - 2. Standalone `.note*` & `.threadInspectorFullscreen`
@@ -780,6 +803,34 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
         XCTAssertTrue(
             stack.bridge.recordedRPCs.contains(where: { $0.method == "workspace_read_file" && $0.paramsJSON.contains("\"allowMissing\":true") })
         )
+
+        // Legacy host refusing missing goat.json with `reason: "deleted_on_disk"` must classify as `.missing`,
+        // while `exists: true` with omitted `contents` (binary/oversized) classifies as `.unreadable`.
+        stack.bridge.rpcStructuredResponder = { method, paramsJSON in
+            guard method == "workspace_read_file" else { return (true, "{}", nil, nil) }
+            if paramsJSON.contains("legacy-missing-root") {
+                return (false, nil, "deleted_on_disk", "The file was deleted on disk.")
+            }
+            if paramsJSON.contains("binary-root") {
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "workspaceFile": [
+                        "exists": true,
+                    ],
+                ]), nil, nil)
+            }
+            return (true, "{}", nil, nil)
+        }
+        let legacyMissing = try await stack.gated.loadProjectOverviewActionsFile(
+            environmentID: envID,
+            workspaceRoot: "/Users/dev/legacy-missing-root"
+        )
+        XCTAssertEqual(legacyMissing.status, .missing)
+        let unreadableFile = try await stack.gated.loadProjectOverviewActionsFile(
+            environmentID: envID,
+            workspaceRoot: "/Users/dev/binary-root"
+        )
+        XCTAssertEqual(unreadableFile.status, .unreadable)
+        stack.bridge.rpcStructuredResponder = nil
 
         try await stack.gated.updateProjectOverviewMember(
             environmentID: envID,

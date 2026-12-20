@@ -1,9 +1,18 @@
 import Foundation
 
 extension UniFFINativeClientBridge {
-    /// Extracts the host's user-facing `error.message` from a failed `command_result` or
-    /// request-correlated `error` frame before Rust FFI collapses it to a numeric code.
-    static func extractRpcErrorMessage(from rawJSON: String) -> (requestID: String, message: String)? {
+    /// Structured error detail extracted from a failed `command_result` or request-correlated
+    /// `error` frame before Rust FFI collapses it to a numeric code.
+    struct ExtractedRpcErrorDetail: Equatable, Sendable {
+        let requestID: String
+        let reason: String?
+        let message: String?
+    }
+
+    /// Extracts the host's structured `error.reason` (or `code`) and user-facing `error.message`
+    /// from a failed `command_result` or request-correlated `error` frame synchronously before
+    /// `ingestRawFrame` wakes the async drain queue.
+    static func extractRpcErrorDetail(from rawJSON: String) -> ExtractedRpcErrorDetail? {
         guard rawJSON.contains("\"command_result\"") || rawJSON.contains("\"error\"") else {
             return nil
         }
@@ -15,21 +24,39 @@ extension UniFFINativeClientBridge {
         }
         if frameType == "command_result" {
             guard (root["ok"] as? Bool) == false,
-                  let errObj = root["error"] as? [String: Any],
-                  let msg = (errObj["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !msg.isEmpty else {
+                  let errObj = root["error"] as? [String: Any] else {
                 return nil
             }
-            return (reqID, msg)
+            let reason = Self.nonEmptyTrimmed(errObj["reason"] as? String)
+                ?? Self.nonEmptyTrimmed(errObj["code"] as? String)
+            let msg = Self.nonEmptyTrimmed(errObj["message"] as? String)
+            guard reason != nil || msg != nil else { return nil }
+            return ExtractedRpcErrorDetail(requestID: reqID, reason: reason, message: msg)
         }
         if frameType == "error" {
-            guard let msg = (root["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !msg.isEmpty else {
-                return nil
-            }
-            return (reqID, msg)
+            let code = Self.nonEmptyTrimmed(root["code"] as? String)
+            let msg = Self.nonEmptyTrimmed(root["message"] as? String)
+            guard code != nil || msg != nil else { return nil }
+            return ExtractedRpcErrorDetail(requestID: reqID, reason: code, message: msg)
         }
         return nil
+    }
+
+    private static func nonEmptyTrimmed(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// Extracts the host's user-facing `error.message` from a failed `command_result` or
+    /// request-correlated `error` frame before Rust FFI collapses it to a numeric code.
+    static func extractRpcErrorMessage(from rawJSON: String) -> (requestID: String, message: String)? {
+        guard let detail = extractRpcErrorDetail(from: rawJSON),
+              let msg = detail.message else {
+            return nil
+        }
+        return (detail.requestID, msg)
     }
 
     static func resolveRpcErrorMessage(
@@ -55,7 +82,7 @@ import GoatClientCore
 extension UniFFINativeClientBridge {
     static func mapChangeBatch(
         _ batch: FfiNativeChangeBatch,
-        consumeRpcErrorMessage: ((String) -> String?)? = nil
+        consumeRpcErrorDetail: ((String) -> ExtractedRpcErrorDetail?)? = nil
     ) -> (
         changes: [NativeClientChange],
         rpcResponseCount: UInt64,
@@ -79,19 +106,20 @@ extension UniFFINativeClientBridge {
             case .rpcResponseReceived(let envID, let reqID, _, let ok, let resultJSON, let errorCode, _):
                 rpcResponses &+= 1
                 let codeString = errorCode.map { String($0) }
-                let cachedMsg = ok ? nil : consumeRpcErrorMessage?(reqID)
+                let cached = ok ? nil : consumeRpcErrorDetail?(reqID)
+                let resolvedCode = cached?.reason ?? codeString
                 let errMsg = Self.resolveRpcErrorMessage(
                     ok: ok,
                     resultJSON: resultJSON,
-                    cachedMessage: cachedMsg,
-                    errorCode: codeString
+                    cachedMessage: cached?.message,
+                    errorCode: resolvedCode
                 )
                 mapped.append(.rpcResponseReceived(
                     environmentID: envID,
                     requestID: reqID,
                     ok: ok,
                     resultJSON: resultJSON,
-                    errorCode: codeString,
+                    errorCode: resolvedCode,
                     errorMessage: errMsg
                 ))
             case .socketStateChanged(let envID, let socketID, let connected, let epoch, let closeCode, _):

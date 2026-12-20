@@ -126,9 +126,9 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     private var latestAttachmentEpochByEnv: [String: UInt64] = [:]
     private var activeSocketByEnv: [String: String] = [:]
     private var outboxEnvByClientRequestID: [String: String] = [:]
-    private var rpcErrorMessageByRequestID: [String: String] = [:]
-    private var rpcErrorMessageOrder: [String] = []
-    private static let maxCachedRpcErrorMessages = 128
+    private var rpcErrorDetailByRequestID: [String: ExtractedRpcErrorDetail] = [:]
+    private var rpcErrorDetailOrder: [String] = []
+    private static let maxCachedRpcErrorDetails = 128
     private var inboundFrameHandler: (@Sendable (String, String, String) -> Void)?
     private var socketCloseDetailHandler: (@Sendable (String, String, UInt16, String, String?) -> Void)?
     private var activeSurfaceLabel: String = "workspace"
@@ -182,9 +182,9 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         let mapped = Self.mapChangeBatch(batch) { [weak self] reqID in
             guard let self else { return nil }
             return self.lock.withLock {
-                if let msg = self.rpcErrorMessageByRequestID.removeValue(forKey: reqID) {
-                    self.rpcErrorMessageOrder.removeAll { $0 == reqID }
-                    return msg
+                if let detail = self.rpcErrorDetailByRequestID.removeValue(forKey: reqID) {
+                    self.rpcErrorDetailOrder.removeAll { $0 == reqID }
+                    return detail
                 }
                 return nil
             }
@@ -301,17 +301,17 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     }
 
     private func recordInboundRpcErrorIfPresent(_ rawJSON: String) {
-        guard let extracted = Self.extractRpcErrorMessage(from: rawJSON) else { return }
+        guard let extracted = Self.extractRpcErrorDetail(from: rawJSON) else { return }
         lock.withLock {
-            if rpcErrorMessageByRequestID[extracted.requestID] == nil {
-                rpcErrorMessageOrder.append(extracted.requestID)
-                if rpcErrorMessageOrder.count > Self.maxCachedRpcErrorMessages,
-                   let oldest = rpcErrorMessageOrder.first {
-                    rpcErrorMessageOrder.removeFirst()
-                    rpcErrorMessageByRequestID.removeValue(forKey: oldest)
+            if rpcErrorDetailByRequestID[extracted.requestID] == nil {
+                rpcErrorDetailOrder.append(extracted.requestID)
+                if rpcErrorDetailOrder.count > Self.maxCachedRpcErrorDetails,
+                   let oldest = rpcErrorDetailOrder.first {
+                    rpcErrorDetailOrder.removeFirst()
+                    rpcErrorDetailByRequestID.removeValue(forKey: oldest)
                 }
             }
-            rpcErrorMessageByRequestID[extracted.requestID] = extracted.message
+            rpcErrorDetailByRequestID[extracted.requestID] = extracted
         }
     }
 
