@@ -15,6 +15,8 @@ final class FileScreenViewModel {
     private(set) var presentation: FilePresentation
     var mode: FilePresentation.Mode
     var state: State = .loading
+    /// Cached syntax-highlighted lines for `.content`, invalidated on content load to avoid re-tokenizing on every SwiftUI body pass.
+    private(set) var cachedSourceTokens: [[SourceSyntaxToken]] = []
     /// RN keeps word wrap in the appearance preferences (`appearance.codeWordBreak`, `ThreadFilesRouteScreen.tsx:779`),
     /// so it carries to every file and to Settings > Appearance.
     var wordWrap: Bool {
@@ -61,11 +63,31 @@ final class FileScreenViewModel {
         return browser
     }
 
+    /// RN `fileHeaderSubtitle(projectName, relativePath)` (`ThreadFilesRouteScreen.tsx:947`):
+    /// e.g. `"goat-mobile-demo"` for `README.md` or `"goat-mobile-demo · src"` for `src/pairing.ts`.
+    var headerSubtitle: String {
+        let project: String? = {
+            if let name = context?.projectName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                return name
+            }
+            if let cwd = (context?.cwd ?? scope.cwd)?.trimmingCharacters(in: .whitespacesAndNewlines), !cwd.isEmpty {
+                let parts = cwd.replacingOccurrences(of: "\\", with: "/").split(separator: "/").map(String.init)
+                return parts.last
+            }
+            return nil
+        }()
+        let subtitle = FilePresentation.headerSubtitle(projectName: project, relativePath: path)
+        return subtitle.isEmpty ? path : subtitle
+    }
+
     /// The Markdown preview's blocks. RN `FileMarkdownPreview` omits `preserveSoftBreaks`, so a single newline inside a
-    /// paragraph reads as a space (`FileMarkdownPreview.tsx`, compare `AssistantReader.tsx:61`).
+    /// paragraph reads as a space (`FileMarkdownPreview.tsx`, compare `AssistantReader.tsx:61`), and masks leading YAML frontmatter.
     var markdownBlocks: [MarkdownBlock] {
         guard case .content(let file) = state else { return [] }
-        return MarkdownBlockParser.parseCached(file.contents, preserveSoftBreaks: false)
+        return MarkdownBlockParser.parseCached(
+            FilePresentation.maskMarkdownFrontmatter(file.contents),
+            preserveSoftBreaks: false
+        )
     }
 
     init(
@@ -179,19 +201,33 @@ final class FileScreenViewModel {
     /// Each load supersedes the one before; a load that finishes after a newer one started leaves no trace.
     private(set) var loadGeneration = 0
 
-    func load() async {
+    /// Pull-to-refresh for `.content` views: keeps the ScrollView mounted while reloading so SwiftUI's
+    /// `.refreshable` task is never cancelled by swapping in a loading spinner, and ignores `CancellationError`.
+    func refresh() async {
+        await load(preservingContent: true)
+    }
+
+    func load(preservingContent: Bool = false) async {
         loadGeneration += 1
         let generation = loadGeneration
         func current() -> Bool { generation == loadGeneration }
-        state = .loading
-        assetFailure = nil
-        assetURL = nil
+        let keepContent: Bool = {
+            guard preservingContent, case .content = state else { return false }
+            return true
+        }()
+        if !keepContent {
+            state = .loading
+            cachedSourceTokens = []
+            assetFailure = nil
+            assetURL = nil
+        }
         let needsAsset = presentation.isVideo || presentation.isAudio ||
             (mode == .preview && (presentation.isImage || presentation.isBrowser))
         do {
             let kind = try await client.fileKind(scope: scope, path: path)
             guard current() else { return }
             if kind == .directory {
+                cachedSourceTokens = []
                 state = .directory
             } else if needsAsset {
                 // RN builds the media source once metadata resolves, before and regardless of the URL mint
@@ -207,6 +243,7 @@ final class FileScreenViewModel {
                 let url = FileAssetState.revised(try await client.fileAssetURL(scope: scope, path: path), revision: previewRevision)
                 guard current() else { return }
                 assetURL = url
+                cachedSourceTokens = []
                 if presentation.isBrowser || presentation.isSVG || presentation.isAudio || presentation.isVideo {
                     state = .asset(url)
                 } else if url.isFileURL {
@@ -235,16 +272,24 @@ final class FileScreenViewModel {
                     throw error
                 }
                 guard current() else { return }
+                let language = SourceSyntaxLanguage.detect(path: path)
+                cachedSourceTokens = SourceCodeSyntaxHighlighter.tokenizeLines(content.contents, language: language)
                 state = .content(content)
                 if let url = await asset?.value {
                     guard current() else { return }
                     assetURL = FileAssetState.revised(url, revision: previewRevision)
                 }
             }
+        } catch is CancellationError {
+            // Pull-to-refresh cancellation must not overwrite already-loaded content with an error screen.
+            return
         } catch {
             guard current() else { return }
             if needsAsset { assetFailure = FileAssetState.failure(error) }
-            state = .failed(error.localizedDescription)
+            if !keepContent {
+                cachedSourceTokens = []
+                state = .failed(error.localizedDescription)
+            }
             // A failed reload still asks the grant, so a revoked one never leaves Copy image and Save or share enabled.
             if let media = mediaActions {
                 let granted = await readGranted()
