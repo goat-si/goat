@@ -34,7 +34,7 @@ import si.goat.mobile.features.richcontent.markdown.resolveRichFenceRouteAndMeta
  * - Verifies domain callers (`parseGenUiCard`, `parseChartJson`, `splitLiveVisualBlocks`,
  *   `parseLiveVisualFenceMeta`, `shouldAllowLiveVisualNavigation`, `buildLiveVisualDocument`)
  *   route through `RustWave2RichContentAdapter` when bound.
- * - Verifies zero reflection and `BETA7_DIRECT_UNIFFI_BIND` marker in `RustWave2RichContentAdapter.kt`.
+ * - Verifies zero reflection and direct compile-time Wave-2 UniFFI binding in `RustWave2RichContentAdapter.kt`.
  */
 class WaveArchAndroidMig06Test {
 
@@ -454,7 +454,7 @@ class WaveArchAndroidMig06Test {
     }
 
     @Test
-    fun wave2AdapterUsesZeroReflectionAndIncludesBeta7Marker() {
+    fun wave2AdapterUsesZeroReflectionAndDirectWave2UniFfiBinding() {
         val adapterFile = listOf(
             File("src/main/java/si/goat/mobile/features/richcontent/RustWave2RichContentAdapter.kt"),
             File("app/src/main/java/si/goat/mobile/features/richcontent/RustWave2RichContentAdapter.kt"),
@@ -462,7 +462,8 @@ class WaveArchAndroidMig06Test {
         ).firstOrNull { it.isFile }
         assertNotNull("RustWave2RichContentAdapter.kt must exist", adapterFile)
         val source = adapterFile!!.readText()
-        assertTrue("Must contain BETA7_DIRECT_UNIFFI_BIND marker", source.contains("BETA7_DIRECT_UNIFFI_BIND"))
+        assertFalse("Must not leave stale BETA7_DIRECT_UNIFFI_BIND placeholder", source.contains("BETA7_DIRECT_UNIFFI_BIND"))
+        assertTrue("Must call Wave2DirectRichAndMediaUniFfi directly", source.contains("Wave2DirectRichAndMediaUniFfi"))
         assertFalse("Must not use java.lang.reflect", source.contains("java.lang.reflect"))
         assertFalse("Must not use Class.forName", source.contains("Class.forName"))
         assertFalse("Must not use UniFFIReflectionSupport", source.contains("UniFFIReflectionSupport"))

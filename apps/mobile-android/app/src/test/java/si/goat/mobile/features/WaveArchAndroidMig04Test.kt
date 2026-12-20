@@ -351,7 +351,7 @@ class WaveArchAndroidMig04Test {
     }
 
     @Test
-    fun wave2Adapters_areZeroReflectionAndCarryBeta7DirectBindMarkers() {
+    fun wave2Adapters_areZeroReflectionAndDirectlyBoundToWave2UniFfi() {
         val cwd = File(System.getProperty("user.dir") ?: ".")
         val mainJavaDir = listOf(
             File(cwd, "src/main/java"),
@@ -367,9 +367,11 @@ class WaveArchAndroidMig04Test {
         for (file in adapters) {
             assertTrue("Adapter missing: ${file.path}", file.isFile)
             val content = file.readText()
-            assertTrue("Missing BETA7_DIRECT_UNIFFI_BIND in ${file.name}", "BETA7_DIRECT_UNIFFI_BIND" in content)
+            assertFalse("Stale BETA7_DIRECT_UNIFFI_BIND placeholder in ${file.name}", "BETA7_DIRECT_UNIFFI_BIND" in content)
+            assertTrue("Missing direct Wave-2 UniFFI bind in ${file.name}", "Wave2Direct" in content)
             assertFalse("Reflection forbidden in ${file.name}", "java.lang.reflect" in content)
             assertFalse("Class.forName forbidden in ${file.name}", "Class.forName" in content)
+            assertFalse("UniFFIReflectionSupport forbidden in ${file.name}", "UniFFIReflectionSupport" in content)
         }
     }
 }

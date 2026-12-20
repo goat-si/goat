@@ -3,6 +3,7 @@ package si.goat.mobile.navigation
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Locale
+import si.goat.mobile.core.ffi.Wave2DirectCorePlatformUniFfi
 
 data class ParsedHostScopedId(val isScoped: Boolean, val environmentId: String?, val threadId: String, val canonicalId: String)
 
@@ -36,21 +37,25 @@ object RustWave2WireAndFindAdapter {
     @Volatile private var findFactoryOverride: (() -> RustWave2ConversationFindHandle)? = null
     internal fun resetForTests() { findFactoryOverride = null }
 
-    // BETA7_DIRECT_UNIFFI_BIND: return `expo.modules.goatpenrs.core.ConversationFindHandle()` directly
-    fun createConversationFindHandle(): RustWave2ConversationFindHandle = findFactoryOverride?.invoke() ?: InProcessConversationFindHandle()
+    fun createConversationFindHandle(): RustWave2ConversationFindHandle =
+        findFactoryOverride?.invoke()
+            ?: Wave2DirectCorePlatformUniFfi.createConversationFindHandle()
+            ?: InProcessConversationFindHandle()
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.wireRedactDiagnosticsText(text)`
-    fun redactDiagnosticsText(text: String): String = text
-        .replace(JWT_RX, "[redacted-jwt]").replace(BEARER_RX, "Bearer [redacted]")
-        .replace(JSON_SECRET_RX, "\"$1\":\"[redacted]\"").replace(KV_SECRET_RX, "[redacted]")
+    fun redactDiagnosticsText(text: String): String =
+        Wave2DirectCorePlatformUniFfi.wireRedactDiagnosticsText(text)
+            ?: text
+                .replace(JWT_RX, "[redacted-jwt]").replace(BEARER_RX, "Bearer [redacted]")
+                .replace(JSON_SECRET_RX, "\"$1\":\"[redacted]\"").replace(KV_SECRET_RX, "[redacted]")
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.wireRedactDiagnosticsJson(jsonStr)`
-    fun redactDiagnosticsJson(jsonStr: String): String = jsonStr
-        .replace(JSON_SECRET_RX, "\"$1\":\"[redacted]\"")
-        .replace(JWT_RX, "[redacted-jwt]").replace(BEARER_RX, "Bearer [redacted]")
+    fun redactDiagnosticsJson(jsonStr: String): String =
+        Wave2DirectCorePlatformUniFfi.wireRedactDiagnosticsJson(jsonStr)
+            ?: jsonStr
+                .replace(JSON_SECRET_RX, "\"$1\":\"[redacted]\"")
+                .replace(JWT_RX, "[redacted-jwt]").replace(BEARER_RX, "Bearer [redacted]")
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.wireParseHostScopedIdJson(raw)`
     fun parseHostScopedIdJson(raw: String): String {
+        Wave2DirectCorePlatformUniFfi.wireParseHostScopedIdJson(raw)?.let { return it }
         val t = raw.trim().ifEmpty { return err("invalid_input", "raw id must not be empty") }
         if (t.any { it.code <= 0x1F || it.code in 0x7F..0x9F || it == '\u2028' || it == '\u2029' }) {
             return err("invalid_input", "raw id must not contain control characters")
@@ -88,8 +93,8 @@ object RustWave2WireAndFindAdapter {
         return if (p.isScoped && p.environmentId == environmentId) p.threadId else rawThreadId
     }
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.wireClassifyRpcErrorJson(inputJson)`
     fun classifyRpcErrorJson(inputJson: String): String {
+        Wave2DirectCorePlatformUniFfi.wireClassifyRpcErrorJson(inputJson)?.let { return it }
         val obj = CompactJson.parseObject(inputJson) ?: return err("invalid_json", "expected JSON object")
         val v = (obj["schemaVersion"] as? Number)?.toInt() ?: SCHEMA
         if (v != SCHEMA) return err("unsupported_schema_version", "unsupported schemaVersion $v")
@@ -108,8 +113,8 @@ object RustWave2WireAndFindAdapter {
         return ok("""{"kind":"$kind","retryable":$retryable,"sanitizedMessage":${CompactJson.quote(redactDiagnosticsText((obj["rawMessage"] as? String).orEmpty()))}}""")
     }
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.wireFormatRelativeTimeJson(iso, nowMs)`
     fun formatRelativeTimeJson(iso: String, nowMs: Long): String {
+        Wave2DirectCorePlatformUniFfi.wireFormatRelativeTimeJson(iso, nowMs)?.let { return it }
         val ts = parseIsoMs(iso) ?: return err("invalid_timestamp", "invalid RFC3339 timestamp")
         val d = (nowMs - ts).coerceAtLeast(0L)
         val (bucket, label, next) = when {
@@ -121,8 +126,8 @@ object RustWave2WireAndFindAdapter {
         return ok("""{"timestampMs":$ts,"bucket":"$bucket","compactLabel":"$label","msUntilChange":$next}""")
     }
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.wireSortPriorityThreadsJson(inputJson)`
     fun sortPriorityThreadsJson(inputJson: String): String {
+        Wave2DirectCorePlatformUniFfi.wireSortPriorityThreadsJson(inputJson)?.let { return it }
         val obj = CompactJson.parseObject(inputJson) ?: return err("invalid_json", "expected JSON object")
         val v = (obj["schemaVersion"] as? Number)?.toInt() ?: SCHEMA
         if (v != SCHEMA) return err("unsupported_schema_version", "unsupported schemaVersion $v")

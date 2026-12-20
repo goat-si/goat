@@ -3,6 +3,7 @@ package si.goat.mobile.features.settings
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import si.goat.mobile.core.ffi.Wave2DirectCorePlatformUniFfi
 
 /**
  * Zero-reflection, R8-safe domain-local adapters over:
@@ -11,10 +12,8 @@ import org.json.JSONTokener
  * 3. Rust Wave-2 `wire_redact_diagnostics_text` / `wire_redact_diagnostics_json`
  *    (`crates/goat2-client-ffi/src/wire_rich_ffi.rs`).
  *
- * Standalone `:app` builds on `origin/goat2_android_beta6_ready` compile without generated
- * `expo.modules.goatpenrs.core.*` UniFFI bindings (`hasStandaloneUniFfiBindings = false`).
- * Zero `java.lang.reflect` / `Class.forName` keeps R8 happy today and flips directly to
- * compile-time UniFFI calls in 5 lines at each `BETA7_DIRECT_UNIFFI_BIND` marker.
+ * Uses direct compile-time UniFFI calls via `Wave2DirectCorePlatformUniFfi` with JVM-only
+ * `LinkageError` fallback when running unit tests without Android `.so`.
  */
 
 enum class RustThemePreference(val wire: String) {
@@ -65,10 +64,8 @@ object RustPreferencesStoreAdapter {
 
     fun open(rawJson: String? = null): RustPreferencesStoreBinding {
         factoryOverride?.let { return it(rawJson) }
-        // BETA7_DIRECT_UNIFFI_BIND:
-        //   val handle = if (rawJson == null) PreferencesStoreHandle() else PreferencesStoreHandle.fromJson(rawJson)
-        //   return DirectPreferencesStoreBinding(handle)
-        return FallbackPreferencesStoreBinding(rawJson)
+        return Wave2DirectCorePlatformUniFfi.openPreferencesStore(rawJson)
+            ?: FallbackPreferencesStoreBinding(rawJson)
     }
 
     private class FallbackPreferencesStoreBinding(rawJson: String?) : RustPreferencesStoreBinding {
@@ -264,20 +261,20 @@ object RustWave2SettingsAdapter {
 
     fun openSettingsStore(): RustSettingsSuiteStoreBinding {
         storeFactoryOverride?.let { return it() }
-        // BETA7_DIRECT_UNIFFI_BIND: return DirectSettingsSuiteStoreBinding(SettingsSuiteStoreHandle())
-        return FallbackSettingsSuiteStoreBinding()
+        return Wave2DirectCorePlatformUniFfi.openSettingsSuiteStore()
+            ?: FallbackSettingsSuiteStoreBinding()
     }
 
     fun redactDiagnosticsText(text: String): String {
         redactorOverride?.let { return it.redactDiagnosticsText(text) }
-        // BETA7_DIRECT_UNIFFI_BIND: return wireRedactDiagnosticsText(text)
-        return FallbackDiagnosticsRedactor.redactDiagnosticsText(text)
+        return Wave2DirectCorePlatformUniFfi.wireRedactDiagnosticsText(text)
+            ?: FallbackDiagnosticsRedactor.redactDiagnosticsText(text)
     }
 
     fun redactDiagnosticsJson(rawJson: String): String {
         redactorOverride?.let { return it.redactDiagnosticsJson(rawJson) }
-        // BETA7_DIRECT_UNIFFI_BIND: return wireRedactDiagnosticsJson(rawJson)
-        return FallbackDiagnosticsRedactor.redactDiagnosticsJson(rawJson)
+        return Wave2DirectCorePlatformUniFfi.wireRedactDiagnosticsJson(rawJson)
+            ?: FallbackDiagnosticsRedactor.redactDiagnosticsJson(rawJson)
     }
 
     /** Pure detached merge helper used before RPC dispatch so store state is never mutated on RPC failure. */

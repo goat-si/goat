@@ -2,6 +2,7 @@ package si.goat.mobile.features.git
 
 import java.util.TreeMap
 import java.util.TreeSet
+import si.goat.mobile.core.ffi.Wave2DirectGitAndPrUniFfi
 
 /** Exact UniFFI mirrors for `crates/goat2-client-ffi/src/domains_parity_ffi/git_write.rs` + `rpc_ffi/types.rs`. */
 enum class FfiGitWriteAction {
@@ -54,8 +55,8 @@ interface RustGitWriteStoreBinding {
 }
 
 /**
- * Domain-local R8-safe adapter for Rust `GitWriteStoreHandle`.
- * // BETA7_DIRECT_UNIFFI_BIND: bind `bindingFactory` directly to `expo.modules.goatpenrs.core.GitWriteStoreHandle(environmentId, repoPath)`.
+ * Domain-local R8-safe adapter for Rust `GitWriteStoreHandle` via direct compile-time UniFFI
+ * bindings (`Wave2DirectGitAndPrUniFfi`) with JVM-only `LinkageError` fallback.
  */
 class RustWave2GitWriteStoreAdapter private constructor(
     private val binding: RustGitWriteStoreBinding,
@@ -66,14 +67,18 @@ class RustWave2GitWriteStoreAdapter private constructor(
         const val MAX_COMMIT_SUBJECT_CHARS: Int = 200
         const val MAX_COMMIT_BODY_BYTES: Int = 65_536
 
-        // BETA7_DIRECT_UNIFFI_BIND: swap default lambda to direct `GitWriteStoreHandle` wrapper in Beta .7.
+        private val defaultBindingFactory: (String, String) -> RustGitWriteStoreBinding = { envId, repoPath ->
+            Wave2DirectGitAndPrUniFfi.createGitWriteStore(envId, repoPath)
+                ?: LocalGitWriteStoreBinding(envId, repoPath)
+        }
+
         @Volatile
-        private var bindingFactory: (String, String) -> RustGitWriteStoreBinding = ::LocalGitWriteStoreBinding
+        private var bindingFactory: (String, String) -> RustGitWriteStoreBinding = defaultBindingFactory
 
         fun create(environmentId: String, repoPath: String): RustWave2GitWriteStoreAdapter =
             RustWave2GitWriteStoreAdapter(bindingFactory(environmentId, repoPath))
         fun installDirectFactory(factory: (String, String) -> RustGitWriteStoreBinding) { bindingFactory = factory }
-        internal fun resetBindingFactoryForTests() { bindingFactory = ::LocalGitWriteStoreBinding }
+        internal fun resetBindingFactoryForTests() { bindingFactory = defaultBindingFactory }
 
         fun validateRepoRelativePath(path: String): Result<Unit> = runCatching {
             require(path.isNotEmpty() && '\u0000' !in path) { "path is empty or contains NUL" }

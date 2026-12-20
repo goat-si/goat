@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.terminal
 
+import si.goat.mobile.core.ffi.Wave2DirectDevToolsAndLiveViewUniFfi
 import si.goat.mobile.features.devtools.TerminalDimensions
 import si.goat.mobile.features.devtools.TerminalMetadata
 import si.goat.mobile.features.devtools.TerminalSessionItem
@@ -53,9 +54,12 @@ interface RustTerminalStoreAdapter {
     companion object {
         const val DEFAULT_RESIZE_DEBOUNCE_MS: Long = 120L
 
-        // BETA7_DIRECT_UNIFFI_BIND: bind to expo.modules.goatpenrs.core.TerminalStoreHandle(resizeDebounceMs.toULong())
         @Volatile
-        var factory: (Long) -> RustTerminalStoreAdapter = { LocalTerminalStoreAdapter(it.coerceAtLeast(0L)) }
+        var factory: (Long) -> RustTerminalStoreAdapter = { debounceMs ->
+            val clamped = debounceMs.coerceAtLeast(0L)
+            Wave2DirectDevToolsAndLiveViewUniFfi.createTerminalStore(clamped)
+                ?: LocalTerminalStoreAdapter(clamped)
+        }
 
         fun create(resizeDebounceMs: Long = DEFAULT_RESIZE_DEBOUNCE_MS): RustTerminalStoreAdapter = factory(resizeDebounceMs)
     }

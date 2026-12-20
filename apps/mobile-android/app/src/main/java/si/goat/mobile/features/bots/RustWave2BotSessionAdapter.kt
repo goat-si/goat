@@ -5,6 +5,7 @@ import java.time.Instant
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.Wave2DirectRichAndMediaUniFfi
 import si.goat.mobile.features.bots.chat.GoatBotChatTab
 import si.goat.mobile.features.bots.chat.GoatBotRoutine
 import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
@@ -35,9 +36,10 @@ interface RustWave2BotSessionAdapter {
         const val SCHEMA_VERSION: Int = 1
         const val ALL_ENVIRONMENTS_SCOPE: String = "__all__"
 
-        // BETA7_DIRECT_UNIFFI_BIND: bind to expo.modules.goatpenrs.core.BotSessionStoreHandle()
         @Volatile
-        var factory: () -> RustWave2BotSessionAdapter = { LocalWave2BotSessionAdapter() }
+        var factory: () -> RustWave2BotSessionAdapter = {
+            Wave2DirectRichAndMediaUniFfi.createBotSessionStore() ?: LocalWave2BotSessionAdapter()
+        }
         fun create(): RustWave2BotSessionAdapter = factory()
 
         internal fun decodeRoutinesEnvelope(envelope: FfiBotSessionEnvelope): List<GoatBotRoutine> {

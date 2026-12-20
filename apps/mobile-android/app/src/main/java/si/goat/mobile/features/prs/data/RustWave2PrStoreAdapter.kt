@@ -1,6 +1,7 @@
 package si.goat.mobile.features.prs.data
 
 import java.util.TreeMap
+import si.goat.mobile.core.ffi.Wave2DirectGitAndPrUniFfi
 
 /** Exact UniFFI mirrors for `crates/goat2-client-ffi/src/domains_mvp_ffi/{prs,prs_types}.rs`. */
 enum class FfiPrState { OPEN, DRAFT, MERGED, CLOSED }
@@ -57,8 +58,8 @@ interface RustPrStoreBinding {
 }
 
 /**
- * Domain-local R8-safe adapter for Rust `PrStoreHandle`.
- * // BETA7_DIRECT_UNIFFI_BIND: bind `bindingFactory` directly to `expo.modules.goatpenrs.core.PrStoreHandle()`.
+ * Domain-local R8-safe adapter for Rust `PrStoreHandle` via direct compile-time UniFFI bindings
+ * (`Wave2DirectGitAndPrUniFfi`) with JVM-only `LinkageError` fallback.
  */
 class RustWave2PrStoreAdapter private constructor(
     private val binding: RustPrStoreBinding,
@@ -90,13 +91,16 @@ class RustWave2PrStoreAdapter private constructor(
     )
 
     companion object {
-        // BETA7_DIRECT_UNIFFI_BIND: swap default lambda to direct `PrStoreHandle()` wrapper in Beta .7.
+        private val defaultBindingFactory: () -> RustPrStoreBinding = {
+            Wave2DirectGitAndPrUniFfi.createPrStore() ?: LocalPrStoreBinding()
+        }
+
         @Volatile
-        private var bindingFactory: () -> RustPrStoreBinding = ::LocalPrStoreBinding
+        private var bindingFactory: () -> RustPrStoreBinding = defaultBindingFactory
 
         fun create(): RustWave2PrStoreAdapter = RustWave2PrStoreAdapter(bindingFactory())
         fun installDirectFactory(factory: () -> RustPrStoreBinding) { bindingFactory = factory }
-        internal fun resetBindingFactoryForTests() { bindingFactory = ::LocalPrStoreBinding }
+        internal fun resetBindingFactoryForTests() { bindingFactory = defaultBindingFactory }
 
         fun toFfiState(state: PullRequestState, isDraft: Boolean): FfiPrState = when {
             state == PullRequestState.MERGED -> FfiPrState.MERGED

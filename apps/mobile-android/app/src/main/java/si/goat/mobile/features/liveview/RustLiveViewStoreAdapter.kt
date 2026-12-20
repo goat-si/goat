@@ -1,5 +1,7 @@
 package si.goat.mobile.features.liveview
 
+import si.goat.mobile.core.ffi.Wave2DirectDevToolsAndLiveViewUniFfi
+
 enum class RustLiveViewTargetKind { BROWSER_TAB, DESKTOP_APP, PHONE_DEVICE }
 enum class RustLiveViewAccessMode { OFF, VIEW_ONLY, CONTROL }
 enum class RustLiveViewSessionStatus { CONNECTING, STREAMING, PAUSED, STOPPED, ERROR }
@@ -66,9 +68,11 @@ interface RustLiveViewStoreAdapter {
     fun closeSession(sessionId: String): Boolean
 
     companion object {
-        // BETA7_DIRECT_UNIFFI_BIND: bind to expo.modules.goatpenrs.core.LiveViewStoreHandle(environmentId)
         @Volatile
-        var factory: (String) -> RustLiveViewStoreAdapter = { LocalLiveViewStoreAdapter(it) }
+        var factory: (String) -> RustLiveViewStoreAdapter = { envId ->
+            Wave2DirectDevToolsAndLiveViewUniFfi.createLiveViewStore(envId)
+                ?: LocalLiveViewStoreAdapter(envId)
+        }
         fun create(environmentId: String = "default"): RustLiveViewStoreAdapter = factory(environmentId)
     }
 }

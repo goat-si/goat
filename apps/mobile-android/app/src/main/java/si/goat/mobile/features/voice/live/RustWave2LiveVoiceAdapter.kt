@@ -4,6 +4,7 @@ import java.net.URI
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.Wave2DirectRichAndMediaUniFfi
 
 enum class RustLiveVoiceState { IDLE, CONNECTING, LISTENING, THINKING, SPEAKING, INTERRUPTED, RECONNECTING, ENDED, FAILED }
 data class FfiLiveVoiceEnvelope(val schemaVersion: Int, val revision: Long, val state: RustLiveVoiceState, val payloadJson: String)
@@ -42,9 +43,11 @@ interface RustWave2LiveVoiceAdapter {
         const val SCHEMA_VERSION: Int = 1
         const val CONSUMER_OAUTH_PROXYING_ALLOWED: Boolean = false
 
-        // BETA7_DIRECT_UNIFFI_BIND: bind to expo.modules.goatpenrs.core.LiveVoiceSessionHandle(environmentId)
         @Volatile
-        var factory: (String) -> RustWave2LiveVoiceAdapter = { LocalWave2LiveVoiceAdapter(it) }
+        var factory: (String) -> RustWave2LiveVoiceAdapter = { envId ->
+            Wave2DirectRichAndMediaUniFfi.createLiveVoiceSession(envId)
+                ?: LocalWave2LiveVoiceAdapter(envId)
+        }
         fun create(environmentId: String = "default"): RustWave2LiveVoiceAdapter = factory(environmentId)
     }
 }

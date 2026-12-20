@@ -110,6 +110,7 @@ android {
     }
 
     val hasSharedPenCoreModule = rootProject.findProject(":goat-pen-core") != null
+    val useDirectUniFfiBindings = hasSharedPenCoreModule || hasStandaloneUniFfiBindings
 
     sourceSets {
         getByName("main") {
@@ -123,6 +124,11 @@ android {
                     jniLibs.srcDir(configuredJniLibsDir)
                 }
             }
+            // Compile-time Wave-2 UniFFI activation (zero reflection, 100% R8-safe):
+            // compiles direct `expo.modules.goatpenrs.core.*` bindings whenever UniFFI sources are
+            // linked (all signed releases & local native builds), and compiles the no-op stub seam
+            // only on headless CI environments where generated UniFFI bindings are absent.
+            java.srcDir(if (useDirectUniFfiBindings) "src/uniffiDirect/java" else "src/uniffiStub/java")
         }
     }
 

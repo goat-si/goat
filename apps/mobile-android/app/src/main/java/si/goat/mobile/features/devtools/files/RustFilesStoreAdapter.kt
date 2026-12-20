@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.files
 
+import si.goat.mobile.core.ffi.Wave2DirectDevToolsAndLiveViewUniFfi
 import si.goat.mobile.features.devtools.FileEntryKind
 import si.goat.mobile.features.devtools.FileLineItem
 import si.goat.mobile.features.devtools.FileLineSliceItem
@@ -25,10 +26,10 @@ interface RustFilesStoreAdapter {
         const val DEFAULT_MAX_PREVIEW_BYTES: Long = 2L * 1024L * 1024L
         const val DEFAULT_MAX_SLICE_LINES: Int = 200
 
-        // BETA7_DIRECT_UNIFFI_BIND: bind to expo.modules.goatpenrs.core.FilesStoreHandle(maxPreviewBytes.toULong(), maxSliceLines.toUInt())
         @Volatile
         var factory: (Long, Int) -> RustFilesStoreAdapter = { maxBytes, maxLines ->
-            LocalFilesStoreAdapter(maxBytes, maxLines)
+            Wave2DirectDevToolsAndLiveViewUniFfi.createFilesStore(maxBytes, maxLines)
+                ?: LocalFilesStoreAdapter(maxBytes, maxLines)
         }
 
         fun create(

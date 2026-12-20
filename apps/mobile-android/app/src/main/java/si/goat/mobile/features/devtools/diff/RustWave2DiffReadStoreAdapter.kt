@@ -3,6 +3,7 @@ package si.goat.mobile.features.devtools.diff
 import java.io.ByteArrayOutputStream
 import java.util.TreeMap
 import java.util.TreeSet
+import si.goat.mobile.core.ffi.Wave2DirectDevToolsAndLiveViewUniFfi
 import si.goat.mobile.features.devtools.DiffFileDetail
 import si.goat.mobile.features.devtools.DiffFileStatus
 import si.goat.mobile.features.devtools.DiffFileSummaryItem
@@ -48,8 +49,8 @@ interface RustDiffReadStoreBinding {
 }
 
 /**
- * Domain-local R8-safe adapter for Rust `DiffReadStoreHandle`.
- * // BETA7_DIRECT_UNIFFI_BIND: bind `bindingFactory` directly to `expo.modules.goatpenrs.core.DiffReadStoreHandle(config)`.
+ * Domain-local R8-safe adapter for Rust `DiffReadStoreHandle` via direct compile-time UniFFI
+ * bindings (`Wave2DirectDevToolsAndLiveViewUniFfi`) with JVM-only `LinkageError` fallback.
  */
 class RustWave2DiffReadStoreAdapter private constructor(
     private val binding: RustDiffReadStoreBinding,
@@ -63,15 +64,19 @@ class RustWave2DiffReadStoreAdapter private constructor(
     }
 
     companion object {
-        // BETA7_DIRECT_UNIFFI_BIND: swap default lambda to direct `DiffReadStoreHandle` wrapper in Beta .7.
-        @Volatile
-        private var bindingFactory: (FfiDiffParseConfig) -> RustDiffReadStoreBinding = ::LocalDiffReadStoreBinding
+        private val defaultBindingFactory: (FfiDiffParseConfig) -> RustDiffReadStoreBinding = { cfg ->
+            Wave2DirectDevToolsAndLiveViewUniFfi.createDiffReadStore(cfg) ?: LocalDiffReadStoreBinding(cfg)
+        }
 
-        fun defaultDiffParseConfig(): FfiDiffParseConfig = FfiDiffParseConfig()
+        @Volatile
+        private var bindingFactory: (FfiDiffParseConfig) -> RustDiffReadStoreBinding = defaultBindingFactory
+
+        fun defaultDiffParseConfig(): FfiDiffParseConfig =
+            Wave2DirectDevToolsAndLiveViewUniFfi.defaultDiffParseConfig() ?: FfiDiffParseConfig()
         fun create(config: FfiDiffParseConfig = defaultDiffParseConfig()): RustWave2DiffReadStoreAdapter =
             RustWave2DiffReadStoreAdapter(bindingFactory(config))
         fun installDirectFactory(factory: (FfiDiffParseConfig) -> RustDiffReadStoreBinding) { bindingFactory = factory }
-        internal fun resetBindingFactoryForTests() { bindingFactory = ::LocalDiffReadStoreBinding }
+        internal fun resetBindingFactoryForTests() { bindingFactory = defaultBindingFactory }
 
         fun toUiDetail(file: FfiDiffFile): DiffFileDetail {
             val s = file.summary

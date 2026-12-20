@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent
 
+import si.goat.mobile.core.ffi.Wave2DirectRichAndMediaUniFfi
 import si.goat.mobile.features.richcontent.chart.CHART_COLOR_TOKENS
 import si.goat.mobile.features.richcontent.chart.ChartJsonParseResult
 import si.goat.mobile.features.richcontent.chart.ChartJsonType
@@ -135,32 +136,46 @@ sealed interface Wave2NavigationDecision {
 /**
  * Single domain-local adapter over `crates/goat2-client-ffi/src/wire_rich_ffi.rs` (`rich_*_json`).
  *
- * When [bindings] is bound (Beta .7 direct UniFFI or unit-test double), Rust is authoritative and
- * security boundaries (`validateGenUiCard`, `navigationDecision`, `buildLiveHtmlDocument`,
- * `parseChartJson`) fail closed on Rust rejections or malformed envelopes without falling back.
+ * Uses direct compile-time UniFFI bindings (`Wave2DirectRichAndMediaUniFfi.richContentBindings`)
+ * with zero reflection. Security boundaries (`validateGenUiCard`, `navigationDecision`,
+ * `buildLiveHtmlDocument`, `parseChartJson`) fail closed on Rust rejections or malformed envelopes;
+ * only [LinkageError] on JVM hosts without native `.so` returns `null` for Kotlin fallback.
  */
 object RustWave2RichContentAdapter {
-    // BETA7_DIRECT_UNIFFI_BIND: Replace `null` with a direct compile-time implementation delegating
-    // to `expo.modules.goatpenrs.core.{richExtractSegmentsJson, richRouteFenceJson,
-    // richValidateGenuiCardJson, richBuildLiveHtmlDocumentJson, richNavigationDecisionJson,
-    // richParseChartJson}` once `goat2_client_ffi.kt` includes Wave-2 exports (PR #6888).
     @Volatile
-    private var bindings: RustWave2RichContentBindings? = null
+    private var overrideBindings: RustWave2RichContentBindings? = null
 
-    fun isBound(): Boolean = bindings != null
+    private fun activeBindings(): Pair<RustWave2RichContentBindings, Boolean>? {
+        overrideBindings?.let { return it to false }
+        val direct = Wave2DirectRichAndMediaUniFfi.richContentBindings ?: return null
+        return direct to true
+    }
+
+    private inline fun callRaw(
+        block: (RustWave2RichContentBindings) -> String,
+    ): String? {
+        val (api, catchLinkage) = activeBindings() ?: return null
+        return if (catchLinkage) {
+            try { block(api) } catch (_: LinkageError) { null }
+        } else {
+            block(api)
+        }
+    }
+
+    fun isBound(): Boolean = overrideBindings != null || Wave2DirectRichAndMediaUniFfi.richContentBindings != null
 
     fun bind(nativeBindings: RustWave2RichContentBindings?) {
-        bindings = nativeBindings
+        overrideBindings = nativeBindings
     }
 
     internal fun resetForTests() {
-        bindings = null
+        overrideBindings = null
     }
 
     fun extractSegmentsOrNull(markdown: String): Wave2RichSegmentsExtraction? {
-        val api = bindings ?: return null
+        val rawEnvelope = callRaw { it.richExtractSegmentsJson(markdown) } ?: return null
         val failClosed = Wave2RichSegmentsExtraction(segments = emptyList(), endsInsideOpenFence = false)
-        val data = decodeOkData(api.richExtractSegmentsJson(markdown)) ?: return failClosed
+        val data = decodeOkData(rawEnvelope) ?: return failClosed
         val rawSegments = (data.entries["segments"] as? GenUiJsonValue.Arr)?.items ?: return failClosed
         val endsOpen = (data.entries["endsInsideOpenFence"] as? GenUiJsonValue.Bool)?.value ?: return failClosed
         val out = ArrayList<Wave2RichDocumentSegment>(rawSegments.size)
@@ -194,8 +209,8 @@ object RustWave2RichContentAdapter {
         mathEnabled: Boolean,
         genUiBudgeted: Boolean,
     ): Wave2RichFenceRouting? {
-        val api = bindings ?: return null
-        val data = decodeOkData(api.richRouteFenceJson(info, isClosed, mathEnabled, genUiBudgeted))
+        val rawEnvelope = callRaw { it.richRouteFenceJson(info, isClosed, mathEnabled, genUiBudgeted) } ?: return null
+        val data = decodeOkData(rawEnvelope)
             ?: return Wave2RichFenceRouting(
                 route = Wave2RichFenceRoute.CODE,
                 kind = Wave2RichBlockKind.CODE,
@@ -211,8 +226,8 @@ object RustWave2RichContentAdapter {
     }
 
     fun validateGenUiCardOrNull(raw: String, streaming: Boolean): GenUiParseResult? {
-        val api = bindings ?: return null
-        val envelope = parseEnvelope(api.richValidateGenuiCardJson(raw, streaming))
+        val rawEnvelope = callRaw { it.richValidateGenuiCardJson(raw, streaming) } ?: return null
+        val envelope = parseEnvelope(rawEnvelope)
             ?: return GenUiParseResult.Failure("invalid_ffi_envelope", "Malformed Rust GenUI envelope", false)
         return when (envelope) {
             is EnvelopeResult.Err -> GenUiParseResult.Failure(
@@ -232,7 +247,6 @@ object RustWave2RichContentAdapter {
         fragment: String,
         request: Wave2LiveHtmlDocumentRequest,
     ): Wave2LiveHtmlDocumentOutput? {
-        val api = bindings ?: return null
         val optionsJson = serializeScriptValue(
             linkedMapOf(
                 "schemaVersion" to WIRE_RICH_SCHEMA_VERSION,
@@ -249,7 +263,8 @@ object RustWave2RichContentAdapter {
                 "includeIsolatedBridgeScript" to request.includeIsolatedBridgeScript,
             ),
         )
-        val data = decodeOkData(api.richBuildLiveHtmlDocumentJson(fragment, optionsJson)) ?: return null
+        val rawEnvelope = callRaw { it.richBuildLiveHtmlDocumentJson(fragment, optionsJson) } ?: return null
+        val data = decodeOkData(rawEnvelope) ?: return null
         val html = data.str("html") ?: return null
         val csp = data.str("csp") ?: return null
         return Wave2LiveHtmlDocumentOutput(
@@ -267,7 +282,6 @@ object RustWave2RichContentAdapter {
         sourceUrl: String? = null,
         allowedFrameDomains: List<String> = emptyList(),
     ): Wave2NavigationDecision? {
-        val api = bindings ?: return null
         val payload = linkedMapOf<String, Any?>(
             "schemaVersion" to WIRE_RICH_SCHEMA_VERSION,
             "url" to url,
@@ -277,7 +291,8 @@ object RustWave2RichContentAdapter {
             "allowedFrameDomains" to allowedFrameDomains,
         )
         if (sourceUrl != null) payload["sourceUrl"] = sourceUrl
-        val data = decodeOkData(api.richNavigationDecisionJson(serializeScriptValue(payload)))
+        val rawEnvelope = callRaw { it.richNavigationDecisionJson(serializeScriptValue(payload)) } ?: return null
+        val data = decodeOkData(rawEnvelope)
             ?: return Wave2NavigationDecision.Block
         return when (data.str("action")) {
             "allow" -> Wave2NavigationDecision.Allow
@@ -290,8 +305,8 @@ object RustWave2RichContentAdapter {
     }
 
     fun parseChartJsonOrNull(raw: String, streaming: Boolean): ChartJsonParseResult? {
-        val api = bindings ?: return null
-        val envelope = parseEnvelope(api.richParseChartJson(raw, streaming))
+        val rawEnvelope = callRaw { it.richParseChartJson(raw, streaming) } ?: return null
+        val envelope = parseEnvelope(rawEnvelope)
             ?: return ChartJsonParseResult.Error("Malformed Rust chart-json envelope")
         return when (envelope) {
             is EnvelopeResult.Err -> ChartJsonParseResult.Error(envelope.message)

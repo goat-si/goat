@@ -1,6 +1,7 @@
 package si.goat.mobile.features.artifacts
 
 import java.util.Locale
+import si.goat.mobile.core.ffi.Wave2DirectRichAndMediaUniFfi
 import si.goat.mobile.navigation.CompactJson
 
 data class RustArtifactCacheLimits(
@@ -52,15 +53,16 @@ object RustWave2ArtifactsAdapter {
     internal val sharedStore: RustWave2ArtifactStoreHandle by lazy { createStore() }
     internal fun resetForTests() { storeFactoryOverride = null }
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.artifactDefaultCacheLimits()`
-    fun defaultCacheLimits() = RustArtifactCacheLimits()
+    fun defaultCacheLimits(): RustArtifactCacheLimits =
+        Wave2DirectRichAndMediaUniFfi.artifactDefaultCacheLimits() ?: RustArtifactCacheLimits()
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.ArtifactStoreHandle.withLimits(...)`
     fun createStore(limits: RustArtifactCacheLimits = defaultCacheLimits()): RustWave2ArtifactStoreHandle =
-        storeFactoryOverride?.invoke(limits) ?: InProcessArtifactStoreHandle(limits)
+        storeFactoryOverride?.invoke(limits)
+            ?: Wave2DirectRichAndMediaUniFfi.createArtifactStore(limits)
+            ?: InProcessArtifactStoreHandle(limits)
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.artifactResolveExportSpec(title, kind)`
     fun resolveExportSpec(title: String, kind: String): RustArtifactExportSpec {
+        Wave2DirectRichAndMediaUniFfi.artifactResolveExportSpec(title, kind)?.let { return it }
         val k = kind.trim().lowercase(Locale.ROOT)
         val detectedExt = EXT_REGEX.find(title)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)
         val lang = if (k == "code" && detectedExt != null && detectedExt in SOURCE_EXTS) detectedExt else k.ifEmpty { "code" }
@@ -78,8 +80,8 @@ object RustWave2ArtifactsAdapter {
         return RustArtifactExportSpec("$clean.$ext", ext, mime, lang, viewer)
     }
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.artifactValidateWireFrame(frameJson, phoneOnly)`
     fun validateWireFrame(frameJson: String, phoneOnly: Boolean): RustArtifactWireFrame {
+        Wave2DirectRichAndMediaUniFfi.artifactValidateWireFrame(frameJson, phoneOnly)?.let { return it }
         val obj = CompactJson.parseObject(frameJson) ?: throw IllegalArgumentException("Invalid artifact frame JSON")
         val method = (obj["type"] as? String)?.trim().orEmpty()
         require(method in VALID_FRAME_TYPES) { "Unsupported artifact wire frame type '$method'" }

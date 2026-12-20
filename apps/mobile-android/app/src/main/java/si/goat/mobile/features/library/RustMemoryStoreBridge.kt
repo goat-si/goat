@@ -1,7 +1,6 @@
 package si.goat.mobile.features.library
 
-import si.goat.mobile.core.ffi.UniFFINativeClientBridge
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport as Ffi
+import si.goat.mobile.core.ffi.Wave2DirectCorePlatformUniFfi
 
 enum class RustMemoryScope { WORKSPACE, PERSONAL, ALL }
 enum class RustMemoryEntryKind { FACT, RULE, PREFERENCE, EPISODE }
@@ -34,70 +33,14 @@ interface RustMemoryStoreHandle : AutoCloseable {
 }
 
 object RustMemoryStoreBridge {
-    private const val PKG = UniFFINativeClientBridge.PKG
-
     @Volatile private var factoryOverride: ((String) -> RustMemoryStoreHandle)? = null
     internal fun setFactoryOverrideForTests(factory: ((String) -> RustMemoryStoreHandle)?) { factoryOverride = factory }
 
-    // BETA7_DIRECT_UNIFFI_BIND: return `expo.modules.goatpenrs.core.MemoryStoreHandle(environmentId)` directly
     fun open(environmentId: String): RustMemoryStoreHandle {
         factoryOverride?.let { return it(environmentId) }
-        if (UniFFINativeClientBridge.isAvailable()) {
-            runCatching {
-                val cls = Ffi.loadClassOrNull("$PKG.MemoryStoreHandle") ?: return@runCatching null
-                UniFfiMemoryStoreHandle(Ffi.constructRecord(cls, environmentId))
-            }.getOrNull()?.let { return it }
-        }
-        return InProcessMemoryStoreHandle(environmentId)
+        return Wave2DirectCorePlatformUniFfi.openMemoryStore(environmentId)
+            ?: InProcessMemoryStoreHandle(environmentId)
     }
-}
-
-private class UniFfiMemoryStoreHandle(private val raw: Any) : RustMemoryStoreHandle {
-    private val pkg = UniFFINativeClientBridge.PKG
-    private fun toBucket(b: RustMemoryBucket): Any = when (b) {
-        RustMemoryBucket.Shared -> Ffi.readObjectInstance("$pkg.FfiMemoryBucket\$Shared")
-        is RustMemoryBucket.Bot -> Ffi.constructRecord(Ffi.requireClass("$pkg.FfiMemoryBucket\$Bot"), b.botId)
-    }
-    private fun toEntry(e: RustMemoryEntry): Any = Ffi.constructRecord(
-        Ffi.requireClass("$pkg.FfiMemoryEntry"), e.entryId, e.environmentId, toBucket(e.bucket),
-        Ffi.enumConstant("$pkg.FfiMemoryScope", e.scope.name), Ffi.enumConstant("$pkg.FfiMemoryEntryKind", e.kind.name),
-        e.title, e.content, e.tags, e.revision, e.updatedAtMs, e.readOnly,
-    )
-    @Suppress("UNCHECKED_CAST")
-    private fun fromEntry(o: Any): RustMemoryEntry {
-        val b = Ffi.readProperty(o, "bucket")
-        val bucket = if (b?.javaClass?.simpleName == "Bot") RustMemoryBucket.Bot(Ffi.readString(b, "botId")) else RustMemoryBucket.Shared
-        val sc = Ffi.readProperty(o, "scope")?.toString().orEmpty()
-        val kd = Ffi.readProperty(o, "kind")?.toString().orEmpty()
-        return RustMemoryEntry(
-            Ffi.readString(o, "entryId"), Ffi.readString(o, "environmentId"), bucket,
-            RustMemoryScope.entries.firstOrNull { it.name.equals(sc, true) } ?: RustMemoryScope.ALL,
-            RustMemoryEntryKind.entries.firstOrNull { it.name.equals(kd, true) } ?: RustMemoryEntryKind.FACT,
-            Ffi.readString(o, "title"), Ffi.readString(o, "content"),
-            (Ffi.readProperty(o, "tags") as? List<String>).orEmpty(),
-            Ffi.readString(o, "revision"), Ffi.readLong(o, "updatedAtMs"), Ffi.readBoolean(o, "readOnly"),
-        )
-    }
-    private fun toMut(m: Any?, nowMs: Long): RustPendingMemoryMutation {
-        val obj = m ?: error("MemoryStoreHandle mutation returned null")
-        return RustPendingMemoryMutation(Ffi.readString(obj, "mutationId"), Ffi.readString(obj, "entryId"), Ffi.readString(obj, "expectedRevision"), Ffi.readLong(obj, "queuedAtMs", nowMs))
-    }
-
-    override fun hydrateEntries(entries: List<RustMemoryEntry>, incomplete: Boolean, incompleteReason: String?) {
-        Ffi.invokeInstance(raw, "hydrateEntries", entries.map(::toEntry), incomplete, incompleteReason)
-    }
-    override fun upsertRemoteEntry(entry: RustMemoryEntry) { Ffi.invokeInstance(raw, "upsertRemoteEntry", toEntry(entry)) }
-    override fun setSearchState(bucketFilter: RustMemoryBucket?, scope: RustMemoryScope, kindFilter: RustMemoryEntryKind?, query: String) {
-        Ffi.invokeInstance(raw, "setSearchState", bucketFilter?.let(::toBucket), Ffi.enumConstant("$pkg.FfiMemoryScope", scope.name), kindFilter?.let { Ffi.enumConstant("$pkg.FfiMemoryEntryKind", it.name) }, query)
-    }
-    override fun listEntries(): List<RustMemoryEntry> = (Ffi.invokeInstance(raw, "listEntries") as? List<*>).orEmpty().mapNotNull { it?.let(::fromEntry) }
-    @Suppress("UNCHECKED_CAST")
-    override fun knownBotIds(): List<String> = (Ffi.invokeInstance(raw, "knownBotIds") as? List<String>).orEmpty()
-    override fun queueEdit(entryId: String, expectedRevision: String, draft: MemoryEntryDraft, nowMs: Long) =
-        toMut(Ffi.invokeInstance(raw, "queueEdit", entryId, expectedRevision, draft.title, draft.content, draft.tags, nowMs), nowMs)
-    override fun queueDelete(entryId: String, expectedRevision: String, reason: String?, nowMs: Long) =
-        toMut(Ffi.invokeInstance(raw, "queueDelete", entryId, expectedRevision, reason, nowMs), nowMs)
-    override fun close() { runCatching { (raw as? AutoCloseable)?.close() } }
 }
 
 private class InProcessMemoryStoreHandle(private val environmentId: String) : RustMemoryStoreHandle {

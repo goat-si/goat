@@ -1,6 +1,7 @@
 package si.goat.mobile.features.usage
 
 import java.util.Locale
+import si.goat.mobile.core.ffi.Wave2DirectRichAndMediaUniFfi
 import si.goat.mobile.features.usage.widget.DEFAULT_ALLOWED_WIDGET_SCHEMES
 import si.goat.mobile.navigation.CompactJson
 import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
@@ -49,24 +50,31 @@ object RustWave2UsageQueueAdapter {
     @Volatile private var handleFactoryOverride: (() -> RustWave2UsageAndQueueOpsHandle)? = null
     internal fun resetForTests() { handleFactoryOverride = null }
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.usageQueueSchemaVersion()`
-    fun schemaVersion(): Int = 1
+    fun schemaVersion(): Int =
+        Wave2DirectRichAndMediaUniFfi.usageQueueSchemaVersion() ?: 1
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.UsageAndQueueOpsHandle()`
-    fun createHandle(): RustWave2UsageAndQueueOpsHandle = handleFactoryOverride?.invoke() ?: InProcessUsageAndQueueOpsHandle()
+    fun createHandle(): RustWave2UsageAndQueueOpsHandle =
+        handleFactoryOverride?.invoke()
+            ?: Wave2DirectRichAndMediaUniFfi.createUsageAndQueueOpsHandle()
+            ?: InProcessUsageAndQueueOpsHandle()
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.usageNormalizeProviderKind(raw)`
-    fun normalizeProviderKind(raw: String): String? = when (raw.trim().lowercase(Locale.US)) {
-        "codex", "openai", "openai-codex", "gpt" -> "codex"
-        "claude", "claudeagent", "claude-agent", "anthropic" -> "claude"
-        "gemini", "google", "antigravity" -> "gemini"
-        "opencode" -> "opencode"
-        "grok", "xai" -> "grok"
-        else -> UsageProviderKind.fromId(raw)?.id
+    fun normalizeProviderKind(raw: String): String? {
+        val (nativeAvailable, normalized) = Wave2DirectRichAndMediaUniFfi.usageNormalizeProviderKind(raw)
+        if (nativeAvailable) return normalized
+        return when (raw.trim().lowercase(Locale.US)) {
+            "codex", "openai", "openai-codex", "gpt" -> "codex"
+            "claude", "claudeagent", "claude-agent", "anthropic" -> "claude"
+            "gemini", "google", "antigravity" -> "gemini"
+            "opencode" -> "opencode"
+            "grok", "xai" -> "grok"
+            else -> UsageProviderKind.fromId(raw)?.id
+        }
     }
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.usageCalculateResetCountdown(...)`
     fun calculateResetCountdown(resetsAtRfc3339: String?, resetsAtEpochMs: Long?, nowEpochMs: Long, observedAtEpochMs: Long?, windowDurationMins: Int?): RustUsageResetCountdown {
+        Wave2DirectRichAndMediaUniFfi.usageCalculateResetCountdown(
+            resetsAtRfc3339, resetsAtEpochMs, nowEpochMs, observedAtEpochMs, windowDurationMins,
+        )?.let { return it }
         val target = resetsAtEpochMs ?: resetsAtRfc3339?.let(RustWave2WireAndFindAdapter::parseIsoMs)
             ?: throw IllegalArgumentException("Either resetsAtRfc3339 or resetsAtEpochMs is required")
         val effectiveNow = observedAtEpochMs?.let { maxOf(it, nowEpochMs) } ?: nowEpochMs
@@ -81,9 +89,11 @@ object RustWave2UsageQueueAdapter {
         return RustUsageResetCountdown(delay, delay <= 0L, label, "↻ $label", evenPct)
     }
 
-    // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.usageSanitizeWidgetDeepLink(url)`
     fun sanitizeWidgetDeepLink(url: String?, allowedSchemes: Set<String> = DEFAULT_ALLOWED_WIDGET_SCHEMES): String {
         if (url.isNullOrEmpty() || url.trim() != url || url.contains('#')) return ""
+        if (allowedSchemes == DEFAULT_ALLOWED_WIDGET_SCHEMES) {
+            Wave2DirectRichAndMediaUniFfi.usageSanitizeWidgetDeepLink(url)?.let { return it }
+        }
         if (url.any { it.code <= 0x1F || it.code == 0x7F || it.isWhitespace() }) return ""
         val match = SCHEME_PREFIX.matchEntire(url) ?: return ""
         val scheme = match.groupValues[1].lowercase(Locale.US)
