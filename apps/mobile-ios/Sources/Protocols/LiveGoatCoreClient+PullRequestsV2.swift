@@ -18,14 +18,37 @@ extension LiveGoatCoreClient {
     }
 
     func pullRequestWireTarget(_ target: GoatPullRequestTarget) -> [String: Any] {
-        var ref: [String: Any] = [
+        let resolvedHost = (target.host?.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "github.com"
+        return [
+            "host": resolvedHost,
             "repository": target.repository,
             "number": target.number,
         ]
-        if let host = target.host, !host.isEmpty {
-            ref["host"] = host
+    }
+
+    private static func wireMergeMethod(_ method: PrMergeMethod) -> String {
+        switch method {
+        case .merge: return "merge"
+        case .squash: return "squash"
+        case .rebase: return "rebase"
         }
-        return ref
+    }
+
+    private static func wireReviewPosition(_ position: ReviewPosition) -> [String: Any] {
+        switch position {
+        case .added(let newLine):
+            return ["kind": "added", "newLine": max(1, newLine)]
+        case .deleted(let oldLine):
+            return ["kind": "deleted", "oldLine": max(1, oldLine)]
+        case .context(let oldLine, let newLine, let side):
+            return [
+                "kind": "context",
+                "oldLine": max(1, oldLine),
+                "newLine": max(1, newLine),
+                "side": side.rawValue,
+            ]
+        }
     }
 
     private func prTargetEnv(_ target: GoatPullRequestTarget) throws -> String {
@@ -84,7 +107,12 @@ extension LiveGoatCoreClient {
             let labels = request.controls.filters.selectedLabels
             if !labels.isEmpty { payload["labels"] = Array(labels.prefix(10)) }
             if request.refresh { payload["refresh"] = true }
-            if let cursor = request.cursor, !cursor.isEmpty { payload["cursor"] = cursor }
+            if let cursor = request.cursor, !cursor.isEmpty {
+                // `PullRequestListCursor` on the wire is a structured JSON object.
+                if let cursorObj = LiveGoatCoreClientProjections.parseJSONObject(cursor) {
+                    payload["cursor"] = cursorObj
+                }
+            }
             do {
                 let raw = try await performCanonicalRPC(
                     environmentID: envID,
@@ -149,8 +177,13 @@ extension LiveGoatCoreClient {
         let envID = try resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
         if let reference {
             let cwd = pullRequestCwd(environmentID: envID, projectID: reference.projectId)
-            var prRef: [String: Any] = ["repository": reference.repository, "number": reference.number]
-            if let host = reference.host, !host.isEmpty { prRef["host"] = host }
+            let resolvedHost = (reference.host?.trimmingCharacters(in: .whitespacesAndNewlines))
+                .flatMap { $0.isEmpty ? nil : $0 } ?? "github.com"
+            let prRef: [String: Any] = [
+                "host": resolvedHost,
+                "repository": reference.repository,
+                "number": reference.number,
+            ]
             _ = try await performCanonicalRPC(
                 environmentID: envID,
                 method: "pull_request_get",
@@ -180,7 +213,9 @@ extension LiveGoatCoreClient {
         let cwd = pullRequestCwd(environmentID: envID, projectID: request.projectId)
         var payload: [String: Any] = [
             "cwd": cwd,
-            "relation": "all",
+            // `PullRequestSearchRelation::All` requires `repositories` or `organizations`;
+            // `"involved"` is valid without a repository/organization scope.
+            "relation": "involved",
             "state": "all",
             "limit": 25,
         ]
@@ -354,6 +389,18 @@ extension LiveGoatCoreClient {
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let container = (root["pullRequestViewedFiles"] as? [String: Any]) ?? root
+        // `PullRequestViewedFiles` (`crates/goat2-contracts/src/subscribe/command_types.rs:381-398`)
+        // returns `{ files: [{ path, state: "viewed"|"unviewed"|"dismissed" }], truncated }`.
+        if let filesArr = container["files"] as? [[String: Any]] {
+            let viewedPaths = filesArr.compactMap { entry -> String? in
+                guard let path = entry["path"] as? String, !path.isEmpty,
+                      (entry["state"] as? String)?.lowercased() == "viewed" else {
+                    return nil
+                }
+                return path
+            }
+            return Set(viewedPaths)
+        }
         let paths = (container["paths"] as? [String]) ?? (container["viewedFiles"] as? [String]) ?? []
         return Set(paths)
     }
@@ -422,13 +469,16 @@ extension LiveGoatCoreClient {
         let container = (root["pullRequestLinkedThreads"] as? [String: Any]) ?? root
         let arr = (container["threads"] as? [[String: Any]]) ?? []
         return arr.compactMap { row in
-            guard let id = (row["threadId"] as? String) ?? (row["id"] as? String), !id.isEmpty else { return nil }
+            guard let id = (row["id"] as? String) ?? (row["threadId"] as? String), !id.isEmpty else { return nil }
+            let archivedAt = (row["archivedAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isArchived = (archivedAt != nil && !(archivedAt?.isEmpty ?? true))
+                || (row["isArchived"] as? Bool) ?? (row["archived"] as? Bool) ?? false
             return PullRequestLinkedThread(
                 id: id,
                 environmentId: envID,
                 title: (row["title"] as? String) ?? "Thread",
-                isSettled: (row["isSettled"] as? Bool) ?? (row["settled"] as? Bool) ?? false,
-                isArchived: (row["isArchived"] as? Bool) ?? (row["archived"] as? Bool) ?? false
+                isSettled: (row["settled"] as? Bool) ?? (row["isSettled"] as? Bool) ?? false,
+                isArchived: isArchived
             )
         }
     }
@@ -459,34 +509,29 @@ extension LiveGoatCoreClient {
         let input: [String: Any]
         switch action {
         case .merge(let method):
-            input = ["action": "merge", "mergeMethod": method.rawValue.lowercased()]
-        case .mergeStack(let stackNumber, let method, let expectedHeads):
-            input = [
-                "action": "merge_stack",
-                "stackNumber": stackNumber,
-                "mergeMethod": method.rawValue.lowercased(),
-                "expectedHeads": expectedHeads.map { ["number": $0.number, "headSha": $0.headSha] },
-            ]
+            input = ["action": "merge", "mergeMethod": Self.wireMergeMethod(method)]
+        case .mergeStack:
+            throw GoatCoreError.rpcFailure(message: "Stack merge is not supported over mobile WebSocket.")
         case .enableAutoMerge(let method):
-            input = ["action": "enable_auto_merge", "mergeMethod": method.rawValue.lowercased()]
+            input = ["action": "enable-auto-merge", "mergeMethod": Self.wireMergeMethod(method)]
         case .disableAutoMerge:
-            input = ["action": "disable_auto_merge"]
+            input = ["action": "disable-auto-merge"]
         case .close:
             input = ["action": "close"]
         case .reopen:
             input = ["action": "reopen"]
         case .ready:
-            input = ["action": "ready_for_review"]
+            input = ["action": "ready"]
         case .draft:
-            input = ["action": "convert_to_draft"]
+            input = ["action": "draft"]
         case .revert:
             input = ["action": "revert"]
         case .deleteBranch:
-            input = ["action": "delete_branch"]
+            input = ["action": "delete-branch"]
         case .approveWorkflows:
-            input = ["action": "approve_workflows"]
+            input = ["action": "approve-workflows"]
         case .updateBranch(let method):
-            input = ["action": "update_branch", "updateMethod": method]
+            input = ["action": "update-branch", "updateMethod": method.lowercased()]
         }
         let params = LiveGoatCoreClientProjections.encodeJSON([
             "cwd": cwd,
@@ -533,10 +578,9 @@ extension LiveGoatCoreClient {
             var dict: [String: Any] = [
                 "path": comment.path,
                 "body": comment.body,
-                "line": comment.position.line,
-                "side": comment.position.side.rawValue,
+                "position": Self.wireReviewPosition(comment.position),
             ]
-            if let oldPath = comment.oldPath { dict["oldPath"] = oldPath }
+            if let oldPath = comment.oldPath, !oldPath.isEmpty { dict["oldPath"] = oldPath }
             return dict
         }
         let params = LiveGoatCoreClientProjections.encodeJSON([
@@ -579,6 +623,9 @@ extension LiveGoatCoreClient {
         kind: PullRequestCommentKind,
         body: String
     ) async throws {
+        guard kind == .issueComment || kind == .reviewComment else {
+            throw GoatCoreError.rpcFailure(message: "Editing review summaries is not supported by the forge wire contract.")
+        }
         let envID = try prTargetEnv(target)
         let cwd = pullRequestCwd(environmentID: envID, projectID: target.projectId)
         let params = LiveGoatCoreClientProjections.encodeJSON([
@@ -708,7 +755,7 @@ extension LiveGoatCoreClient {
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let container = (root["pullRequestLabelCandidates"] as? [String: Any]) ?? root
-        let arr = (container["labels"] as? [[String: Any]]) ?? []
+        let arr = (container["candidates"] as? [[String: Any]]) ?? (container["labels"] as? [[String: Any]]) ?? []
         let labels: [PullRequestLabelItem] = arr.compactMap { row in
             guard let name = row["name"] as? String, !name.isEmpty else { return nil }
             return PullRequestLabelItem(
@@ -799,7 +846,7 @@ extension LiveGoatCoreClient {
             "cwd": cwd,
             "pullRequest": pullRequestWireTarget(target),
             "input": [
-                "reviewers": reviewers.map { ["id": $0.id, "isTeam": $0.isTeam] },
+                "reviewers": reviewers.map { ["id": $0.id, "kind": $0.isTeam ? "team" : "user"] },
                 "requested": requested,
             ] as [String: Any],
         ])
@@ -864,21 +911,15 @@ extension LiveGoatCoreClient: PullRequestRoutingVerifying {
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        let providers = ((root["forgeProviders"] as? [String: Any])?["providers"] as? [[String: Any]])
-            ?? (root["providers"] as? [[String: Any]])
-            ?? []
         let targetHost = (target.host ?? "github.com").lowercased()
-        let matched = providers.first { (($0["host"] as? String) ?? "github.com").lowercased() == targetHost } ?? providers.first
-        guard let matched,
-              let accountID = (matched["accountId"] as? String) ?? (matched["login"] as? String),
-              !accountID.isEmpty else {
+        guard let matched = Self.extractForgeProviderAccount(from: root, targetHost: targetHost, allowFallbackFirst: true) else {
             return nil
         }
         let proj = frames.catalog.liveProjects(environmentID: envID).first(where: { $0.id == target.projectId })
         return PullRequestRoutingOriginIdentity(
-            provider: (matched["provider"] as? String) ?? "github",
-            host: (matched["host"] as? String) ?? targetHost,
-            accountId: accountID,
+            provider: matched.provider,
+            host: matched.host,
+            accountId: matched.accountID,
             projectTitle: proj?.title,
             workspaceRoot: proj?.workspaceRoot
         )
@@ -893,21 +934,61 @@ extension LiveGoatCoreClient: PullRequestRoutingVerifying {
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        let providers = ((root["forgeProviders"] as? [String: Any])?["providers"] as? [[String: Any]])
-            ?? (root["providers"] as? [[String: Any]])
-            ?? []
-        let targetHost = host.lowercased()
-        let matched = providers.first { (($0["host"] as? String) ?? "github.com").lowercased() == targetHost }
-        guard let matched,
-              let accountID = (matched["accountId"] as? String) ?? (matched["login"] as? String),
-              !accountID.isEmpty else {
+        guard let matched = Self.extractForgeProviderAccount(from: root, targetHost: host.lowercased(), allowFallbackFirst: false) else {
             return nil
         }
         return PullRequestRoutingAccountIdentity(
-            provider: (matched["provider"] as? String) ?? "github",
-            host: (matched["host"] as? String) ?? host,
-            accountId: accountID
+            provider: matched.provider,
+            host: matched.host,
+            accountId: matched.accountID
         )
+    }
+
+    /// Parses `CommandValue.forgeProviders: Vec<ForgeProviderStatus>` (`crates/goat2-contracts/src/forge.rs:634-715`).
+    private static func extractForgeProviderAccount(
+        from root: [String: Any],
+        targetHost: String,
+        allowFallbackFirst: Bool
+    ) -> (provider: String, host: String, accountID: String)? {
+        let providers: [[String: Any]] = (root["forgeProviders"] as? [[String: Any]])
+            ?? ((root["forgeProviders"] as? [String: Any])?["providers"] as? [[String: Any]])
+            ?? (root["providers"] as? [[String: Any]])
+            ?? []
+        var candidates: [(provider: String, host: String, accountID: String, active: Bool)] = []
+        for entry in providers {
+            let kind = (entry["kind"] as? String) ?? (entry["provider"] as? String) ?? "github"
+            if let auth = entry["auth"] as? [String: Any] {
+                if let accounts = auth["accounts"] as? [[String: Any]], !accounts.isEmpty {
+                    for acct in accounts {
+                        let authenticated = (acct["authenticated"] as? Bool) ?? true
+                        guard authenticated,
+                              let accountID = acct["account"] as? String, !accountID.isEmpty else { continue }
+                        let host = (acct["host"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "github.com"
+                        let active = (acct["active"] as? Bool) ?? false
+                        candidates.append((kind, host, accountID, active))
+                    }
+                } else if let accountID = auth["account"] as? String, !accountID.isEmpty {
+                    let status = ((auth["status"] as? String) ?? "").lowercased()
+                    if status.isEmpty || status == "authenticated" {
+                        let host = (auth["host"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "github.com"
+                        candidates.append((kind, host, accountID, true))
+                    }
+                }
+            } else if let accountID = (entry["accountId"] as? String) ?? (entry["login"] as? String), !accountID.isEmpty {
+                let host = (entry["host"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "github.com"
+                candidates.append((kind, host, accountID, true))
+            }
+        }
+        if let exactActive = candidates.first(where: { $0.host.lowercased() == targetHost && $0.active }) {
+            return (exactActive.provider, exactActive.host, exactActive.accountID)
+        }
+        if let exact = candidates.first(where: { $0.host.lowercased() == targetHost }) {
+            return (exact.provider, exact.host, exact.accountID)
+        }
+        if allowFallbackFirst, let first = candidates.first {
+            return (first.provider, first.host, first.accountID)
+        }
+        return nil
     }
 
     public func reportPullRequestRoutedState(target: GoatPullRequestTarget, state: PrState, isDraft: Bool) async {

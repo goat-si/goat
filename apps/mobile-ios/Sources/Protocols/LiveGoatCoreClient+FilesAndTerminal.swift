@@ -46,16 +46,18 @@ extension LiveGoatCoreClient {
         let (envID, _, _) = try resolveFilesScopeTarget(scope)
         guard (try? requireAttachedSocket(for: envID)) != nil else { return false }
         let snap = frames.botSettings.snapshot(for: envID)
+        guard snap.phoneHelloReceived else { return false }
         guard let scopes = snap.scopes else { return true }
-        return scopes.contains("filesystem:read") || scopes.contains("workspace:read")
+        return scopes.contains("filesystem:read")
     }
 
     public func canWriteFiles(scope: FilesScope) async throws -> Bool {
         let (envID, _, _) = try resolveFilesScopeTarget(scope)
         guard (try? requireAttachedSocket(for: envID)) != nil else { return false }
         let snap = frames.botSettings.snapshot(for: envID)
+        guard snap.phoneHelloReceived else { return false }
         guard let scopes = snap.scopes else { return true }
-        return scopes.contains("filesystem:write") || scopes.contains("workspace:write")
+        return scopes.contains("filesystem:write")
     }
 
     public func loadFilesSnapshot(scope: FilesScope, dirPath: String) async throws -> FilesSnapshot {
@@ -245,9 +247,29 @@ extension LiveGoatCoreClient {
         let fileName = ext.isEmpty ? "asset-\(UUID().uuidString)" : "asset-\(UUID().uuidString).\(ext)"
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-workspace-assets", isDirectory: true)
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        Self.pruneTempDirectory(cacheDir, maxFiles: 32)
         let dest = cacheDir.appendingPathComponent(fileName)
         try binary.data.write(to: dest, options: .atomic)
         return dest
+    }
+
+    static func pruneTempDirectory(_ directory: URL, maxFiles: Int) {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ), urls.count > maxFiles else {
+            return
+        }
+        let sorted = urls.sorted { lhs, rhs in
+            let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return lDate < rDate
+        }
+        for stale in sorted.prefix(urls.count - maxFiles) {
+            try? fm.removeItem(at: stale)
+        }
     }
 
     public func fileKind(scope: FilesScope, path: String) async throws -> FileEntryKind {
@@ -300,7 +322,7 @@ extension LiveGoatCoreClient {
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             cursor: nil
         )
-        return frames.botSettings.terminalOutput.subscribe(sessionID: sessionID)
+        return frames.botSettings.terminalOutput.subscribe(environmentID: envID, sessionID: sessionID)
     }
 
     public func openTerminal(threadID: String?, terminalID: String) async throws -> TerminalSnapshot {
@@ -358,12 +380,18 @@ extension LiveGoatCoreClient {
         let resolvedID = (termObj["terminalId"] as? String)
             ?? (termObj["id"] as? String)
             ?? terminalID
+        let resolvedStatus: TerminalStatus = {
+            if let live = termObj["live"] as? Bool {
+                return live ? .running : .exited
+            }
+            return TerminalStatus(rawValue: ((termObj["status"] as? String) ?? "running").lowercased()) ?? .running
+        }()
         let item = TerminalSessionItem(
             sessionID: resolvedID,
             environmentID: envID,
             threadID: rawThreadID,
             cwd: (termObj["cwd"] as? String) ?? cwd ?? ".",
-            status: TerminalStatus(rawValue: ((termObj["status"] as? String) ?? "running").lowercased()) ?? .running,
+            status: resolvedStatus,
             dimensions: TerminalDimensions(
                 cols: (termObj["cols"] as? Int) ?? 80,
                 rows: (termObj["rows"] as? Int) ?? 24
@@ -420,8 +448,51 @@ extension LiveGoatCoreClient {
     public func runTerminalProjectScript(threadID: String?, scriptID: String) async throws -> TerminalSnapshot {
         let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
         let meta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
-        let cwd = meta?.workspaceRoot
-        let created = try await createTerminalSession(threadID: threadID, cwd: cwd, title: scriptID)
+        guard let script = frames.botSettings.runtimeStore.projectScript(
+            environmentID: envID,
+            projectID: meta?.projectID,
+            scriptID: scriptID
+        ) else {
+            throw GoatCoreError.rpcFailure(message: "Project script '\(scriptID)' is not configured on this computer.")
+        }
+        var payload: [String: Any] = [
+            "threadId": rawThreadID,
+            "cols": 80,
+            "rows": 24,
+            "title": script.name,
+            "argv": ["/bin/sh", "-lc", script.command],
+        ]
+        if let cwd = meta?.workspaceRoot, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["cwd"] = cwd
+        }
+        let raw = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "terminal_open",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+        let termObj = (root["terminal"] as? [String: Any]) ?? root
+        let resolvedID = (termObj["terminalId"] as? String)
+            ?? (termObj["id"] as? String)
+            ?? "term-\(UUID().uuidString)"
+        let liveFlag = (termObj["live"] as? Bool) ?? true
+        let created = TerminalSessionItem(
+            sessionID: resolvedID,
+            environmentID: envID,
+            threadID: rawThreadID,
+            cwd: (termObj["cwd"] as? String) ?? meta?.workspaceRoot ?? ".",
+            status: liveFlag ? .running : .exited,
+            dimensions: TerminalDimensions(
+                cols: (termObj["cols"] as? Int) ?? 80,
+                rows: (termObj["rows"] as? Int) ?? 24
+            ),
+            metadata: TerminalMetadata(
+                title: (termObj["title"] as? String) ?? script.name,
+                scrollbackLines: (termObj["scrollbackLines"] as? Int) ?? 0
+            )
+        )
+        rememberTerminalSessions([created])
         let all = allCachedTerminalSessions().filter { $0.environmentID == envID }
         return TerminalSnapshot(
             revision: 1,
@@ -523,18 +594,31 @@ extension LiveGoatCoreClient {
     public func createTerminalBackingThread(_ request: CreateTerminalBackingThreadRequest) async throws -> String {
         let envID = try resolveEnvironmentID(explicit: request.environmentId)
         var payload: [String: Any] = [
+            "kind": "user",
             "projectId": request.projectId,
             "title": request.title,
             "modelSelection": [
-                "providerInstanceId": request.modelSelection.instanceId,
+                "instanceId": request.modelSelection.instanceId,
                 "model": request.modelSelection.model,
             ],
             "runtimeMode": request.runtimeMode,
             "interactionMode": request.interactionMode,
-            "creationSource": request.creationSource,
         ]
-        if let branch = request.branch, !branch.isEmpty { payload["branch"] = branch }
-        if let worktree = request.worktreePath, !worktree.isEmpty { payload["worktreePath"] = worktree }
+        let trimmedWorktree = request.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedBranch = request.branch?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedWorktree.isEmpty {
+            var strategy: [String: Any] = [
+                "type": "existing_worktree",
+                "worktreePath": trimmedWorktree,
+            ]
+            if !trimmedBranch.isEmpty { strategy["branch"] = trimmedBranch }
+            payload["workspaceStrategy"] = strategy
+        } else if !trimmedBranch.isEmpty {
+            payload["workspaceStrategy"] = [
+                "type": "root",
+                "branch": trimmedBranch,
+            ]
+        }
         let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: "start_thread",

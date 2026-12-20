@@ -23,7 +23,7 @@ extension LiveGoatCoreClient {
             queryItems.append("saved=\(saved ? "true" : "false")")
         }
         if let cursor = query.cursor, !cursor.isEmpty,
-           let encoded = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+           let encoded = Self.encodeURLComponent(cursor) {
             queryItems.append("cursor=\(encoded)")
         }
         let path = "/api/media-gen/library?\(queryItems.joined(separator: "&"))"
@@ -41,7 +41,7 @@ extension LiveGoatCoreClient {
 
     public func updateMediaLibraryItem(environmentId: String, itemId: String, saved: Bool) async throws -> MediaLibraryItem {
         let envID = try resolveEnvironmentID(explicit: environmentId)
-        let encodedID = itemId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? itemId
+        let encodedID = Self.encodeURLComponent(itemId) ?? itemId
         let root = try await performPenHttpJSON(
             environmentID: envID,
             method: "PATCH",
@@ -56,7 +56,7 @@ extension LiveGoatCoreClient {
 
     public func deleteMediaLibraryItem(environmentId: String, itemId: String) async throws {
         let envID = try resolveEnvironmentID(explicit: environmentId)
-        let encodedID = itemId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? itemId
+        let encodedID = Self.encodeURLComponent(itemId) ?? itemId
         _ = try await performPenHttpJSON(
             environmentID: envID,
             method: "POST",
@@ -135,7 +135,9 @@ extension LiveGoatCoreClient {
         let parsed = LiveGoatCoreClientProjections.parseJSONObject(resp.body) ?? [:]
         guard (200..<300).contains(resp.status),
               let uploadedPath = parsed["path"] as? String, !uploadedPath.isEmpty else {
-            let msg = (parsed["message"] as? String) ?? "Failed to upload media input (HTTP \(resp.status))."
+            let msg = ((parsed["error"] as? [String: Any])?["message"] as? String)
+                ?? (parsed["message"] as? String)
+                ?? "Failed to upload media input (HTTP \(resp.status))."
             throw GoatCoreError.rpcFailure(message: msg)
         }
         return MediaInputUploadResult(
@@ -151,7 +153,7 @@ extension LiveGoatCoreClient {
         enabled: Bool
     ) async throws -> MediaCapabilitiesResponse {
         let envID = try resolveEnvironmentID(explicit: environmentId)
-        let encoded = provider.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? provider
+        let encoded = Self.encodeURLComponent(provider) ?? provider
         let root = try await performPenHttpJSON(
             environmentID: envID,
             method: "PATCH",
@@ -167,7 +169,7 @@ extension LiveGoatCoreClient {
         apiKey: String
     ) async throws -> MediaCapabilitiesResponse {
         let envID = try resolveEnvironmentID(explicit: environmentId)
-        let encoded = provider.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? provider
+        let encoded = Self.encodeURLComponent(provider) ?? provider
         let root = try await performPenHttpJSON(
             environmentID: envID,
             method: "PUT",
@@ -179,7 +181,7 @@ extension LiveGoatCoreClient {
 
     public func deleteMediaProviderKey(environmentId: String, provider: String) async throws -> MediaCapabilitiesResponse {
         let envID = try resolveEnvironmentID(explicit: environmentId)
-        let encoded = provider.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? provider
+        let encoded = Self.encodeURLComponent(provider) ?? provider
         let root = try await performPenHttpJSON(
             environmentID: envID,
             method: "POST",
@@ -220,6 +222,7 @@ extension LiveGoatCoreClient {
         }()
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-media-studio", isDirectory: true)
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        Self.pruneTempDirectory(cacheDir, maxFiles: 32)
         let dest = cacheDir.appendingPathComponent("\(UUID().uuidString)-\(resolvedName)")
         try resp.data.write(to: dest, options: .atomic)
         return MediaDownloadedFile(
@@ -227,6 +230,12 @@ extension LiveGoatCoreClient {
             fileName: resolvedName,
             mimeType: mimeType ?? resp.contentType
         )
+    }
+
+    private static func encodeURLComponent(_ value: String) -> String? {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed)
     }
 
     // MARK: - Parsing

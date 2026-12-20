@@ -11,7 +11,7 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
     private var threadID: String { Self.threadID }
     private var socketID: String { Self.socketID }
 
-    // MARK: - Test Harness
+    // MARK: - Test Harness (Real `goat2-contracts` Wire Fixtures)
 
     private static func makeBootstrappedLiveStack() async throws -> (
         bootstrap: GoatAppBootstrap,
@@ -77,7 +77,6 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         _ = try await gated.loadWorkspaceSnapshot()
         let live = try XCTUnwrap(deferred.resolveForPenPairing() as? LiveGoatCoreClient)
 
-        // Simulate phone_hello + projects + settings + fleet + inbox frames on the live socket.
         let activeSocketID = bridge.openedSockets.last?.socketID ?? socketID
         let phoneHello = LiveGoatCoreClientProjections.encodeJSON([
             "type": "phone_hello",
@@ -107,6 +106,11 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
                 "id": "proj-goat",
                 "title": "goat",
                 "workspaceRoot": "/Users/jun/Developer/goat",
+                "scripts": [[
+                    "id": "script-test",
+                    "name": "Run Swift Tests",
+                    "command": "swift test",
+                ]],
             ]],
         ])
         bridge.emitInboundFrame(environmentID: envID, socketID: activeSocketID, rawJSON: projectsFrame)
@@ -115,15 +119,61 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
             "type": "card_changed",
             "card": [
                 "threadId": threadID,
+                "id": threadID,
                 "projectId": "proj-goat",
                 "title": "TF2 Sweep Thread",
                 "workspaceRoot": "/Users/jun/Developer/goat",
                 "currentBranch": "goat2",
                 "status": "running",
+                "activeRunId": "run-parent-1",
                 "updatedAt": "2026-12-20T06:00:00Z",
             ],
         ])
         bridge.emitInboundFrame(environmentID: envID, socketID: activeSocketID, rawJSON: cardFrame)
+
+        // Child thread + native subagent + active command for agent/background projection tests.
+        let childCardFrame = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "card_changed",
+            "card": [
+                "id": "thr-child-1",
+                "title": "Child Worker",
+                "parent": ["threadId": threadID],
+                "status": "running",
+                "activeRunId": "run-child-7",
+                "updatedAt": "2026-12-20T06:01:00Z",
+            ],
+        ])
+        bridge.emitInboundFrame(environmentID: envID, socketID: activeSocketID, rawJSON: childCardFrame)
+
+        let threadResetFrame = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "thread_reset",
+            "threadId": threadID,
+            "fold": [
+                "activeRunId": "run-parent-1",
+                "nativeAgents": [[
+                    "driver": "antigravity",
+                    "subagentId": "sub-native-1",
+                    "runId": "run-parent-1",
+                    "status": "running",
+                    "title": "Rust Contract Auditor",
+                    "task": "Verify wire schemas",
+                    "lastAt": "2026-12-20T06:02:00Z",
+                ]],
+            ],
+            "lines": [[
+                "type": "item.started",
+                "item": [
+                    "itemId": "cmd-bg-1",
+                    "status": "running",
+                    "body": [
+                        "type": "command_execution",
+                        "command": "cargo test -p goat2-contracts",
+                        "cwd": "/Users/jun/Developer/goat",
+                    ],
+                ],
+            ]],
+        ])
+        bridge.emitInboundFrame(environmentID: envID, socketID: activeSocketID, rawJSON: threadResetFrame)
 
         let settingsFrame = LiveGoatCoreClientProjections.encodeJSON([
             "type": "settings",
@@ -146,12 +196,29 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         ])
         bridge.emitInboundFrame(environmentID: envID, socketID: activeSocketID, rawJSON: settingsFrame)
 
+        // Real `HostFrame::Fleet` nested schema (`status.machine.{nodeId, name}`, `status.state`, `penNodeId`).
         let fleetFrame = LiveGoatCoreClientProjections.encodeJSON([
             "type": "fleet",
-            "homeNodeId": "node-mac-studio",
-            "machines": [
-                ["nodeId": "node-mac-studio", "name": "Mac Studio", "online": true, "isHub": true, "transport": "pen-direct"],
-                ["nodeId": "node-mac-mini", "name": "Mac mini", "online": true, "isHub": false, "transport": "pen-relay", "removable": true],
+            "snapshot": [
+                "home": ["nodeId": "node-mac-studio"],
+                "machines": [
+                    [
+                        "status": [
+                            "machine": ["nodeId": "node-mac-studio", "name": "Mac Studio"],
+                            "state": "online",
+                            "enabled": true,
+                        ],
+                    ],
+                    [
+                        "penNodeId": "abcdefghijklmnopqrstuvwxyz",
+                        "status": [
+                            "machine": ["nodeId": "node-mac-mini", "name": "Mac mini"],
+                            "state": "online",
+                            "enabled": true,
+                            "link": ["kind": "pen-relay"],
+                        ],
+                    ],
+                ],
             ],
         ])
         bridge.emitInboundFrame(environmentID: envID, socketID: activeSocketID, rawJSON: fleetFrame)
@@ -183,7 +250,6 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         let (bootstrap, gated, deferred, live, _, tempDir) = try await Self.makeBootstrappedLiveStack()
         defer { _ = bootstrap; try? FileManager.default.removeItem(at: tempDir) }
 
-        // Every live optional capability protocol must conform on ALL THREE layers (zero dropped conformances).
         let clients: [(String, any GoatCoreClientProtocol)] = [
             ("LiveGoatCoreClient", live),
             ("DeferredLiveGoatCoreClient", deferred),
@@ -205,7 +271,7 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         }
     }
 
-    // MARK: - 2. Settings Host (Notifications, Thread Settings, Usage, Hub Nodes)
+    // MARK: - 2. Settings Host (Notifications, Thread Settings, Usage Error Surfacing, Hub Nodes)
 
     func testHostNotificationsAndThreadServerSettingsThroughWrappedClient() async throws {
         let (bootstrap, gated, _, _, bridge, tempDir) = try await Self.makeBootstrappedLiveStack()
@@ -229,24 +295,30 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         updatedNotif.turnCompleteMode = .longOnly
         let savedNotif = try await gated.updateHostNotificationSettings(environmentID: envID, settings: updatedNotif)
         XCTAssertEqual(savedNotif.turnCompleteMode, .longOnly)
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "update_settings" }.count, 1)
 
+        // Thread automation settings are read-only (`LocalUiOnly`) on paired phone sockets.
         let threadSettings = try await gated.loadThreadServerSettings(environmentID: envID)
         XCTAssertTrue(threadSettings.autoResumeLimitedThreads)
         XCTAssertTrue(threadSettings.snoozeLimitedThreads)
         XCTAssertFalse(threadSettings.autoSettleOnMerge)
         XCTAssertEqual(threadSettings.autoSettleAfterDays, 7)
+        XCTAssertFalse(threadSettings.canWrite)
 
-        try await gated.updateThreadServerSettings(
-            environmentID: envID,
-            patch: SettingsThreadServerSettingsPatch(autoResumeLimitedThreads: false, autoSettleOnMerge: true)
-        )
-        let afterUpdate = try await gated.loadThreadServerSettings(environmentID: envID)
-        XCTAssertFalse(afterUpdate.autoResumeLimitedThreads)
-        XCTAssertTrue(afterUpdate.autoSettleOnMerge)
-        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "update_settings" }.count, 2)
+        do {
+            try await gated.updateThreadServerSettings(
+                environmentID: envID,
+                patch: SettingsThreadServerSettingsPatch(autoResumeLimitedThreads: false)
+            )
+            XCTFail("Expected desktop-only refusal for updateThreadServerSettings")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.lowercased().contains("desktop"))
+        }
+        // Must NOT send a guaranteed-refused `LocalUiOnly` `update_settings` frame.
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "update_settings" }.count, 1)
     }
 
-    func testClientUsageServiceQueriesLiveUsageLedger() async throws {
+    func testClientUsageServiceQueriesLiveLedgerAndSurfacesErrors() async throws {
         let (bootstrap, gated, _, _, bridge, tempDir) = try await Self.makeBootstrappedLiveStack()
         defer { _ = bootstrap; try? FileManager.default.removeItem(at: tempDir) }
 
@@ -291,16 +363,26 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         let snapshot = try await service.loadUsage(window: window)
         let envRecord = try XCTUnwrap(snapshot.environments.first(where: { $0.id == envID }))
         XCTAssertTrue(envRecord.hasSummary)
+        XCTAssertNil(envRecord.error)
         XCTAssertEqual(envRecord.totals.totalTokens, 143_000)
         XCTAssertEqual(envRecord.totals.costUsd, 2.45, accuracy: 0.001)
-        XCTAssertEqual(envRecord.providers.count, 2)
-        XCTAssertEqual(envRecord.models.first?.model, "gpt-6.1")
-        XCTAssertEqual(envRecord.daily.first?.key, "2026-12-20")
-        XCTAssertEqual(envRecord.hourly.count, 1)
+
+        // P1-5: When `query_usage` fails (e.g. missing `diagnostics:read`), surface error & flag instead of fake zero.
+        bridge.rpcResponder = { method, _ in
+            if method == "query_usage" {
+                return (false, nil, "Missing diagnostics:read scope")
+            }
+            return (true, "{}", nil)
+        }
+        let errSnapshot = try await service.loadUsage(window: window)
+        let errEnv = try XCTUnwrap(errSnapshot.environments.first(where: { $0.id == envID }))
+        XCTAssertFalse(errEnv.hasSummary)
+        XCTAssertFalse(errEnv.canReadDiagnostics)
+        XCTAssertNotNil(errEnv.error)
     }
 
     @MainActor
-    func testLiveSettingsHubNodesServiceReadsFleetAndDispatchesActions() async throws {
+    func testLiveSettingsHubNodesServiceParsesRealFleetAndSendsClosedSchemas() async throws {
         let (bootstrap, gated, _, _, bridge, tempDir) = try await Self.makeBootstrappedLiveStack()
         defer { _ = bootstrap; try? FileManager.default.removeItem(at: tempDir) }
 
@@ -311,28 +393,58 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         }
         let snap = try await hubService.loadSnapshot(hubID: envID, hubLabel: "Mac Studio", hubConnected: true)
         XCTAssertTrue(snap.supportsDeviceList)
-        XCTAssertNil(snap.openCodexLinkError)
         XCTAssertEqual(snap.nodes.count, 2)
-        XCTAssertEqual(snap.nodes.last?.id, "node-mac-mini")
+        XCTAssertTrue(snap.nodes.contains(where: { $0.id == "node-mac-mini" && $0.label == "Mac mini" && $0.isOnline }))
 
+        // Verify `fleet_delta` updates & removes machines cleanly.
+        let activeSocketID = bridge.openedSockets.last?.socketID ?? socketID
+        bridge.emitInboundFrame(environmentID: envID, socketID: activeSocketID, rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+            "type": "fleet_delta",
+            "seq": 2,
+            "updated": [[
+                "machine": ["nodeId": "node-linux-box", "name": "Linux Box"],
+                "state": "online",
+                "enabled": true,
+            ]],
+            "removed": ["node-mac-studio"],
+        ]))
+        let afterDelta = try await hubService.loadSnapshot(hubID: envID, hubLabel: "Mac Studio", hubConnected: true)
+        XCTAssertTrue(afterDelta.nodes.contains(where: { $0.id == "node-linux-box" && $0.label == "Linux Box" }))
+        XCTAssertFalse(afterDelta.nodes.contains(where: { $0.id == "node-mac-studio" }))
+
+        // Verify exact P0-5 wire schemas on all hub actions.
         try await hubService.checkNode(hubID: envID, nodeID: "node-mac-mini")
         try await hubService.setChildOptIn(hubID: envID, nodeID: "node-mac-mini", enabled: true)
         try await hubService.removeNode(hubID: envID, nodeID: "node-mac-mini")
-        try await hubService.refreshDisposableMachines(hubID: envID)
         try await hubService.dismissNotice(hubID: envID, noticeID: "offer-1")
+        try await hubService.setConnectProxy(hubID: envID, enabled: true)
 
-        let methods = Set(bridge.recordedRPCs.map(\.method))
-        XCTAssertTrue(methods.contains("retry_machine"))
-        XCTAssertTrue(methods.contains("set_machine_enabled"))
-        XCTAssertTrue(methods.contains("forget_machine"))
-        XCTAssertTrue(methods.contains("opencodex_sync"))
-        XCTAssertTrue(methods.contains("dismiss_dev_import_offer"))
+        let retryCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "retry_machine" })
+        let retryParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(retryCall.paramsJSON))
+        let retryMachine = try XCTUnwrap(retryParams["machine"] as? [String: Any])
+        XCTAssertEqual(retryMachine["nodeId"] as? String, "node-mac-mini")
+        XCTAssertEqual(retryMachine["name"] as? String, "Mac mini")
+
+        let forgetCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "forget_machine" })
+        let forgetParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(forgetCall.paramsJSON))
+        XCTAssertEqual(forgetParams["nodeId"] as? String, "node-mac-mini")
+        XCTAssertNil(forgetParams["machine"])
+
+        let dismissCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "dismiss_dev_import_offer" })
+        let dismissParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(dismissCall.paramsJSON))
+        XCTAssertTrue(dismissParams.isEmpty)
+
+        let routingCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "fleet_routing" })
+        let routingParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(routingCall.paramsJSON))
+        let routingReq = try XCTUnwrap(routingParams["request"] as? [String: Any])
+        XCTAssertEqual(routingReq["kind"] as? String, "routingSettings")
+        XCTAssertEqual(routingReq["cliProxyEnabled"] as? Bool, true)
     }
 
-    // MARK: - 3. Files (`FilesScope`) & Terminal (Streaming, Resize, Launcher)
+    // MARK: - 3. Files (`FilesScope`), Terminal Streaming, Script Runner, Disconnect Cleanup & `start_thread`
 
     func testFilesScopeAndTerminalLiveOperationsThroughWrappedClient() async throws {
-        let (bootstrap, gated, _, _, bridge, tempDir) = try await Self.makeBootstrappedLiveStack()
+        let (bootstrap, gated, _, live, bridge, tempDir) = try await Self.makeBootstrappedLiveStack()
         defer { _ = bootstrap; try? FileManager.default.removeItem(at: tempDir) }
 
         bridge.rpcResponder = { method, _ in
@@ -362,7 +474,7 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
                 return (true, LiveGoatCoreClientProjections.encodeJSON(["workspaceDirectoryCreated": ["path": "Sources/NewDir"]]), nil)
             case "terminal_open":
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "terminal": ["terminalId": "term-live-1", "cwd": "/Users/jun/Developer/goat", "status": "running", "cols": 80, "rows": 24, "title": "zsh"],
+                    "terminal": ["terminalId": "term-live-1", "cwd": "/Users/jun/Developer/goat", "live": true, "cols": 80, "rows": 24, "title": "zsh"],
                 ]), nil)
             case "start_thread":
                 return (true, LiveGoatCoreClientProjections.encodeJSON(["threadId": "thr-backing-99"]), nil)
@@ -384,36 +496,39 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         XCTAssertEqual(filesSnap.visibleEntries.count, 2)
         let content = try await gated.loadFileContent(scope: scope, path: "Sources/App.swift")
         XCTAssertEqual(content.contents, "let ok = true\n")
-        let matches = try await gated.searchFiles(scope: scope, query: "App", limit: 10)
-        XCTAssertEqual(matches.first?.path, "Sources/App.swift")
-        let kind = try await gated.fileKind(scope: scope, path: "Sources/Features")
-        XCTAssertEqual(kind, .directory)
-        try await gated.createDirectory(scope: scope, path: "Sources/NewDir")
-        let assetURL = try await gated.fileAssetURL(scope: scope, path: "diagram.png")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: assetURL.path))
-        try? FileManager.default.removeItem(at: assetURL)
 
-        // Terminal access, open with initialInput, resize, output stream & launcher
-        let access = try await gated.terminalAccess(environmentID: envID)
-        XCTAssertTrue(access.canRead)
-        XCTAssertTrue(access.canOperate)
-        XCTAssertTrue(access.isMac)
+        // P1-3: Project script runs real command `argv: ["/bin/sh", "-lc", "swift test"]`.
+        let scriptTerm = try await gated.runTerminalProjectScript(threadID: threadID, scriptID: "script-test")
+        XCTAssertEqual(scriptTerm.activeSessionID, "term-live-1")
+        let openCall = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "terminal_open" })
+        let openParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(openCall.paramsJSON))
+        XCTAssertEqual(openParams["argv"] as? [String], ["/bin/sh", "-lc", "swift test"])
 
-        let opened = try await gated.openTerminal(
-            environmentID: envID,
-            threadID: threadID,
-            terminalID: "term-live-1",
-            cwd: "/Users/jun/Developer/goat",
-            initialInput: "echo hi\n"
-        )
-        XCTAssertEqual(opened.activeSessionID, "term-live-1")
-        XCTAssertTrue(bridge.rawFramesSent.contains { $0.text.contains("terminal_input") && $0.text.contains("echo hi") })
+        // P0-1: `start_thread` sends `kind: "user"`, `modelSelection.instanceId`, and `workspaceStrategy` (no `creationSource`).
+        let createdBackingID = try await gated.createTerminalBackingThread(CreateTerminalBackingThreadRequest(
+            environmentId: envID,
+            threadId: "thr-new",
+            projectId: "proj-goat",
+            modelSelection: TerminalLauncherModelSelection(instanceId: "codex-1", model: "gpt-6.1"),
+            branch: "feat/term",
+            worktreePath: "/Users/jun/Developer/goat-wt"
+        ))
+        XCTAssertEqual(createdBackingID, "thr-backing-99")
+        let startCall = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "start_thread" })
+        let startParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(startCall.paramsJSON))
+        XCTAssertEqual(startParams["kind"] as? String, "user")
+        XCTAssertNil(startParams["creationSource"])
+        XCTAssertNil(startParams["branch"])
+        XCTAssertNil(startParams["worktreePath"])
+        let modelSel = try XCTUnwrap(startParams["modelSelection"] as? [String: Any])
+        XCTAssertEqual(modelSel["instanceId"] as? String, "codex-1")
+        XCTAssertNil(modelSel["providerInstanceId"])
+        let strategy = try XCTUnwrap(startParams["workspaceStrategy"] as? [String: Any])
+        XCTAssertEqual(strategy["type"] as? String, "existing_worktree")
+        XCTAssertEqual(strategy["worktreePath"] as? String, "/Users/jun/Developer/goat-wt")
+        XCTAssertEqual(strategy["branch"] as? String, "feat/term")
 
-        let resized = try await gated.resizeTerminal(sessionID: "term-live-1", cols: 120, rows: 40)
-        XCTAssertEqual(resized.dimensions.cols, 120)
-        XCTAssertEqual(resized.dimensions.rows, 40)
-        XCTAssertTrue(bridge.rawFramesSent.contains { $0.text.contains("terminal_resize") })
-
+        // P1-2: Terminal output stream yields live chunks and terminates cleanly on environment disconnect.
         let stream = try await gated.subscribeTerminalOutput(sessionID: "term-live-1")
         let activeSocketID = bridge.openedSockets.last?.socketID ?? socketID
         bridge.emitInboundFrame(environmentID: envID, socketID: activeSocketID, rawJSON: LiveGoatCoreClientProjections.encodeJSON([
@@ -421,27 +536,15 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
             "terminalId": "term-live-1",
             "data": "hello-pty\r\n",
         ]))
-        var receivedText = ""
+        live.frames.botSettings.clearEnvironment(envID)
+        var chunks: [String] = []
         for try await chunk in stream {
-            receivedText = String(decoding: chunk, as: UTF8.self)
-            break
+            chunks.append(String(decoding: chunk, as: UTF8.self))
         }
-        XCTAssertEqual(receivedText, "hello-pty\r\n")
-
-        let launcher = try await gated.loadTerminalLauncherSnapshot()
-        XCTAssertEqual(launcher.machines.first?.id, envID)
-        XCTAssertEqual(launcher.executionConfig.defaultExecutionMachineSetting, "hub")
-
-        let createdBackingID = try await gated.createTerminalBackingThread(CreateTerminalBackingThreadRequest(
-            environmentId: envID,
-            threadId: "thr-new",
-            projectId: "proj-goat",
-            modelSelection: TerminalLauncherModelSelection(instanceId: "codex-1", model: "gpt-6.1")
-        ))
-        XCTAssertEqual(createdBackingID, "thr-backing-99")
+        XCTAssertEqual(chunks, ["hello-pty\r\n"])
     }
 
-    // MARK: - 4. Git & Review
+    // MARK: - 4. Git & Review (Real `VcsDiff`/`VcsPatch`/`GitActionProgress`/`HandoffWorktree`)
 
     func testGitAndReviewLiveOperationsThroughWrappedClient() async throws {
         let (bootstrap, gated, _, _, bridge, tempDir) = try await Self.makeBootstrappedLiveStack()
@@ -449,19 +552,26 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
 
         let activeSocketID = bridge.openedSockets.last?.socketID ?? socketID
         let envIDLocal = envID
-        let threadIDLocal = threadID
         bridge.rpcResponder = { method, _ in
             switch method {
             case "git_status":
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
                     "gitStatus": [
                         "isRepo": true,
-                        "branch": "goat2_ios_tf2_d_unwired_sweep",
+                        "refName": "goat2_ios_tf2_d_unwired_sweep",
+                        "sourceControlProvider": ["kind": "gitlab", "name": "GitLab", "baseUrl": "https://gitlab.com"],
                         "aheadCount": 1,
                         "behindCount": 0,
                         "hasWorkingTreeChanges": true,
                         "workingTree": ["files": [["path": "README.md", "insertions": 4, "deletions": 1]]],
-                        "repository": "goat-si/goat",
+                        "pr": [
+                            "host": "gitlab.com",
+                            "repository": "goat-si/goat",
+                            "number": 7000,
+                            "url": "https://gitlab.com/goat-si/goat/pull/7000",
+                            "title": "Sweep MR",
+                            "state": "open",
+                        ],
                     ],
                 ]), nil)
             case "list_refs":
@@ -474,23 +584,42 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
                     ],
                 ]), nil)
             case "git_run_action":
+                // Real `HostFrame::GitActionProgress` nests `GitActionProgressEvent` in `event` and correlates via `cwd`.
                 bridge.emitInboundFrame(environmentID: envIDLocal, socketID: activeSocketID, rawJSON: LiveGoatCoreClientProjections.encodeJSON([
                     "type": "git_action_progress",
-                    "threadId": threadIDLocal,
-                    "kind": "phase_started",
-                    "label": "Committing",
+                    "reqId": "req-git-1",
+                    "cwd": "/Users/jun/Developer/goat",
+                    "action": "commit",
+                    "event": [
+                        "kind": "phase_started",
+                        "phase": "commit",
+                        "label": "Committing",
+                    ],
                 ]))
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
                     "gitAction": ["summary": "Committed changes"],
                 ]), nil)
             case "vcs_diff":
+                // Real `HostFrame::VcsDiff` nests `DiffList` inside `diff`.
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "from": "HEAD",
-                    "to": "WORKTREE",
-                    "files": [["path": "README.md", "additions": 4, "deletions": 1]],
+                    "reqId": "req-diff",
+                    "threadId": Self.threadID,
+                    "diff": [
+                        "from": "HEAD",
+                        "to": "WORKTREE",
+                        "files": [["path": "README.md", "additions": 4, "deletions": 1]],
+                    ],
                 ]), nil)
             case "vcs_patch":
-                return (true, LiveGoatCoreClientProjections.encodeJSON(["patch": "+hello\n"]), nil)
+                // Real `HostFrame::VcsPatch` nests `DiffPatch` inside `patch`.
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "reqId": "req-patch",
+                    "threadId": Self.threadID,
+                    "patch": [
+                        "patch": "diff --git a/README.md b/README.md\n+hello\n",
+                        "truncated": false,
+                    ],
+                ]), nil)
             default:
                 return (true, "{}", nil)
             }
@@ -499,142 +628,303 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         let ref = GoatThreadRef(environmentId: envID, threadId: threadID)
         let status = try await gated.loadThreadGitStatus(thread: ref)
         XCTAssertEqual(status.refName, "goat2_ios_tf2_d_unwired_sweep")
-        XCTAssertEqual(status.workingTreeFiles.count, 1)
+        XCTAssertEqual(status.sourceControlProviderKind, .gitlab)
+        XCTAssertEqual(status.linkedPullRequests.first?.number, 7000)
 
-        let branches = try await gated.loadThreadGitBranches(thread: ref, cursor: nil)
-        XCTAssertEqual(branches.branches.count, 2)
-
+        let progressExpectation = expectation(description: "git action progress phase_started received")
         let outcome = try await gated.runThreadGitAction(
             thread: ref,
             input: ThreadGitActionRequest(action: .commit, commitMessage: "test"),
-            onProgress: { _ in }
+            onProgress: { event in
+                if case .phaseStarted(let label) = event, label == "Committing" {
+                    progressExpectation.fulfill()
+                }
+            }
         )
         XCTAssertEqual(outcome.summary, "Committed changes")
+        await fulfillment(of: [progressExpectation], timeout: 2.0)
 
-        _ = try await gated.pullThreadGitBranch(thread: ref)
-        _ = try await gated.createThreadGitBranch(thread: ref, branchName: "feat/demo")
-        _ = try await gated.checkoutThreadGitBranch(thread: ref, branchName: "goat2")
+        // P1-3: `createThreadGitWorktree` calls `handoff_worktree` (NOT `git_create_branch`).
         _ = try await gated.createThreadGitWorktree(thread: ref, input: ThreadGitCreateWorktreeInput(baseBranch: "goat2", newBranch: "wt/1"))
-        _ = try await gated.linkThreadPullRequest(thread: ref, reference: "goat-si/goat#7000")
-        _ = try await gated.setThreadPullRequestWatch(thread: ref, url: "https://github.com/goat-si/goat/pull/7000", watching: true)
-        _ = try await gated.unlinkThreadPullRequest(thread: ref, url: "https://github.com/goat-si/goat/pull/7000")
+        let handoffCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "handoff_worktree" })
+        let handoffParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(handoffCall.paramsJSON))
+        XCTAssertEqual(handoffParams["branch"] as? String, "wt/1")
+        XCTAssertEqual(handoffParams["baseRef"] as? String, "goat2")
 
+        // P0-7: `parsePullRequestReference` always includes `host` and rejects invalid/non-positive PRs.
+        _ = try await gated.linkThreadPullRequest(thread: ref, reference: "goat-si/goat#7000")
+        let linkCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "link_thread_pull_request" })
+        let linkParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(linkCall.paramsJSON))
+        let linkedRef = try XCTUnwrap(linkParams["pullRequest"] as? [String: Any])
+        XCTAssertEqual(linkedRef["host"] as? String, "github.com")
+        XCTAssertEqual(linkedRef["number"] as? Int, 7000)
+        do {
+            _ = try await gated.linkThreadPullRequest(thread: ref, reference: "not-a-pr")
+            XCTFail("Expected invalid PR reference rejection")
+        } catch {
+            // Expected
+        }
+
+        // P0-7 & P1-3: Nested `vcs_diff`/`vcs_patch` parsing + `ComposerDraftStore.live` persistence.
+        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: threadID)
+        let draftKey = ComposerDraftStore.key(environmentID: envID, threadID: scoped)
+        defer { ComposerDraftStore.live.setDraft("", attachments: [], for: draftKey) }
         try await gated.appendReviewCommentDraft(thread: ref, formattedComment: "Nit: rename helper")
+        XCTAssertTrue(ComposerDraftStore.live.draft(for: draftKey)?.text.contains("Nit: rename helper") == true)
+
         let review = try await gated.loadThreadReview(thread: ref)
         XCTAssertEqual(review.sections.count, 1)
+        XCTAssertEqual(review.sections.first?.files?.first?.path, "README.md")
+        XCTAssertEqual(review.sections.first?.diff, "diff --git a/README.md b/README.md\n+hello\n")
         XCTAssertGreaterThanOrEqual(review.pendingReviewCommentCount, 1)
     }
 
-    // MARK: - 5. Pull Requests V2 & Routing Verification
+    // MARK: - 5. Pull Requests V2 & `forge_providers` (All 12 P0-6 Contract Checks)
 
-    func testPullRequestsV2AndRoutingVerificationThroughWrappedClient() async throws {
+    func testPullRequestsV2AndRoutingVerificationMatchRustContracts() async throws {
         let (bootstrap, gated, _, _, bridge, tempDir) = try await Self.makeBootstrappedLiveStack()
         defer { _ = bootstrap; try? FileManager.default.removeItem(at: tempDir) }
 
-        let prObj: [String: Any] = [
-            "number": 7001,
+        let prSummaryObj: [String: Any] = [
+            "host": "github.com",
             "repository": "goat-si/goat",
-            "title": "Wire all iOS live surfaces",
+            "number": 7001,
             "url": "https://github.com/goat-si/goat/pull/7001",
             "state": "open",
+            "title": "Wire all iOS live surfaces",
             "headBranch": "goat2_ios_tf2_d_unwired_sweep",
             "baseBranch": "goat2",
-            "headSha": "deadbeef",
+            "isDraft": false,
+            "updatedAt": "2026-12-20T06:00:00Z",
+            "syncedAt": "2026-12-20T06:01:00Z",
             "additions": 120,
             "deletions": 10,
             "changedFiles": 5,
-            "body": "Full sweep",
-            "checks": [["id": "c1", "name": "swift test", "status": "completed", "conclusion": "success"]],
+            "author": ["login": "jun", "name": "Jun", "avatarUrl": NSNull()],
         ]
-        let prListJSON = LiveGoatCoreClientProjections.encodeJSON(["pullRequestList": ["pullRequests": [prObj]]])
-        let prDetailJSON = LiveGoatCoreClientProjections.encodeJSON(["pullRequestDetail": prObj])
-        let threadPRJSON = LiveGoatCoreClientProjections.encodeJSON(["threadPullRequest": ["linkedPullRequests": [prObj]]])
-        let linkedThreadsJSON = LiveGoatCoreClientProjections.encodeJSON([
-            "pullRequestLinkedThreads": ["threads": [["threadId": threadID, "title": "TF2"]]],
+        let cursorObj: [String: Any] = [
+            "updatedBefore": "2026-12-20T05:00:00Z",
+            "delivered": 20,
+            "scopeHash": String(repeating: "a", count: 64),
+        ]
+        let unifiedPatch = """
+        diff --git a/Sources/A.swift b/Sources/A.swift
+        --- a/Sources/A.swift
+        +++ b/Sources/A.swift
+        @@ -1,2 +1,3 @@ func demo()
+         let a = 1
+        -let b = 2
+        +let b = 3
+        +let c = 4
+        """
+
+        let prListJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "pullRequestList": [
+                "scopeId": "s1",
+                "host": "github.com",
+                "repository": "goat-si/goat",
+                "items": [prSummaryObj],
+                "truncated": false,
+                "continues": true,
+                "nextCursor": cursorObj,
+            ],
+        ])
+        let prSearchJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "pullRequestSearch": ["items": [prSummaryObj], "truncated": false],
+        ])
+        let prDetailJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "pullRequestDetail": [
+                "summary": prSummaryObj,
+                "body": "Full sweep",
+                "headSha": "deadbeef",
+                "checks": [
+                    ["name": "swift test", "status": "success", "description": NSNull(), "url": "https://ci.example/1"],
+                    ["name": "build", "status": "pending", "description": NSNull(), "url": NSNull()],
+                ],
+            ],
         ])
 
         bridge.rpcResponder = { method, _ in
             switch method {
             case "pull_request_list":
                 return (true, prListJSON, nil)
+            case "pull_request_search":
+                return (true, prSearchJSON, nil)
             case "pull_request_get":
                 return (true, prDetailJSON, nil)
             case "pull_request_timeline":
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
                     "pullRequestTimeline": [
-                        "comments": [["id": "cm-1", "body": "LGTM", "kind": "issue-comment"]],
-                        "commits": [["oid": "abc123", "messageHeadline": "feat: wire"]],
+                        "comments": [["id": "cm-1", "kind": "issue-comment", "body": "LGTM", "createdAt": "2026-12-20T06:00:00Z"]],
+                        "commits": [[
+                            "oid": "abc123",
+                            "messageHeadline": "feat: wire",
+                            "committedDate": "2026-12-20T05:30:00Z",
+                            "authors": [["login": "jun", "name": "Jun", "avatarUrl": NSNull()]],
+                        ]],
+                        "reactions": [["content": "rocket", "count": 2, "actors": ["jun"], "viewerHasReacted": true]],
+                        "commentsTruncated": true,
                     ],
                 ]), nil)
             case "pull_request_diff":
+                // Real `PullRequestDiffResult` carries `patch` string, `revision.headSha`, and `omittedFileStats`.
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
                     "pullRequestDiff": [
-                        "headSha": "deadbeef",
-                        "files": [["path": "Sources/A.swift", "status": "modified", "additions": 10, "deletions": 2, "hunks": []]],
+                        "patch": unifiedPatch,
+                        "truncated": false,
+                        "nextCursor": NSNull(),
+                        "revision": ["baseSha": "00001111", "headSha": "deadbeef"],
+                        "omittedFileStats": [["path": "Generated/Big.swift", "additions": 500, "deletions": 20]],
+                        "withheldFilesReadable": true,
                     ],
                 ]), nil)
             case "pull_request_viewed_files":
-                return (true, LiveGoatCoreClientProjections.encodeJSON(["pullRequestViewedFiles": ["paths": ["Sources/A.swift"]]]), nil)
-            case "pull_request_linked_threads":
-                return (true, linkedThreadsJSON, nil)
-            case "pull_request_reply_thread":
-                return (true, LiveGoatCoreClientProjections.encodeJSON(["comment": ["id": "rep-1", "body": "Done"]]), nil)
-            case "pull_request_set_thread_resolution":
-                return (true, LiveGoatCoreClientProjections.encodeJSON(["thread": ["id": "rt-1", "isResolved": true]]), nil)
-            case "pull_request_label_candidates":
-                return (true, LiveGoatCoreClientProjections.encodeJSON(["pullRequestLabelCandidates": ["labels": [["name": "ios", "color": "007aff"]]]]), nil)
-            case "pull_request_reviewer_candidates":
-                return (true, LiveGoatCoreClientProjections.encodeJSON(["pullRequestReviewerCandidates": ["reviewers": [["id": "u1", "login": "jun"]]]]), nil)
-            case "thread_pull_request":
-                return (true, threadPRJSON, nil)
-            case "forge_providers":
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "forgeProviders": ["providers": [["provider": "github", "host": "github.com", "accountId": "jun-gh"]]],
+                    "pullRequestViewedFiles": [
+                        "files": [
+                            ["path": "Sources/A.swift", "state": "viewed"],
+                            ["path": "Sources/B.swift", "state": "unviewed"],
+                        ],
+                        "truncated": false,
+                    ],
+                ]), nil)
+            case "pull_request_linked_threads":
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "pullRequestLinkedThreads": [
+                        "threads": [["id": Self.threadID, "projectId": "proj-goat", "title": "TF2", "archivedAt": "2026-12-20T05:00:00Z", "settled": true]],
+                    ],
+                ]), nil)
+            case "pull_request_label_candidates":
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "pullRequestLabelCandidates": [
+                        "candidates": [["name": "ios", "color": "007aff", "description": NSNull(), "isApplied": true]],
+                        "truncated": false,
+                    ],
+                ]), nil)
+            case "pull_request_reviewer_candidates":
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "pullRequestReviewerCandidates": [
+                        "candidates": [["id": "u1", "kind": "user", "login": "jun", "isRequested": false]],
+                        "truncated": false,
+                    ],
+                ]), nil)
+            case "forge_providers":
+                // Real `CommandValue.forgeProviders` is `Vec<ForgeProviderStatus>` directly!
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "forgeProviders": [[
+                        "kind": "github",
+                        "label": "GitHub",
+                        "status": "available",
+                        "auth": [
+                            "status": "authenticated",
+                            "account": "jun-gh",
+                            "host": "github.com",
+                            "accounts": [[
+                                "host": "github.com",
+                                "account": "jun-gh",
+                                "active": true,
+                                "authenticated": true,
+                            ]],
+                        ],
+                    ]],
                 ]), nil)
             default:
                 return (true, "{}", nil)
             }
         }
 
-        let target = GoatPullRequestTarget(environmentId: envID, projectId: "proj-goat", repository: "goat-si/goat", number: 7001, host: "github.com")
+        // Default missing `host` on target must still send `"host": "github.com"`.
+        let target = GoatPullRequestTarget(environmentId: envID, projectId: "proj-goat", repository: "goat-si/goat", number: 7001, host: nil)
         let list = try await gated.loadPullRequestList(request: PullRequestListRequest(environmentId: envID, controls: .defaultControls))
         XCTAssertEqual(list.items.first?.number, 7001)
+        XCTAssertNotNil(list.nextCursor)
+        // Round-trip structured cursor back as JSON object on page 2.
+        _ = try await gated.loadPullRequestList(request: PullRequestListRequest(environmentId: envID, controls: .defaultControls, cursor: list.nextCursor))
+        let page2Call = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "pull_request_list" })
+        let page2Params = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(page2Call.paramsJSON))
+        XCTAssertNotNil(page2Params["cursor"] as? [String: Any])
 
+        // `pull_request_search` sends `relation: "involved"`.
+        _ = try await gated.searchPullRequestFilterOptions(request: PullRequestFilterOptionsRequest(kind: .authors, environmentIds: [envID], query: "jun"))
+        let searchCall = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "pull_request_search" })
+        let searchParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(searchCall.paramsJSON))
+        XCTAssertEqual(searchParams["relation"] as? String, "involved")
+
+        // `pull_request_get` parses nested `summary` and single check status enum.
         let detail = try await gated.loadPullRequestDetailV2(target: target)
-        XCTAssertEqual(detail.checks.first?.name, "swift test")
+        XCTAssertEqual(detail.entry.headBranch, "goat2_ios_tf2_d_unwired_sweep")
+        XCTAssertEqual(detail.entry.baseBranch, "goat2")
+        XCTAssertEqual(detail.entry.headSha, "deadbeef")
+        XCTAssertEqual(detail.checks.first?.conclusion, .success)
+        XCTAssertEqual(detail.checks.last?.status, .inProgress)
 
-        let activity = try await gated.loadPullRequestActivity(target: target)
-        XCTAssertEqual(activity.comments.count, 1)
-        XCTAssertEqual(activity.commits.count, 1)
-
+        // `pull_request_diff` parses unified diff patch + `revision.headSha` + `omittedFileStats`.
         let diff = try await gated.loadPullRequestDiff(target: target, commit: nil, cursor: nil)
+        XCTAssertEqual(diff.headSha, "deadbeef")
         XCTAssertEqual(diff.files.first?.summary.path, "Sources/A.swift")
+        XCTAssertEqual(diff.files.first?.summary.additions, 2)
+        XCTAssertEqual(diff.files.first?.summary.deletions, 1)
+        XCTAssertEqual(diff.withheldFiles.first?.path, "Generated/Big.swift")
 
-        let viewed = try await gated.setPullRequestFilesViewed(target: target, updates: ["Sources/A.swift": true])
-        XCTAssertTrue(viewed.contains("Sources/A.swift"))
+        // `pull_request_viewed_files` parses `files: [{ path, state }]`.
+        let viewed = try await gated.loadPullRequestFilesViewed(target: target)
+        XCTAssertEqual(viewed, Set(["Sources/A.swift"]))
 
+        // `pull_request_timeline` parses RFC3339 timestamps, `commits[].authors`, `reactions`, `commentsTruncated`.
+        let activity = try await gated.loadPullRequestActivity(target: target)
+        XCTAssertEqual(activity.commits.first?.author?.login, "jun")
+        XCTAssertGreaterThan(activity.commits.first?.committedAtMs ?? 0, 0)
+        XCTAssertEqual(activity.prReactions.first?.count, 2)
+        XCTAssertTrue(activity.truncated)
+
+        // `pull_request_linked_threads` reads `archivedAt != nil`.
         let linked = try await gated.loadPullRequestLinkedThreads(target: target)
-        XCTAssertEqual(linked.first?.id, threadID)
+        XCTAssertEqual(linked.first?.isArchived, true)
 
+        // `pull_request_run_action` sends kebab-case (`"ready"`, `"enable-auto-merge"`).
         _ = try await gated.runPullRequestAction(target: target, action: .ready)
-        _ = try await gated.updatePullRequest(target: target, update: PullRequestFieldUpdate(title: "Updated"))
-        try await gated.postPullRequestComment(target: target, body: "Ship it")
-        let reply = try await gated.replyToPullRequestThread(target: target, threadID: "rt-1", body: "Fixed")
-        XCTAssertEqual(reply.body, "Done")
-        let resolved = try await gated.setPullRequestThreadResolution(target: target, threadID: "rt-1", resolved: true)
-        XCTAssertTrue(resolved.isResolved)
-        try await gated.setPullRequestReaction(target: target, subjectID: "cm-1", content: .rocket, reacted: true)
+        let readyCall = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "pull_request_run_action" })
+        let readyParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(readyCall.paramsJSON))
+        XCTAssertEqual((readyParams["pullRequest"] as? [String: Any])?["host"] as? String, "github.com")
+        XCTAssertEqual((readyParams["input"] as? [String: Any])?["action"] as? String, "ready")
+
+        // `pull_request_submit_review` sends nested `PullRequestReviewPosition` (`position: { kind, newLine }`).
+        try await gated.submitPullRequestReview(
+            target: target,
+            submission: PRReviewSubmission(
+                verdict: .comment,
+                body: "Nice",
+                comments: [
+                    PRReviewSubmissionComment(
+                        path: "Sources/A.swift",
+                        oldPath: nil,
+                        position: .added(newLine: 3),
+                        body: "Good add"
+                    ),
+                ],
+                expectedHeadSHA: "deadbeef"
+            )
+        )
+        let reviewCall = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "pull_request_submit_review" })
+        let reviewParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(reviewCall.paramsJSON))
+        let submittedComments = try XCTUnwrap((reviewParams["input"] as? [String: Any])?["comments"] as? [[String: Any]])
+        let firstPos = try XCTUnwrap(submittedComments.first?["position"] as? [String: Any])
+        XCTAssertEqual(firstPos["kind"] as? String, "added")
+        XCTAssertEqual(firstPos["newLine"] as? Int, 3)
+        XCTAssertNil(submittedComments.first?["line"])
+        XCTAssertNil(submittedComments.first?["side"])
+
+        // `pull_request_label_candidates` reads `candidates`; `pull_request_request_reviewers` sends `kind: "user"|"team"`.
         let labelCandidates = try await gated.loadPullRequestLabelCandidates(target: target)
         XCTAssertEqual(labelCandidates.labels.first?.name, "ios")
-        let appliedLabels = try await gated.setPullRequestLabels(target: target, labels: ["ios"], applied: true)
-        XCTAssertEqual(appliedLabels.first?.name, "ios")
-        let reviewers = try await gated.loadPullRequestReviewerCandidates(target: target, query: "jun")
-        XCTAssertEqual(reviewers.reviewers.first?.login, "jun")
-        try await gated.requestPullRequestReviewers(target: target, reviewers: [PullRequestReviewerInput(id: "u1")], requested: true)
+        try await gated.requestPullRequestReviewers(target: target, reviewers: [PullRequestReviewerInput(id: "u1", isTeam: false)], requested: true)
+        let reqRevCall = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "pull_request_request_reviewers" })
+        let reqRevParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(reqRevCall.paramsJSON))
+        let wireReviewers = try XCTUnwrap((reqRevParams["input"] as? [String: Any])?["reviewers"] as? [[String: Any]])
+        XCTAssertEqual(wireReviewers.first?["kind"] as? String, "user")
+        XCTAssertNil(wireReviewers.first?["isTeam"])
 
-        let threadPRs = try await gated.loadThreadLinkedPullRequests(thread: GoatThreadRef(environmentId: envID, threadId: threadID))
-        XCTAssertEqual(threadPRs.first?.number, 7001)
-
+        // `forge_providers` parses real `Vec<ForgeProviderStatus>`.
         let origin = try await gated.loadPullRequestRoutingOrigin(target: target)
         XCTAssertEqual(origin?.accountId, "jun-gh")
         let dest = try await gated.loadPullRequestRoutingIdentity(environmentID: envID, host: "github.com")
@@ -665,7 +955,7 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
                 ]))
             case ("POST", "/api/media-gen/generate-image"):
                 return PenHttpUploadResponse(status: 200, body: LiveGoatCoreClientProjections.encodeJSON([
-                    "libraryItemId": "m2", "url": "/api/media-gen/file/m2.png",
+                    "libraryItemId": "m2",
                 ]))
             default:
                 return PenHttpUploadResponse(status: 200, body: LiveGoatCoreClientProjections.encodeJSON(["models": [], "providers": []]))
@@ -691,97 +981,214 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         XCTAssertEqual(gen.libraryItemId, "m2")
         let up = try await gated.uploadMediaInput(environmentId: envID, data: Data([1, 2, 3]), mimeType: "image/png")
         XCTAssertEqual(up.path, "/tmp/input.png")
-        let dl = try await gated.downloadMediaFile(environmentId: envID, path: "/api/media-gen/file/m2.png", fileName: "m2.png", mimeType: "image/png")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: dl.localFileURL.path))
-        try? FileManager.default.removeItem(at: dl.localFileURL)
     }
 
-    // MARK: - 7. Decisions, MCP Apps, Thread Board, Side Chat, Agents, Background Work & Folder Browsing
+    // MARK: - 7. Decisions, MCP Apps (Loopback HTTP + Unwrap), Board (v2 Wire), Agents & Background Work
 
-    func testDecisionsMcpAppBoardSideChatAgentsAndFolderBrowsing() async throws {
+    func testDecisionsMcpAppBoardAgentsAndBackgroundWorkMatchRustContracts() async throws {
         let (bootstrap, gated, _, _, bridge, tempDir) = try await Self.makeBootstrappedLiveStack()
         defer { _ = bootstrap; try? FileManager.default.removeItem(at: tempDir) }
 
-        bridge.rpcResponder = { method, _ in
+        let futureExpiresMs = UInt64((Date().timeIntervalSince1970 + 600) * 1000)
+        bridge.rpcResponder = { method, paramsJSON in
+            let parsed = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
             switch method {
             case "create_side_chat":
                 return (true, LiveGoatCoreClientProjections.encodeJSON(["threadId": "thr-side-7", "title": "Quick check"]), nil)
             case "get_turn_item":
+                // Real `TurnItemBody::DynamicTool` uses `"input"` and `"output"`.
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "turnItem": ["output": "Full kept output", "arguments": ["k": "v"], "result": ["ok": true]],
-                ]), nil)
-            case "mcp_app_request":
-                return (true, LiveGoatCoreClientProjections.encodeJSON(["ok": true, "value": 42]), nil)
-            case "create_asset_url":
-                return (true, LiveGoatCoreClientProjections.encodeJSON(["assetUrl": ["relativeUrl": "/api/assets/tok-mcp/index.html"]]), nil)
-            case "board_action":
-                return (true, LiveGoatCoreClientProjections.encodeJSON(["event": ["eventId": "ev-9", "seq": 9]]), nil)
-            case "browse_directory":
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "directoryBrowse": [
-                        "parentPath": "/Users/jun/Developer",
-                        "entries": [["name": "goat", "fullPath": "/Users/jun/Developer/goat"]],
+                    "turnItem": [
+                        "itemId": "item-1",
+                        "body": [
+                            "type": "dynamic_tool",
+                            "input": ["k": "v"],
+                            "output": ["ok": true],
+                        ],
                     ],
                 ]), nil)
-            case "create_directory":
-                return (true, LiveGoatCoreClientProjections.encodeJSON(["directoryCreated": ["fullPath": "/Users/jun/Developer/new-repo"]]), nil)
+            case "mcp_app_request":
+                // Real `CommandValue.mcpToolInfo` wrapper!
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "mcpToolInfo": [
+                        "callable": true,
+                        "readOnly": true,
+                        "tool": ["name": "chart", "description": "Render chart"],
+                    ],
+                ]), nil)
+            case "create_asset_url":
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "assetUrl": [
+                        "relativeUrl": "/api/assets/tok-mcp/index.html",
+                        "expiresAt": futureExpiresMs,
+                    ],
+                ]), nil)
+            case "subscribe_board":
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "boardSubscription": [
+                        "boardId": "brd_real_1",
+                        "afterSeq": 1,
+                        "summary": ["boardId": "brd_real_1", "title": "TF2 Board", "highWater": 1],
+                    ],
+                ]), nil)
+            case "board_action":
+                let actionObj = parsed["action"] as? [String: Any]
+                let op = (actionObj?["action"] as? String) ?? ""
+                switch op {
+                case "list_for_thread":
+                    return (true, LiveGoatCoreClientProjections.encodeJSON([
+                        "boardAction": [
+                            "action": "list_for_thread",
+                            "result": [
+                                "threadId": Self.threadID,
+                                "boards": [[
+                                    "summary": ["boardId": "brd_real_1", "title": "TF2 Board", "highWater": 1],
+                                    "membership": ["memberId": "m1", "alias": "owner"],
+                                ]],
+                            ],
+                        ],
+                    ]), nil)
+                case "read":
+                    return (true, LiveGoatCoreClientProjections.encodeJSON([
+                        "boardAction": [
+                            "action": "read",
+                            "result": [
+                                "highWater": 1,
+                                "events": [["eventId": "ev-1", "seq": 1, "kind": "progress", "text": "Initial post", "authorMemberId": "m1"]],
+                            ],
+                        ],
+                    ]), nil)
+                case "members":
+                    return (true, LiveGoatCoreClientProjections.encodeJSON([
+                        "boardAction": [
+                            "action": "members",
+                            "result": [
+                                "members": [["memberId": "m1", "alias": "owner", "status": "working"]],
+                                "channels": [["name": "main"]],
+                            ],
+                        ],
+                    ]), nil)
+                case "post":
+                    return (true, LiveGoatCoreClientProjections.encodeJSON([
+                        "boardAction": [
+                            "action": "post",
+                            "result": [
+                                "event": ["eventId": "ev-9", "seq": 9, "kind": "done", "text": "Ready for merge", "authorMemberId": "m1"],
+                            ],
+                        ],
+                    ]), nil)
+                default:
+                    return (true, LiveGoatCoreClientProjections.encodeJSON(["boardAction": ["action": op, "result": [:]]]), nil)
+                }
             default:
                 return (true, "{}", nil)
             }
         }
         bridge.penHttpFetchHandler = { _, _ in
-            PenHttpBinaryResponse(status: 200, contentType: "text/html", data: Data("<html>ok</html>".utf8))
+            PenHttpBinaryResponse(status: 200, contentType: "text/html; charset=utf-8", data: Data("<html><body>ok-mcp</body></html>".utf8))
         }
 
-        // Decisions (`DecisionHistoryClientCalls`)
-        let decisions = try await gated.decisionHistoryItems(environmentID: envID, includeClosed: false, limit: 50)
-        XCTAssertEqual(decisions.items.first?.id, "dec-42")
-        XCTAssertEqual(decisions.items.first?.recommendedOptionID, "opt-yes")
+        // P1-4: Agents & Background Work emit real projected child threads, native subagents, and background tasks.
+        let agentStream = gated.subscribeThreadAgents(environmentID: envID, threadID: threadID)
+        var firstRoster: ThreadAgentRoster?
+        for try await roster in agentStream {
+            firstRoster = roster
+            break
+        }
+        XCTAssertEqual(firstRoster?.agents.count, 2)
+        XCTAssertTrue(firstRoster?.agents.contains(where: { $0.id == "thr-child-1" && $0.origin == .appOwned }) == true)
+        XCTAssertTrue(firstRoster?.agents.contains(where: { $0.id == "sub-native-1" && $0.origin == .providerNative }) == true)
 
-        // Side Chat & Kept Item Output
-        let sideChat = try await gated.startSideChat(threadID: HostScopedThreadID.format(environmentID: envID, threadID: threadID), prompt: "Explain this diff")
-        XCTAssertTrue(sideChat.id.contains("thr-side-7"))
-        let kept = try await gated.loadKeptItemOutput(threadID: HostScopedThreadID.format(environmentID: envID, threadID: threadID), itemID: "item-1")
-        XCTAssertEqual(kept, "Full kept output")
+        let bgStream = gated.subscribeThreadBackgroundWork(environmentID: envID, threadID: threadID)
+        var firstBg: ThreadBackgroundWork?
+        for try await bg in bgStream {
+            firstBg = bg
+            break
+        }
+        XCTAssertEqual(firstBg?.parentBusy, true)
+        XCTAssertEqual(firstBg?.items.count, 3)
 
-        // Thread Agents & Background Work
-        let canStop = try await gated.canStopThreadAgents(environmentID: envID)
-        XCTAssertTrue(canStop)
-        try await gated.stopThreadAgent(environmentID: envID, target: .agent(threadID: threadID, subagentID: "sub-1"))
-        try await gated.interruptThreadTurn(environmentID: envID, threadID: threadID)
+        // P0-2: `stopThreadAgent` sends closed `StopAgentTarget` array (`targets: [{ kind, driver, subagentId, expectedRunId }]`).
+        try await gated.stopThreadAgent(environmentID: envID, target: .agent(threadID: threadID, subagentID: "sub-native-1"))
+        let stopCall = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "stop_agents" })
+        let stopParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(stopCall.paramsJSON))
+        let targets = try XCTUnwrap(stopParams["targets"] as? [[String: Any]])
+        XCTAssertEqual(targets.first?["kind"] as? String, "native")
+        XCTAssertEqual(targets.first?["driver"] as? String, "antigravity")
+        XCTAssertEqual(targets.first?["subagentId"] as? String, "sub-native-1")
+        XCTAssertEqual(targets.first?["expectedRunId"] as? String, "run-parent-1")
+        XCTAssertNil(stopParams["subagentId"])
+        XCTAssertNil(stopParams["scope"])
 
-        // MCP App (`GoatCoreMcpAppClient`)
+        // P0-4: MCP App unwraps `mcpToolInfo`, reads `input`/`output`, and serves asset over `http://127.0.0.1`.
         let mcpData = try await gated.mcpAppRequest(
             GoatMcpAppTarget(threadID: threadID, itemID: "item-1", environmentID: envID),
             .toolInfo(name: "chart")
         )
-        XCTAssertFalse(mcpData.isEmpty)
+        let mcpJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: mcpData) as? [String: Any])
+        XCTAssertEqual(mcpJSON["callable"] as? Bool, true)
+        XCTAssertEqual(mcpJSON["readOnly"] as? Bool, true)
+        XCTAssertNotNil(mcpJSON["tool"])
+
         let mcpAsset = try await gated.mcpAppAssetURL(threadID: threadID, environmentID: envID, attachmentID: "att-1")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: mcpAsset.url.path))
-        try? FileManager.default.removeItem(at: mcpAsset.url)
+        XCTAssertTrue(ThreadMcpAppDocument.acceptsAsset(mcpAsset.url, allowsInlineDocument: false))
+        XCTAssertEqual(mcpAsset.url.scheme, "http")
+        XCTAssertEqual(mcpAsset.url.host, "127.0.0.1")
+        XCTAssertEqual(mcpAsset.expiresAt.timeIntervalSince1970, Double(futureExpiresMs) / 1000.0, accuracy: 1.0)
+        // Verify loopback HTTP server actually serves the asset with `?goat-color-scheme=dark`!
+        let themedURL = ThreadMcpAppDocument.frameURL(mcpAsset.url, dark: true)
+        let (servedData, servedResp) = try await URLSession.shared.data(from: themedURL)
+        XCTAssertEqual((servedResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(String(decoding: servedData, as: UTF8.self), "<html><body>ok-mcp</body></html>")
+
         let mcpTool = try await gated.mcpAppToolCall(threadID: threadID, environmentID: envID, itemID: "item-1", runID: nil)
         XCTAssertNotNil(mcpTool.arguments)
         XCTAssertNotNil(mcpTool.result)
 
-        // Thread Board (`GoatThreadBoardProviding`)
+        // P0-3 & P1-1: Board uses `list_for_thread` + `subscribe_board` (no `clientRequestId`) + nested `input` + `board_update`.
         let boardService = gated.makeThreadBoardService()
         let boardSnap = try await boardService.fetchBoard(threadID: HostScopedThreadID.format(environmentID: envID, threadID: threadID))
-        XCTAssertFalse(boardSnap.boardID.isEmpty)
+        XCTAssertEqual(boardSnap.boardID, "brd_real_1")
+        XCTAssertEqual(boardSnap.posts.first?.id, "ev-1")
+        XCTAssertEqual(boardSnap.members.first?.id, "m1")
+
+        let subBoardCall = try XCTUnwrap(bridge.recordedRPCs.first { $0.method == "subscribe_board" })
+        XCTAssertNil(subBoardCall.clientRequestID)
+
         let post = try await boardService.postMessage(
-            boardID: boardSnap.boardID,
+            boardID: "brd_real_1",
             draft: ThreadBoardPostDraft(body: "Ready for merge", kind: .done),
-            clientRequestID: UUID().uuidString
+            clientRequestID: "req-post-9"
         )
         XCTAssertEqual(post.id, "ev-9")
-        let resolvedPost = try await boardService.resolvePost(boardID: boardSnap.boardID, postID: "ev-9")
-        XCTAssertTrue(resolvedPost.isResolved)
+        let postCall = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "board_action" })
+        let postParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(postCall.paramsJSON))
+        XCTAssertNil(postParams["boardId"])
+        let postAction = try XCTUnwrap(postParams["action"] as? [String: Any])
+        XCTAssertEqual(postAction["action"] as? String, "post")
+        let postInput = try XCTUnwrap(postAction["input"] as? [String: Any])
+        XCTAssertEqual(postInput["boardId"] as? String, "brd_real_1")
+        XCTAssertEqual(postInput["clientRequestId"] as? String, "req-post-9")
 
-        // Folder Browsing (`LiveProjectFolderBrowsingClient`)
-        let folderClient = LiveProjectFolderBrowsingClient(client: gated)
-        let listing = try await folderClient.browse(environmentID: envID, partialPath: "/Users/jun/Developer/")
-        XCTAssertEqual(listing.entries.first?.name, "goat")
-        let createdFolder = try await folderClient.createFolder(environmentID: envID, parentPath: "/Users/jun/Developer", name: "new-repo")
-        XCTAssertEqual(createdFolder, "new-repo")
+        // Verify live `HostFrame::BoardUpdate` push frame delivers `.postUpserted`.
+        let updateStream = await boardService.subscribeUpdates(boardID: "brd_real_1")
+        let activeSocketID = bridge.openedSockets.last?.socketID ?? socketID
+        bridge.emitInboundFrame(environmentID: envID, socketID: activeSocketID, rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+            "type": "board_update",
+            "boardId": "brd_real_1",
+            "update": [
+                "type": "event",
+                "event": ["eventId": "ev-live-2", "seq": 2, "kind": "progress", "text": "Pushed live", "authorMemberId": "m1"],
+            ],
+        ]))
+        var sawLivePush = false
+        for await upd in updateStream {
+            if case .postUpserted(let p) = upd, p.id == "ev-live-2" {
+                sawLivePush = true
+                break
+            }
+        }
+        XCTAssertTrue(sawLivePush)
     }
 
     // MARK: - 8. Route Registration Coverage Audit

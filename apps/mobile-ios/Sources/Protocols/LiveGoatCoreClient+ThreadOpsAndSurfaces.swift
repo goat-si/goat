@@ -66,10 +66,16 @@ extension LiveGoatCoreClient {
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let itemObj = (root["turnItem"] as? [String: Any]) ?? (root["item"] as? [String: Any]) ?? root
-        if let text = (itemObj["output"] as? String)
-            ?? (itemObj["text"] as? String)
-            ?? (itemObj["body"] as? String)
-            ?? (itemObj["content"] as? String) {
+        let bodyObj = (itemObj["body"] as? [String: Any]) ?? itemObj
+        if let text = (bodyObj["output"] as? String)
+            ?? (bodyObj["text"] as? String)
+            ?? (bodyObj["body"] as? String)
+            ?? (bodyObj["content"] as? String) {
+            return text
+        }
+        if let outputObj = bodyObj["output"],
+           let encoded = try? JSONSerialization.data(withJSONObject: outputObj, options: [.fragmentsAllowed]),
+           let text = String(data: encoded, encoding: .utf8) {
             return text
         }
         return raw ?? ""
@@ -84,25 +90,28 @@ extension LiveGoatCoreClient {
         return snap.canOperate(connected: true)
     }
 
+    /// Sends `ClientFrame::StopAgents` (`crates/goat2-contracts/src/stop_agents.rs`) with
+    /// typed `targets: Vec<StopAgentTarget>` (`kind: "thread" | "native"` + `expectedRunId`).
     public func stopThreadAgent(environmentID: String, target: AgentStopTarget) async throws {
         let envID = try resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
         let rawThreadID: String
         let subagentID: String
-        let stopMode: String
         switch target {
-        case .workflow(let threadID, let subID):
+        case .workflow(let threadID, let subID), .agent(let threadID, let subID):
             rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
             subagentID = subID
-            stopMode = "workflow"
-        case .agent(let threadID, let subID):
-            rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
-            subagentID = subID
-            stopMode = "agent"
+        }
+        let targets = frames.botSettings.runtimeStore.stopAgentTargets(
+            environmentID: envID,
+            parentRawThreadID: rawThreadID,
+            subagentID: subagentID
+        )
+        guard !targets.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "That agent is no longer running.")
         }
         let params = LiveGoatCoreClientProjections.encodeJSON([
             "threadId": rawThreadID,
-            "subagentId": subagentID,
-            "scope": stopMode,
+            "targets": targets,
         ])
         _ = try await performCanonicalRPC(
             environmentID: envID,
@@ -121,16 +130,25 @@ extension LiveGoatCoreClient {
                     let envID = try self.resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
                     _ = try self.requireAttachedSocket(for: envID)
                     self.ensureThreadSubscribed(environmentID: envID, rawThreadID: rawThreadID)
-                    let emitSnapshot = {
+                    let emitSnapshot: @Sendable () -> Void = { [weak self] in
+                        guard let self else { return }
                         let roster = self.buildThreadAgentRoster(environmentID: envID, rawThreadID: rawThreadID)
                         continuation.yield(roster)
                     }
                     emitSnapshot()
-                    let stream = NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange)
-                    for await _ in stream {
-                        if Task.isCancelled { break }
-                        emitSnapshot()
-                    }
+                    async let wsUpdates: Void = {
+                        for await _ in NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange) {
+                            if Task.isCancelled { break }
+                            emitSnapshot()
+                        }
+                    }()
+                    async let threadUpdates: Void = {
+                        for await _ in NotificationCenter.default.notifications(named: .goatLiveThreadDidChange) {
+                            if Task.isCancelled { break }
+                            emitSnapshot()
+                        }
+                    }()
+                    _ = await (wsUpdates, threadUpdates)
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -147,15 +165,76 @@ extension LiveGoatCoreClient {
             ?? environmentID
         let parentScoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
         let parent = all.first(where: { $0.id == parentScoped })
-        let runStatus: AgentRunStatus = parent?.runState == .running ? .running : .completed
-        let runs: [AgentRun] = parent.map {
-            [AgentRun(id: "run-\(rawThreadID)", status: runStatus, ordinal: 1, startedAt: $0.updatedAt)]
-        } ?? []
+        let runtime = frames.botSettings.runtimeStore
+        let activeRunID = runtime.activeRunID(environmentID: environmentID, rawThreadID: rawThreadID)
+        let runStatus: AgentRunStatus = (activeRunID != nil || parent?.runState == .running) ? .running : .completed
+        let resolvedRunID = activeRunID ?? "run-\(rawThreadID)"
+        let runs: [AgentRun] = (parent != nil || activeRunID != nil)
+            ? [AgentRun(id: resolvedRunID, status: runStatus, ordinal: 1, startedAt: parent?.updatedAt)]
+            : []
+
+        var agents: [AgentSnapshot] = []
+        var metadataByAgentID: [String: String] = [:]
+
+        // 1. App-owned child threads whose parent is `rawThreadID`.
+        for child in runtime.childThreads(environmentID: environmentID, parentRawThreadID: rawThreadID) {
+            agents.append(AgentSnapshot(
+                id: child.rawThreadID,
+                threadID: rawThreadID,
+                runID: child.activeRunID ?? resolvedRunID,
+                title: child.title,
+                prompt: child.title,
+                status: child.status,
+                progress: nil,
+                result: nil,
+                childThreadID: HostScopedThreadID.format(environmentID: environmentID, threadID: child.rawThreadID),
+                remoteHost: nil,
+                remoteThreadID: nil,
+                workflowName: nil,
+                isWorkflow: false,
+                origin: .appOwned,
+                driver: nil,
+                nativeTaskID: nil,
+                nativeRefStrong: false,
+                startedAt: child.updatedAt,
+                completedAt: child.status.isTerminal ? child.updatedAt : nil,
+                updatedAt: child.updatedAt
+            ))
+            metadataByAgentID[child.rawThreadID] = hostName
+        }
+
+        // 2. Provider-native subagents reported on `thread_reset` / `thread_event`.
+        for native in runtime.nativeAgents(environmentID: environmentID, rawThreadID: rawThreadID) {
+            agents.append(AgentSnapshot(
+                id: native.subagentID,
+                threadID: rawThreadID,
+                runID: native.runID.isEmpty ? resolvedRunID : native.runID,
+                title: native.title,
+                prompt: native.task.isEmpty ? native.title : native.task,
+                status: native.status,
+                progress: nil,
+                result: nil,
+                childThreadID: nil,
+                remoteHost: nil,
+                remoteThreadID: nil,
+                workflowName: nil,
+                isWorkflow: false,
+                origin: .providerNative,
+                driver: native.driver,
+                nativeTaskID: native.subagentID,
+                nativeRefStrong: !native.runID.isEmpty,
+                startedAt: native.updatedAt,
+                completedAt: native.status.isTerminal ? native.updatedAt : nil,
+                updatedAt: native.updatedAt
+            ))
+            metadataByAgentID[native.subagentID] = native.driver
+        }
+
         return ThreadAgentRoster(
             runs: runs,
-            agents: [],
+            agents: agents,
             hostEnvironments: [environmentID: hostName],
-            metadataByAgentID: [:],
+            metadataByAgentID: metadataByAgentID,
             workflowGroups: []
         )
     }
@@ -181,16 +260,25 @@ extension LiveGoatCoreClient {
                     let envID = try self.resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
                     _ = try self.requireAttachedSocket(for: envID)
                     self.ensureThreadSubscribed(environmentID: envID, rawThreadID: rawThreadID)
-                    let emit = {
+                    let emit: @Sendable () -> Void = { [weak self] in
+                        guard let self else { return }
                         let work = self.buildThreadBackgroundWork(environmentID: envID, rawThreadID: rawThreadID)
                         continuation.yield(work)
                     }
                     emit()
-                    let stream = NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange)
-                    for await _ in stream {
-                        if Task.isCancelled { break }
-                        emit()
-                    }
+                    async let wsUpdates: Void = {
+                        for await _ in NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange) {
+                            if Task.isCancelled { break }
+                            emit()
+                        }
+                    }()
+                    async let threadUpdates: Void = {
+                        for await _ in NotificationCenter.default.notifications(named: .goatLiveThreadDidChange) {
+                            if Task.isCancelled { break }
+                            emit()
+                        }
+                    }()
+                    _ = await (wsUpdates, threadUpdates)
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -203,10 +291,44 @@ extension LiveGoatCoreClient {
     private func buildThreadBackgroundWork(environmentID: String, rawThreadID: String) -> ThreadBackgroundWork {
         let scoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
         let parent = frames.liveThreads(environmentID: environmentID).first(where: { $0.id == scoped })
-        let parentBusy = parent?.runState == .running
+        let runtime = frames.botSettings.runtimeStore
+        let parentBusy = runtime.activeRunID(environmentID: environmentID, rawThreadID: rawThreadID) != nil
+            || parent?.runState == .running
         let canOperate = frames.botSettings.snapshot(for: environmentID).canOperate(connected: true)
+
+        var items: [ThreadBackgroundWork.Item] = []
+        for child in runtime.childThreads(environmentID: environmentID, parentRawThreadID: rawThreadID) where child.status.isActive {
+            items.append(ThreadBackgroundWork.Item(
+                taskID: child.rawThreadID,
+                kind: .subagent,
+                label: child.title,
+                description: nil,
+                childThreadID: HostScopedThreadID.format(environmentID: environmentID, threadID: child.rawThreadID),
+                waiting: child.status == .waiting
+            ))
+        }
+        for native in runtime.nativeAgents(environmentID: environmentID, rawThreadID: rawThreadID) where native.status.isActive {
+            items.append(ThreadBackgroundWork.Item(
+                taskID: native.subagentID,
+                kind: .subagent,
+                label: native.title,
+                description: native.task.isEmpty ? nil : native.task,
+                childThreadID: nil,
+                waiting: native.status == .waiting
+            ))
+        }
+        for task in runtime.backgroundTasks(environmentID: environmentID, rawThreadID: rawThreadID) {
+            items.append(ThreadBackgroundWork.Item(
+                taskID: task.taskID,
+                kind: task.kind,
+                label: task.label,
+                description: task.description,
+                childThreadID: nil,
+                waiting: task.waiting
+            ))
+        }
         return ThreadBackgroundWork(
-            items: [],
+            items: items,
             parentBusy: parentBusy,
             canOperateThread: canOperate,
             delegatesChildStopToParent: true
@@ -229,7 +351,7 @@ extension LiveGoatCoreClient: DecisionHistoryClientCalls {
             socketID: socketID,
             environmentID: envID,
             topic: "subscribe_inbox",
-            paramsJSON: nil,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["acceptParts": true]),
             cursor: nil
         )
         let inboxItems = frames.liveInboxItems(environmentID: envID)
@@ -305,6 +427,22 @@ extension LiveGoatCoreClient: GoatCoreMcpAppClient {
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
+        // Unwrap `CommandValue` envelope (`mcpToolInfo`, `mcpCallTool`, `mcpReadResource`) so
+        // `ThreadMcpAppBridge` and `ThreadMcpAppRuntime` see top-level `callable`/`readOnly`/`tool`/`contents`.
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else {
+            return Data((raw ?? "{}").utf8)
+        }
+        let unwrappedKey: String? = switch request {
+        case .toolInfo: "mcpToolInfo"
+        case .callTool: "mcpCallTool"
+        case .readResource: "mcpReadResource"
+        case .updateModelContext: nil
+        }
+        if let key = unwrappedKey, let inner = root[key] {
+            if let encoded = try? JSONSerialization.data(withJSONObject: inner, options: [.fragmentsAllowed]) {
+                return encoded
+            }
+        }
         return Data((raw ?? "{}").utf8)
     }
 
@@ -324,17 +462,35 @@ extension LiveGoatCoreClient: GoatCoreMcpAppClient {
               !relativeURL.isEmpty else {
             throw GoatCoreError.mcpAppRefused(reason: "asset-url-missing")
         }
+        let expiresAt: Date = {
+            if let ms = LiveGoatCoreClientProjections.uint64Value(assetObj["expiresAt"]), ms > 0 {
+                return Date(timeIntervalSince1970: Double(ms) / 1000.0)
+            }
+            return Date().addingTimeInterval(300)
+        }()
+        // If host returned an already-reachable http(s) URL, return it directly.
+        if let direct = URL(string: relativeURL),
+           let scheme = direct.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            return GoatMcpAppAssetURL(url: direct, expiresAt: expiresAt)
+        }
+        // Over Pen, fetch the asset bytes over Noise HTTP and serve them from the loopback-only
+        // `127.0.0.1` HTTP server so `ThreadMcpAppDocument.acceptsAsset` accepts the `http://` URL.
         let httpReq = try makePenHttpRequest(environmentID: envID, method: "GET", path: relativeURL, timeoutMs: 30_000)
         let resp = try await bridge.penHttpFetchData(request: httpReq, maxBytes: 25 * 1024 * 1024)
         guard (200..<300).contains(resp.status) else {
             throw GoatCoreError.mcpAppRefused(reason: "asset-fetch-failed")
         }
-        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-mcp-apps", isDirectory: true)
-        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        let dest = cacheDir.appendingPathComponent("\(attachmentID)-\(UUID().uuidString).html")
-        try resp.data.write(to: dest, options: .atomic)
-        let expiresAt = Date().addingTimeInterval(300)
-        return GoatMcpAppAssetURL(url: dest, expiresAt: expiresAt)
+        let filename = URL(fileURLWithPath: relativeURL).lastPathComponent
+        let contentType = resp.contentType.isEmpty ? "text/html; charset=utf-8" : resp.contentType
+        let loopbackURL = try LiveLoopbackAssetServer.shared.register(
+            environmentID: envID,
+            data: resp.data,
+            contentType: contentType,
+            filename: filename.isEmpty ? "\(attachmentID).html" : filename,
+            expiresAt: expiresAt
+        )
+        return GoatMcpAppAssetURL(url: loopbackURL, expiresAt: expiresAt)
     }
 
     public func mcpAppToolCall(threadID: String, environmentID: String?, itemID: String, runID: String?) async throws -> GoatMcpAppToolCall {
@@ -349,8 +505,12 @@ extension LiveGoatCoreClient: GoatCoreMcpAppClient {
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let itemObj = (root["turnItem"] as? [String: Any]) ?? (root["item"] as? [String: Any]) ?? root
-        let argsData: Data? = itemObj["arguments"].flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) }
-        let resData: Data? = itemObj["result"].flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) }
+        let bodyObj = (itemObj["body"] as? [String: Any]) ?? itemObj
+        // `TurnItemBody::DynamicTool` uses `"input"` and `"output"` (`crates/goat2-contracts/src/turn_item/body.rs:175-207`).
+        let rawArgs = bodyObj["input"] ?? itemObj["input"] ?? bodyObj["arguments"] ?? itemObj["arguments"]
+        let rawResult = bodyObj["output"] ?? itemObj["output"] ?? bodyObj["result"] ?? itemObj["result"]
+        let argsData: Data? = rawArgs.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) }
+        let resData: Data? = rawResult.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) }
         return GoatMcpAppToolCall(arguments: argsData, result: resData)
     }
 }
@@ -406,7 +566,9 @@ extension CutoverGatedGoatCoreClient: GoatCoreMcpAppClient {
 
 // MARK: - GoatThreadBoardProviding (Live, CutoverGated, DeferredLive)
 
-/// Live Thread Board transport backed by `subscribe_board` and `board_action`.
+/// Live Thread Board transport backed by canonical `board_action` (`BoardWsAction`),
+/// `subscribe_board` (`reqId` without `clientRequestId`), and `HostFrame::BoardUpdate` push frames,
+/// with strict per-board host isolation.
 public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecked Sendable {
     private let client: any GoatCoreClientProtocol
 
@@ -417,31 +579,112 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
     public func fetchBoard(threadID: String) async throws -> ThreadBoardSnapshot {
         let live = try await mobileLiveClient(client)
         let (envID, rawThreadID) = try live.resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let socketID = try live.requireAttachedSocket(for: envID)
-        let boardID = live.frames.botSettings.boardEvents.cachedBoardID(environmentID: envID, rawThreadID: rawThreadID)
-            ?? "brd_\(rawThreadID)"
-        try live.bridge.subscribeTopic(
-            socketID: socketID,
+
+        // 1. Discover the thread's board via `board_action { action: { action: "list_for_thread", threadId } }`.
+        let listParams = LiveGoatCoreClientProjections.encodeJSON([
+            "action": [
+                "action": "list_for_thread",
+                "threadId": rawThreadID,
+            ],
+        ])
+        let listRaw = try await live.performCanonicalRPC(
             environmentID: envID,
-            topic: "subscribe_board",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["boardId": boardID]),
-            cursor: nil
+            method: "board_action",
+            paramsJSON: listParams,
+            clientRequestID: UUID().uuidString
         )
-        if let rawSnapshot = live.frames.botSettings.boardEvents.cachedSnapshotJSON(boardID: boardID),
-           let root = LiveGoatCoreClientProjections.parseJSONObject(rawSnapshot) {
-            return Self.parseBoardSnapshot(root, fallbackBoardID: boardID, threadID: threadID)
+        let listRoot = LiveGoatCoreClientProjections.parseJSONObject(listRaw) ?? [:]
+        let listActionObj = (listRoot["boardAction"] as? [String: Any]) ?? listRoot
+        let listResultObj = (listActionObj["result"] as? [String: Any]) ?? listActionObj
+        let listedBoards = (listResultObj["boards"] as? [[String: Any]]) ?? []
+        let firstBoardEntry = listedBoards.first
+        let summaryObj = firstBoardEntry?["summary"] as? [String: Any]
+        let discoveredBoardID = (summaryObj?["boardId"] as? String)
+            ?? live.frames.botSettings.boardEvents.cachedBoardID(environmentID: envID, rawThreadID: rawThreadID)
+            ?? "brd_\(rawThreadID)"
+
+        live.frames.botSettings.boardEvents.recordBoardMapping(
+            environmentID: envID,
+            boardID: discoveredBoardID,
+            rawThreadID: rawThreadID
+        )
+
+        // 2. Subscribe to `board_update` frames via `subscribe_board` (takes `reqId` ONLY, NO `clientRequestId`, NO `subId`).
+        let subParams = LiveGoatCoreClientProjections.encodeJSON([
+            "boardId": discoveredBoardID,
+            "v2": true,
+        ])
+        let subRaw = try? await live.performCanonicalRPC(
+            environmentID: envID,
+            method: "subscribe_board",
+            paramsJSON: subParams,
+            clientRequestID: nil
+        )
+        let subRoot = LiveGoatCoreClientProjections.parseJSONObject(subRaw)
+        let subSummary = ((subRoot?["boardSubscription"] as? [String: Any])?["summary"] as? [String: Any]) ?? summaryObj
+
+        // 3. Read events and members via `board_action` (`read` and `members`).
+        var posts: [ThreadBoardPost] = []
+        var highWater = LiveGoatCoreClientProjections.uint64Value(subSummary?["highWater"]).map(Int.init) ?? 0
+        if let readRaw = try? await live.performCanonicalRPC(
+            environmentID: envID,
+            method: "board_action",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "action": [
+                    "action": "read",
+                    "input": ["boardId": discoveredBoardID],
+                ],
+            ]),
+            clientRequestID: UUID().uuidString
+        ),
+           let readRoot = LiveGoatCoreClientProjections.parseJSONObject(readRaw) {
+            let actionRes = (readRoot["boardAction"] as? [String: Any]) ?? readRoot
+            let resultObj = (actionRes["result"] as? [String: Any]) ?? actionRes
+            let rawEvents = (resultObj["events"] as? [[String: Any]]) ?? []
+            posts = rawEvents.compactMap(Self.parseBoardEvent)
+            if let hw = LiveGoatCoreClientProjections.uint64Value(resultObj["highWater"]).map(Int.init) {
+                highWater = max(highWater, hw)
+            }
         }
-        return ThreadBoardSnapshot(
-            boardID: boardID,
+
+        var members: [ThreadBoardMember] = []
+        var channels: [String] = ["main"]
+        if let membersRaw = try? await live.performCanonicalRPC(
+            environmentID: envID,
+            method: "board_action",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "action": [
+                    "action": "members",
+                    "input": ["boardId": discoveredBoardID],
+                ],
+            ]),
+            clientRequestID: UUID().uuidString
+        ),
+           let membersRoot = LiveGoatCoreClientProjections.parseJSONObject(membersRaw) {
+            let actionRes = (membersRoot["boardAction"] as? [String: Any]) ?? membersRoot
+            let resultObj = (actionRes["result"] as? [String: Any]) ?? actionRes
+            let rawMembers = (resultObj["members"] as? [[String: Any]]) ?? []
+            members = rawMembers.compactMap(Self.parseBoardMember)
+            if let rawChannels = resultObj["channels"] as? [[String: Any]] {
+                let names = rawChannels.compactMap { $0["name"] as? String }.filter { !$0.isEmpty }
+                if !names.isEmpty { channels = names }
+            }
+        }
+
+        let title = (subSummary?["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Thread board"
+        let snapshot = ThreadBoardSnapshot(
+            boardID: discoveredBoardID,
             threadID: threadID,
-            title: "Thread board",
-            members: [],
-            posts: [],
-            channels: ["main"],
+            title: title,
+            members: members,
+            posts: posts,
+            channels: channels,
             isReadOnly: false,
             canResolve: true,
-            highWaterSeq: 0
+            highWaterSeq: max(highWater, posts.map(\.seq).max() ?? 0)
         )
+        live.frames.botSettings.boardEvents.recordSnapshot(environmentID: envID, snapshot: snapshot)
+        return snapshot
     }
 
     public func postMessage(
@@ -450,7 +693,9 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         clientRequestID: String
     ) async throws -> ThreadBoardPost {
         let live = try await mobileLiveClient(client)
-        let envID = try live.resolveEnvironmentID(explicit: nil)
+        guard let envID = live.frames.botSettings.boardEvents.environmentID(forBoardID: boardID) else {
+            throw GoatCoreError.rpcFailure(message: "Board '\(boardID)' is not bound to an active host; reload the board first.")
+        }
         let wireKind: String = switch draft.kind {
         case .update: "progress"
         case .question: "ask"
@@ -459,21 +704,24 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         case .answer: "answer"
         case .done: "done"
         }
-        var action: [String: Any] = [
-            "op": "post",
+        var input: [String: Any] = [
+            "boardId": boardID,
             "kind": wireKind,
             "text": draft.body,
             "urgent": draft.isUrgent || draft.kind == .urgent,
+            "clientRequestId": clientRequestID,
             "channel": draft.channel.isEmpty ? "main" : draft.channel,
         ]
         if let target = draft.targetMemberID, !target.isEmpty {
-            action["to"] = [target]
+            input["to"] = [target]
         } else {
-            action["broadcast"] = true
+            input["broadcast"] = true
         }
         let params = LiveGoatCoreClientProjections.encodeJSON([
-            "boardId": boardID,
-            "action": action,
+            "action": [
+                "action": "post",
+                "input": input,
+            ],
         ])
         let raw = try await live.performCanonicalRPC(
             environmentID: envID,
@@ -482,12 +730,17 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             clientRequestID: clientRequestID
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        let event = (root["event"] as? [String: Any]) ?? root
+        let actionRes = (root["boardAction"] as? [String: Any]) ?? root
+        let resultObj = (actionRes["result"] as? [String: Any]) ?? actionRes
+        let eventObj = (resultObj["event"] as? [String: Any]) ?? resultObj
+        if let parsed = Self.parseBoardEvent(eventObj) {
+            return parsed
+        }
         return ThreadBoardPost(
-            id: (event["eventId"] as? String) ?? (event["id"] as? String) ?? UUID().uuidString,
-            seq: (event["seq"] as? Int) ?? 1,
-            authorID: (event["authorMemberId"] as? String) ?? "owner",
-            authorName: (event["authorAlias"] as? String) ?? "You",
+            id: (eventObj["eventId"] as? String) ?? (eventObj["id"] as? String) ?? UUID().uuidString,
+            seq: (eventObj["seq"] as? Int) ?? 1,
+            authorID: (eventObj["authorMemberId"] as? String) ?? "owner",
+            authorName: (eventObj["authorAlias"] as? String) ?? "You",
             kind: draft.kind,
             body: draft.body,
             channel: draft.channel.isEmpty ? "main" : draft.channel,
@@ -497,13 +750,17 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
 
     public func resolvePost(boardID: String, postID: String) async throws -> ThreadBoardPost {
         let live = try await mobileLiveClient(client)
-        let envID = try live.resolveEnvironmentID(explicit: nil)
+        guard let envID = live.frames.botSettings.boardEvents.environmentID(forBoardID: boardID) else {
+            throw GoatCoreError.rpcFailure(message: "Board '\(boardID)' is not bound to an active host; reload the board first.")
+        }
         let params = LiveGoatCoreClientProjections.encodeJSON([
-            "boardId": boardID,
             "action": [
-                "op": "ack",
-                "eventId": postID,
-                "state": "resolved",
+                "action": "ack",
+                "input": [
+                    "boardId": boardID,
+                    "eventId": postID,
+                    "state": "resolved",
+                ],
             ],
         ])
         _ = try await live.performCanonicalRPC(
@@ -512,6 +769,11 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             paramsJSON: params,
             clientRequestID: UUID().uuidString
         )
+        if let existing = live.frames.botSettings.boardEvents
+            .cachedSnapshot(environmentID: envID, boardID: boardID)?
+            .posts.first(where: { $0.id == postID }) {
+            return existing.resolving()
+        }
         return ThreadBoardPost(
             id: postID,
             seq: 0,
@@ -524,79 +786,69 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
     }
 
     public func markRead(boardID: String, seq: Int) async throws {
-        let live = try await mobileLiveClient(client)
-        let envID = try live.resolveEnvironmentID(explicit: nil)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "boardId": boardID,
-            "action": ["op": "mark_read", "seq": seq],
-        ])
-        _ = try? await live.performCanonicalRPC(
-            environmentID: envID,
-            method: "board_action",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
-        )
+        // `BoardWsAction` (`crates/goat2-contracts/src/board_ws.rs`) has no `mark_read` variant;
+        // read watermarks are tracked locally on the mobile client without sending an invalid frame.
+        _ = (boardID, seq)
     }
 
     public func subscribeUpdates(boardID: String) async -> AsyncStream<ThreadBoardLiveUpdate> {
-        guard let live = try? await mobileLiveClient(client) else {
+        guard let live = try? await mobileLiveClient(client),
+              let envID = live.frames.botSettings.boardEvents.environmentID(forBoardID: boardID) else {
             return AsyncStream { $0.finish() }
         }
-        let rawStream = live.frames.botSettings.boardEvents.subscribe(boardID: boardID)
-        return AsyncStream(bufferingPolicy: .bufferingNewest(32)) { continuation in
-            let task = Task {
-                for await rawJSON in rawStream {
-                    guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { continue }
-                    let snapshot = Self.parseBoardSnapshot(root, fallbackBoardID: boardID, threadID: "")
-                    continuation.yield(.snapshotReplaced(snapshot))
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+        return live.frames.botSettings.boardEvents.subscribe(environmentID: envID, boardID: boardID)
     }
 
-    private static func parseBoardSnapshot(
-        _ root: [String: Any],
-        fallbackBoardID: String,
-        threadID: String
-    ) -> ThreadBoardSnapshot {
-        let boardObj = (root["board"] as? [String: Any]) ?? root
-        let id = (boardObj["boardId"] as? String) ?? fallbackBoardID
-        let rawEvents = (boardObj["events"] as? [[String: Any]]) ?? (root["events"] as? [[String: Any]]) ?? []
-        let posts: [ThreadBoardPost] = rawEvents.enumerated().map { idx, ev in
-            let rawKind = ((ev["kind"] as? String) ?? "progress").lowercased()
-            let kind: ThreadBoardPostKind = switch rawKind {
-            case "ask", "question": .question
-            case "emergency", "urgent": .urgent
-            case "instruction": .instruction
-            case "answer": .answer
-            case "done": .done
-            default: .update
-            }
-            return ThreadBoardPost(
-                id: (ev["eventId"] as? String) ?? (ev["id"] as? String) ?? "ev-\(idx)",
-                seq: (ev["seq"] as? Int) ?? (idx + 1),
-                authorID: (ev["authorMemberId"] as? String) ?? "agent",
-                authorName: (ev["authorAlias"] as? String) ?? (ev["authorMemberId"] as? String) ?? "Agent",
-                kind: kind,
-                body: (ev["text"] as? String) ?? (ev["body"] as? String) ?? "",
-                channel: (ev["channel"] as? String) ?? "main",
-                isUrgent: (ev["urgent"] as? Bool) ?? (kind == .urgent),
-                isResolved: (ev["resolved"] as? Bool) ?? false
-            )
+    static func parseBoardEvent(_ ev: [String: Any]) -> ThreadBoardPost? {
+        guard let id = (ev["eventId"] as? String) ?? (ev["id"] as? String), !id.isEmpty else {
+            return nil
         }
-        let highWater = posts.map(\.seq).max() ?? 0
-        return ThreadBoardSnapshot(
-            boardID: id,
-            threadID: (boardObj["ownerThreadId"] as? String) ?? threadID,
-            title: (boardObj["title"] as? String) ?? "Thread board",
-            members: [],
-            posts: posts,
-            channels: (boardObj["channels"] as? [String]) ?? ["main"],
-            isReadOnly: false,
-            canResolve: true,
-            highWaterSeq: highWater
+        let rawKind = ((ev["kind"] as? String) ?? "progress").lowercased()
+        let kind: ThreadBoardPostKind = switch rawKind {
+        case "ask", "question": .question
+        case "emergency", "urgent": .urgent
+        case "instruction": .instruction
+        case "answer": .answer
+        case "done": .done
+        default: .update
+        }
+        let seq = LiveGoatCoreClientProjections.uint64Value(ev["seq"]).map(Int.init) ?? (ev["seq"] as? Int) ?? 0
+        let authorID = (ev["authorMemberId"] as? String) ?? (ev["from"] as? String) ?? "agent"
+        let authorName = (ev["authorAlias"] as? String) ?? authorID
+        return ThreadBoardPost(
+            id: id,
+            seq: seq,
+            authorID: authorID,
+            authorName: authorName,
+            kind: kind,
+            body: (ev["text"] as? String) ?? (ev["body"] as? String) ?? "",
+            channel: (ev["channel"] as? String) ?? "main",
+            isUrgent: (ev["urgent"] as? Bool) ?? (kind == .urgent),
+            isResolved: (ev["resolved"] as? Bool) ?? false
+        )
+    }
+
+    static func parseBoardMember(_ obj: [String: Any]) -> ThreadBoardMember? {
+        guard let id = (obj["memberId"] as? String) ?? (obj["id"] as? String), !id.isEmpty else {
+            return nil
+        }
+        let alias = (obj["alias"] as? String) ?? id
+        let rawStatus = ((obj["status"] as? String) ?? "waiting").lowercased()
+        let status: ThreadBoardMemberStatus = switch rawStatus {
+        case "working": .working
+        case "done": .done
+        case "muted": .muted
+        default: .waiting
+        }
+        let isActive = (obj["leftAt"] == nil) || (obj["leftAt"] is NSNull)
+        return ThreadBoardMember(
+            id: id,
+            alias: alias,
+            threadTitle: obj["threadTitle"] as? String,
+            hostName: obj["hostName"] as? String,
+            status: status,
+            isActive: isActive,
+            lastReadSeq: LiveGoatCoreClientProjections.uint64Value(obj["lastReadSeq"]).map(Int.init) ?? 0
         )
     }
 }

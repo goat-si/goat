@@ -71,9 +71,10 @@ extension LiveGoatCoreClient {
         let (envID, _) = try requireConnectedSettingsHost(environmentID)
         await waitForSettingsSnapshotIfNeeded(environmentID: envID)
         let snap = frames.botSettings.snapshot(for: envID)
-        let canWrite = snap.canWriteSettings(connected: true)
+        // `crates/goat2-host-ws/src/ws/phone_policy.rs:571-698` restricts `autoResumeLimitedThreads`,
+        // `snoozeLimitedThreads`, and `sidebarAutoSettleOnMerge` to desktop/web (`LocalUiOnly`).
         if var existing = snap.threadServerSettings {
-            existing.canWrite = canWrite
+            existing.canWrite = false
             return existing
         }
         return SettingsThreadServerSettings(
@@ -81,7 +82,7 @@ extension LiveGoatCoreClient {
             snoozeLimitedThreads: false,
             autoSettleOnMerge: true,
             autoSettleAfterDays: nil,
-            canWrite: canWrite
+            canWrite: false
         )
     }
 
@@ -90,39 +91,10 @@ extension LiveGoatCoreClient {
         patch: SettingsThreadServerSettingsPatch
     ) async throws {
         guard !patch.isEmpty else { return }
-        let (envID, _) = try requireConnectedSettingsHost(environmentID)
-        let snap = frames.botSettings.snapshot(for: envID)
-        guard snap.canWriteSettings(connected: true) else {
-            throw GoatCoreError.rpcFailure(message: "This phone does not have permission to change thread settings on this computer.")
-        }
-        var payload: [String: Any] = [:]
-        if let autoResume = patch.autoResumeLimitedThreads {
-            payload["autoResumeLimitedThreads"] = autoResume
-        }
-        if let snoozeLimited = patch.snoozeLimitedThreads {
-            payload["snoozeLimitedThreads"] = snoozeLimited
-        }
-        if let autoSettleOnMerge = patch.autoSettleOnMerge {
-            payload["sidebarAutoSettleOnMerge"] = autoSettleOnMerge
-        }
-        // `sidebarAutoSettleAfterDays` is not a field on GOAT 2 `UpdateSettings` yet; apply locally when only that changed,
-        // or send the canonical fields supported by `ClientFrame::UpdateSettings`.
-        if !payload.isEmpty {
-            _ = try await performCanonicalRPC(
-                environmentID: envID,
-                method: "update_settings",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-                clientRequestID: UUID().uuidString
-            )
-        }
-        let current = snap.threadServerSettings ?? SettingsThreadServerSettings(
-            autoResumeLimitedThreads: false,
-            snoozeLimitedThreads: false,
-            autoSettleOnMerge: true,
-            autoSettleAfterDays: nil,
-            canWrite: true
+        _ = try requireConnectedSettingsHost(environmentID)
+        throw GoatCoreError.rpcFailure(
+            message: "Thread automation settings can only be changed from GOAT on desktop or web."
         )
-        frames.botSettings.updateLocalThreadServerSettings(environmentID: envID, settings: patch.applied(to: current))
     }
 
     // MARK: - Helpers
@@ -135,8 +107,8 @@ extension LiveGoatCoreClient {
 
     private func waitForSettingsSnapshotIfNeeded(environmentID: String) async {
         let snap = frames.botSettings.snapshot(for: environmentID)
-        guard !snap.settingsReceived, !snap.hostStatusReceived else { return }
-        _ = await frames.botSettings.waitForHostStatus(
+        guard !snap.settingsReceived else { return }
+        _ = await frames.botSettings.waitForSettings(
             environmentID: environmentID,
             timeoutNanoseconds: 1_500_000_000,
             isStillConnected: { [weak self] in (try? self?.requireAttachedSocket(for: environmentID)) != nil }

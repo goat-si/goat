@@ -24,9 +24,12 @@ extension GoatAppDestinations {
             workspace.navigator.navigate(.connectionsNew(.none))
         }
 
-        let openDraft: @MainActor (NewTaskDraftHandoff) -> Void = { [weak workspace] _ in
+        let openDraft: @MainActor (NewTaskDraftHandoff) -> Void = { [weak workspace] handoff in
             guard let workspace else { return }
             workspace.navigator.dismissPresentation()
+            if let handler = workspace.openNewTaskDraft {
+                handler(handoff)
+            }
             Task { await workspace.refresh() }
         }
 
@@ -130,15 +133,25 @@ private struct ThreadQueueRouteSheetView: View {
                                     Spacer()
                                     Button("Retry") {
                                         Task {
-                                            _ = try? await workspace.client.retryOutboxMessage(entryID: entry.id)
-                                            await reload()
+                                            do {
+                                                _ = try await workspace.client.retryOutboxMessage(entryID: entry.id)
+                                                errorMessage = nil
+                                                await reload()
+                                            } catch {
+                                                errorMessage = error.localizedDescription
+                                            }
                                         }
                                     }
                                     .font(.caption.weight(.medium))
                                     Button("Cancel", role: .destructive) {
                                         Task {
-                                            try? await workspace.client.cancelOutboxMessage(entryID: entry.id)
-                                            await reload()
+                                            do {
+                                                try await workspace.client.cancelOutboxMessage(entryID: entry.id)
+                                                errorMessage = nil
+                                                await reload()
+                                            } catch {
+                                                errorMessage = error.localizedDescription
+                                            }
                                         }
                                     }
                                     .font(.caption.weight(.medium))

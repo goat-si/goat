@@ -117,9 +117,11 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     let terminalOutput = LiveTerminalOutputBroker()
     let boardEvents = LiveBoardEventBroker()
     let gitProgress = LiveGitProgressBroker()
+    let runtimeStore = LiveThreadRuntimeStore()
     private var byEnv: [String: EnvironmentSnapshot] = [:]
     private var observedMaxHomeClaim: GoatBotHomeClaim?
     private var hostStatusWaitersByEnv: [String: [UUID: CheckedContinuation<Bool, Never>]] = [:]
+    private var settingsWaitersByEnv: [String: [UUID: CheckedContinuation<Bool, Never>]] = [:]
     private var botsSnapshotWaitersByEnv: [String: [UUID: CheckedContinuation<Bool, Never>]] = [:]
     private var phoneWaiters: [String: [UUID: CheckedContinuation<Bool, Never>]] = [:]
     private var waiterTimeoutTasks: [UUID: Task<Void, Never>] = [:]
@@ -128,14 +130,22 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
             _ = byEnv.removeValue(forKey: environmentID)
             let hs = hostStatusWaitersByEnv.removeValue(forKey: environmentID) ?? [:]
+            let st = settingsWaitersByEnv.removeValue(forKey: environmentID) ?? [:]
             let bs = botsSnapshotWaitersByEnv.removeValue(forKey: environmentID) ?? [:]
             let phones = phoneWaiters.removeValue(forKey: environmentID) ?? [:]
             var cancelledTasks: [Task<Void, Never>] = []
             for id in hs.keys { if let t = waiterTimeoutTasks.removeValue(forKey: id) { cancelledTasks.append(t) } }
+            for id in st.keys { if let t = waiterTimeoutTasks.removeValue(forKey: id) { cancelledTasks.append(t) } }
             for id in bs.keys { if let t = waiterTimeoutTasks.removeValue(forKey: id) { cancelledTasks.append(t) } }
             for id in phones.keys { if let t = waiterTimeoutTasks.removeValue(forKey: id) { cancelledTasks.append(t) } }
-            return (Array(hs.values) + Array(bs.values) + Array(phones.values), cancelledTasks)
+            return (Array(hs.values) + Array(st.values) + Array(bs.values) + Array(phones.values), cancelledTasks)
         }
+        terminalOutput.clearEnvironment(environmentID)
+        boardEvents.clearEnvironment(environmentID)
+        gitProgress.clearEnvironment(environmentID)
+        runtimeStore.clearEnvironment(environmentID)
+        LiveLoopbackAssetServer.shared.clearEnvironment(environmentID)
+        LiveReviewCommentDraftStore.shared.clearEnvironment(environmentID)
         for task in tasks { task.cancel() }
         for waiter in waiters { waiter.resume(returning: false) }
     }
@@ -146,19 +156,57 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     }
 
     func cancelAllHostStatusWaiters() {
-        let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
+        let (waiters, tasks, envIDs): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>], [String]) = lock.withLock {
+            let envs = Array(byEnv.keys)
             let hs = hostStatusWaitersByEnv.values.flatMap(\.values)
+            let st = settingsWaitersByEnv.values.flatMap(\.values)
             let bs = botsSnapshotWaitersByEnv.values.flatMap(\.values)
             let allTasks = Array(waiterTimeoutTasks.values)
             hostStatusWaitersByEnv.removeAll()
+            settingsWaitersByEnv.removeAll()
             botsSnapshotWaitersByEnv.removeAll()
             waiterTimeoutTasks.removeAll()
             let phones = phoneWaiters.values.flatMap(\.values)
             phoneWaiters.removeAll()
-            return (hs + bs + phones, allTasks)
+            return (hs + st + bs + phones, allTasks, envs)
+        }
+        terminalOutput.finishAll()
+        for envID in envIDs {
+            boardEvents.clearEnvironment(envID)
+            gitProgress.clearEnvironment(envID)
+            runtimeStore.clearEnvironment(envID)
+            LiveLoopbackAssetServer.shared.clearEnvironment(envID)
+            LiveReviewCommentDraftStore.shared.clearEnvironment(envID)
         }
         for task in tasks { task.cancel() }
         for waiter in waiters { waiter.resume(returning: false) }
+    }
+
+    /// Awaits `settings` for `environmentID` up to `timeoutNanoseconds`.
+    func waitForSettings(
+        environmentID: String,
+        timeoutNanoseconds: UInt64,
+        isStillConnected: @escaping @Sendable () -> Bool = { true }
+    ) async -> Bool {
+        await waitForCondition(
+            environmentID: environmentID,
+            timeoutNanoseconds: timeoutNanoseconds,
+            isStillConnected: isStillConnected,
+            isReady: { byEnv[$0]?.settingsReceived == true },
+            storeWaiter: { env, id, cont in
+                var waiters = settingsWaitersByEnv[env] ?? [:]
+                waiters[id] = cont
+                settingsWaitersByEnv[env] = waiters
+            },
+            removeWaiter: { [weak self] env, id in
+                guard let self, var waiters = self.settingsWaitersByEnv[env], let cont = waiters.removeValue(forKey: id) else {
+                    return nil
+                }
+                if waiters.isEmpty { self.settingsWaitersByEnv.removeValue(forKey: env) }
+                else { self.settingsWaitersByEnv[env] = waiters }
+                return cont
+            }
+        )
     }
 
     /// Awaits `host_status` for `environmentID` up to `timeoutNanoseconds`.
@@ -451,42 +499,91 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         )
     }
 
-    private static func parseFleetPeers(from root: [String: Any]) -> [LiveHubFleetNodeRecord]? {
+    /// Parses a single `FleetMachine` (`HostFrame::Fleet`) or `FleetMachineSummary` (`HostFrame::FleetSummary` / `HostFrame::FleetDelta`).
+    private static func parseFleetMachineRow(_ row: [String: Any], homeID: String?) -> LiveHubFleetNodeRecord? {
+        // `HostFrame::Fleet` wraps `MachineStatus` in `row["status"]` with `status.machine.{nodeId, name}`.
+        // `HostFrame::FleetSummary` / `FleetDelta` carries `row["machine"].{nodeId, name}` directly.
+        let statusObj = row["status"] as? [String: Any]
+        let machineObj = (statusObj?["machine"] as? [String: Any]) ?? (row["machine"] as? [String: Any])
+        guard let id = nonEmpty(machineObj?["nodeId"])
+            ?? nonEmpty(row["nodeId"])
+            ?? nonEmpty(row["id"]) else {
+            return nil
+        }
+        if (statusObj?["hidden"] as? Bool) == true || (row["hidden"] as? Bool) == true {
+            return nil
+        }
+        let name = nonEmpty(machineObj?["name"])
+            ?? nonEmpty(row["name"])
+            ?? nonEmpty(row["label"])
+            ?? id
+        let state = (nonEmpty(statusObj?["state"])
+            ?? nonEmpty(row["state"])
+            ?? nonEmpty(row["status"])
+            ?? "").lowercased()
+        let online = (row["online"] as? Bool)
+            ?? (row["connected"] as? Bool)
+            ?? (state == "online" || state == "connected")
+        let isLocalHostEntry = statusObj != nil && nonEmpty(row["penNodeId"]) == nil && statusObj?["link"] == nil
+        let isHub = (row["isHub"] as? Bool) ?? (id == homeID) || isLocalHostEntry
+        let linkObj = statusObj?["link"] as? [String: Any]
+        let pathObj = row["path"] as? [String: Any]
+        let transport = nonEmpty(linkObj?["kind"])
+            ?? nonEmpty(pathObj?["kind"])
+            ?? nonEmpty(row["transport"])
+            ?? nonEmpty(row["routeKind"])
+        let routes = (row["routes"] as? [String]).flatMap { $0.isEmpty ? nil : $0.joined(separator: ", ") }
+            ?? nonEmpty(pathObj?["detail"])
+        let lastSeen = nonEmpty(statusObj?["lastSeenAt"])
+            ?? nonEmpty(row["lastSeenAt"])
+            ?? nonEmpty(row["lastSeenText"])
+        let badges = (row["classes"] as? [String]) ?? (row["classBadges"] as? [String]) ?? []
+        let facts = (row["facts"] as? [String]) ?? []
+        let missing = (row["missingClis"] as? [String]) ?? (row["missingCLIs"] as? [String]) ?? []
+        let enabledFlag = (statusObj?["enabled"] as? Bool) ?? (row["enabled"] as? Bool)
+        let childOptIn = (row["childOptIn"] as? Bool) ?? enabledFlag
+        let removable = (row["removable"] as? Bool) ?? !isHub
+        return LiveHubFleetNodeRecord(
+            nodeID: id,
+            name: name,
+            isOnline: online,
+            isHub: isHub,
+            transportSummary: transport,
+            routesSummary: routes,
+            lastSeenText: lastSeen,
+            classBadges: badges,
+            facts: facts,
+            missingCLIs: missing,
+            childOptIn: childOptIn,
+            removable: removable
+        )
+    }
+
+    private static func parseFleetPeers(from root: [String: Any], existing: [LiveHubFleetNodeRecord]) -> [LiveHubFleetNodeRecord]? {
         let snapshotObj = (root["snapshot"] as? [String: Any]) ?? root
+        let homeID = nonEmpty(root["homeNodeId"]) ?? nonEmpty((snapshotObj["home"] as? [String: Any])?["nodeId"])
+
+        // Incremental `HostFrame::FleetDelta`: apply `updated` and `removed` to existing peers.
+        if (root["type"] as? String) == "fleet_delta" || root["updated"] != nil || root["removed"] != nil {
+            var map: [String: LiveHubFleetNodeRecord] = Dictionary(uniqueKeysWithValues: existing.map { ($0.nodeID, $0) })
+            if let removed = root["removed"] as? [String] {
+                for id in removed { map.removeValue(forKey: id) }
+            }
+            if let updated = root["updated"] as? [[String: Any]] {
+                for row in updated {
+                    if let parsed = parseFleetMachineRow(row, homeID: homeID) {
+                        map[parsed.nodeID] = parsed
+                    }
+                }
+            }
+            return map.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+
         let rawMachines = (snapshotObj["machines"] as? [[String: Any]])
             ?? (snapshotObj["nodes"] as? [[String: Any]])
             ?? (snapshotObj["peers"] as? [[String: Any]])
         guard let rawMachines else { return nil }
-        let homeID = nonEmpty(root["homeNodeId"]) ?? nonEmpty((snapshotObj["home"] as? [String: Any])?["nodeId"])
-        return rawMachines.compactMap { row -> LiveHubFleetNodeRecord? in
-            guard let id = nonEmpty(row["nodeId"]) ?? nonEmpty(row["id"]) else { return nil }
-            let name = nonEmpty(row["name"]) ?? nonEmpty(row["label"]) ?? id
-            let state = ((row["status"] as? String) ?? (row["state"] as? String) ?? "").lowercased()
-            let online = (row["online"] as? Bool) ?? (row["connected"] as? Bool) ?? (state == "online" || state == "connected")
-            let isHub = (row["isHub"] as? Bool) ?? (id == homeID)
-            let transport = nonEmpty(row["transport"]) ?? nonEmpty(row["routeKind"])
-            let routes = (row["routes"] as? [String]).flatMap { $0.isEmpty ? nil : $0.joined(separator: ", ") }
-            let lastSeen = nonEmpty(row["lastSeenAt"]) ?? nonEmpty(row["lastSeenText"])
-            let badges = (row["classes"] as? [String]) ?? (row["classBadges"] as? [String]) ?? []
-            let facts = (row["facts"] as? [String]) ?? []
-            let missing = (row["missingClis"] as? [String]) ?? (row["missingCLIs"] as? [String]) ?? []
-            let childOptIn = row["childOptIn"] as? Bool
-            let removable = (row["removable"] as? Bool) ?? !isHub
-            return LiveHubFleetNodeRecord(
-                nodeID: id,
-                name: name,
-                isOnline: online,
-                isHub: isHub,
-                transportSummary: transport,
-                routesSummary: routes,
-                lastSeenText: lastSeen,
-                classBadges: badges,
-                facts: facts,
-                missingCLIs: missing,
-                childOptIn: childOptIn,
-                removable: removable
-            )
-        }
+        return rawMachines.compactMap { parseFleetMachineRow($0, homeID: homeID) }
     }
 
     @discardableResult
@@ -562,6 +659,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             return true
 
         case "cards_reset":
+            runtimeStore.handleFrame(frameType, root: root, environmentID: environmentID)
             if let machine = root["machine"], !(machine is NSNull) { return false }
             lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
@@ -569,6 +667,11 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 entry.botsSnapshotReady = false
                 byEnv[environmentID] = entry
             }
+            return false
+
+        case "projects", "card_changed", "cards_changed", "card_removed",
+             "thread_reset", "thread_event", "thread_event_batch", "thread_pull_request":
+            runtimeStore.handleFrame(frameType, root: root, environmentID: environmentID)
             return false
 
         case "bot_changed":
@@ -614,7 +717,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let parsedHomeClaim = Self.parseGoatBotHomeClaim(settingsObj?["goatBotHome"])
             let parsedNotifications = (settingsObj?["notifications"] as? [String: Any]).map(Self.parseHostNotificationSettings)
             let parsedDefaultExec = Self.nonEmpty(settingsObj?["defaultExecutionMachine"])
-            lock.withLock {
+            let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
                 entry.settingsReceived = true
                 entry.settingsReadIssuePresent = hasReadIssue
@@ -637,7 +740,10 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                     }
                 }
                 byEnv[environmentID] = entry
+                return drainWaitersLocked(from: &settingsWaitersByEnv, environmentID: environmentID)
             }
+            for task in tasks { task.cancel() }
+            for waiter in waiters { waiter.resume(returning: true) }
             return true
 
         case "proactive_changed":
@@ -655,7 +761,6 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let homeObj = snapshotObj["home"] as? [String: Any]
             let hasExplicitHomeKey = root.keys.contains("homeNodeId")
             let homeNodeID = Self.nonEmpty(root["homeNodeId"]) ?? Self.nonEmpty(homeObj?["nodeId"])
-            let parsedPeers = Self.parseFleetPeers(from: root)
             lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
                 entry.fleetReceived = true
@@ -664,7 +769,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 } else if hasExplicitHomeKey {
                     entry.fleetHomeNodeID = nil
                 }
-                if let parsedPeers {
+                if let parsedPeers = Self.parseFleetPeers(from: root, existing: entry.fleetPeers) {
                     entry.fleetPeers = parsedPeers
                 }
                 byEnv[environmentID] = entry
@@ -682,18 +787,18 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 } else {
                     data = Data()
                 }
-                terminalOutput.publishOutput(sessionID: termID, data: data, reset: reset)
+                terminalOutput.publishOutput(environmentID: environmentID, sessionID: termID, data: data, reset: reset)
             }
             return false
 
         case "terminal_exited":
             if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
-                terminalOutput.finishSession(sessionID: termID)
+                terminalOutput.finishSession(environmentID: environmentID, sessionID: termID)
             }
             return false
 
-        case "board_snapshot", "board_event", "board_changed":
-            boardEvents.recordFrame(environmentID: environmentID, frameType: frameType, root: root)
+        case "board_update":
+            boardEvents.recordBoardUpdate(environmentID: environmentID, root: root)
             return false
 
         case "git_action_progress":
