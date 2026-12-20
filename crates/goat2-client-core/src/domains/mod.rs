@@ -4,6 +4,7 @@
 //! (`prs`, `files`, `git_write`, `notes`, `memory`, `media_studio`, `live_view`)
 //! execute in strictly disjoint subdirectories without modifying this file.
 
+pub mod artifacts;
 pub mod diff_read;
 pub mod files;
 pub mod git_write;
