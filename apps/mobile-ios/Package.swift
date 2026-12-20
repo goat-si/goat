@@ -28,14 +28,14 @@ if hasLocalGoatClientCore {
     packageTargets.append(
         .target(
             name: "GoatClientCore",
-            dependencies: ["GoatClientCoreFFI"],
+            dependencies: [.target(name: "GoatClientCoreFFI", condition: .when(platforms: [.iOS]))],
             path: "Vendor/GoatClientCore",
             swiftSettings: [
                 .swiftLanguageMode(.v5),
             ]
         )
     )
-    coreDependencies.append("GoatClientCore")
+    coreDependencies.append(.target(name: "GoatClientCore", condition: .when(platforms: [.iOS])))
 }
 
 var coreExcludes: [String] = [
