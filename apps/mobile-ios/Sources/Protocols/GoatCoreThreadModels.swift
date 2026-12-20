@@ -375,6 +375,10 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
     /// it for Copy full path and Copy relative path (RN `workspaceRoot`, `features/threads/fileChipMenu.ts:28-47`); nil
     /// when the client does not know it.
     public let workspaceRoot: String?
+    /// True when the host reported earlier log lines (`HostFrame::Page.hasMore`) before `oldestHistorySeq`.
+    public let hasMoreHistory: Bool
+    /// Lowest `seq` currently loaded into this snapshot; passed as `before` to `read_page` when scrolling up.
+    public let oldestHistorySeq: UInt64?
 
     public init(
         summary: ThreadSummary,
@@ -393,7 +397,9 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
         providerSlashCommands: [ComposerProviderSlashCommand] = [],
         sideChatAllowed: Bool = false,
         feed: ThreadFeedSource? = nil,
-        workspaceRoot: String? = nil
+        workspaceRoot: String? = nil,
+        hasMoreHistory: Bool = false,
+        oldestHistorySeq: UInt64? = nil
     ) {
         self.summary = summary
         self.messages = messages
@@ -412,5 +418,7 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
         self.sideChatAllowed = sideChatAllowed
         self.feed = feed
         self.workspaceRoot = workspaceRoot
+        self.hasMoreHistory = hasMoreHistory
+        self.oldestHistorySeq = oldestHistorySeq
     }
 }

@@ -426,7 +426,19 @@ public struct ThreadDetailView: View {
             }
             return
         }
-        resolvedDestinations.openThread?(hit.threadId, floatingThread.environmentId)
+        if let resolve = viewModel.resolveLinkedThread {
+            switch resolve(hit.threadId, floatingThread.environmentId, viewModel.threadID) {
+            case .resolved(let ref):
+                resolvedDestinations.openThread?(ref.threadId, ref.environmentId)
+            case .ambiguous:
+                chrome.alert = ThreadChromeAlert(
+                    title: "Thread unavailable",
+                    message: "More than one machine has a thread with this id."
+                )
+            }
+        } else {
+            resolvedDestinations.openThread?(hit.threadId, floatingThread.environmentId)
+        }
     }
 
     /// The shell's destinations for this thread's project (View PR needs it, RN `useOpenPullRequest`).
@@ -460,7 +472,20 @@ public struct ThreadDetailView: View {
     /// RN opens the side chat a /side or /btw started (`useSideChatCommand.ts`, `useOpenLinkedThread.ts:21-34`).
     private var sideChatOpener: ((ThreadSummary) -> Void)? {
         let machine = floatingThread.environmentId
-        return destinations.openThread.map { open in { child in open(child.id, machine) } }
+        let currentThreadID = viewModel.threadID
+        let resolve = viewModel.resolveLinkedThread
+        return destinations.openThread.map { open in
+            { child in
+                let targetMachine = child.machineID.isEmpty ? machine : child.machineID
+                if let resolve {
+                    if case .resolved(let ref) = resolve(child.id, targetMachine, currentThreadID) {
+                        open(ref.threadId, ref.environmentId)
+                    }
+                } else {
+                    open(child.id, targetMachine)
+                }
+            }
+        }
     }
 
     private var navigationTitle: String {
@@ -526,6 +551,7 @@ public struct ThreadDetailView: View {
             threadActionEntries: ThreadHeaderLogic.threadActionEntries(snapshot: snapshot, layout: layout, available: available),
             tint: palette.foreground.color,
             showsNewTask: ThreadHeaderLogic.showsNewTask(snapshot: snapshot, layout: layout, available: available),
+            usesSplitView: layout.usesSplitView,
             onAction: { action in
                 chrome.perform(
                     action,

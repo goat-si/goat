@@ -14,6 +14,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let machineStore: NativePairedMachineStore
     let identity: GoatAppIdentity
     let frames = LiveGoatCoreClientFrames()
+    let historyPages = ThreadHistoryPageStore()
     public let suspensionParticipant: NativeClientSuspensionParticipant
     let reconnectBaseDelaySeconds: TimeInterval
     let reconnectMaxDelaySeconds: TimeInterval
@@ -280,6 +281,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             bridge.closeManagedSocket(socketID: oldSocket, reason: "removed")
         }
         frames.clearEnvironment(id)
+        historyPages.clearEnvironment(id)
         lock.withLock {
             // If activeMachineID pointed to a fleet peer whose only transport was the removed hub, reset it.
             if let active = activeMachineID, pairedMachines[active] == nil,

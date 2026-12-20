@@ -277,7 +277,8 @@ public struct ThreadMarkdownRendererView: View {
                     ThreadMarkdownTableView(
                         headers: headers,
                         rows: rows,
-                        insideBorderedSurface: insideBorderedSurface
+                        insideBorderedSurface: insideBorderedSurface,
+                        onOpenThreadReference: onOpenThreadReference
                     )
 
                 case .horizontalRule(_):
@@ -293,9 +294,15 @@ public struct ThreadMarkdownRendererView: View {
 /// Horizontally scrollable bounded GFM table (`DESIGN.md §9`, `>= 12pt` reading floor, sparse rows, `LazyVStack`).
 private struct ThreadMarkdownTableView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.goatOpenThreadReference) private var envOpenThreadReference
     let headers: [String]
     let rows: [[String]]
     let insideBorderedSurface: Bool
+    let onOpenThreadReference: ((String) -> Void)?
+
+    private var activeThreadHandler: ((String) -> Void)? {
+        onOpenThreadReference ?? envOpenThreadReference
+    }
 
     var body: some View {
         let totalCells = headers.count * (rows.count + 1)
@@ -359,6 +366,13 @@ private struct ThreadMarkdownTableView: View {
                         lineWidth: GoatTokens.Layout.borderWidth
                     )
             )
+            .environment(\.openURL, OpenURLAction { url in
+                switch ThreadInlineMarkdownRenderer.resolveOpenURL(url, handler: activeThreadHandler) {
+                case .handledInternally: .handled
+                case .fallbackToSystemURL: .systemAction
+                case .discarded: .discarded
+                }
+            })
         }
     }
 }
