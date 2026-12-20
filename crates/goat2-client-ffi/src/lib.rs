@@ -37,6 +37,7 @@ mod listener;
 pub mod markdown_ffi;
 mod mobile_ui_contracts_ffi;
 pub use mobile_ui_contracts_ffi::*;
+pub mod mobile_wire_ffi;
 pub mod native_client_ffi;
 pub mod notifications_ffi;
 pub mod pen_http_media_ffi;
