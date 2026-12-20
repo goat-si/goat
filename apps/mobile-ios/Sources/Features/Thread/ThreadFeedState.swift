@@ -190,7 +190,8 @@ public final class ThreadFeedState {
     public private(set) var disclosure = ThreadFeedDisclosure()
     public private(set) var copiedRowID: String?
     /// Inner scroll offset of each opened group, so an opened group comes back where the reader left it.
-    public var groupScrollOffsets: [String: CGFloat] = [:]
+    /// Excluded from `@Observable` tracking so 120Hz work-log scrolling never invalidates SwiftUI feed rows.
+    @ObservationIgnored public var groupScrollOffsets: [String: CGFloat] = [:]
 
     @ObservationIgnored private var cachedResolveKey: (feed: ThreadFeedSource?, messages: [ThreadMessageItem], isStreamingActive: Bool)?
     @ObservationIgnored private var cachedResolved: ThreadFeedSourceResolver.Resolved?

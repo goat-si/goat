@@ -77,7 +77,7 @@ public struct ThreadAgentsRouteScreen: View {
 
     private func roster(_ turn: AgentTurnRoster?, now: Date) -> some View {
         ScrollView {
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(turn?.agents ?? []) { agent in
                     if let group = model.roster?.workflowGroups.first(where: { $0.workflowID == agent.id }) {
                         workflow(agent, group: group, now: now)

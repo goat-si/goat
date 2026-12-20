@@ -8,8 +8,13 @@ extension LiveGoatCoreClient {
     // MARK: - Side Chat (`create_side_chat`)
 
     public func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        var payload: [String: Any] = ["threadId": rawThreadID]
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        let envID = target.transportEnvironmentID
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        var payload: [String: Any] = ["threadId": target.wireThreadID]
+        if let machine = target.remoteMachineWire {
+            payload["machine"] = machine
+        }
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedPrompt.isEmpty {
             payload["prompt"] = trimmedPrompt
@@ -21,8 +26,10 @@ extension LiveGoatCoreClient {
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        let childRawID = (root["threadId"] as? String)
-            ?? ((root["thread"] as? [String: Any])?["threadId"] as? String)
+        let sideChatObj = (root["sideChat"] as? [String: Any]) ?? root
+        let childRawID = (sideChatObj["threadId"] as? String)
+            ?? ((sideChatObj["thread"] as? [String: Any])?["threadId"] as? String)
+            ?? (root["threadId"] as? String)
             ?? UUID().uuidString
         let scopedID = HostScopedThreadID.format(environmentID: envID, threadID: childRawID)
         if let existing = frames.liveThreads(environmentID: envID).first(where: { $0.id == scopedID }) {
@@ -35,7 +42,7 @@ extension LiveGoatCoreClient {
         } ?? ""
         return ThreadSummary(
             id: scopedID,
-            title: (root["title"] as? String) ?? (trimmedPrompt.isEmpty ? "Side chat" : String(trimmedPrompt.prefix(60))),
+            title: (sideChatObj["title"] as? String) ?? (root["title"] as? String) ?? (trimmedPrompt.isEmpty ? "Side chat" : String(trimmedPrompt.prefix(60))),
             projectName: projectTitle,
             machineName: machineName,
             previewText: trimmedPrompt,
@@ -130,10 +137,13 @@ extension LiveGoatCoreClient {
                     let envID = try self.resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
                     _ = try self.requireAttachedSocket(for: envID)
                     self.ensureThreadSubscribed(environmentID: envID, rawThreadID: rawThreadID)
+                    let dedup = LiveStreamDedupBox<ThreadAgentRoster>()
                     let emitSnapshot: @Sendable () -> Void = { [weak self] in
                         guard let self else { return }
                         let roster = self.buildThreadAgentRoster(environmentID: envID, rawThreadID: rawThreadID)
-                        continuation.yield(roster)
+                        if dedup.acceptIfChanged(roster) {
+                            continuation.yield(roster)
+                        }
                     }
                     emitSnapshot()
                     async let wsUpdates: Void = {
@@ -143,8 +153,13 @@ extension LiveGoatCoreClient {
                         }
                     }()
                     async let threadUpdates: Void = {
-                        for await _ in NotificationCenter.default.notifications(named: .goatLiveThreadDidChange) {
+                        for await note in NotificationCenter.default.notifications(named: .goatLiveThreadDidChange) {
                             if Task.isCancelled { break }
+                            guard Self.threadNotificationAffectsStructuralState(
+                                note.userInfo,
+                                environmentID: envID,
+                                rawThreadID: rawThreadID
+                            ) else { continue }
                             emitSnapshot()
                         }
                     }()
@@ -156,6 +171,34 @@ extension LiveGoatCoreClient {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    static func threadNotificationAffectsStructuralState(
+        _ userInfo: [AnyHashable: Any]?,
+        environmentID: String,
+        rawThreadID: String
+    ) -> Bool {
+        guard let info = userInfo else { return true }
+        // Non-final streaming markdown text deltas never change the agent roster or background work items.
+        if info["deltaText"] != nil, (info["deltaIsFinal"] as? Bool) == false {
+            return false
+        }
+        if let notifEnv = (info["environmentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !notifEnv.isEmpty,
+           notifEnv != environmentID {
+            return false
+        }
+        let notifScoped = (info["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notifRaw = (info["rawThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? notifScoped.map { HostScopedThreadID.rawThreadID(from: $0) }
+        guard let notifRaw, !notifRaw.isEmpty else { return true }
+        if notifRaw == rawThreadID { return true }
+        // Match remote-prefixed `goat2-remote:<node>:<id>` against inner wire thread ID.
+        if rawThreadID.hasPrefix("goat2-remote:") {
+            let parts = rawThreadID.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            if parts.count == 3, String(parts[2]) == notifRaw { return true }
+        }
+        return false
     }
 
     private func buildThreadAgentRoster(environmentID: String, rawThreadID: String) -> ThreadAgentRoster {
@@ -240,11 +283,17 @@ extension LiveGoatCoreClient {
     }
 
     public func interruptThreadTurn(environmentID: String, threadID: String) async throws {
-        let envID = try resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
-        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID])
+        let target = try resolveReadPageTarget(
+            threadID: threadID,
+            machineID: environmentID.isEmpty ? nil : environmentID
+        )
+        var payload: [String: Any] = ["threadId": target.wireThreadID]
+        if let machine = target.remoteMachineWire {
+            payload["machine"] = machine
+        }
+        let params = LiveGoatCoreClientProjections.encodeJSON(payload)
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.transportEnvironmentID,
             method: "stop_thread",
             paramsJSON: params,
             clientRequestID: UUID().uuidString
@@ -260,10 +309,13 @@ extension LiveGoatCoreClient {
                     let envID = try self.resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
                     _ = try self.requireAttachedSocket(for: envID)
                     self.ensureThreadSubscribed(environmentID: envID, rawThreadID: rawThreadID)
+                    let dedup = LiveStreamDedupBox<ThreadBackgroundWork>()
                     let emit: @Sendable () -> Void = { [weak self] in
                         guard let self else { return }
                         let work = self.buildThreadBackgroundWork(environmentID: envID, rawThreadID: rawThreadID)
-                        continuation.yield(work)
+                        if dedup.acceptIfChanged(work) {
+                            continuation.yield(work)
+                        }
                     }
                     emit()
                     async let wsUpdates: Void = {
@@ -273,8 +325,13 @@ extension LiveGoatCoreClient {
                         }
                     }()
                     async let threadUpdates: Void = {
-                        for await _ in NotificationCenter.default.notifications(named: .goatLiveThreadDidChange) {
+                        for await note in NotificationCenter.default.notifications(named: .goatLiveThreadDidChange) {
                             if Task.isCancelled { break }
+                            guard Self.threadNotificationAffectsStructuralState(
+                                note.userInfo,
+                                environmentID: envID,
+                                rawThreadID: rawThreadID
+                            ) else { continue }
                             emit()
                         }
                     }()
@@ -447,9 +504,12 @@ extension LiveGoatCoreClient: GoatCoreMcpAppClient {
     }
 
     public func mcpAppAssetURL(threadID: String, environmentID: String?, attachmentID: String) async throws -> GoatMcpAppAssetURL {
-        let envID = try resolveEnvironmentID(explicit: environmentID ?? HostScopedThreadID.environmentID(from: threadID))
-        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
-        let params = GoatMcpAppWire.assetURLParams(threadID: rawThreadID, attachmentID: attachmentID)
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: environmentID)
+        let envID = target.transportEnvironmentID
+        var params = GoatMcpAppWire.assetURLParams(threadID: target.wireThreadID, attachmentID: attachmentID)
+        if let machine = target.remoteMachineWire {
+            params["machine"] = machine
+        }
         let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: GoatMcpAppWire.assetURLMethod,
@@ -868,5 +928,225 @@ extension DeferredLiveGoatCoreClient: GoatThreadBoardProviding {
 extension CutoverGatedGoatCoreClient: GoatThreadBoardProviding {
     public func makeThreadBoardService() -> any ThreadBoardServiceProtocol {
         LiveThreadBoardService(client: self)
+    }
+}
+
+// MARK: - ThreadSessionActionsClient (fork_thread, clear_session, edit_queued)
+
+extension LiveGoatCoreClient: ThreadSessionActionsClient {
+    public var supportsThreadSessionActions: Bool { true }
+
+    public func forkThread(threadID: String, runID: String?, title: String?) async throws -> ThreadSummary {
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        let envID = target.transportEnvironmentID
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        var payload: [String: Any] = ["threadId": target.wireThreadID]
+        if let runID = runID?.trimmingCharacters(in: .whitespacesAndNewlines), !runID.isEmpty {
+            payload["runId"] = runID
+        }
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            payload["title"] = title
+        }
+        if let machine = target.remoteMachineWire {
+            payload["machine"] = machine
+        }
+        let raw = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "fork_thread",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+        let forkedObj = (root["forkedThread"] as? [String: Any])
+            ?? (root["thread"] as? [String: Any])
+            ?? root
+        let forkedRawID = (forkedObj["threadId"] as? String)
+            ?? (forkedObj["id"] as? String)
+            ?? (root["threadId"] as? String)
+            ?? UUID().uuidString
+        let scopedID = HostScopedThreadID.format(environmentID: envID, threadID: forkedRawID)
+        if let existing = frames.liveThreads(environmentID: envID).first(where: { $0.id == scopedID }) {
+            return existing
+        }
+        let machineName = lock.withLock { pairedMachines[envID]?.displayName } ?? frames.hostLabel(for: envID) ?? envID
+        let parentMeta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
+        let projectTitle = parentMeta?.projectID.flatMap { pid in
+            frames.catalog.liveProjects(environmentID: envID).first(where: { $0.id == pid })?.title
+        } ?? ""
+        return ThreadSummary(
+            id: scopedID,
+            title: (forkedObj["title"] as? String) ?? title ?? "Forked thread",
+            projectName: projectTitle,
+            machineName: machineName,
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            isArchived: false,
+            machineID: envID,
+            projectID: parentMeta?.projectID ?? "",
+            updatedAt: Date()
+        )
+    }
+
+    public func clearThreadSession(threadID: String) async throws -> ThreadDetailSnapshot {
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        guard target.remoteMachineWire == nil else {
+            throw GoatCoreError.rpcFailure(message: "Clearing a session is only supported on the local paired host.")
+        }
+        let envID = target.transportEnvironmentID
+        let payload: [String: Any] = [
+            "threadId": target.wireThreadID,
+            "reason": "user_clear",
+        ]
+        _ = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "clear_session",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        historyPages.clearThread(target.cacheScopedID)
+        return try await loadThreadDetail(threadID: threadID, machineID: envID)
+    }
+
+    public func editQueuedMessage(threadID: String, entryID: String, newText: String) async throws -> OutboxMessageEntry {
+        let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Queued message text cannot be empty.")
+        }
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        let envID = target.transportEnvironmentID
+        let wireThreadID = target.wireThreadID
+        let isConnected = lock.withLock { socketIDByEnv[envID] != nil }
+
+        if isConnected {
+            var rpcPayload: [String: Any] = [
+                "threadId": wireThreadID,
+                "inputId": entryID,
+                "text": trimmed,
+            ]
+            if let machine = target.remoteMachineWire {
+                rpcPayload["machine"] = machine
+            }
+            _ = try await performCanonicalRPC(
+                environmentID: envID,
+                method: "edit_queued",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(rpcPayload),
+                clientRequestID: UUID().uuidString
+            )
+        }
+
+        // Keep local outbox entry synchronized when present in SQLite outbox.
+        let tracked = lock.withLock { outboxScopeByEntryID[entryID] }
+        var updatedPayload: [String: Any] = (tracked.flatMap { LiveGoatCoreClientProjections.parseJSONObject($0.payloadJSON) }) ?? [
+            "threadId": wireThreadID,
+            "mode": "followup",
+        ]
+        updatedPayload["text"] = trimmed
+        if let machine = target.remoteMachineWire {
+            updatedPayload["machine"] = machine
+        }
+        let updatedJSON = LiveGoatCoreClientProjections.encodeJSON(updatedPayload)
+        if let tracked {
+            _ = try? bridge.cancelOutbox(entryID: entryID)
+            _ = try? bridge.enqueueOutbox(
+                entryID: entryID,
+                clientRequestID: tracked.clientRequestID,
+                environmentID: envID,
+                scopeID: wireThreadID,
+                kind: .threadMessage,
+                payloadJSON: updatedJSON,
+                attachmentPaths: []
+            )
+            lock.withLock {
+                outboxScopeByEntryID[entryID] = (
+                    environmentID: envID,
+                    threadID: wireThreadID,
+                    clientRequestID: tracked.clientRequestID,
+                    payloadJSON: updatedJSON
+                )
+            }
+        }
+        notifyPendingOutboxChanged(environmentID: envID, threadID: wireThreadID, isNewThreadCreation: false)
+        return OutboxMessageEntry(
+            id: entryID,
+            threadID: target.cacheScopedID,
+            text: trimmed,
+            attachments: [],
+            createdAt: Date(),
+            status: .queued
+        )
+    }
+}
+
+extension CutoverGatedGoatCoreClient: ThreadSessionActionsClient {
+    public var supportsThreadSessionActions: Bool { true }
+
+    public func forkThread(threadID: String, runID: String?, title: String?) async throws -> ThreadSummary {
+        try await gated("forking thread") { underlying in
+            guard let actions = underlying as? any ThreadSessionActionsClient else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "forkThread")
+            }
+            return try await actions.forkThread(threadID: threadID, runID: runID, title: title)
+        }
+    }
+
+    public func clearThreadSession(threadID: String) async throws -> ThreadDetailSnapshot {
+        try await gated("clearing thread session") { underlying in
+            guard let actions = underlying as? any ThreadSessionActionsClient else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "clearThreadSession")
+            }
+            return try await actions.clearThreadSession(threadID: threadID)
+        }
+    }
+
+    public func editQueuedMessage(threadID: String, entryID: String, newText: String) async throws -> OutboxMessageEntry {
+        try await gated("editing queued message") { underlying in
+            guard let actions = underlying as? any ThreadSessionActionsClient else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "editQueuedMessage")
+            }
+            return try await actions.editQueuedMessage(threadID: threadID, entryID: entryID, newText: newText)
+        }
+    }
+}
+
+extension DeferredLiveGoatCoreClient: ThreadSessionActionsClient {
+    var supportsThreadSessionActions: Bool {
+        guard let ready = resolvedClientIfReady() else { return true }
+        return (ready as? any ThreadSessionActionsClient)?.supportsThreadSessionActions ?? false
+    }
+
+    func forkThread(threadID: String, runID: String?, title: String?) async throws -> ThreadSummary {
+        guard let actions = resolveForPenPairing() as? any ThreadSessionActionsClient else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "forkThread")
+        }
+        return try await actions.forkThread(threadID: threadID, runID: runID, title: title)
+    }
+
+    func clearThreadSession(threadID: String) async throws -> ThreadDetailSnapshot {
+        guard let actions = resolveForPenPairing() as? any ThreadSessionActionsClient else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "clearThreadSession")
+        }
+        return try await actions.clearThreadSession(threadID: threadID)
+    }
+
+    func editQueuedMessage(threadID: String, entryID: String, newText: String) async throws -> OutboxMessageEntry {
+        guard let actions = resolveForPenPairing() as? any ThreadSessionActionsClient else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "editQueuedMessage")
+        }
+        return try await actions.editQueuedMessage(threadID: threadID, entryID: entryID, newText: newText)
+    }
+}
+
+private final class LiveStreamDedupBox<Value: Equatable & Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastValue: Value?
+
+    func acceptIfChanged(_ value: Value) -> Bool {
+        lock.withLock {
+            guard value != lastValue else { return false }
+            lastValue = value
+            return true
+        }
     }
 }

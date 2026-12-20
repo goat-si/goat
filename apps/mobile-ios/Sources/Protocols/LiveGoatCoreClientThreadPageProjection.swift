@@ -1,5 +1,176 @@
 import Foundation
 
+/// Shared zero-allocation UTF-8 RFC3339 timestamp parser eliminating up to 3,200 per-page
+/// `ISO8601DateFormatter` allocations across `ThreadHistoryPagination`, `ThreadPageProjection`,
+/// and `FeedProjection`. Falls back to a single `NSLock`-guarded formatter only for exotic ISO8601 inputs.
+enum ThreadRFC3339Parser {
+    private final class LockedFallbackFormatters: @unchecked Sendable {
+        private let lock = NSLock()
+        private let fractional: ISO8601DateFormatter
+        private let plain: ISO8601DateFormatter
+
+        init() {
+            let frac = ISO8601DateFormatter()
+            frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            self.fractional = frac
+            let std = ISO8601DateFormatter()
+            std.formatOptions = [.withInternetDateTime]
+            self.plain = std
+        }
+
+        func parseMs(_ value: String) -> Int64? {
+            lock.withLock {
+                if let d = fractional.date(from: value) ?? plain.date(from: value) {
+                    return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
+                }
+                return nil
+            }
+        }
+    }
+
+    private static let fallback = LockedFallbackFormatters()
+    private static let perfLock = NSLock()
+    private nonisolated(unsafe) static var _perfFallbackCalls: Int = 0
+
+    static var perfFallbackFormatterCalls: Int {
+        perfLock.withLock { _perfFallbackCalls }
+    }
+
+    static func resetPerfCountersForTesting() {
+        perfLock.withLock { _perfFallbackCalls = 0 }
+    }
+
+    static func parseDate(_ raw: String?) -> Date? {
+        guard let ms = parseMs(raw) else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000.0)
+    }
+
+    static func parseMs(_ raw: String?) -> Int64? {
+        guard let raw, !raw.isEmpty else { return nil }
+        if let fast = parseFastUTF8(raw) {
+            return fast
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.utf8.count != raw.utf8.count, let fast = parseFastUTF8(trimmed) {
+            return fast
+        }
+        perfLock.withLock { _perfFallbackCalls &+= 1 }
+        return fallback.parseMs(trimmed)
+    }
+
+    /// Parses standard RFC3339 `YYYY-MM-DD[T|t| ]HH:MM:SS[.fff...](Z|z|±HH:MM|±HHMM)` directly from UTF-8 bytes.
+    private static func parseFastUTF8(_ string: String) -> Int64? {
+        var bytes = string
+        return bytes.withUTF8 { buf -> Int64? in
+            let n = buf.count
+            // Minimum length: "YYYY-MM-DDTHH:MM:SSZ" = 20
+            guard n >= 20 else { return nil }
+            @inline(__always) func digit(_ idx: Int) -> Int? {
+                let b = buf[idx]
+                guard b >= 0x30 && b <= 0x39 else { return nil }
+                return Int(b - 0x30)
+            }
+            guard buf[4] == 0x2D, buf[7] == 0x2D, // '-'
+                  (buf[10] == 0x54 || buf[10] == 0x74 || buf[10] == 0x20), // 'T', 't', ' '
+                  buf[13] == 0x3A, buf[16] == 0x3A // ':'
+            else { return nil }
+
+            guard let y0 = digit(0), let y1 = digit(1), let y2 = digit(2), let y3 = digit(3),
+                  let m0 = digit(5), let m1 = digit(6),
+                  let d0 = digit(8), let d1 = digit(9),
+                  let h0 = digit(11), let h1 = digit(12),
+                  let min0 = digit(14), let min1 = digit(15),
+                  let s0 = digit(17), let s1 = digit(18) else { return nil }
+
+            let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+            let month = m0 * 10 + m1
+            let day = d0 * 10 + d1
+            let hour = h0 * 10 + h1
+            let minute = min0 * 10 + min1
+            let second = s0 * 10 + s1
+
+            guard month >= 1 && month <= 12,
+                  day >= 1 && day <= daysInMonth(year: year, month: month),
+                  hour <= 23, minute <= 59, second <= 60 else { return nil }
+
+            var idx = 19
+            var millis: Int64 = 0
+            if idx < n, buf[idx] == 0x2E { // '.'
+                idx += 1
+                var fracDigits = 0
+                var scale: Int64 = 100
+                while idx < n, let d = digit(idx) {
+                    if scale > 0 {
+                        millis += Int64(d) * scale
+                        scale /= 10
+                    }
+                    fracDigits += 1
+                    idx += 1
+                }
+                guard fracDigits > 0 else { return nil }
+            }
+
+            guard idx < n else { return nil }
+            let tzOffsetSeconds: Int64
+            let tzByte = buf[idx]
+            if tzByte == 0x5A || tzByte == 0x7A { // 'Z' or 'z'
+                guard idx + 1 == n else { return nil }
+                tzOffsetSeconds = 0
+            } else if tzByte == 0x2B || tzByte == 0x2D { // '+' or '-'
+                let sign: Int64 = (tzByte == 0x2B) ? 1 : -1
+                idx += 1
+                if idx + 5 == n, buf[idx + 2] == 0x3A,
+                   let th0 = digit(idx), let th1 = digit(idx + 1),
+                   let tm0 = digit(idx + 3), let tm1 = digit(idx + 4) {
+                    let th = th0 * 10 + th1
+                    let tm = tm0 * 10 + tm1
+                    guard th <= 23, tm <= 59 else { return nil }
+                    tzOffsetSeconds = sign * Int64(th * 3600 + tm * 60)
+                } else if idx + 4 == n,
+                          let th0 = digit(idx), let th1 = digit(idx + 1),
+                          let tm0 = digit(idx + 2), let tm1 = digit(idx + 3) {
+                    let th = th0 * 10 + th1
+                    let tm = tm0 * 10 + tm1
+                    guard th <= 23, tm <= 59 else { return nil }
+                    tzOffsetSeconds = sign * Int64(th * 3600 + tm * 60)
+                } else {
+                    return nil
+                }
+            } else {
+                return nil
+            }
+
+            let days = daysFromCivil(year: year, month: month, day: day)
+            let clampedSecond = min(second, 59)
+            let totalSeconds = days * 86_400 + Int64(hour * 3600 + minute * 60 + clampedSecond) - tzOffsetSeconds
+            return totalSeconds * 1000 + millis
+        }
+    }
+
+    /// Howard Hinnant's O(1) Gregorian civil-to-epoch-days algorithm (`1970-01-01` -> `0`).
+    private static func daysFromCivil(year: Int, month: Int, day: Int) -> Int64 {
+        let y = Int64(month <= 2 ? year - 1 : year)
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let m = Int64(month)
+        let doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + Int64(day) - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097 + doe - 719_468
+    }
+
+    private static func daysInMonth(year: Int, month: Int) -> Int {
+        switch month {
+        case 1, 3, 5, 7, 8, 10, 12: return 31
+        case 4, 6, 9, 11: return 30
+        case 2:
+            let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+            return leap ? 29 : 28
+        default: return 0
+        }
+    }
+}
+
 /// Thread page (`HostFrame::Page` `lines: Vec<LogLine>`) projection for `LiveGoatCoreClient`.
 /// Enforces Pass 9 (`L9-02/04/05/06/09/10`), `#6650` (`Date?` + empty `timestampLabel`), and Round-3 E2E parity.
 extension LiveGoatCoreClientProjections {
@@ -14,6 +185,18 @@ extension LiveGoatCoreClientProjections {
             ?? (pageObj?["items"] as? [[String: Any]])
             ?? (pageObj?["messages"] as? [[String: Any]])
             ?? []
+        return projectThreadPage(
+            lines: unsortedEntries,
+            activeMarkdownOverride: activeMarkdownOverride,
+            includeWorkItemsAsMessages: includeWorkItemsAsMessages
+        )
+    }
+
+    static func projectThreadPage(
+        lines unsortedEntries: [[String: Any]],
+        activeMarkdownOverride: String?,
+        includeWorkItemsAsMessages: Bool = false
+    ) -> (messages: [ThreadMessageItem], maxSeq: UInt64, hasOpenRun: Bool, sawRunLifecycle: Bool) {
         let rawEntries = sortedEntriesBySeqAscending(unsortedEntries)
 
         var maxSeq: UInt64 = 0
@@ -22,6 +205,7 @@ extension LiveGoatCoreClientProjections {
         var finishedRunIDs: Set<String> = []
         let completedAssistantTextsByRun = collectCompletedAssistantTextsByRun(from: rawEntries)
         let inputAttributionByID = collectInputAttributions(from: rawEntries)
+        let inputAttachmentsByID = collectInputAttachments(from: rawEntries)
         for entry in rawEntries {
             let tag = (entry["type"] as? String ?? "").lowercased()
             if tag == "run.finished",
@@ -81,6 +265,7 @@ extension LiveGoatCoreClientProjections {
                     runID: runID,
                     finishedRunIDs: finishedRunIDs,
                     inputAttributionByID: inputAttributionByID,
+                    inputAttachmentsByID: inputAttachmentsByID,
                     createdAt: parseDates(nested).createdAt ?? entryCreatedAt,
                     updatedAt: parseDates(nested).updatedAt ?? entryUpdatedAt,
                     hostRequestIDByScopedItem: hostRequestIDByScopedItem,
@@ -119,12 +304,25 @@ extension LiveGoatCoreClientProjections {
             guard let mappedRole = mapKnownMessageRole(typeTag: typeTag, entry: entry, inheritedAttribution: nil) else {
                 continue
             }
-            let id = (entry["id"] as? String)
-                ?? (entry["inputId"] as? String)
-                ?? (entry["itemId"] as? String)
-                ?? (entry["requestId"] as? String)
-                ?? uint64Value(entry["seq"]).map { "seq-\($0)" }
-                ?? "msg-\(index)"
+            let id: String
+            if typeTag == "input.accepted" {
+                id = (entry["inputId"] as? String)
+                    ?? (entry["id"] as? String)
+                    ?? uint64Value(entry["seq"]).map { "seq-\($0)" }
+                    ?? "msg-\(index)"
+            } else if typeTag == "user_message" {
+                id = (entry["messageId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                    ?? (entry["id"] as? String)
+                    ?? uint64Value(entry["seq"]).map { "seq-\($0)" }
+                    ?? "msg-\(index)"
+            } else {
+                id = (entry["id"] as? String)
+                    ?? (entry["inputId"] as? String)
+                    ?? (entry["itemId"] as? String)
+                    ?? (entry["requestId"] as? String)
+                    ?? uint64Value(entry["seq"]).map { "seq-\($0)" }
+                    ?? "msg-\(index)"
+            }
             let text = extractLineBody(entry)
             let role = mappedRole
             let author = (entry["author"] as? String)
@@ -217,6 +415,7 @@ extension LiveGoatCoreClientProjections {
         _ item: [String: Any], seq: UInt64?, index: Int, runID: String?,
         finishedRunIDs: Set<String>,
         inputAttributionByID: [String: InputAttribution],
+        inputAttachmentsByID: [String: [ThreadMessageAttachment]],
         createdAt: Date?, updatedAt: Date?,
         hostRequestIDByScopedItem: [String: String], hostRequestIDByRunlessItem: [String: String],
         includeWorkItemsAsMessages: Bool, into messages: inout [ThreadMessageItem]
@@ -231,9 +430,12 @@ extension LiveGoatCoreClientProjections {
         switch bodyType {
         case "user_message":
             let text = (item["text"] as? String) ?? ""
-            let attachments = decodeMessageAttachments(item["attachments"])
-            guard !text.isEmpty || !attachments.isEmpty else { return }
             let userMsgID = (item["messageId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? id
+            let decodedAttachments = decodeMessageAttachments(item["attachments"])
+            let attachments = decodedAttachments.isEmpty
+                ? (inputAttachmentsByID[userMsgID] ?? inputAttachmentsByID[id] ?? [])
+                : decodedAttachments
+            guard !text.isEmpty || !attachments.isEmpty else { return }
             let inherited = inputAttributionByID[userMsgID] ?? inputAttributionByID[id]
             let role = resolveInputRole(entry: item, inherited: inherited)
             messages.append(ThreadMessageItem(
@@ -490,11 +692,41 @@ extension LiveGoatCoreClientProjections {
             if let ms = uint64Value(entry[key]), ms > 0 {
                 return Date(timeIntervalSince1970: Double(ms) / 1000.0)
             }
-            if let str = entry[key] as? String, let ms = LiveGoatCoreClientFrames.parseRFC3339Ms(str) {
-                return Date(timeIntervalSince1970: Double(ms) / 1000.0)
+            if let str = entry[key] as? String, let date = ThreadRFC3339Parser.parseDate(str) {
+                return date
             }
         }
         return nil
+    }
+
+    /// Extracts host-advertised provider slash commands (`slashCommands`) when carried on a thread page
+    /// or `thread.created`/`thread.changed` metadata entry, preserving host order.
+    static func extractProviderSlashCommands(
+        from root: [String: Any]?,
+        lines: [[String: Any]] = []
+    ) -> [ComposerProviderSlashCommand] {
+        let pageObj = (root?["page"] as? [String: Any]) ?? root
+        let rawList: [[String: Any]]? = (pageObj?["slashCommands"] as? [[String: Any]])
+            ?? (root?["slashCommands"] as? [[String: Any]])
+            ?? lines.reversed().compactMap { entry -> [[String: Any]]? in
+                (entry["slashCommands"] as? [[String: Any]])
+                    ?? ((entry["provider"] as? [String: Any])?["slashCommands"] as? [[String: Any]])
+            }.first
+        guard let rawList, !rawList.isEmpty else { return [] }
+        var seen = Set<String>()
+        var result: [ComposerProviderSlashCommand] = []
+        result.reserveCapacity(rawList.count)
+        for item in rawList {
+            let rawName = ((item["name"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = rawName.hasPrefix("/") ? String(rawName.dropFirst()) : rawName
+            guard !name.isEmpty, seen.insert(name).inserted else { continue }
+            let desc = ((item["description"] as? String)
+                ?? ((item["input"] as? [String: Any])?["hint"] as? String)
+                ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(ComposerProviderSlashCommand(name: name, description: desc))
+        }
+        return result
     }
 
     private static func approvalTitle(for rawKind: String?, fallback: String?) -> String {
@@ -583,6 +815,23 @@ extension LiveGoatCoreClientProjections {
             guard let inputID = ((entry["inputId"] as? String) ?? (entry["id"] as? String))?
                 .trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty else { continue }
             map[inputID] = InputAttribution(isNonHuman: isNonHumanInput(entry))
+        }
+        return map
+    }
+
+    static func collectInputAttachments(from rawEntries: [[String: Any]]) -> [String: [ThreadMessageAttachment]] {
+        var map: [String: [ThreadMessageAttachment]] = [:]
+        for entry in rawEntries {
+            let tag = ((entry["type"] as? String) ?? "").lowercased()
+            guard tag == "input.accepted" else { continue }
+            let decoded = decodeMessageAttachments(entry["attachments"])
+            guard !decoded.isEmpty else { continue }
+            if let inputID = (entry["inputId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+                map[inputID] = decoded
+            }
+            if let id = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+                map[id] = decoded
+            }
         }
         return map
     }
