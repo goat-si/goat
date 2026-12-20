@@ -837,52 +837,94 @@ final class LiveBoardEventBroker: @unchecked Sendable {
         lock.withLock { snapshotByEnvBoardKey[Self.envBoardKey(environmentID: environmentID, boardID: boardID)] }
     }
 
-    /// Handles `HostFrame::BoardUpdate` (`{ type: "board_update", boardId, update: { type: ... } }`).
+    private var _onResyncNeeded: (@Sendable (_ environmentID: String, _ boardID: String) -> Void)?
+    private var _onLastSubscriberRemoved: (@Sendable (_ environmentID: String, _ boardID: String) -> Void)?
+
+    /// Thread-safe lifecycle hook registration guarded by `lock` (prevents unsynchronized closure races).
+    func setLifecycleCallbacks(
+        onResyncNeeded: (@Sendable (_ environmentID: String, _ boardID: String) -> Void)?,
+        onLastSubscriberRemoved: (@Sendable (_ environmentID: String, _ boardID: String) -> Void)?
+    ) {
+        lock.withLock {
+            _onResyncNeeded = onResyncNeeded
+            _onLastSubscriberRemoved = onLastSubscriberRemoved
+        }
+    }
+
+    /// Handles `HostFrame::BoardUpdate` (`{ type: "board_update", boardId, update: { type: ... }, machine? }`).
     func recordBoardUpdate(environmentID: String, root: [String: Any]) {
         guard let boardID = (root["boardId"] as? String), !boardID.isEmpty,
               let update = root["update"] as? [String: Any],
               let updateType = (update["type"] as? String)?.lowercased() else {
             return
         }
-        let key = Self.envBoardKey(environmentID: environmentID, boardID: boardID)
-        let (emitted, targets): ([ThreadBoardLiveUpdate], [AsyncStream<ThreadBoardLiveUpdate>.Continuation]) = lock.withLock {
-            environmentIDByBoardID[boardID] = environmentID
+        let (emitted, targets, resyncTarget, resyncCallback): (
+            [ThreadBoardLiveUpdate],
+            [AsyncStream<ThreadBoardLiveUpdate>.Continuation],
+            (String, String)?,
+            (@Sendable (String, String) -> Void)?
+        ) = lock.withLock {
+            let effectiveEnvID = environmentIDByBoardID[boardID] ?? environmentID
+            let key = Self.envBoardKey(environmentID: effectiveEnvID, boardID: boardID)
+            environmentIDByBoardID[boardID] = effectiveEnvID
             let subs = Array((subscribersByEnvBoardKey[key] ?? [:]).values)
             let current = snapshotByEnvBoardKey[key]
             var updates: [ThreadBoardLiveUpdate] = []
+            var triggerResync: (String, String)?
 
             switch updateType {
             case "event":
-                if let eventObj = update["event"] as? [String: Any],
-                   let post = LiveThreadBoardService.parseBoardEvent(eventObj) {
-                    if let snap = current {
-                        var posts = snap.posts
-                        if let idx = posts.firstIndex(where: { $0.id == post.id }) {
-                            posts[idx] = post
-                        } else {
-                            posts.append(post)
+                if let eventObj = update["event"] as? [String: Any] {
+                    let membersByID = Dictionary(uniqueKeysWithValues: (current?.members ?? []).map { ($0.id, $0) })
+                    if let post = LiveThreadBoardService.parseBoardEvent(eventObj, membersByID: membersByID) {
+                        if let snap = current {
+                            var posts = snap.posts
+                            if let idx = posts.firstIndex(where: { $0.id == post.id }) {
+                                posts[idx] = post
+                            } else {
+                                posts.append(post)
+                            }
+                            let updatedSnap = ThreadBoardSnapshot(
+                                boardID: snap.boardID,
+                                threadID: snap.threadID,
+                                title: snap.title,
+                                goal: snap.goal,
+                                outcomes: snap.outcomes,
+                                members: snap.members,
+                                posts: posts,
+                                channels: snap.channels,
+                                isReadOnly: snap.isReadOnly,
+                                canResolve: snap.canResolve,
+                                highWaterSeq: max(snap.highWaterSeq, post.seq)
+                            )
+                            snapshotByEnvBoardKey[key] = updatedSnap
                         }
-                        let updatedSnap = ThreadBoardSnapshot(
-                            boardID: snap.boardID,
-                            threadID: snap.threadID,
-                            title: snap.title,
-                            goal: snap.goal,
-                            outcomes: snap.outcomes,
-                            members: snap.members,
-                            posts: posts,
-                            channels: snap.channels,
-                            isReadOnly: snap.isReadOnly,
-                            canResolve: snap.canResolve,
-                            highWaterSeq: max(snap.highWaterSeq, post.seq)
-                        )
-                        snapshotByEnvBoardKey[key] = updatedSnap
+                        updates.append(.postUpserted(post))
                     }
-                    updates.append(.postUpserted(post))
+                }
+            case "plan":
+                if let planObj = update["plan"] as? [String: Any], let snap = current {
+                    let parsed = LiveThreadBoardService.parseBoardPlan(planObj)
+                    let updatedSnap = ThreadBoardSnapshot(
+                        boardID: snap.boardID,
+                        threadID: snap.threadID,
+                        title: snap.title,
+                        goal: parsed.goal,
+                        outcomes: parsed.outcomes,
+                        members: snap.members,
+                        posts: snap.posts,
+                        channels: snap.channels,
+                        isReadOnly: snap.isReadOnly,
+                        canResolve: snap.canResolve,
+                        highWaterSeq: snap.highWaterSeq
+                    )
+                    snapshotByEnvBoardKey[key] = updatedSnap
+                    updates.append(.snapshotReplaced(updatedSnap))
                 }
             case "summary":
                 if let summaryObj = update["summary"] as? [String: Any] {
                     if let ownerThread = summaryObj["ownerThreadId"] as? String, !ownerThread.isEmpty {
-                        boardIDByThreadKey["\(environmentID)::\(ownerThread)"] = boardID
+                        boardIDByThreadKey["\(effectiveEnvID)::\(ownerThread)"] = boardID
                     }
                     let hw = LiveGoatCoreClientProjections.uint64Value(summaryObj["highWater"]).map(Int.init) ?? 0
                     if let snap = current {
@@ -979,18 +1021,20 @@ final class LiveBoardEventBroker: @unchecked Sendable {
                     }
                 }
             case "resync":
-                if let snap = current {
-                    updates.append(.snapshotReplaced(snap))
-                }
+                // Do not re-emit stale cache; trigger a fresh read + resubscribe (`P0-12`, `P1-19`).
+                triggerResync = (effectiveEnvID, boardID)
             default:
                 break
             }
-            return (updates, subs)
+            return (updates, subs, triggerResync, triggerResync != nil ? _onResyncNeeded : nil)
         }
         for updateItem in emitted {
             for cont in targets {
                 cont.yield(updateItem)
             }
+        }
+        if let (resyncEnv, resyncBoard) = resyncTarget {
+            resyncCallback?(resyncEnv, resyncBoard)
         }
     }
 
@@ -1008,18 +1052,21 @@ final class LiveBoardEventBroker: @unchecked Sendable {
                 continuation.yield(.snapshotReplaced(initial))
             }
             continuation.onTermination = { [weak self] _ in
-                self?.unsubscribe(key: key, token: token)
+                self?.unsubscribe(environmentID: environmentID, boardID: boardID, key: key, token: token)
             }
         }
     }
 
-    private func unsubscribe(key: String, token: UUID) {
-        lock.withLock {
+    private func unsubscribe(environmentID: String, boardID: String, key: String, token: UUID) {
+        let removedCallback: (@Sendable (String, String) -> Void)? = lock.withLock {
             subscribersByEnvBoardKey[key]?.removeValue(forKey: token)
             if subscribersByEnvBoardKey[key]?.isEmpty == true {
                 subscribersByEnvBoardKey.removeValue(forKey: key)
+                return _onLastSubscriberRemoved
             }
+            return nil
         }
+        removedCallback?(environmentID, boardID)
     }
 
     func clearEnvironment(_ environmentID: String) {
@@ -1158,7 +1205,17 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
         }
     }
 
+    private static func resolveTargetEnv(root: [String: Any], transportEnvironmentID: String) -> String {
+        if let machine = root["machine"] as? [String: Any],
+           let nodeID = (machine["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !nodeID.isEmpty {
+            return nodeID
+        }
+        return transportEnvironmentID
+    }
+
     func handleFrame(_ frameType: String, root: [String: Any], environmentID: String) {
+        let targetEnv = Self.resolveTargetEnv(root: root, transportEnvironmentID: environmentID)
         switch frameType {
         case "projects":
             guard let projects = root["projects"] as? [[String: Any]] else { return }
@@ -1174,38 +1231,38 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 }
                 if !parsed.isEmpty { byProject[pid] = parsed }
             }
-            lock.withLock { projectScriptsByEnvAndProject[environmentID] = byProject }
+            lock.withLock { projectScriptsByEnvAndProject[targetEnv] = byProject }
 
         case "cards_reset":
-            if let machine = root["machine"], !(machine is NSNull) { return }
             let cards = (root["cards"] as? [[String: Any]]) ?? []
             lock.withLock {
-                childThreadsByEnv[environmentID] = [:]
+                childThreadsByEnv[targetEnv] = [:]
                 for card in cards {
-                    ingestCardLocked(card, environmentID: environmentID)
+                    ingestCardLocked(card, environmentID: targetEnv)
                 }
             }
 
         case "card_changed":
-            if let machine = root["machine"], !(machine is NSNull) { return }
             if let card = root["card"] as? [String: Any] {
-                lock.withLock { ingestCardLocked(card, environmentID: environmentID) }
+                // Rust `CardChanged` carries remote origin on `ThreadCard.machine`, not top-level `root["machine"]`.
+                let cardEnv = Self.resolveTargetEnv(root: card, transportEnvironmentID: targetEnv)
+                lock.withLock { ingestCardLocked(card, environmentID: cardEnv) }
             }
 
         case "cards_changed":
-            if let machine = root["machine"], !(machine is NSNull) { return }
             let cards = (root["cards"] as? [[String: Any]]) ?? []
             lock.withLock {
                 for card in cards {
-                    ingestCardLocked(card, environmentID: environmentID)
+                    let cardEnv = Self.resolveTargetEnv(root: card, transportEnvironmentID: targetEnv)
+                    ingestCardLocked(card, environmentID: cardEnv)
                 }
             }
 
         case "card_removed":
             if let tid = (root["threadId"] as? String) ?? (root["id"] as? String), !tid.isEmpty {
-                let key = Self.threadKey(environmentID: environmentID, rawThreadID: tid)
+                let key = Self.threadKey(environmentID: targetEnv, rawThreadID: tid)
                 lock.withLock {
-                    childThreadsByEnv[environmentID]?.removeValue(forKey: tid)
+                    childThreadsByEnv[targetEnv]?.removeValue(forKey: tid)
                     activeRunIDByEnvThread.removeValue(forKey: key)
                     linkedPRsByEnvThread.removeValue(forKey: key)
                 }
@@ -1213,7 +1270,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
 
         case "thread_reset":
             guard let rawThreadID = root["threadId"] as? String, !rawThreadID.isEmpty else { return }
-            let key = Self.threadKey(environmentID: environmentID, rawThreadID: rawThreadID)
+            let key = Self.threadKey(environmentID: targetEnv, rawThreadID: rawThreadID)
             let fold = root["fold"] as? [String: Any]
             let lines = (root["lines"] as? [[String: Any]]) ?? []
             lock.withLock {
@@ -1223,11 +1280,12 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                     activeRunIDByEnvThread.removeValue(forKey: key)
                 }
                 var nativeMap: [String: LiveNativeSubagentRecord] = [:]
-                if let nativeArr = fold?["nativeAgents"] as? [[String: Any]] {
-                    for entry in nativeArr {
-                        if let rec = Self.parseNativeAgent(entry) {
-                            nativeMap[rec.subagentID] = rec
-                        }
+                let nativeArr = (root["nativeAgents"] as? [[String: Any]])
+                    ?? (fold?["nativeAgents"] as? [[String: Any]])
+                    ?? []
+                for entry in nativeArr {
+                    if let rec = Self.parseNativeAgent(entry) {
+                        nativeMap[rec.subagentID] = rec
                     }
                 }
                 nativeAgentsByEnvThread[key] = nativeMap
@@ -1237,15 +1295,51 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 }
             }
 
+        case "thread_caught_up":
+            guard let rawThreadID = root["threadId"] as? String, !rawThreadID.isEmpty else { return }
+            let key = Self.threadKey(environmentID: targetEnv, rawThreadID: rawThreadID)
+            let fold = root["fold"] as? [String: Any]
+            let card = root["card"] as? [String: Any]
+            lock.withLock {
+                if let card {
+                    ingestCardLocked(card, environmentID: targetEnv)
+                }
+                if let activeRun = (fold?["activeRunId"] as? String) ?? (card?["activeRunId"] as? String),
+                   !activeRun.isEmpty {
+                    activeRunIDByEnvThread[key] = activeRun
+                } else if fold != nil {
+                    activeRunIDByEnvThread.removeValue(forKey: key)
+                }
+                let nativeArr = (root["nativeAgents"] as? [[String: Any]])
+                    ?? (fold?["nativeAgents"] as? [[String: Any]])
+                if let nativeArr {
+                    var nativeMap: [String: LiveNativeSubagentRecord] = [:]
+                    for entry in nativeArr {
+                        if let rec = Self.parseNativeAgent(entry) {
+                            nativeMap[rec.subagentID] = rec
+                        }
+                    }
+                    nativeAgentsByEnvThread[key] = nativeMap
+                }
+            }
+
+        case "item_started":
+            guard let rawThreadID = root["threadId"] as? String, !rawThreadID.isEmpty,
+                  let item = root["item"] as? [String: Any] else { return }
+            let key = Self.threadKey(environmentID: targetEnv, rawThreadID: rawThreadID)
+            lock.withLock {
+                ingestThreadLineLocked(["type": "item.started", "item": item], threadKey: key)
+            }
+
         case "thread_event":
             guard let rawThreadID = root["threadId"] as? String, !rawThreadID.isEmpty else { return }
-            let key = Self.threadKey(environmentID: environmentID, rawThreadID: rawThreadID)
+            let key = Self.threadKey(environmentID: targetEnv, rawThreadID: rawThreadID)
             let line = (root["line"] as? [String: Any]) ?? (root["event"] as? [String: Any]) ?? root
             lock.withLock { ingestThreadLineLocked(line, threadKey: key) }
 
         case "thread_event_batch":
             guard let rawThreadID = root["threadId"] as? String, !rawThreadID.isEmpty else { return }
-            let key = Self.threadKey(environmentID: environmentID, rawThreadID: rawThreadID)
+            let key = Self.threadKey(environmentID: targetEnv, rawThreadID: rawThreadID)
             let lines = (root["lines"] as? [[String: Any]]) ?? (root["events"] as? [[String: Any]]) ?? []
             lock.withLock {
                 for line in lines {
@@ -1253,16 +1347,31 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 }
             }
 
-        case "thread_pull_request":
-            guard let rawThreadID = root["threadId"] as? String, !rawThreadID.isEmpty else { return }
-            let key = Self.threadKey(environmentID: environmentID, rawThreadID: rawThreadID)
+        case "pull_request_changed", "thread_pull_request":
+            let detailObj = root["detail"] as? [String: Any]
+            let rawThreadID = (root["threadId"] as? String)
+                ?? (detailObj?["threadId"] as? String)
+                ?? ""
+            guard !rawThreadID.isEmpty else { return }
+            let key = Self.threadKey(environmentID: targetEnv, rawThreadID: rawThreadID)
             var prs: [ThreadGitLinkedPullRequest] = []
-            if let prObj = root["pullRequest"] as? [String: Any], let pr = Self.parseLinkedPR(prObj) {
+            // Rust `PullRequestDetail` carries `summary: PullRequestSummary` (`forge.rs:380-413`).
+            if let prObj = (detailObj?["summary"] as? [String: Any])
+                ?? (detailObj?["pullRequest"] as? [String: Any])
+                ?? (root["pullRequest"] as? [String: Any])
+                ?? detailObj,
+               let pr = Self.parseLinkedPR(prObj) {
                 prs.append(pr)
-            } else if let list = root["pullRequests"] as? [[String: Any]] {
+            } else if let list = (root["pullRequests"] as? [[String: Any]])
+                ?? (detailObj?["pullRequests"] as? [[String: Any]]) {
                 prs = list.compactMap(Self.parseLinkedPR)
             }
-            lock.withLock { linkedPRsByEnvThread[key] = prs }
+            if !prs.isEmpty {
+                lock.withLock { linkedPRsByEnvThread[key] = prs }
+            }
+
+        case "pull_request_refreshes":
+            break
 
         default:
             break
@@ -1344,15 +1453,23 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
 
             if bodyType == "subagent" || bodyType == "native_agent" {
                 let subID = (body["subagentId"] as? String) ?? itemID
-                let driver = (body["driver"] as? String) ?? "antigravity"
+                let driver = Self.parseDriverString(body["driver"]) ?? "antigravity"
                 let runID = (item["runId"] as? String) ?? (line["runId"] as? String) ?? activeRunIDByEnvThread[threadKey] ?? ""
                 if !subID.isEmpty {
+                    let title = (body["title"] as? String)?.feedTrimmedNonEmpty
+                        ?? (body["prompt"] as? String)?.feedTrimmedNonEmpty
+                        ?? "Subagent"
+                    let task = (body["task"] as? String)?.feedTrimmedNonEmpty
+                        ?? (body["progress"] as? String)?.feedTrimmedNonEmpty
+                        ?? (body["result"] as? String)?.feedTrimmedNonEmpty
+                        ?? (body["prompt"] as? String)?.feedTrimmedNonEmpty
+                        ?? ""
                     let rec = LiveNativeSubagentRecord(
                         subagentID: subID,
                         driver: driver,
                         runID: runID,
-                        title: (body["title"] as? String) ?? "Subagent",
-                        task: (body["task"] as? String) ?? "",
+                        title: title,
+                        task: task,
                         status: Self.parseAgentStatus(statusStr),
                         updatedAt: Date()
                     )
@@ -1368,9 +1485,10 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                     case "monitor": .monitor
                     default: .backgroundTask
                     }
-                    let label = (body["command"] as? String)
-                        ?? (body["title"] as? String)
-                        ?? (body["label"] as? String)
+                    let label = (body["input"] as? String)?.feedTrimmedNonEmpty
+                        ?? (body["command"] as? String)?.feedTrimmedNonEmpty
+                        ?? (body["title"] as? String)?.feedTrimmedNonEmpty
+                        ?? (body["label"] as? String)?.feedTrimmedNonEmpty
                         ?? "Background task"
                     backgroundTasksByEnvThread[threadKey, default: [:]][itemID] = LiveBackgroundTaskRecord(
                         taskID: itemID,
@@ -1482,12 +1600,45 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
         }
     }
 
+    /// Decodes `EngineDriver` whether serialized as a plain string (`"codex"`) or an ACP object
+    /// (`{"acpRegistry":{"agentId":"..."}}`) (`P0-11`).
+    static func parseDriverString(_ raw: Any?) -> String? {
+        if let str = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
+            return str
+        }
+        guard let dict = raw as? [String: Any] else { return nil }
+        if let acp = dict["acpRegistry"] as? [String: Any],
+           let agentID = (acp["agentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !agentID.isEmpty {
+            return agentID
+        }
+        if let kind = (dict["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !kind.isEmpty {
+            return kind
+        }
+        if let onlyKey = dict.keys.first, !onlyKey.isEmpty {
+            if let nested = dict[onlyKey] as? [String: Any],
+               let nestedID = ((nested["agentId"] as? String) ?? (nested["id"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !nestedID.isEmpty {
+                return nestedID
+            }
+            return onlyKey
+        }
+        return nil
+    }
+
     private static func parseNativeAgent(_ obj: [String: Any]) -> LiveNativeSubagentRecord? {
         guard let subID = obj["subagentId"] as? String, !subID.isEmpty,
-              let driver = obj["driver"] as? String, !driver.isEmpty else { return nil }
+              let driver = parseDriverString(obj["driver"]) else { return nil }
         let runID = (obj["runId"] as? String) ?? ""
-        let title = (obj["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? subID
-        let task = (obj["task"] as? String) ?? ""
+        let title = (obj["title"] as? String)?.feedTrimmedNonEmpty
+            ?? (obj["prompt"] as? String)?.feedTrimmedNonEmpty
+            ?? subID
+        let task = (obj["task"] as? String)?.feedTrimmedNonEmpty
+            ?? (obj["progress"] as? String)?.feedTrimmedNonEmpty
+            ?? (obj["result"] as? String)?.feedTrimmedNonEmpty
+            ?? (obj["prompt"] as? String)?.feedTrimmedNonEmpty
+            ?? ""
         let status = parseAgentStatus((obj["status"] as? String) ?? "running")
         let updatedAt = (obj["lastAt"] as? String).flatMap(parseRFC3339) ?? Date()
         return LiveNativeSubagentRecord(

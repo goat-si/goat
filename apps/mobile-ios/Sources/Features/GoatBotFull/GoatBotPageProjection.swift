@@ -9,13 +9,19 @@ import Foundation
 /// - Recovers checkpoint open approvals, projects artifacts & failure rows, and returns pagination metadata.
 enum GoatBotPageProjection {
     private static let placeholderReplies: Set<String> = [
-        "no_reply", "no response", "no response.", "(no response)",
+        "no_reply",
+        "no response",
+        "no response.",
+        "(no response)",
+        "[silent]",
+    ]
+
+    /// Rust `InputSource::is_human()` (`crates/goat2-contracts/src/log/input_events.rs:84-94`).
+    private static let humanSourceKinds: Set<String> = [
+        "", "user", "slack", "discord", "telegram", "sidecar",
     ]
     private static let sentenceEndCharacters: Set<Character> = [
         ".", "!", "?", "…", "。", "！", "？",
-    ]
-    private static let humanInputSourceKinds: Set<String> = [
-        "user", "slack", "discord", "telegram", "sidecar",
     ]
 
     private struct UserNotifiedEntry {
@@ -102,8 +108,9 @@ enum GoatBotPageProjection {
                         if let qid = nonEmpty(q["inputId"]) {
                             let sourceKind = ((q["source"] as? [String: Any])?["kind"] as? String ?? "").lowercased()
                             let createdBy = ((q["createdBy"] as? String) ?? "").lowercased()
-                            let isPerson = (sourceKind.isEmpty || humanInputSourceKinds.contains(sourceKind))
+                            let isPerson = humanSourceKinds.contains(sourceKind)
                                 && createdBy != "agent" && createdBy != "system"
+                                && createdBy != "t3code" && createdBy != "automation"
                             if !isPerson { nonPersonInputIDs.insert(qid) }
                         }
                     }
@@ -246,19 +253,38 @@ enum GoatBotPageProjection {
 
         func recordOpenApproval(_ obj: [String: Any]) {
             let kind = ((obj["kind"] as? String) ?? "").lowercased()
-            guard kind != "question" && kind != "decision" && kind != "usage_limit",
-                  let reqID = nonEmpty(obj["requestId"]) ?? nonEmpty(obj["id"]) else { return }
+            // Only `approval` and `signin` are approvable (`P1-07`).
+            guard kind == "approval" || kind == "signin" else { return }
+            guard let reqID = nonEmpty(obj["requestId"]) ?? nonEmpty(obj["id"]) else { return }
+            let itemObj = obj["item"] as? [String: Any]
             let approvalObj = obj["approval"] as? [String: Any]
-            let rawKind = ((approvalObj?["kind"] as? String) ?? (obj["requestKind"] as? String) ?? kind).lowercased()
+            let rawKind = (
+                (itemObj?["requestKind"] as? String)
+                    ?? (approvalObj?["kind"] as? String)
+                    ?? (obj["requestKind"] as? String)
+                    ?? kind
+            ).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            // `codex-hooks` is a non-approvable notice (`turn_item/types.rs:210-214`).
+            if rawKind == "codex-hooks" || rawKind == "codex_hooks" { return }
             let requestKind: GoatBotApprovalRequestKind = switch rawKind {
-            case "file", "file_change", "edit": .fileChange
-            case "read", "file_read": .fileRead
+            case "file", "file-change", "file_change", "edit": .fileChange
+            case "read", "file-read", "file_read": .fileRead
+            case "mcp-elicitation", "mcp_elicitation": .mcpElicitation
+            case "permission": .permission
             default: .command
             }
-            let detail = nonEmpty(approvalObj?["command"]) ?? nonEmpty(approvalObj?["prompt"])
-                ?? nonEmpty(obj["context"]) ?? nonEmpty(obj["text"])
-            let reason = nonEmpty(approvalObj?["reason"]) ?? nonEmpty(obj["reason"])
-            let title = nonEmpty(obj["title"]) ?? nonEmpty(approvalObj?["title"]) ?? "Approval required"
+            let detail = nonEmpty(itemObj?["prompt"])
+                ?? nonEmpty(approvalObj?["command"])
+                ?? nonEmpty(approvalObj?["prompt"])
+                ?? nonEmpty(obj["context"])
+                ?? nonEmpty(obj["summary"])
+                ?? nonEmpty(obj["text"])
+            let reason = nonEmpty(itemObj?["reason"]) ?? nonEmpty(approvalObj?["reason"]) ?? nonEmpty(obj["reason"])
+            let title = nonEmpty(obj["summary"])
+                ?? nonEmpty(obj["title"])
+                ?? nonEmpty(itemObj?["title"])
+                ?? nonEmpty(approvalObj?["title"])
+                ?? "Approval required"
             if openApprovalsByID[reqID] == nil { approvalOrder.append(reqID) }
             openApprovalsByID[reqID] = GoatBotApproval(
                 requestID: reqID, threadTitle: title, requestKind: requestKind,
@@ -351,7 +377,8 @@ enum GoatBotPageProjection {
                     let msgID = nonEmpty(nested["messageId"]) ?? itemID
                     let createdBy = ((nested["createdBy"] as? String) ?? "").lowercased()
                     let creationSource = ((nested["creationSource"] as? String) ?? "").lowercased()
-                    if createdBy == "system" || createdBy == "agent" || creationSource == "mcp"
+                    if createdBy == "system" || createdBy == "agent" || createdBy == "t3code" || createdBy == "automation"
+                        || creationSource == "mcp"
                         || nonEmpty(nested["senderThreadId"]) != nil
                         || nonPersonInputIDs.contains(msgID) || nonPersonInputIDs.contains(itemID) {
                         continue
@@ -504,11 +531,13 @@ enum GoatBotPageProjection {
 
     private static func isPersonInput(_ entry: [String: Any]) -> Bool {
         let createdBy = ((entry["createdBy"] as? String) ?? "").lowercased()
-        if createdBy == "agent" || createdBy == "system" { return false }
+        if createdBy == "agent" || createdBy == "system" || createdBy == "t3code" || createdBy == "automation" {
+            return false
+        }
         if ((entry["creationSource"] as? String) ?? "").lowercased() == "mcp" { return false }
         if let from = entry["from"] as? [String: Any] {
             let kind = ((from["kind"] as? String) ?? "").lowercased()
-            if !kind.isEmpty && !humanInputSourceKinds.contains(kind) { return false }
+            if !humanSourceKinds.contains(kind) { return false }
         }
         return nonEmpty(entry["senderThreadId"]) == nil
     }
