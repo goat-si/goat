@@ -40,10 +40,16 @@ class InboxViewModel(
     fun queueViewModelFor(client: GoatCoreClient): InboxQueueViewModel? =
         if (coreClient === client) queueViewModel else null
     private data class LocalInboxState(
+        val viewMode: InboxViewMode = InboxViewMode.GROUPED,
+        val kindFilter: InboxKindFilter = InboxKindFilter.ALL,
+        val selectedMachine: String? = null,
         val selectedBucketFilter: InboxBucket? = null,
+        val expandedItemId: String? = null,
+        val focusIndex: Int = 0,
         val inFlightItemIds: Set<String> = emptySet(),
         val isMarkingAllRead: Boolean = false,
         val draftAnswers: Map<String, String> = emptyMap(),
+        val selectedOptions: Map<String, String> = emptyMap(),
         val feedbackMessage: String? = null,
     )
 
@@ -60,20 +66,50 @@ class InboxViewModel(
         local,
     ) { workspace, localState ->
         val items = workspace.inboxItems
+        val machineNames = (items.map { it.environmentName } + workspace.hosts.map { it.name })
+            .filter { it.isNotBlank() }
+            .distinct()
+        val effectiveMachine = localState.selectedMachine?.takeIf { it in machineNames }
+        val machineScoped = if (effectiveMachine == null) {
+            items
+        } else {
+            items.filter { it.environmentName == effectiveMachine }
+        }
+        val needsYouItems = machineScoped.filter { it.bucket == InboxBucket.NEEDS_YOU }
+        val waiting = filterInboxWaitingItems(
+            items = items,
+            kindFilter = localState.kindFilter,
+            selectedMachine = effectiveMachine,
+        )
+        val effectiveExpanded = localState.expandedItemId?.takeIf { id -> waiting.any { it.id == id } }
         val sections = buildInboxSections(items, localState.selectedBucketFilter)
+        val threadTitles = workspace.threads.associate { it.id to it.title }
         InboxUiState(
             connectionState = workspace.connectionState,
             isLoading = workspace.isLoading,
+            viewMode = localState.viewMode,
+            kindFilter = localState.kindFilter,
+            selectedMachine = effectiveMachine,
             selectedBucketFilter = localState.selectedBucketFilter,
+            hosts = workspace.hosts,
             allItems = items,
+            waitingItems = waiting,
+            machineGroups = groupInboxItemsByMachine(waiting),
             sections = sections,
-            needsYouCount = items.count { it.bucket == InboxBucket.NEEDS_YOU },
+            expandedItemId = effectiveExpanded,
+            focusIndex = localState.focusIndex,
+            needsYouCount = needsYouItems.size,
+            approvalCount = needsYouItems.count { it.kind == InboxItemKind.APPROVAL },
+            questionCount = needsYouItems.count { it.kind == InboxItemKind.QUESTION },
+            decisionCount = needsYouItems.count { it.kind == InboxItemKind.DECISION },
             runningCount = items.count { it.bucket == InboxBucket.RUNNING },
             unreadDoneCount = items.count { it.bucket == InboxBucket.UNREAD_DONE && !it.isRead },
-            snoozedCount = items.count { it.bucket == InboxBucket.SNOOZED },
+            snoozedCount = machineScoped.count { it.bucket == InboxBucket.SNOOZED },
+            threadTitlesById = threadTitles,
             inFlightItemIds = localState.inFlightItemIds,
             isMarkingAllRead = localState.isMarkingAllRead,
             draftAnswers = localState.draftAnswers,
+            selectedOptions = localState.selectedOptions,
             feedbackMessage = localState.feedbackMessage,
         )
     }.stateIn(
@@ -82,17 +118,55 @@ class InboxViewModel(
         initialValue = InboxUiState(
             connectionState = coreClient.workspace.value.connectionState,
             isLoading = coreClient.workspace.value.isLoading,
+            hosts = coreClient.workspace.value.hosts,
             allItems = coreClient.workspace.value.inboxItems,
         ),
     )
+
+    fun setViewMode(mode: InboxViewMode) {
+        local.update { it.copy(viewMode = mode) }
+    }
+
+    fun setKindFilter(filter: InboxKindFilter) {
+        local.update { it.copy(kindFilter = filter, focusIndex = 0) }
+    }
+
+    fun selectMachine(machineName: String?) {
+        local.update { it.copy(selectedMachine = machineName, focusIndex = 0) }
+    }
+
+    fun toggleExpandedItem(itemId: String) {
+        local.update { current ->
+            current.copy(
+                expandedItemId = if (current.expandedItemId == itemId) null else itemId,
+            )
+        }
+    }
+
+    fun nextFocusItem() {
+        local.update { current -> current.copy(focusIndex = current.focusIndex + 1) }
+    }
 
     fun selectBucketFilter(bucket: InboxBucket?) {
         local.update { it.copy(selectedBucketFilter = bucket) }
     }
 
+    fun selectAnswerOption(itemId: String, option: String) {
+        local.update { current ->
+            current.copy(
+                selectedOptions = current.selectedOptions + (itemId to option),
+                draftAnswers = current.draftAnswers - itemId,
+                feedbackMessage = null,
+            )
+        }
+    }
+
     fun updateDraftAnswer(itemId: String, text: String) {
         local.update { current ->
-            current.copy(draftAnswers = current.draftAnswers + (itemId to text))
+            current.copy(
+                draftAnswers = current.draftAnswers + (itemId to text),
+                selectedOptions = if (text.isNotBlank()) current.selectedOptions - itemId else current.selectedOptions,
+            )
         }
     }
 
@@ -234,7 +308,9 @@ class InboxViewModel(
     }
 
     fun submitAnswer(itemId: String, explicitAnswer: String? = null) {
-        val answer = (explicitAnswer ?: local.value.draftAnswers[itemId].orEmpty()).trim()
+        val draft = local.value.draftAnswers[itemId].orEmpty().trim()
+        val chosenOption = local.value.selectedOptions[itemId].orEmpty().trim()
+        val answer = (explicitAnswer?.trim() ?: draft.ifEmpty { chosenOption }).trim()
         if (answer.isEmpty()) {
             local.update { it.copy(feedbackMessage = "Enter or select an answer first.") }
             return
@@ -245,6 +321,7 @@ class InboxViewModel(
                 local.update { current ->
                     current.copy(
                         draftAnswers = current.draftAnswers - itemId,
+                        selectedOptions = current.selectedOptions - itemId,
                         feedbackMessage = null,
                     )
                 }

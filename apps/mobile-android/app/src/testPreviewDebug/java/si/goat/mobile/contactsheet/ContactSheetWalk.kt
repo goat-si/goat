@@ -38,7 +38,7 @@ internal val WALK: List<WalkStep> = listOf(
     { ui, shot, _ -> ui.click("Activity"); ui.assertShows("Could the word diff skip whitespace-only changes?"); shot("07-pull-request-activity") },
     // RN's Library has no Archive section, so the walk no longer opens the Threads archive from it (pass-3 N1-03).
     { ui, _, back -> back(); back(); ui.assertShows("Workspace library") },
-    { ui, shot, _ -> ui.click("Account menu"); ui.assertShows("Pull requests"); shot("14-account-menu") },
+    { ui, shot, _ -> ui.click("Account menu"); ui.assertShows("Paired hosts"); ui.assertShows("Pull requests"); ui.assertShows("Pair a machine"); shot("14-account-menu") },
     // Pair a machine opens lane A5's Add Environment. The demo has a saved hub, so RN titles the pairing page
     // "Change machine" (connectHubIntent.ts:6-16).
     { ui, shot, _ -> ui.click("Pair a machine"); ui.assertShows("Change machine"); shot("15-pairing") },

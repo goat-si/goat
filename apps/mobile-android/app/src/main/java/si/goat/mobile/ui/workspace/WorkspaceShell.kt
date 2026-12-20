@@ -45,6 +45,8 @@ import si.goat.mobile.core.FleetKeyValueStore
 import si.goat.mobile.core.GoatBotRosterClient
 import si.goat.mobile.ui.features.bots.BotsTabHeaderTrailing
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.InboxQueueClient
+import si.goat.mobile.core.InboxQueueSnapshot
 import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
@@ -62,14 +64,20 @@ import si.goat.mobile.navigation.open
 import si.goat.mobile.ui.features.bots.BotsScreen
 import si.goat.mobile.ui.features.inbox.FailClosedInboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
+import si.goat.mobile.ui.features.inbox.InboxHistoryHeader
 import si.goat.mobile.ui.features.inbox.InboxScreen
+import si.goat.mobile.ui.features.inbox.InboxTabHeaderTitle
 import si.goat.mobile.ui.features.library.LibraryScreen
 import si.goat.mobile.ui.features.library.LibraryDestination
 import si.goat.mobile.ui.features.library.LibrarySearchState
+import si.goat.mobile.ui.features.library.LibraryTabHeaderTrailing
 import si.goat.mobile.features.voiceinput.GlobalVoiceInputControl
 import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceRoot
 import si.goat.mobile.ui.components.GoatFloatingDockLayout
+import si.goat.mobile.ui.features.threads.ThreadsInlineSearchRow
 import si.goat.mobile.ui.features.threads.ThreadsScreen
+import si.goat.mobile.ui.features.threads.ThreadsTabHeaderTitle
+import si.goat.mobile.ui.features.threads.ThreadsTabHeaderTrailing
 import si.goat.mobile.ui.theme.GoatTheme
 
 /**
@@ -155,6 +163,10 @@ private fun WorkspaceContent(
 
     val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
     val threadsState by tabs.threads.uiState.collectAsStateWithLifecycle()
+    val emptyInboxQueue = remember { MutableStateFlow(InboxQueueSnapshot()) }
+    val inboxQueue by ((coreClient as? InboxQueueClient)?.inboxQueue ?: emptyInboxQueue).collectAsStateWithLifecycle()
+    val inboxCount = if (coreClient is InboxQueueClient) inboxQueue.items.size else snapshot.needsYouCount
+    val librarySearch = remember(coreClient) { LibrarySearchState() }
     val hooks = rememberWorkspaceComposerHooks(navigator, coreClient, fleet.selection.selectedMachineId, threadsState.selectedMachineLabel)
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     // What the phone dock covers at the bottom, for the dictation pill's floor (0 without a dock).
@@ -165,23 +177,71 @@ private fun WorkspaceContent(
         }
     }
     val tabBody: @Composable (WorkspaceTab) -> Unit = { tab ->
-        WorkspaceTabBody(tab, navigator, coreClient, tabs, cutoverStateFlow, onRetryCutover, isPreviewDemoActive, onTogglePreviewDemo, openThread)
+        WorkspaceTabBody(tab, navigator, coreClient, tabs, cutoverStateFlow, onRetryCutover, isPreviewDemoActive, onTogglePreviewDemo, openThread, librarySearch)
     }
     val header: @Composable (WorkspaceTab) -> Unit = { tab ->
+        val slotTrailing = WorkspaceTabHeaderSlots.trailing(tab, tabs)
+        val slotTitle = WorkspaceTabHeaderSlots.title(tab, tabs)
         WorkspaceTabHeader(
             title = stringResource(tab.labelRes),
             accountInitial = snapshot.accountInitial,
             onOpenAccount = { menuOpen = true },
-            trailingAction = if (tab == WorkspaceTab.BOTS && (snapshot.hosts.isNotEmpty() || tabs.bots.canPair())) {
-                {
-                    BotsTabHeaderTrailing {
-                        val roster = (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()
-                        tabs.bots.openNewBot(snapshot, roster)
+            trailingAction = slotTrailing ?: when (tab) {
+                WorkspaceTab.BOTS -> if (snapshot.hosts.isNotEmpty() || tabs.bots.canPair()) {
+                    {
+                        BotsTabHeaderTrailing {
+                            val roster = (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()
+                            tabs.bots.openNewBot(snapshot, roster)
+                        }
+                    }
+                } else {
+                    null
+                }
+                WorkspaceTab.THREADS -> {
+                    {
+                        ThreadsTabHeaderTrailing(
+                            isSearchOpen = threadsState.isSearchOpen,
+                            onOpenSearch = tabs.threads::openSearch,
+                            onCancelSearch = tabs.threads::cancelSearch,
+                        )
                     }
                 }
-            } else WorkspaceTabHeaderSlots.trailing(tab, tabs),
-            titleSlot = WorkspaceTabHeaderSlots.title(tab, tabs)
-                ?: if (tab == WorkspaceTab.BOTS) botsMachinePillTitle(snapshot, fleet, navigator) { tabs.bots.openFleet(snapshot) } else null,
+                WorkspaceTab.INBOX -> {
+                    { InboxHistoryHeader(navigator) }
+                }
+                WorkspaceTab.LIBRARY -> {
+                    { LibraryTabHeaderTrailing(librarySearch) }
+                }
+            },
+            subRow = if (tab == WorkspaceTab.THREADS && threadsState.isSearchOpen) {
+                {
+                    ThreadsInlineSearchRow(
+                        query = threadsState.searchQuery,
+                        onQueryChange = tabs.threads::updateSearchQuery,
+                        onClear = { tabs.threads.updateSearchQuery("") },
+                        onCancelSearch = tabs.threads::cancelSearch,
+                    )
+                }
+            } else {
+                null
+            },
+            titleSlot = slotTitle ?: when (tab) {
+                WorkspaceTab.BOTS -> botsMachinePillTitle(snapshot, fleet, navigator) { tabs.bots.openFleet(snapshot) }
+                WorkspaceTab.THREADS -> {
+                    {
+                        ThreadsTabHeaderTitle(
+                            connectionState = threadsState.connectionState,
+                            isOffline = threadsState.isOffline,
+                            isLoading = threadsState.isLoading,
+                            hasMachines = threadsState.fleetMachines.isNotEmpty(),
+                        )
+                    }
+                }
+                WorkspaceTab.INBOX -> {
+                    { InboxTabHeaderTitle(count = inboxCount) }
+                }
+                WorkspaceTab.LIBRARY -> null
+            },
         )
     }
     val withHeader: @Composable (WorkspaceTab) -> Unit = { tab ->
@@ -235,6 +295,7 @@ private fun WorkspaceTabBody(
     isPreviewDemoActive: Boolean,
     onTogglePreviewDemo: (() -> Unit)?,
     openThread: (String) -> Unit,
+    librarySearch: LibrarySearchState,
 ) {
     // Entry points whose RN route has no registered screen are hidden (null), never a substitute (pass-3 N1-03).
     // RN's pairing entry is Add Environment over Settings (BotsTabScreen.tsx:768-770).
@@ -258,6 +319,7 @@ private fun WorkspaceTabBody(
         navigator = navigator,
         onSelectLibrarySection = onSelectLibrarySection,
         navigableLibrarySections = navigableLibrarySections,
+        librarySearch = librarySearch,
     )
 }
 
@@ -360,6 +422,10 @@ private fun WorkspaceAccountMenu(
     // Composed after the navigation host, so Back reaches the menu first; it closes the whole menu (:222).
     BackHandler { close() }
     val hosts = snapshot.hosts
+    val openPrCount = snapshot.librarySections
+        .firstOrNull { it.id == LibrarySectionId.PULL_REQUESTS }
+        ?.itemCount
+        ?: 0
     AccountMenuPopover(
         rows = accountMenuRows(navigator::canOpen, hosts.size),
         status = machineStatus(hosts),
@@ -382,6 +448,7 @@ private fun WorkspaceAccountMenu(
             close()
             navigator.navigate(GoatRoute.MediaStudio(host.id))
         },
+        pullRequestsBadge = openPrCount,
     )
 }
 
@@ -421,6 +488,7 @@ internal fun TabContentHost(
     navigator: GoatNavigator,
     onSelectLibrarySection: (LibrarySectionId?) -> Unit,
     navigableLibrarySections: Set<LibrarySectionId>,
+    librarySearch: LibrarySearchState = remember { LibrarySearchState() },
 ) {
     // Tab Pair buttons pass no intent (BotsTabScreen.tsx:939, InboxTabScreen.tsx:917, LibraryTabScreen.tsx:305).
     val pairNoIntent: (() -> Unit)? = onOpenPairing?.let { open -> { open(null) } }
@@ -451,6 +519,6 @@ internal fun TabContentHost(
             viewModel = tabViewModels.inbox,
         )
 
-        WorkspaceTab.LIBRARY -> LibraryDestination(coreClient, remember { LibrarySearchState() })
+        WorkspaceTab.LIBRARY -> LibraryDestination(coreClient, librarySearch)
     }
 }

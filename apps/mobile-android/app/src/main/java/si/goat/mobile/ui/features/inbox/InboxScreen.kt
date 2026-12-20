@@ -134,8 +134,9 @@ fun InboxScreen(
         GoatInboxEmpty(modifier.background(colors.screen))
         return
     }
+    val bottomClearance = si.goat.mobile.ui.workspace.LocalWorkspaceDockClearance.current
     Column(modifier.fillMaxSize().background(colors.screen).verticalScroll(rememberScrollState())
-        .padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomClearance + 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             val countLine = state.count?.let { (kind, value) -> stringResource(when (kind) {
                 InboxCountKind.LOADED -> R.string.inbox_queue_loaded

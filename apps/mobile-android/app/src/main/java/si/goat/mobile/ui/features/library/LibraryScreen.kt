@@ -154,7 +154,8 @@ fun LibraryScreen(
 /** RN features/workspace/LibraryTabScreen.tsx:547-627. */
 @Composable
 private fun LibraryFiles(filtered: List<LibraryProject>, count: Int, machine: String?, remote: Boolean, query: String, loading: Boolean, onPair: (() -> Unit)?, onOpen: ((LibraryProject) -> Unit)?, botClient: GoatBotLibraryClient?, environmentId: String?, connected: Boolean, supportsBotLibrary: Boolean) {
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val bottomClearance = si.goat.mobile.ui.workspace.LocalWorkspaceDockClearance.current
+    LazyColumn(contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottomClearance + 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (loading) items(3) {
             Row(Modifier.fillMaxWidth().height(54.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(Modifier.size(36.dp), shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {}

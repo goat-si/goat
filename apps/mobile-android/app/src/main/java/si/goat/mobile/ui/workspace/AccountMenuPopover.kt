@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -55,6 +57,74 @@ import si.goat.mobile.ui.workspace.chrome.GoatChromeBackdrop
 import si.goat.mobile.ui.components.GoatFloatingSurface
 
 /**
+ * Pure presentation summary matching RN `AccountMenuPopover.tsx:161-173`
+ * (`"No hosts paired"` / `"1 of 1 paired host online"` / `"2 of 3 paired hosts online"`).
+ */
+internal fun formatPairedHostsStatus(
+    onlineCount: Int,
+    totalCount: Int,
+): String {
+    val safeTotal = totalCount.coerceAtLeast(0)
+    val safeOnline = onlineCount.coerceIn(0, safeTotal)
+    return when (safeTotal) {
+        0 -> "No hosts paired"
+        1 -> "$safeOnline of 1 paired host online"
+        else -> "$safeOnline of $safeTotal paired hosts online"
+    }
+}
+
+/**
+ * Pure item list for the Account popover so unit tests can assert RN 1:1 ordering and badges
+ * without booting a Compose hierarchy.
+ */
+internal enum class AccountMenuEntryId {
+    ACCOUNT,
+    PAIRED_HOSTS,
+    PULL_REQUESTS,
+    MEDIA_STUDIO,
+    USAGE,
+    SETTINGS,
+    PAIR_MACHINE,
+}
+
+internal data class AccountMenuEntrySpec(
+    val id: AccountMenuEntryId,
+    val label: String,
+    val badge: String? = null,
+    val group: Int,
+)
+
+internal fun buildAccountMenuEntries(
+    pairedHostCount: Int,
+    openPrCount: Int,
+    canOpenMediaStudio: Boolean,
+): List<AccountMenuEntrySpec> = buildList {
+    add(AccountMenuEntrySpec(AccountMenuEntryId.ACCOUNT, "Account", group = 0))
+    add(
+        AccountMenuEntrySpec(
+            id = AccountMenuEntryId.PAIRED_HOSTS,
+            label = "Paired hosts",
+            badge = pairedHostCount.takeIf { it > 0 }?.toString(),
+            group = 0,
+        ),
+    )
+    add(
+        AccountMenuEntrySpec(
+            id = AccountMenuEntryId.PULL_REQUESTS,
+            label = "Pull requests",
+            badge = openPrCount.takeIf { it > 0 }?.toString(),
+            group = 0,
+        ),
+    )
+    if (canOpenMediaStudio && pairedHostCount > 0) {
+        add(AccountMenuEntrySpec(AccountMenuEntryId.MEDIA_STUDIO, "Media Studio", group = 0))
+    }
+    add(AccountMenuEntrySpec(AccountMenuEntryId.USAGE, "Usage", group = 0))
+    add(AccountMenuEntrySpec(AccountMenuEntryId.SETTINGS, "Settings", group = 1))
+    add(AccountMenuEntrySpec(AccountMenuEntryId.PAIR_MACHINE, "Pair a machine", group = 1))
+}
+
+/**
  * RN `AccountMenuPopover` (AccountMenuPopover.tsx:135-355) in the native iOS app's shape
  * (AccountMenuPopover.swift): a dimmed backdrop and a 310dp floating card under the header, radius 24, with the
  * workspace summary, then the account rows and the Settings rows. [pickingMachine] swaps the rows for RN's
@@ -73,6 +143,7 @@ fun AccountMenuPopover(
     onClose: () -> Unit,
     onRow: (AccountMenuRow) -> Unit,
     onPickMachine: (HostConnectionSummary) -> Unit,
+    pullRequestsBadge: Int = 0,
 ) {
     val colors = GoatTheme.colors
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -91,7 +162,11 @@ fun AccountMenuPopover(
         ) {
             // RN's card is GlassSurface with fallbackClassName "bg-card": opaque card on Android, so the rows under
             // the menu never show through (AccountMenuPopover.tsx:242-244, GlassSurface.tsx:135-136).
-            Column(Modifier.background(colors.card)) {
+            Column(
+                Modifier
+                    .background(color = colors.card)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 MenuHeader(displayName, status)
                 Hairline()
                 if (pickingMachine) {
@@ -109,6 +184,7 @@ fun AccountMenuPopover(
                             rows.primary.forEach { row ->
                                 val badge = when (row) {
                                     AccountMenuRow.PAIRED_HOSTS -> pairedHostsBadge.takeIf { it > 0 }?.toString()
+                                    AccountMenuRow.PULL_REQUESTS -> pullRequestsBadge.takeIf { it > 0 }?.toString()
                                     AccountMenuRow.MEDIA_STUDIO -> mediaStudioBadge
                                     else -> null
                                 }
