@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -22,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.prs.data.ChangeRequestTerminology
@@ -48,6 +50,9 @@ class PullRequestListStateHolder(
     val uiState: StateFlow<PullRequestListUiState> = _uiState.asStateFlow()
     internal val prStore: RustWave2PrStoreAdapter = RustWave2PrStoreAdapter.create()
     private val storeSeq = AtomicLong(1L)
+    private val scopeGeneration = AtomicLong(0L)
+    private val loadMoreGeneration = AtomicLong(0L)
+    private val statsGeneration = AtomicLong(0L)
 
     private var started = false
     private var environmentsLoaded = false
@@ -207,13 +212,18 @@ class PullRequestListStateHolder(
         if (refreshing || !environmentsLoaded) return
         val targets = currentTargets()
         if (targets.isEmpty()) return
+        loadJob?.cancel()
         loadMoreJob?.cancel()
+        statsJob?.cancel()
+        refreshJob?.cancel()
+        val gen = scopeGeneration.incrementAndGet()
+        loadMoreGeneration.incrementAndGet()
+        statsGeneration.incrementAndGet()
         loadMoreError = null
         loadingMore = false
         refreshing = true
         val scopeKey = activeScopeKey
         publish()
-        refreshJob?.cancel()
         refreshJob = scope.launch(dispatcher) {
             try {
                 val connected = targets.filter { it.environment.connected }
@@ -239,7 +249,7 @@ class PullRequestListStateHolder(
                                     )
                                 }
                                 stateMutex.withLock {
-                                    if (activeScopeKey == scopeKey) {
+                                    if (gen == scopeGeneration.get() && activeScopeKey == scopeKey) {
                                         applyTargetResponse(target.environment.id, response, resetExisting = true)
                                         if (response is CoreValueResult.Success && response.value.entries.isNotEmpty()) {
                                             isPending = false
@@ -251,9 +261,9 @@ class PullRequestListStateHolder(
                         }
                     }.awaitAll()
                 }
-                if (activeScopeKey == scopeKey) {
+                if (gen == scopeGeneration.get() && activeScopeKey == scopeKey) {
                     stateMutex.withLock {
-                        if (activeScopeKey == scopeKey) {
+                        if (gen == scopeGeneration.get() && activeScopeKey == scopeKey) {
                             refreshing = false
                             isPending = false
                             publish()
@@ -262,10 +272,14 @@ class PullRequestListStateHolder(
                     hydrateVisibleStats(_uiState.value.entries.take(INITIAL_STATS_WINDOW))
                 }
             } finally {
-                if (activeScopeKey == scopeKey && (refreshing || isPending)) {
-                    refreshing = false
-                    isPending = false
-                    publish()
+                withContext(NonCancellable) {
+                    stateMutex.withLock {
+                        if (gen == scopeGeneration.get() && activeScopeKey == scopeKey && (refreshing || isPending)) {
+                            refreshing = false
+                            isPending = false
+                            publish()
+                        }
+                    }
                 }
             }
         }
@@ -280,6 +294,8 @@ class PullRequestListStateHolder(
         }
         if (continuations.isEmpty()) return
         val scopeKey = activeScopeKey
+        val scopeGen = scopeGeneration.get()
+        val gen = loadMoreGeneration.incrementAndGet()
         loadingMore = true
         loadMoreError = null
         publish()
@@ -302,7 +318,9 @@ class PullRequestListStateHolder(
                                     )
                                 }
                                 stateMutex.withLock {
-                                    if (activeScopeKey != scopeKey) return@withLock
+                                    if (scopeGen != scopeGeneration.get() || gen != loadMoreGeneration.get() || activeScopeKey != scopeKey) {
+                                        return@withLock
+                                    }
                                     val (target, pages, nextInput) = ctx
                                     when (response) {
                                         is CoreValueResult.Failure -> errors.add(response.message)
@@ -331,9 +349,9 @@ class PullRequestListStateHolder(
                         }
                     }.awaitAll()
                 }
-                if (activeScopeKey == scopeKey) {
+                if (scopeGen == scopeGeneration.get() && gen == loadMoreGeneration.get() && activeScopeKey == scopeKey) {
                     stateMutex.withLock {
-                        if (activeScopeKey == scopeKey) {
+                        if (scopeGen == scopeGeneration.get() && gen == loadMoreGeneration.get() && activeScopeKey == scopeKey) {
                             loadingMore = false
                             loadMoreError = errors.joinToString("\n").ifEmpty { null }
                             publish()
@@ -341,9 +359,13 @@ class PullRequestListStateHolder(
                     }
                 }
             } finally {
-                if (activeScopeKey == scopeKey && loadingMore) {
-                    loadingMore = false
-                    publish()
+                withContext(NonCancellable) {
+                    stateMutex.withLock {
+                        if (scopeGen == scopeGeneration.get() && gen == loadMoreGeneration.get() && activeScopeKey == scopeKey && loadingMore) {
+                            loadingMore = false
+                            publish()
+                        }
+                    }
                 }
             }
         }
@@ -522,15 +544,19 @@ class PullRequestListStateHolder(
         val newScopeKey = targets.joinToString("|") { "${it.environment.id}:${it.input}" }
         val scopeChanged = newScopeKey != activeScopeKey
         activeScopeKey = newScopeKey
+        loadJob?.cancel()
+        loadMoreJob?.cancel()
+        refreshJob?.cancel()
+        statsJob?.cancel()
+        val gen = scopeGeneration.incrementAndGet()
+        loadMoreGeneration.incrementAndGet()
+        statsGeneration.incrementAndGet()
+        loadingMore = false
+        loadMoreError = null
+        refreshing = false
         if (resetPages || scopeChanged) {
-            loadJob?.cancel()
-            loadMoreJob?.cancel()
-            refreshJob?.cancel()
             pagesByEnv.clear()
             errorsByEnv.clear()
-            loadingMore = false
-            loadMoreError = null
-            refreshing = false
         }
         val connectedTargets = targets.filter { it.environment.connected }
         if (connectedTargets.isEmpty()) {
@@ -540,7 +566,6 @@ class PullRequestListStateHolder(
         }
         isPending = pagesByEnv.isEmpty()
         publish()
-        loadJob?.cancel()
         loadJob = scope.launch(dispatcher) {
             try {
                 val semaphore = Semaphore(MAX_CONCURRENT_HOST_RPCS)
@@ -558,7 +583,7 @@ class PullRequestListStateHolder(
                                     )
                                 }
                                 stateMutex.withLock {
-                                    if (activeScopeKey == newScopeKey) {
+                                    if (gen == scopeGeneration.get() && activeScopeKey == newScopeKey) {
                                         applyTargetResponse(target.environment.id, response, resetExisting = resetPages)
                                         if (response is CoreValueResult.Success && response.value.entries.isNotEmpty()) {
                                             isPending = false
@@ -570,9 +595,9 @@ class PullRequestListStateHolder(
                         }
                     }.awaitAll()
                 }
-                if (activeScopeKey == newScopeKey) {
+                if (gen == scopeGeneration.get() && activeScopeKey == newScopeKey) {
                     stateMutex.withLock {
-                        if (activeScopeKey == newScopeKey) {
+                        if (gen == scopeGeneration.get() && activeScopeKey == newScopeKey) {
                             isPending = false
                             publish()
                         }
@@ -580,9 +605,13 @@ class PullRequestListStateHolder(
                     hydrateVisibleStats(_uiState.value.entries.take(INITIAL_STATS_WINDOW))
                 }
             } finally {
-                if (activeScopeKey == newScopeKey && isPending) {
-                    isPending = false
-                    publish()
+                withContext(NonCancellable) {
+                    stateMutex.withLock {
+                        if (gen == scopeGeneration.get() && activeScopeKey == newScopeKey && isPending) {
+                            isPending = false
+                            publish()
+                        }
+                    }
                 }
             }
         }
@@ -641,6 +670,8 @@ class PullRequestListStateHolder(
             .filterKeys { envId -> environments.any { it.id == envId && it.connected } }
         if (byEnv.isEmpty()) return
         val scopeKey = activeScopeKey
+        val scopeGen = scopeGeneration.get()
+        val gen = statsGeneration.incrementAndGet()
         statsJob?.cancel()
         statsJob = scope.launch(dispatcher) {
             val semaphore = Semaphore(MAX_CONCURRENT_HOST_RPCS)
@@ -660,7 +691,7 @@ class PullRequestListStateHolder(
                             }
                             if (res is CoreValueResult.Success && res.value.isNotEmpty()) {
                                 stateMutex.withLock {
-                                    if (activeScopeKey == scopeKey) {
+                                    if (scopeGen == scopeGeneration.get() && gen == statsGeneration.get() && activeScopeKey == scopeKey) {
                                         val current = statsCacheByEnv[envId] ?: PullRequestStatsCache()
                                         statsCacheByEnv[envId] = PullRequestListLogic.withAnsweredPullRequestStats(current, res.value)
                                         publish()

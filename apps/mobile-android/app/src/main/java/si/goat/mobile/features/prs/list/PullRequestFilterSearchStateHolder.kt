@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.list
 
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -69,6 +70,7 @@ class PullRequestFilterSearchStateHolder(
     private var failed = false
     private var searchJob: Job? = null
     private var debounceJob: Job? = null
+    private val searchGeneration = AtomicLong(0L)
 
     fun start() {
         if (started) return
@@ -153,6 +155,7 @@ class PullRequestFilterSearchStateHolder(
             includeUpstream = if (controls.includeUpstream) true else null,
             query = queryToSend.ifEmpty { null },
         )
+        val gen = searchGeneration.incrementAndGet()
         waiting = true
         failed = false
         publish()
@@ -176,7 +179,7 @@ class PullRequestFilterSearchStateHolder(
                         }
                     }.awaitAll()
                 }
-                if (sentQuery != queryToSend) return@launch
+                if (gen != searchGeneration.get() || sentQuery != queryToSend) return@launch
                 val values = results.mapNotNull { (it as? CoreValueResult.Success)?.value }
                 val anyFailed = results.any { it is CoreValueResult.Failure }
                 hostedValues = values
@@ -188,7 +191,7 @@ class PullRequestFilterSearchStateHolder(
                 failed = anyFailed
                 publish()
             } finally {
-                if (sentQuery == queryToSend && waiting) {
+                if (gen == searchGeneration.get() && sentQuery == queryToSend && waiting) {
                     waiting = false
                     publish()
                 }

@@ -51,7 +51,9 @@ import si.goat.mobile.features.prs.data.PullRequestListResult
 import si.goat.mobile.features.prs.data.PullRequestMergeability
 import si.goat.mobile.features.prs.data.PullRequestProviderSummary
 import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
 import si.goat.mobile.features.prs.data.PullRequestState
+import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.features.prs.list.InMemoryPullRequestListPreferencesStore
 import si.goat.mobile.features.prs.list.PullRequestFilterSearchStateHolder
 import si.goat.mobile.features.prs.list.PullRequestListStateHolder
@@ -468,6 +470,150 @@ class Beta10KoAndParallel20HostTest {
         assertFalse("loadingMore must clear even when env-02 throws", holder.uiState.value.loadingMore)
         assertEquals("7 non-failing hosts must append page 2 entries (8 + 7 = 15)", 15, holder.uiState.value.entries.size)
         assertTrue(holder.uiState.value.loadMoreError.orEmpty().contains("loadMore boom"))
+    }
+
+    @Test
+    fun pullRequestListStateHolder_sameScopeSupersedingReloadDoesNotClobberIsPending() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val envs = make20Envs().take(4)
+        val firstWaveGate = CompletableDeferred<Unit>()
+        val secondWaveGate = CompletableDeferred<Unit>()
+        val wave = AtomicInteger(1)
+
+        val client = object : GoatCoreClient by PreviewGoatCoreClient() {
+            override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> =
+                CoreValueResult.Success(envs)
+
+            override suspend fun listPullRequests(
+                environmentId: String,
+                input: PullRequestListInput,
+            ): CoreValueResult<PullRequestListResult> {
+                val idx = environmentId.removePrefix("env-").toInt()
+                val myWave = wave.get()
+                if (myWave == 1) {
+                    firstWaveGate.await()
+                } else {
+                    secondWaveGate.await()
+                }
+                return CoreValueResult.Success(
+                    PullRequestListResult(
+                        viewers = mapOf("github.com" to "jun"),
+                        providers = listOf(PullRequestProviderSummary("github.com", "github", true, 1, true, null)),
+                        entries = listOf(makePrEntry(idx, myWave * 100 + idx)),
+                        errors = emptyList(),
+                        truncated = false,
+                        nextCursors = emptyMap(),
+                    ),
+                )
+            }
+        }
+
+        val holder = PullRequestListStateHolder(
+            coreClient = client,
+            preferencesStore = InMemoryPullRequestListPreferencesStore(),
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+        )
+        holder.start()
+        runCurrent()
+        assertTrue("Wave 1 should be pending while blocked", holder.uiState.value.isPending)
+
+        // Supersede wave 1 on the exact same scope via PullRequestRefreshSignals.changed(...).
+        wave.set(2)
+        PullRequestRefreshSignals.changed(PullRequestTarget("env-01", "proj-1", "goat-si/repo-1", 101))
+        runCurrent()
+
+        // Dead wave 1's finally MUST NOT clobber wave 2's isPending=true!
+        assertTrue("Superseded wave 1 finally must NOT clear wave 2 isPending", holder.uiState.value.isPending)
+
+        secondWaveGate.complete(Unit)
+        advanceTimeBy(100)
+        runCurrent()
+        assertFalse(holder.uiState.value.isPending)
+        assertEquals(4, holder.uiState.value.entries.size)
+        assertTrue(holder.uiState.value.entries.all { it.entry.number >= 200 })
+    }
+
+    @Test
+    fun pullRequestListStateHolder_refreshCancelsInFlightLoadJobAndRespectsFourRpcCap() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val envs = make20Envs().take(10)
+        val staleSlowGate = CompletableDeferred<Unit>()
+        val inFlight = AtomicInteger(0)
+        val peak = AtomicInteger(0)
+        val refreshedEnvs = CopyOnWriteArrayList<String>()
+
+        val client = object : GoatCoreClient by PreviewGoatCoreClient() {
+            override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> =
+                CoreValueResult.Success(envs)
+
+            override suspend fun invalidatePullRequests(
+                environmentId: String,
+                ref: PullRequestRef?,
+            ): CoreValueResult<Unit> {
+                refreshedEnvs.add(environmentId)
+                return CoreValueResult.Success(Unit)
+            }
+
+            override suspend fun listPullRequests(
+                environmentId: String,
+                input: PullRequestListInput,
+            ): CoreValueResult<PullRequestListResult> {
+                val cur = inFlight.incrementAndGet()
+                peak.accumulateAndGet(cur, ::max)
+                try {
+                    val idx = environmentId.removePrefix("env-").toInt()
+                    val isRefresh = environmentId in refreshedEnvs
+                    if (!isRefresh && environmentId == "env-01") {
+                        staleSlowGate.await()
+                    }
+                    delay(15)
+                    val number = if (isRefresh) 900 + idx else 100 + idx
+                    return CoreValueResult.Success(
+                        PullRequestListResult(
+                            viewers = mapOf("github.com" to "jun"),
+                            providers = listOf(PullRequestProviderSummary("github.com", "github", true, 1, true, null)),
+                            entries = listOf(makePrEntry(idx, number)),
+                            errors = emptyList(),
+                            truncated = false,
+                            nextCursors = emptyMap(),
+                        ),
+                    )
+                } finally {
+                    inFlight.decrementAndGet()
+                }
+            }
+        }
+
+        val holder = PullRequestListStateHolder(
+            coreClient = client,
+            preferencesStore = InMemoryPullRequestListPreferencesStore(),
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+        )
+        holder.start()
+        advanceTimeBy(300)
+        runCurrent()
+        // 9 fast hosts published while env-01 is still stalled in loadJob.
+        assertEquals(9, holder.uiState.value.entries.size)
+        assertFalse(holder.uiState.value.isPending)
+
+        // User triggers pull-to-refresh while loadJob's env-01 is still stalled!
+        peak.set(0)
+        holder.refresh()
+        advanceTimeBy(300)
+        runCurrent()
+
+        // Complete the old gate AFTER refresh finishes — stale loadJob must have been cancelled and must NOT overwrite #901 with #101!
+        staleSlowGate.complete(Unit)
+        advanceTimeBy(100)
+        runCurrent()
+
+        assertTrue("Refresh cancelling loadJob must stay within Semaphore(4) cap, got peak=${peak.get()}", peak.get() in 2..4)
+        assertFalse(holder.uiState.value.refreshing)
+        assertEquals(10, holder.uiState.value.entries.size)
+        val env1Entry = holder.uiState.value.entries.first { it.environmentId == "env-01" }
+        assertEquals("Stale pre-refresh loadJob must NOT overwrite refreshed env-01 (#901)", 901, env1Entry.entry.number)
     }
 
     @Test
