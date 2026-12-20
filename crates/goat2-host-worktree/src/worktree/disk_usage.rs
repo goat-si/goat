@@ -382,4 +382,26 @@ mod tests {
         forget(&root);
         assert_eq!(cached(&root), None);
     }
+
+    #[test]
+    fn an_out_of_time_measurement_is_not_rewalked_during_the_cooldown() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        for index in 0..600 {
+            std::fs::write(root.join(format!("f{index}")), b"x").unwrap();
+        }
+
+        let limits = Limits {
+            max_entries: 1_000_000,
+            deadline: Some(Instant::now()),
+        };
+        assert_eq!(measure_and_remember(&root, &limits), Err(Incomplete::OutOfTime));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            measure_and_remember(&root, &limits),
+            Err(Incomplete::OutOfTime),
+            "the cached bound result avoids a second walk"
+        );
+    }
 }

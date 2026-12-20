@@ -280,6 +280,19 @@ mod tests {
     }
 
     #[test]
+    fn busy_activity_clears_a_recheck_deadline_before_the_next_turn() {
+        let now = Instant::now();
+        let mut watch = TerminalWatch::new(RECHECK, false);
+        let (generation, _) = watch.due(true, "own", now).unwrap();
+        watch.answered(generation, &[("own".into(), Terminals::Running)], now);
+        assert_eq!(watch.deadline(), Some(now + RECHECK));
+
+        assert_eq!(watch.due(false, "own", now + RECHECK), None);
+        assert_eq!(watch.deadline(), None);
+        assert!(watch.due(true, "own", now + RECHECK).is_some());
+    }
+
+    #[test]
     fn subagent_threads_are_asked_too_and_an_unloaded_one_is_forgotten() {
         let now = Instant::now();
         let mut watch = TerminalWatch::new(RECHECK, false);
