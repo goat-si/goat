@@ -42,7 +42,17 @@ export function BotChatTabs({ bot, activeThreadId, target }: {
     }
     if (machine) poolMainReaderFor(client).refresh();
     if (action.op === "close") rememberBotChat(chatKey, chatAfterClose(bot, action.threadId, activeThreadId));
-    else if (r.value?.threadId) rememberBotChat(chatKey, r.value.threadId);
+    else if (r.value?.threadId) {
+      rememberBotChat(chatKey, r.value.threadId);
+      if (action.op === "open" && typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          const editor =
+            document.querySelector<HTMLElement>('[data-bot-chat-column] [data-goat2-composer-editor="true"]') ??
+            document.querySelector<HTMLElement>('[data-bot-chat-column] [data-testid="composer-editor"]');
+          editor?.focus();
+        });
+      }
+    }
   };
   const rename = async (threadId: string, title: string) => {
     const r = await client.command({ type: "rename_thread", threadId, title, ...(machine ? { machine } : {}) });
