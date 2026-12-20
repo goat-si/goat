@@ -133,7 +133,7 @@ public enum RustRichMarkdownNodeKindDTO: Sendable, Equatable {
     case table(alignments: [MarkdownTableAlignment], header: [RustRichMarkdownTextDTO], rows: [[RustRichMarkdownTextDTO]])
     case thematicBreak
     case mathBlock(tex: String)
-    case details(summary: String, open: Bool)
+    case details(summary: String, summaryText: RustRichMarkdownTextDTO? = nil, open: Bool)
 }
 
 /// Platform-independent mirror of `FfiRichMarkdownBlockNode`.
@@ -193,6 +193,7 @@ public struct RustRichMarkdownParsedDocument: Sendable, Equatable {
     public let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]]
     public let inlineSpansByBlockID: [Int: [MarkdownInlineSpan]]
     public let listItemSpansByBlockID: [Int: [[MarkdownInlineSpan]]]
+    public let listItemMarkersByBlockID: [Int: [String]]
     public let tableCellSpansByBlockID: [Int: RustRichTableCellSpans]
     public let detailsChildBlocksByBlockID: [Int: [MarkdownBlock]]
     public let blockquoteAlertByBlockID: [Int: RustGithubAlertKind]
@@ -203,6 +204,7 @@ public struct RustRichMarkdownParsedDocument: Sendable, Equatable {
         tableAlignmentsByBlockID: [:],
         inlineSpansByBlockID: [:],
         listItemSpansByBlockID: [:],
+        listItemMarkersByBlockID: [:],
         tableCellSpansByBlockID: [:],
         detailsChildBlocksByBlockID: [:],
         blockquoteAlertByBlockID: [:],

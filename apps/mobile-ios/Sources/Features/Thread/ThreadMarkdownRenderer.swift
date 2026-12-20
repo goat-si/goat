@@ -199,12 +199,16 @@ public struct ThreadMarkdownRendererView: View {
 
                 case .nestedBulletList(let id, let items):
                     let itemSpans = rustDoc?.listItemSpansByBlockID[id]
+                    let itemMarkers = rustDoc?.listItemMarkersByBlockID[id]
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
+                            let marker = itemMarkers.flatMap { offset < $0.count ? $0[offset] : nil }
+                                ?? (item.indentLevel % 2 == 0 ? "•" : "◦")
                             HStack(alignment: .top, spacing: 6) {
-                                Text(item.indentLevel % 2 == 0 ? "•" : "◦")
+                                Text(marker)
                                     .font(ThreadRNFeedStyle.bodyFont)
                                     .foregroundStyle(palette.foregroundMuted.color)
+                                    .goatTabularDigits()
                                 ThreadInlineProseView(
                                     source: item.text,
                                     precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
@@ -243,10 +247,16 @@ public struct ThreadMarkdownRendererView: View {
 
                 case .nestedOrderedList(let id, let items):
                     let itemSpans = rustDoc?.listItemSpansByBlockID[id]
+                    let itemMarkers = rustDoc?.listItemMarkersByBlockID[id]
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
+                            let fallbackMarker = item.number > 0
+                                ? "\(item.number)."
+                                : (item.indentLevel % 2 == 0 ? "•" : "◦")
+                            let marker = itemMarkers.flatMap { offset < $0.count ? $0[offset] : nil }
+                                ?? fallbackMarker
                             HStack(alignment: .top, spacing: 6) {
-                                Text("\(item.number).")
+                                Text(marker)
                                     .font(ThreadRNFeedStyle.bodyFont)
                                     .foregroundStyle(palette.foregroundMuted.color)
                                     .goatTabularDigits()
@@ -338,6 +348,7 @@ public struct ThreadMarkdownRendererView: View {
                             tableAlignmentsByBlockID: doc.tableAlignmentsByBlockID,
                             inlineSpansByBlockID: doc.inlineSpansByBlockID,
                             listItemSpansByBlockID: doc.listItemSpansByBlockID,
+                            listItemMarkersByBlockID: doc.listItemMarkersByBlockID,
                             tableCellSpansByBlockID: doc.tableCellSpansByBlockID,
                             detailsChildBlocksByBlockID: doc.detailsChildBlocksByBlockID,
                             blockquoteAlertByBlockID: doc.blockquoteAlertByBlockID,
@@ -346,6 +357,7 @@ public struct ThreadMarkdownRendererView: View {
                     }
                     MarkdownDetailsFoldView(
                         summary: summary,
+                        summarySpans: rustDoc?.inlineSpansByBlockID[id],
                         bodyMarkdown: body,
                         childDocument: childDocument,
                         initiallyOpen: initiallyOpen,
@@ -416,6 +428,7 @@ public enum MarkdownTableColumnLayout {
 private struct MarkdownDetailsFoldView: View {
     @Environment(\.goatPalette) private var palette
     let summary: String
+    let summarySpans: [MarkdownInlineSpan]?
     let bodyMarkdown: String
     let childDocument: RustRichMarkdownParsedDocument?
     let insideBorderedSurface: Bool
@@ -424,6 +437,7 @@ private struct MarkdownDetailsFoldView: View {
 
     init(
         summary: String,
+        summarySpans: [MarkdownInlineSpan]? = nil,
         bodyMarkdown: String,
         childDocument: RustRichMarkdownParsedDocument? = nil,
         initiallyOpen: Bool,
@@ -431,6 +445,7 @@ private struct MarkdownDetailsFoldView: View {
         onOpenThreadReference: ((String) -> Void)?
     ) {
         self.summary = summary
+        self.summarySpans = summarySpans
         self.bodyMarkdown = bodyMarkdown
         self.childDocument = childDocument
         self.insideBorderedSurface = insideBorderedSurface
@@ -450,6 +465,7 @@ private struct MarkdownDetailsFoldView: View {
                         .frame(width: 14)
                     ThreadInlineProseView(
                         source: summary,
+                        precomputedSpans: summarySpans,
                         baseFont: GoatTokens.Typography.sectionTitle,
                         baseColor: palette.foreground.color,
                         lineSpacing: 2,

@@ -17,7 +17,7 @@ struct SettingsBotFace: View {
 
     var body: some View {
         if let preset = BotFaceResolvedPresentation.resolvePreset(avatar) {
-            let resolvedColor = color.flatMap { BotFaceResolvedPresentation.resolveColorHex($0, botID: botID) }
+            let resolvedColor = BotFaceResolvedPresentation.resolveExplicitColorHex(color)
                 ?? (botID.isEmpty ? "#18181B" : BotFaceContractBridge.deriveBotFace(botID: botID).colorHex)
             BotPresetFace(preset: preset, colorHex: resolvedColor, size: size)
         } else {

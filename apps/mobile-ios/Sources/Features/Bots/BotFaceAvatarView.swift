@@ -252,7 +252,7 @@ public enum BotFaceResolvedPresentation: Sendable, Equatable {
         resolveExplicitColorHex(rawColor) ?? BotFaceContractBridge.deriveBotFace(botID: botID).colorHex
     }
 
-    private static func resolveExplicitColorHex(_ rawColor: String?) -> String? {
+    static func resolveExplicitColorHex(_ rawColor: String?) -> String? {
         guard let rawColor else { return nil }
         let trimmed = rawColor.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }

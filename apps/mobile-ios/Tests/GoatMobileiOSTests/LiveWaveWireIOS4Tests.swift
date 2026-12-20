@@ -305,4 +305,59 @@ final class LiveWaveWireIOS4Tests: XCTestCase {
         let inlineSource = try readSource("Features/Thread/ThreadInlineMarkdownRenderer.swift")
         XCTAssertTrue(inlineSource.contains("RustRichMarkdownBridge.parseInlineSpansCached("))
     }
+
+    func testCGateRegressionsDetailsSummarySpansMixedListsCodeBlockInfoAndStreamingRecovery() throws {
+        // P1-1: <details><summary> inline formatting preserved in inlineSpansByBlockID
+        let summaryText = RustRichMarkdownTextDTO(
+            text: "Bold code",
+            runs: [
+                .init(kind: .text, style: RustRichMarkdownStyle.strong, linkIndex: nil, imageIndex: nil, mathIndex: nil, byteStart: 0, byteEnd: 4),
+                .init(kind: .text, style: 0, linkIndex: nil, imageIndex: nil, mathIndex: nil, byteStart: 4, byteEnd: 5),
+                .init(kind: .code, style: RustRichMarkdownStyle.code, linkIndex: nil, imageIndex: nil, mathIndex: nil, byteStart: 5, byteEnd: 9),
+            ],
+            links: [],
+            mathRanges: []
+        )
+        // P1-4: Mixed ordered -> unordered nested list + code block child inside blockquote & list item
+        let mixedDoc = RustRichMarkdownDocumentDTO(blocks: [
+            .init(id: 10, nodes: [
+                .init(parent: nil, depth: 0, kind: .details(summary: "Bold code", summaryText: summaryText, open: false)),
+                .init(parent: 0, depth: 1, kind: .paragraph(text: .init(text: "body", runs: [], links: [], mathRanges: []))),
+            ]),
+            .init(id: 11, nodes: [
+                .init(parent: nil, depth: 0, kind: .listBlock(ordered: true, start: 1)),
+                .init(parent: 0, depth: 1, kind: .listItem(taskChecked: nil)),
+                .init(parent: 1, depth: 2, kind: .paragraph(text: .init(text: "Parent", runs: [], links: [], mathRanges: []))),
+                .init(parent: 1, depth: 2, kind: .listBlock(ordered: false, start: 1)),
+                .init(parent: 3, depth: 3, kind: .listItem(taskChecked: nil)),
+                .init(parent: 4, depth: 4, kind: .paragraph(text: .init(text: "Child", runs: [], links: [], mathRanges: []))),
+                .init(parent: 4, depth: 4, kind: .codeBlock(language: "sh", code: "echo hi", fenceClosed: true)),
+            ]),
+            .init(id: 12, nodes: [
+                .init(parent: nil, depth: 0, kind: .blockQuote(alert: .note)),
+                .init(parent: 0, depth: 1, kind: .codeBlock(language: "swift", code: "let ok = true", fenceClosed: true)),
+            ]),
+        ])
+
+        let projected = RustRichMarkdownBridge.project(document: mixedDoc, preserveSoftBreaks: true)
+        XCTAssertEqual(projected.inlineSpansByBlockID[10], [.bold("Bold"), .text(" "), .inlineCode("code")])
+        XCTAssertEqual(projected.listItemMarkersByBlockID[11], ["1.", "◦"], "Nested bullet inside ordered list must use bullet marker, never '0.'")
+        let childSpans = projected.listItemSpansByBlockID[11]?[1] ?? []
+        XCTAssertTrue(childSpans.contains(.inlineCode("echo hi")), "Code block inside list item must not be silently dropped")
+        let quotedSpans = projected.inlineSpansByBlockID[12] ?? []
+        XCTAssertTrue(quotedSpans.contains(.inlineCode("let ok = true")), "Code block inside blockquote must not be silently dropped")
+
+        // P1-2 & P1-3 source contracts: CodeBlock preserves info + fenced check, StreamingMarkdownBridge recovers via rebuildSessionAndProject
+        let bridgeSource = try readSource("Features/Markdown/RustRichMarkdownBridge.swift")
+        XCTAssertTrue(bridgeSource.contains("fenceClosed: !fenced || fenceClosed"))
+        XCTAssertTrue(bridgeSource.contains("trimmedInfo.isEmpty ? language : trimmedInfo"))
+        XCTAssertTrue(bridgeSource.contains("rebuildSessionAndProject("))
+        XCTAssertTrue(bridgeSource.contains("mapFFIDocument(rich, sourceMarkdown: buffer)"))
+
+        // P2-1: Explicit color resolution returns nil for empty/invalid color so SettingsBotFace fallback is consistent
+        XCTAssertNil(BotFaceResolvedPresentation.resolveExplicitColorHex(nil))
+        XCTAssertNil(BotFaceResolvedPresentation.resolveExplicitColorHex(""))
+        XCTAssertNil(BotFaceResolvedPresentation.resolveExplicitColorHex("not-a-color"))
+        XCTAssertEqual(BotFaceResolvedPresentation.resolveExplicitColorHex("dusk"), "#7259D6")
+    }
 }
