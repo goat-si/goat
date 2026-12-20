@@ -1,0 +1,540 @@
+import Foundation
+
+extension LiveGoatCoreClientFrames {
+    func handleInboundFrame(
+        environmentID: String,
+        socketID: String = "",
+        rawJSON: String,
+        preParsedRoot: [String: Any]? = nil,
+        machineNameLookup: (String) -> String
+    ) {
+        let root: [String: Any]
+        if let preParsedRoot {
+            root = preParsedRoot
+        } else {
+            lock.withLock { _perfFallbackJSONParseCount += 1 }
+            guard let parsed = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return }
+            root = parsed
+        }
+        guard let frameType = root["type"] as? String else {
+            return
+        }
+        if frameType != "phone_hello" {
+            memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
+            livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
+        }
+        var workspaceChangedImmediate = botSettings.handleFrame(frameType, root: root, environmentID: environmentID)
+        var workspaceChangedBurst = false
+        var changedThreadsToNotify: [(environmentID: String, rawThreadID: String)] = []
+        var cardsCaughtUpEnv: String?
+        switch frameType {
+        case "phone_hello":
+            let reportedEnv = (root["environmentId"] as? String) ?? ""
+            let label = (root["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            GoatCoreLog.info("Received phone_hello env=\(environmentID) reportedEnv=\(reportedEnv) label=\(label)")
+            if !label.isEmpty { lock.withLock { hostLabelsByEnv[environmentID] = label } }
+            if let phoneID = (root["phoneId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !phoneID.isEmpty {
+                lock.withLock { phoneIDByEnv[environmentID] = phoneID }
+            }
+            if let nodeID = (root["nodeId"] as? String) ?? (reportedEnv.isEmpty ? nil : reportedEnv),
+               MobileWireRoutingBridge.isValidHostEnvironmentID(nodeID) {
+                catalog.recordLocalNodeID(nodeID, forTransport: environmentID)
+            }
+            let helloObj = root["hello"] as? [String: Any]
+            let capabilities = (root["capabilities"] as? [String]) ?? (helloObj?["capabilities"] as? [String]) ?? []
+            lock.withLock {
+                phoneAlertsSupportedByEnv[environmentID] = capabilities.contains("phone_alerts/1")
+            }
+            catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
+            if let pushObj = root["push"] as? [String: Any],
+               let baseURL = (pushObj["baseUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue,
+               let accountID = (pushObj["accountId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue {
+                let entitlement = (pushObj["entitlement"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                onPushTargetUpdated?(environmentID, HostPushTarget(baseURL: baseURL, accountID: accountID, entitlement: entitlement))
+            }
+            // Promote socketIDByEnv via onPhoneHello BEFORE notifying livePreview/memory consumers so
+            // reconnect handlers never race against an unpromoted pendingSocketIDByEnv.
+            onPhoneHello?(environmentID, socketID)
+            memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
+            livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
+            memory.notifyAccessChanged(environmentID)
+            workspaceChangedImmediate = true
+
+        case "projects":
+            handleProjectsFrame(root, environmentID: environmentID)
+            catalog.updateProjects(from: root, environmentID: environmentID)
+            workspaceChangedImmediate = true
+
+        case "providers":
+            catalog.updateProviders(from: root, environmentID: environmentID)
+            if threadList.updateProviders(from: root, environmentID: environmentID) {
+                backPatchProviderDrivers(for: environmentID)
+            }
+            receiveProviderAccounts(root, environmentID: environmentID, socketID: socketID, label: machineNameLookup(environmentID))
+            workspaceChangedImmediate = true
+
+        case "fleet":
+            catalog.updateFleet(from: root, transportEnvironmentID: environmentID)
+            onOfflineSummaryInvalidated?()
+            workspaceChangedImmediate = true
+
+        case "fleet_summary":
+            catalog.updateFleetSummary(from: root, transportEnvironmentID: environmentID)
+            workspaceChangedImmediate = true
+
+        case "fleet_delta":
+            catalog.updateFleetDelta(from: root, transportEnvironmentID: environmentID)
+            onOfflineSummaryInvalidated?()
+            workspaceChangedImmediate = true
+
+        case "bot_upsert":
+            if botSettings.handleFrame("bot_changed", root: root, environmentID: environmentID) {
+                workspaceChangedImmediate = true
+            }
+
+        case "bot_delete":
+            if botSettings.handleFrame("bot_removed", root: root, environmentID: environmentID) {
+                workspaceChangedImmediate = true
+            }
+
+        case "bot_profiles":
+            let list = (root["bots"] as? [[String: Any]]) ?? (root["profiles"] as? [[String: Any]]) ?? []
+            for botObj in list { botSettings.upsertBotProfileObject(environmentID: environmentID, botObject: botObj) }
+            if !list.isEmpty { workspaceChangedImmediate = true }
+
+        case "host_status":
+            threadList.updateHostStatus(from: root, environmentID: environmentID)
+            catalog.updatePoolOwner(from: root, environmentID: environmentID)
+            catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
+            workspaceChangedImmediate = true
+
+        case "cards_reset":
+            let rawRemoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let canonicalRemote = rawRemoteNode.isEmpty
+                ? ""
+                : (catalog.transportEnvironmentID(forLocalNodeID: rawRemoteNode) ?? rawRemoteNode)
+            let (removedKeys, surviving): ([String], [(scopedID: String, record: LiveThreadCardLifecycleRecord)]) = lock.withLock {
+                var removed: [String] = []
+                if canonicalRemote.isEmpty {
+                    removed = Array((cardsByEnv.removeValue(forKey: environmentID) ?? [:]).keys)
+                    lifecyclesByTransportAndScoped.removeValue(forKey: environmentID)
+                } else {
+                    if let current = cardsByEnv[environmentID] {
+                        removed = current.compactMap { ($0.value.summary.machineID == canonicalRemote || $0.value.summary.machineID == rawRemoteNode) ? $0.key : nil }
+                        cardsByEnv[environmentID] = current.filter {
+                            $0.value.summary.machineID != canonicalRemote && $0.value.summary.machineID != rawRemoteNode
+                        }
+                    }
+                    if var transportLife = lifecyclesByTransportAndScoped[environmentID] {
+                        for key in removed { transportLife.removeValue(forKey: key) }
+                        lifecyclesByTransportAndScoped[environmentID] = transportLife
+                    }
+                }
+                let survivors = removed.compactMap { scoped in
+                    winningLifecycleLocked(forScopedID: scoped).map { (scoped, $0.record) }
+                }
+                return (removed, survivors)
+            }
+            let survivorKeys = Set(surviving.map(\.scopedID))
+            for key in removedKeys where !survivorKeys.contains(key) {
+                threadList.removeLifecycle(forScopedID: key)
+            }
+            for item in surviving {
+                threadList.recordLifecycle(item.record, forScopedID: item.scopedID)
+            }
+            workspaceChangedBurst = true
+
+        case "card_changed":
+            if let card = root["card"] as? [String: Any] {
+                changedThreadsToNotify = upsertCards([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
+                workspaceChangedBurst = true
+            }
+
+        case "cards_changed":
+            if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
+                changedThreadsToNotify = upsertCards(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
+                workspaceChangedBurst = true
+            }
+
+        case "card_removed":
+            if let threadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !threadID.isEmpty {
+                let rawTargetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+                let canonicalEnv = rawTargetEnv.flatMap { catalog.transportEnvironmentID(forLocalNodeID: $0) }
+                    ?? rawTargetEnv
+                    ?? environmentID
+                let scoped = HostScopedThreadID.format(environmentID: canonicalEnv, threadID: threadID)
+                let survivingWinner: LiveThreadCardLifecycleRecord? = lock.withLock {
+                    _ = cardsByEnv[environmentID]?.removeValue(forKey: scoped)
+                    _ = lifecyclesByTransportAndScoped[environmentID]?.removeValue(forKey: scoped)
+                    if let rawTargetEnv, rawTargetEnv != canonicalEnv {
+                        let legacyScoped = HostScopedThreadID.format(environmentID: rawTargetEnv, threadID: threadID)
+                        _ = cardsByEnv[environmentID]?.removeValue(forKey: legacyScoped)
+                        _ = lifecyclesByTransportAndScoped[environmentID]?.removeValue(forKey: legacyScoped)
+                    }
+                    return winningLifecycleLocked(forScopedID: scoped)?.record
+                }
+                if let survivingWinner {
+                    threadList.recordLifecycle(survivingWinner, forScopedID: scoped)
+                } else {
+                    threadList.removeLifecycle(forScopedID: scoped)
+                    catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
+                }
+                workspaceChangedBurst = true
+            }
+
+        case "cards_caught_up":
+            let count = lock.withLock { () -> Int in
+                cardsCaughtUpEnvs.insert(environmentID)
+                return cardsByEnv[environmentID]?.count ?? 0
+            }
+            GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
+            onOfflineSummaryInvalidated?()
+            workspaceChangedImmediate = true
+            cardsCaughtUpEnv = environmentID
+
+        case "inbox":
+            handleInboxFrame(root, environmentID: environmentID, machineNameLookup: machineNameLookup)
+            workspaceChangedImmediate = true
+
+        case "thread_event", "thread_event_batch", "thread_reset", "thread_caught_up", "item_started":
+            if let (targetEnv, rawThreadID) = Self.extractThreadFrameTarget(from: root, environmentID: environmentID) {
+                if frameType == "thread_event", let line = root["line"] as? [String: Any] {
+                    registerInlineRequestTargets(in: [line], environmentID: targetEnv, rawThreadID: rawThreadID)
+                } else if frameType == "thread_event_batch", let lines = root["lines"] as? [[String: Any]] {
+                    registerInlineRequestTargets(in: lines, environmentID: targetEnv, rawThreadID: rawThreadID)
+                }
+                onThreadChanged?(targetEnv, rawThreadID)
+            }
+
+        case "notification_dismissed":
+            if let threadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !threadID.isEmpty,
+               let seq = LiveGoatCoreClientProjections.uint64Value(root["sequence"]),
+               let rawReason = (root["reason"] as? String)?.lowercased(),
+               let reason = HostNotificationDismissEvent.Reason(rawValue: rawReason) {
+                let requestID = (root["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+                let openAsks = UInt32(clamping: LiveGoatCoreClientProjections.uint64Value(root["threadOpenAsks"]) ?? 0)
+                let badgeCount = LiveGoatCoreClientProjections.uint64Value(root["badgeCount"]).map { UInt32(clamping: $0) }
+                let event = HostNotificationDismissEvent(
+                    environmentID: environmentID,
+                    sequence: seq,
+                    threadID: threadID,
+                    requestID: requestID,
+                    reason: reason,
+                    threadOpenAsks: openAsks,
+                    badgeCount: badgeCount
+                )
+                onNotificationDismissed?(environmentID, socketID, event)
+            }
+
+        case "phone_alert":
+            handlePhoneAlertFrame(root, environmentID: environmentID, socketID: socketID)
+
+        case "temporary_web_session_alert":
+            handleTemporaryWebSessionAlertFrame(root, environmentID: environmentID)
+
+        case "error":
+            let code = (root["code"] as? String) ?? "unknown"
+            let msg = (root["message"] as? String) ?? ""
+            let reqID = (root["reqId"] as? String) ?? ""
+            let subID = (root["subId"] as? String) ?? ""
+            GoatCoreLog.warning("Host error frame env=\(environmentID) code=\(code) reqId=\(reqID) subId=\(subID) msg=\(msg)")
+
+        default:
+            break
+        }
+        if workspaceChangedImmediate {
+            onWorkspaceChanged?()
+        } else if workspaceChangedBurst {
+            if let burst = onWorkspaceChangedBurst {
+                burst()
+            } else {
+                onWorkspaceChanged?()
+            }
+        }
+        if let cardsCaughtUpEnv {
+            onCardsCaughtUp?(cardsCaughtUpEnv)
+        }
+        for changed in changedThreadsToNotify {
+            if shouldNotifyCardThreadChanged?(changed.environmentID, changed.rawThreadID) ?? true {
+                onThreadChanged?(changed.environmentID, changed.rawThreadID)
+            }
+        }
+    }
+
+    private static func extractThreadFrameTarget(
+        from root: [String: Any],
+        environmentID: String
+    ) -> (environmentID: String, rawThreadID: String)? {
+        guard let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawThreadID.isEmpty else {
+            return nil
+        }
+        let remoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+        let targetEnv = remoteNode.flatMap { MobileWireRoutingBridge.isValidHostEnvironmentID($0) ? $0 : nil } ?? environmentID
+        return (targetEnv, rawThreadID)
+    }
+
+    private func handlePhoneAlertFrame(_ root: [String: Any], environmentID: String, socketID: String) {
+        guard let event = HostPhoneAlertEvent.parse(from: root, environmentID: environmentID) else {
+            return
+        }
+        let dedupKey = "\(environmentID)\u{0000}\(event.eventID)"
+        let (accepted, handler): (Bool, (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)?) = lock.withLock {
+            guard seenPhoneAlertKeys.insert(dedupKey).inserted else { return (false, nil) }
+            seenPhoneAlertOrder.append(dedupKey)
+            if seenPhoneAlertOrder.count > Self.maxAlertDedupEntries {
+                let evicted = seenPhoneAlertOrder.removeFirst()
+                seenPhoneAlertKeys.remove(evicted)
+            }
+            if let existing = _onPhoneAlert {
+                return (true, existing)
+            }
+            bufferedPhoneAlerts.append((environmentID, socketID, event))
+            if bufferedPhoneAlerts.count > Self.maxBufferedPhoneAlerts {
+                bufferedPhoneAlerts.removeFirst(bufferedPhoneAlerts.count - Self.maxBufferedPhoneAlerts)
+            }
+            return (true, nil)
+        }
+        guard accepted else { return }
+        handler?(environmentID, socketID, event)
+        NotificationCenter.default.post(
+            name: .goatLivePhoneAlert,
+            object: nil,
+            userInfo: ["event": event]
+        )
+    }
+
+    private func handleTemporaryWebSessionAlertFrame(_ root: [String: Any], environmentID: String) {
+        let payload = (root["alert"] as? [String: Any]) ?? root
+        guard let sessionID = (payload["sessionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue,
+              let origin = (payload["origin"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue,
+              let createdAt = (payload["createdAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue,
+              let expiresAt = (payload["expiresAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue else {
+            return
+        }
+        let dedupKey = "\(environmentID)\u{0000}\(sessionID)"
+        let accepted: Bool = lock.withLock {
+            guard seenTempWebAlertKeys.insert(dedupKey).inserted else { return false }
+            seenTempWebAlertOrder.append(dedupKey)
+            if seenTempWebAlertOrder.count > Self.maxAlertDedupEntries {
+                let evicted = seenTempWebAlertOrder.removeFirst()
+                seenTempWebAlertKeys.remove(evicted)
+            }
+            return true
+        }
+        guard accepted else { return }
+        let browserLabel = (payload["browserLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+        let ipRegion = (payload["ipRegion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+        let alert = HostTemporaryWebSessionAlertEvent(
+            environmentID: environmentID,
+            sessionID: sessionID,
+            origin: origin,
+            browserLabel: browserLabel,
+            ipRegion: ipRegion,
+            createdAt: createdAt,
+            expiresAt: expiresAt
+        )
+        onTemporaryWebSessionAlert?(environmentID, alert)
+        NotificationCenter.default.post(
+            name: .goatLiveTemporaryWebSessionAlert,
+            object: nil,
+            userInfo: ["alert": alert]
+        )
+    }
+
+    private func registerInlineRequestTargets(in lines: [[String: Any]], environmentID: String, rawThreadID: String) {
+        for line in lines {
+            if let reqID = (line["requestId"] as? String)?.nonEmptyFrameValue {
+                recordThreadRequestTarget(requestID: reqID, environmentID: environmentID, threadID: rawThreadID)
+            }
+            if let nested = line["item"] as? [String: Any],
+               let reqID = (nested["requestId"] as? String)?.nonEmptyFrameValue {
+                recordThreadRequestTarget(requestID: reqID, environmentID: environmentID, threadID: rawThreadID)
+            }
+        }
+    }
+
+    private func handleProjectsFrame(_ root: [String: Any], environmentID: String) {
+        guard let projects = root["projects"] as? [[String: Any]] else { return }
+        var map: [String: LiveProjectRecord] = [:]
+        for project in projects {
+            guard let id = (project["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue else { continue }
+            let rawTitle = (project["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+                ?? (project["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+            let cleanTitle = rawTitle.flatMap { Self.looksLikeUUID($0) ? nil : $0 }
+            let rootPath = (project["workspaceRoot"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+                ?? (project["root"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+            map[id] = LiveProjectRecord(title: cleanTitle, workspaceRoot: rootPath)
+        }
+        lock.withLock {
+            projectsByEnv[environmentID] = map
+            guard var envCards = cardsByEnv[environmentID] else { return }
+            var changed = false
+            for (key, entry) in envCards {
+                guard let pid = entry.metadata.projectID, let proj = map[pid] else { continue }
+                let s = entry.summary
+                let joinedTitle = proj.title ?? s.projectTitle
+                let joinedRoot = proj.workspaceRoot ?? s.projectWorkspaceRoot
+                guard joinedTitle != s.projectTitle || joinedRoot != s.projectWorkspaceRoot else { continue }
+                let updated = s.copying(
+                    projectName: joinedTitle ?? "",
+                    projectTitle: joinedTitle,
+                    projectWorkspaceRoot: joinedRoot
+                )
+                let nextMeta = LiveThreadCardMetadata(
+                    projectID: entry.metadata.projectID,
+                    workspaceRoot: entry.metadata.workspaceRoot ?? joinedRoot,
+                    currentBranch: entry.metadata.currentBranch,
+                    sideChatOfThreadID: entry.metadata.sideChatOfThreadID,
+                    latestAnswerExcerpt: entry.metadata.latestAnswerExcerpt,
+                    activeRunStartedAt: entry.metadata.activeRunStartedAt,
+                    engine: entry.metadata.engine
+                )
+                envCards[key] = CardEntry(
+                    summary: updated,
+                    updatedMs: entry.updatedMs,
+                    appliedSeq: entry.appliedSeq,
+                    activeRunID: entry.activeRunID,
+                    metadata: nextMeta,
+                    isDirect: entry.isDirect,
+                    transportEnvironmentID: entry.transportEnvironmentID,
+                    pinOrderKey: entry.pinOrderKey
+                )
+                changed = true
+            }
+            if changed {
+                cardsByEnv[environmentID] = envCards
+            }
+        }
+    }
+
+    @discardableResult
+    private func upsertCards(
+        _ cards: [[String: Any]],
+        environmentID: String,
+        machineNameLookup: (String) -> String
+    ) -> [(environmentID: String, rawThreadID: String)] {
+        let (cachedLabel, projects) = lock.withLock {
+            (hostLabelsByEnv[environmentID], projectsByEnv[environmentID] ?? [:])
+        }
+        let defaultName = cachedLabel ?? machineNameLookup(environmentID)
+        var parsed: [(key: String, entry: CardEntry, lifecycle: LiveThreadCardLifecycleRecord)] = []
+        parsed.reserveCapacity(cards.count)
+        for obj in cards {
+            if let item = parseThreadCard(
+                obj, environmentID: environmentID, defaultEnvName: defaultName, projects: projects
+            ) {
+                parsed.append(item)
+            }
+        }
+        guard !parsed.isEmpty else { return [] }
+        let (changedThreads, winningLifecycles) = lock.withLock {
+            () -> ([(environmentID: String, rawThreadID: String)], [(scopedID: String, record: LiveThreadCardLifecycleRecord)]) in
+            var envCards = cardsByEnv[environmentID] ?? [:]
+            var transportLifecycles = lifecyclesByTransportAndScoped[environmentID] ?? [:]
+            var changed: [(environmentID: String, rawThreadID: String)] = []
+            var winners: [(scopedID: String, record: LiveThreadCardLifecycleRecord)] = []
+            for item in parsed {
+                let previous = envCards[item.key]
+                envCards[item.key] = item.entry
+                transportLifecycles[item.key] = TransportLifecycleEntry(
+                    record: item.lifecycle,
+                    isDirect: item.entry.isDirect,
+                    appliedSeq: item.entry.appliedSeq,
+                    updatedMs: item.entry.updatedMs,
+                    transportEnvironmentID: environmentID
+                )
+                let progressed = previous == nil
+                    || item.entry.appliedSeq != previous?.appliedSeq
+                    || item.entry.summary.runState != previous?.summary.runState
+                    || item.entry.summary.status != previous?.summary.status
+                    || item.entry.activeRunID != previous?.activeRunID
+                    || item.entry.updatedMs > (previous?.updatedMs ?? 0)
+                if progressed {
+                    let rawID = HostScopedThreadID.rawThreadID(from: item.key)
+                    let targetEnv = item.entry.summary.machineID.isEmpty ? environmentID : item.entry.summary.machineID
+                    changed.append((environmentID: targetEnv, rawThreadID: rawID))
+                }
+            }
+            cardsByEnv[environmentID] = envCards
+            lifecyclesByTransportAndScoped[environmentID] = transportLifecycles
+            for item in parsed {
+                if let winner = winningLifecycleLocked(forScopedID: item.key) {
+                    winners.append((item.key, winner.record))
+                }
+            }
+            return (changed, winners)
+        }
+        for winner in winningLifecycles {
+            threadList.recordLifecycle(winner.record, forScopedID: winner.scopedID)
+        }
+        return changedThreads
+    }
+
+    private func handleInboxFrame(
+        _ root: [String: Any],
+        environmentID: String,
+        machineNameLookup: (String) -> String
+    ) {
+        let itemsArr = (root["items"] as? [[String: Any]]) ?? []
+        let completedItems: [[String: Any]]? = lock.withLock {
+            guard let part = root["part"] as? [String: Any] else {
+                pendingInboxParts.removeValue(forKey: environmentID)
+                return itemsArr
+            }
+            let snapshotID = (part["snapshotId"] as? String) ?? ""
+            let index = (part["index"] as? Int) ?? -1
+            let last = (part["last"] as? Bool) ?? false
+            var accumulator: PendingInboxParts
+            if index == 0 {
+                accumulator = PendingInboxParts(snapshotID: snapshotID, nextIndex: 1, items: itemsArr)
+            } else if var existing = pendingInboxParts[environmentID],
+                      existing.snapshotID == snapshotID,
+                      existing.nextIndex == index {
+                existing.items.append(contentsOf: itemsArr)
+                existing.nextIndex = index + 1
+                accumulator = existing
+            } else {
+                pendingInboxParts.removeValue(forKey: environmentID)
+                return nil
+            }
+            if last {
+                pendingInboxParts.removeValue(forKey: environmentID)
+                return accumulator.items
+            }
+            pendingInboxParts[environmentID] = accumulator
+            return nil
+        }
+
+        guard let completedItems else { return }
+        let envName = lock.withLock { hostLabelsByEnv[environmentID] } ?? machineNameLookup(environmentID)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        var projected: [InboxDecisionItem] = []
+        var metas: [InboxResolutionMeta] = []
+        for obj in completedItems {
+            let status = ((obj["status"] as? String) ?? "open").lowercased()
+            guard status == "open" else { continue }
+            if let (item, meta) = parseDecisionItem(obj, environmentID: environmentID, envName: envName, nowMs: nowMs) {
+                projected.append(item)
+                metas.append(meta)
+            }
+        }
+        lock.withLock {
+            inboxByEnv[environmentID] = projected
+            inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
+            for meta in metas {
+                inboxMetaByID[meta.itemID] = meta
+                if !meta.requestID.isEmpty {
+                    inboxMetaByID[meta.requestID] = meta
+                }
+            }
+        }
+        GoatCoreLog.info("Inbox updated env=\(environmentID) openItems=\(projected.count)")
+    }
+}
