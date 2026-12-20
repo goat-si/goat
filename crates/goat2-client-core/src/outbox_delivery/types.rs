@@ -8,6 +8,35 @@ use crate::outbox_delivery::{OutboxDeliveryError, OutboxEntryKind, OutboxEntrySt
 
 const OUTBOX_CHANGE_OVERHEAD_BYTES: u64 = 128;
 
+/// Typed reason an outbox entry is waiting or requires user retry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OutboxWaitReason {
+    /// Device or host link is offline / waiting for reconnection.
+    Offline,
+    /// Temporary attachment upload failure scheduled for automatic retry.
+    UploadRetryScheduled,
+    /// One or more attachment uploads failed and exhausted automatic retries; user retry replays upload.
+    UploadRetryExhausted,
+    /// Requested Plan interaction mode is unavailable on `machine`.
+    PlanUnavailable { machine: String },
+    /// Transport or process interrupted while `InFlight`; delivery outcome is uncertain until reconciled.
+    DeliveryUncertain,
+    /// Server rejected or deferred the send with a user-facing reason.
+    ServerReason { message: String },
+    /// Conflict blocked delivery (e.g. stale state or tombstoned approval).
+    Conflict { message: String },
+}
+
+/// Durable receipt for one attachment path already uploaded to the host, so replay skips re-uploading it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxUploadedAttachment {
+    pub local_path: String,
+    pub remote_attachment_id: String,
+    pub uploaded_at_ms: u64,
+}
+
 /// Request payload to enqueue an outbound item into [`crate::outbox_delivery::OutboxDeliveryEngine`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +74,21 @@ pub struct OutboxEntry {
     pub next_retry_at_ms: Option<u64>,
     pub in_flight_socket_generation: Option<u64>,
     pub last_error: Option<String>,
+    /// Typed reason the entry is waiting or requires user action (persisted across restarts).
+    #[serde(default)]
+    pub wait_reason: Option<OutboxWaitReason>,
+    /// Subset of `attachment_paths` that still need upload replay after an upload failure.
+    #[serde(default)]
+    pub failed_attachment_paths: Vec<String>,
+    /// Durable receipts for attachments already uploaded so retry replays only failed attachments.
+    #[serde(default)]
+    pub uploaded_attachments: Vec<OutboxUploadedAttachment>,
+    /// Upload attempts in the current retry cycle (reset on manual retry).
+    #[serde(default)]
+    pub upload_attempt_count: u32,
+    /// Cumulative upload attempts across the lifetime of this `client_request_id`.
+    #[serde(default)]
+    pub lifetime_upload_attempts: u32,
     pub sequence_order: u64,
     pub tombstone_epoch: Option<u64>,
 }
@@ -164,10 +208,81 @@ pub(crate) fn validate_payload_and_attachments(
     Ok(())
 }
 
+pub(crate) fn validate_wait_reason(reason: &OutboxWaitReason) -> Result<(), OutboxDeliveryError> {
+    match reason {
+        OutboxWaitReason::Offline
+        | OutboxWaitReason::UploadRetryScheduled
+        | OutboxWaitReason::UploadRetryExhausted
+        | OutboxWaitReason::DeliveryUncertain => Ok(()),
+        OutboxWaitReason::PlanUnavailable { machine } => {
+            if machine.trim().is_empty() {
+                return Err(OutboxDeliveryError::Contract(
+                    CoreContractError::InvalidInput {
+                        field: "wait_reason.machine".into(),
+                        reason: "machine must not be empty".into(),
+                    },
+                ));
+            }
+            Ok(())
+        }
+        OutboxWaitReason::ServerReason { message } | OutboxWaitReason::Conflict { message } => {
+            if message.trim().is_empty() {
+                return Err(OutboxDeliveryError::Contract(
+                    CoreContractError::InvalidInput {
+                        field: "wait_reason.message".into(),
+                        reason: "message must not be empty".into(),
+                    },
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn validate_uploaded_attachment(
+    attachment: &OutboxUploadedAttachment,
+) -> Result<(), OutboxDeliveryError> {
+    validate_attachment_path(&attachment.local_path).map_err(|err| {
+        OutboxDeliveryError::Contract(CoreContractError::InvalidInput {
+            field: "uploaded_attachments.local_path".into(),
+            reason: err.to_string(),
+        })
+    })?;
+    if attachment.remote_attachment_id.trim().is_empty() {
+        return Err(OutboxDeliveryError::Contract(
+            CoreContractError::InvalidInput {
+                field: "uploaded_attachments.remote_attachment_id".into(),
+                reason: "remote_attachment_id must not be empty".into(),
+            },
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn estimate_change_bytes(change: &OutboxChange) -> u64 {
     let payload = match change {
         OutboxChange::EntryUpdated { entry, .. } => {
             let att: usize = entry.attachment_paths.iter().map(String::len).sum();
+            let failed_att: usize = entry.failed_attachment_paths.iter().map(String::len).sum();
+            let uploaded_att: usize = entry
+                .uploaded_attachments
+                .iter()
+                .map(|a| a.local_path.len() + a.remote_attachment_id.len() + 16)
+                .sum();
+            let wait_len = match &entry.wait_reason {
+                None => 0,
+                Some(
+                    OutboxWaitReason::Offline
+                    | OutboxWaitReason::UploadRetryScheduled
+                    | OutboxWaitReason::UploadRetryExhausted
+                    | OutboxWaitReason::DeliveryUncertain,
+                ) => 24,
+                Some(OutboxWaitReason::PlanUnavailable { machine }) => 24 + machine.len(),
+                Some(
+                    OutboxWaitReason::ServerReason { message }
+                    | OutboxWaitReason::Conflict { message },
+                ) => 24 + message.len(),
+            };
             let err_len = entry.last_error.as_ref().map_or(0, String::len);
             (entry.entry_id.len()
                 + entry.client_request_id.len()
@@ -175,6 +290,9 @@ pub(crate) fn estimate_change_bytes(change: &OutboxChange) -> u64 {
                 + entry.scope_id.len()
                 + entry.payload_json.len()
                 + att
+                + failed_att
+                + uploaded_att
+                + wait_len
                 + err_len) as u64
         }
         OutboxChange::EntryDelivered {
