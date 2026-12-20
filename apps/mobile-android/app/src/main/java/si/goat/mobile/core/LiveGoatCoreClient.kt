@@ -41,8 +41,8 @@ class LiveGoatCoreClient private constructor(
     private val clockMs: () -> Long,
     applicationContext: android.content.Context?,
     private val alertContext: android.content.Context?,
-    penHttpExecute: (suspend (JSONObject, ByteArray?) -> JSONObject)?,
-    openAttachmentStream: ((android.net.Uri) -> InputStream?)?,
+    penHttpExecute: (suspend (JSONObject, ByteArray?) -> JSONObject)? = null,
+    openAttachmentStream: ((android.net.Uri) -> InputStream?)? = null,
     private val surfaces: LiveGoatCoreClientSurfaces,
     private val cloudHttpTransportOverride: CloudAuthHttpTransport? = null,
     private val browserLauncherOverride: ((String) -> Boolean)? = null,
@@ -54,7 +54,6 @@ class LiveGoatCoreClient private constructor(
     GoatLifecycleParticipant,
     GoatMemoryTrimParticipant,
     GoatBotRosterClient,
-    ThreadsTerminalClient,
     LiveTerminalStreamClient,
     PushRegistrationClient,
     ClientPresenceClient,
@@ -824,10 +823,7 @@ class LiveGoatCoreClient private constructor(
     override suspend fun reconnectTerminalSession(sessionId: String) = devSurfaces.reconnectTerminalSession(sessionId)
     override suspend fun closeTerminalSession(sessionId: String) = devSurfaces.closeTerminalSession(sessionId)
 
-    // ---- ThreadsTerminalClient, LiveTerminalStreamClient & PushRegistrationClient ----
-
-    override suspend fun loadThreadsTerminals(): CoreValueResult<List<ThreadsTerminalSummary>> =
-        devSurfaces.loadThreadsTerminals(_workspace.value, runtime.connectedEnvironmentIds())
+    // ---- LiveTerminalStreamClient & PushRegistrationClient ----
 
     override fun observeTerminalSession(sessionId: String): StateFlow<TerminalSessionItem?> =
         runtime.frames.terminalState.observeSession(sessionId)

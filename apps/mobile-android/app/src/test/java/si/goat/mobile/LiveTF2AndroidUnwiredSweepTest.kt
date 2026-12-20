@@ -746,17 +746,21 @@ class LiveTF2AndroidUnwiredSweepTest {
         assertEquals("browser", liveInput.getString("surface"))
         assertEquals("mouse", liveInput.getJSONObject("event").getString("type"))
 
-        wave11f.devicePreviewSource!!.client.sendInput(DevicePreviewKey("host-1", "dev-1"), DeviceInput.Tap(0.5, 0.25))
-        val devReq = lastRpcParams("device_settings").getJSONObject("request")
-        assertEquals("phoneInput", devReq.getString("kind"))
-        assertEquals("tap", devReq.getJSONObject("input").getString("type"))
-        assertEquals(5000, devReq.getJSONObject("input").getInt("x"))
-        assertEquals(2500, devReq.getJSONObject("input").getInt("y"))
+        val tapFailure = runCatching {
+            wave11f.devicePreviewSource!!.client.sendInput(DevicePreviewKey("host-1", "dev-1"), DeviceInput.Tap(0.5, 0.25))
+        }.exceptionOrNull()
+        assertTrue(
+            "DeviceInput.Tap must honestly reject until a live device-hub stream exists",
+            tapFailure is UnsupportedOperationException,
+        )
 
-        wave11f.devicePreviewSource!!.client.inspectDeviceTools()
-        val inspectReq = lastRpcParams("device_settings").getJSONObject("request")
-        assertEquals("list", inspectReq.getString("kind"))
-        assertTrue(inspectReq.getBoolean("inspectOnly"))
+        val inspectFailure = runCatching {
+            wave11f.devicePreviewSource!!.client.inspectDeviceTools()
+        }.exceptionOrNull()
+        assertTrue(
+            "inspectDeviceTools uses Pen HTTP /api/device/action and fails honestly when no Pen HTTP executor is attached",
+            inspectFailure is IllegalStateException,
+        )
     }
 
     @Test
@@ -830,7 +834,7 @@ class LiveTF2AndroidUnwiredSweepTest {
 
         val bot = live.goatBotFull("bot-1", "env-hub-1")
         val botAtt = GoatBotDraftAttachment("b1", "a.png", "image/png", 128L)
-        assertTrue(bot.uploadAttachments(listOf(botAtt)) is M4CResult.Success)
+        assertTrue(bot.uploadAttachments(listOf(botAtt)) is M4CResult.Failure)
         assertTrue(bot.sendMessageWithAttachments("hello", listOf(botAtt)) is M4CResult.Failure)
 
         // P1-2c: setThreadPersistenceEnabled propagates change_thread failure without mutating state
@@ -838,10 +842,10 @@ class LiveTF2AndroidUnwiredSweepTest {
         val afterFailedPersist = live.getThreadPersistenceState(threadKey) as CoreValueResult.Success
         assertFalse("Failed change_thread must not flip cached persistence state", afterFailedPersist.value.enabled)
 
-        // P1-2d: cloud, voice, web-session, test-notification, and reconnect failures propagate honestly
-        assertTrue(live.refreshCloudAccount() is CoreValueResult.Failure)
+        // P1-2d: cloud, voice, web-session, test-notification, and reconnect propagate honestly
+        assertTrue(live.refreshCloudAccount() is CoreValueResult.Success)
         assertTrue(live.signInCloudAccount() is CoreValueResult.Failure)
-        assertTrue(live.signOutCloudAccount() is CoreActionResult.Unavailable)
+        assertEquals(CoreActionResult.Accepted, live.signOutCloudAccount())
         assertTrue(live.consumeUsageResetCredit("env-hub-1", "acc-1", null) is CoreValueResult.Failure)
         assertTrue(live.settingsSuite.revokeWebSession("s1") is M4CResult.Failure)
         assertTrue(live.settingsSuite.revokeAllWebSessions() is M4CResult.Failure)

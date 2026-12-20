@@ -553,7 +553,7 @@ internal class LiveGoatCoreClientDevSurfaces(
         private const val DEFAULT_FORGE_HOST: String = "github.com"
         private const val DEFAULT_TERMINAL_COLS: Int = 80
         private const val DEFAULT_TERMINAL_ROWS: Int = 24
-        private const val MAX_THREADS_TERMINAL_QUERIES: Int = 24
+        private const val MAX_THREADS_TERMINAL_QUERIES: Int = 12
 
         const val METHOD_VCS_DIFF: String = "vcs_diff"
         const val METHOD_VCS_DIFF_FILE_CONTENTS: String = "vcs_diff_file_contents"

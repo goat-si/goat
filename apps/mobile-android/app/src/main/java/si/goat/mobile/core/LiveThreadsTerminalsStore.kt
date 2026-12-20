@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Live across-environment terminal roster for [LiveGoatCoreClient] & [ThreadsViewModel],
@@ -20,6 +22,8 @@ internal class LiveThreadsTerminalsStore(
     private val lock = Any()
     private val terminalsByKey = LinkedHashMap<String, ThreadsTerminalSummary>()
     private val _terminals = MutableStateFlow<List<ThreadsTerminalSummary>>(emptyList())
+    private val scanInFlight = AtomicBoolean(false)
+    private val lastScanAtMs = AtomicLong(Long.MIN_VALUE)
 
     override val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>> = _terminals.asStateFlow()
 
@@ -179,30 +183,113 @@ internal class LiveThreadsTerminalsStore(
     }
 
     override suspend fun loadThreadsTerminals(): CoreValueResult<List<ThreadsTerminalSummary>> {
-        val workspace = runtime.workspaceFlow.value
-        val candidateThreads = workspace.threads
-            .filter { !it.isArchived && runtime.isConnected(it.environmentId) }
-            .sortedWith(compareByDescending<ThreadSummary> { it.canOpenTerminal }.thenByDescending { it.updatedEpochMs })
-            .take(MAX_THREADS_TO_POLL)
-
-        for (thread in candidateThreads) {
-            val parsed = HostScopedThreadId.parse(thread.id, thread.environmentId)
-            val envId = parsed.environmentId.ifBlank { thread.environmentId }
-            val rawTid = parsed.threadId
-            if (envId.isBlank() || rawTid.isBlank()) continue
-            val params = JSONObject().put("threadId", rawTid)
-            val res = runtime.performCanonicalRpc(
-                explicitEnvironmentId = envId,
-                method = LiveGoatCoreClientDevSurfaces.METHOD_TERMINAL_LIST,
-                params = params,
-                clientRequestId = "crq-${UUID.randomUUID()}",
-            )
-            if (res is CoreValueResult.Success) {
-                val snap = LiveGoatCoreClientDevParsers.parseTerminalSnapshot(res.value)
-                recordListedForThread(envId, rawTid, snap.sessions)
-            }
+        // P0 rpc_pending_requests (limit 256) guardrail:
+        // Strictly single-flight, >=15s cooldown between scans, capped to <=12 targets total,
+        // sequential (max concurrency <= 2), and never triggered on every cards_caught_up frame.
+        mergeLiveTerminalFrameSummaries()
+        val nowMs = runtime.clockMs()
+        val last = lastScanAtMs.get()
+        if (last != Long.MIN_VALUE && nowMs - last < SCAN_COOLDOWN_MS) {
+            return CoreValueResult.Success(_terminals.value)
         }
-        return CoreValueResult.Success(_terminals.value)
+        if (!scanInFlight.compareAndSet(false, true)) {
+            return CoreValueResult.Success(_terminals.value)
+        }
+        try {
+            val workspace = runtime.workspaceFlow.value
+            val candidateThreads = workspace.threads
+                .filter { !it.isArchived && runtime.isConnected(it.environmentId) }
+                .sortedWith(compareByDescending<ThreadSummary> { it.canOpenTerminal }.thenByDescending { it.updatedEpochMs })
+                .take(MAX_THREADS_TO_POLL)
+
+            for (thread in candidateThreads) {
+                val parsed = HostScopedThreadId.parse(thread.id, thread.environmentId)
+                val envId = parsed.environmentId.ifBlank { thread.environmentId }
+                val rawTid = parsed.threadId
+                if (envId.isBlank() || rawTid.isBlank()) continue
+                val params = JSONObject().put("threadId", rawTid)
+                val res = runtime.performCanonicalRpc(
+                    explicitEnvironmentId = envId,
+                    method = LiveGoatCoreClientDevSurfaces.METHOD_TERMINAL_LIST,
+                    params = params,
+                    clientRequestId = "crq-${UUID.randomUUID()}",
+                )
+                if (res is CoreValueResult.Success) {
+                    recordListedJsonForThread(envId, rawTid, res.value)
+                }
+            }
+            mergeLiveTerminalFrameSummaries()
+            lastScanAtMs.set(runtime.clockMs())
+            return CoreValueResult.Success(_terminals.value)
+        } finally {
+            scanInFlight.set(false)
+        }
+    }
+
+    private fun recordListedJsonForThread(environmentId: String, rawThreadId: String, rawJson: String) {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull()
+        val arr = root?.optJSONArray("terminals") ?: root?.optJSONArray("sessions")
+        if (arr == null) {
+            val snap = LiveGoatCoreClientDevParsers.parseTerminalSnapshot(rawJson)
+            recordListedForThread(environmentId, rawThreadId, snap.sessions)
+            return
+        }
+        val parsed = ArrayList<ThreadsTerminalSummary>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val item = parseSummaryObject(environmentId, obj) ?: continue
+            parsed.add(
+                if (item.threadId.isBlank()) item.copy(threadId = rawThreadId) else item,
+            )
+        }
+        val incomingIds = parsed.mapTo(HashSet()) { it.sessionId }
+        synchronized(lock) {
+            terminalsByKey.entries.removeAll { (_, existing) ->
+                existing.environmentId == environmentId &&
+                    (existing.threadId == rawThreadId || HostScopedThreadId.parse(existing.threadId, environmentId).threadId == rawThreadId) &&
+                    existing.sessionId !in incomingIds
+            }
+            for (summary in parsed) {
+                val k = key(summary.environmentId, summary.sessionId)
+                val existing = terminalsByKey[k]
+                terminalsByKey[k] = if (existing != null) {
+                    summary.copy(
+                        needsYou = summary.needsYou || (summary.status == TerminalStatus.RUNNING && existing.needsYou),
+                        programState = summary.programState ?: existing.programState,
+                        programStateTitle = summary.programStateTitle ?: existing.programStateTitle,
+                        programStateMessage = summary.programStateMessage ?: existing.programStateMessage,
+                    )
+                } else {
+                    summary
+                }
+            }
+            publishLocked()
+        }
+    }
+
+    private fun mergeLiveTerminalFrameSummaries() {
+        val liveSummaries = runtime.frames.terminalState.liveThreadsTerminalSummaries()
+        if (liveSummaries.isEmpty()) return
+        synchronized(lock) {
+            for (live in liveSummaries) {
+                if (live.environmentId.isBlank() || live.sessionId.isBlank()) continue
+                val k = key(live.environmentId, live.sessionId)
+                val existing = terminalsByKey[k]
+                terminalsByKey[k] = if (existing != null) {
+                    existing.copy(
+                        status = live.status,
+                        needsYou = existing.needsYou || live.needsYou,
+                        programState = live.programState ?: existing.programState,
+                        programStateTitle = live.programStateTitle ?: existing.programStateTitle,
+                        programStateMessage = live.programStateMessage ?: existing.programStateMessage,
+                        hasRunningSubprocess = live.hasRunningSubprocess || existing.hasRunningSubprocess,
+                    )
+                } else {
+                    live
+                }
+            }
+            publishLocked()
+        }
     }
 
     private fun parseTerminalStatus(obj: JSONObject): TerminalStatus {
@@ -222,6 +309,7 @@ internal class LiveThreadsTerminalsStore(
         val status = parseTerminalStatus(obj)
         val programObj = obj.optJSONObject("programState")
         val programState = programObj?.optString("state")?.trim()?.lowercase()?.ifEmpty { null }
+            ?: if (programObj == null) obj.optString("programState", "").trim().lowercase().ifEmpty { null } else null
         val needsYou = status == TerminalStatus.RUNNING &&
             (obj.optBoolean("needsYou", false) || programState == "blocked" || !programObj?.optString("blockedKind").isNullOrBlank())
         return ThreadsTerminalSummary(
@@ -234,12 +322,15 @@ internal class LiveThreadsTerminalsStore(
             needsYou = needsYou,
             programState = programState,
             hasRunningSubprocess = status == TerminalStatus.RUNNING && (programState == "working" || obj.optBoolean("hasRunningSubprocess", true)),
-            programStateTitle = programObj?.optString("title")?.trim()?.ifEmpty { null },
-            programStateMessage = programObj?.optString("message")?.trim()?.ifEmpty { null },
+            programStateTitle = programObj?.optString("title")?.trim()?.ifEmpty { null }
+                ?: obj.optString("programStateTitle", "").trim().ifEmpty { null },
+            programStateMessage = programObj?.optString("message")?.trim()?.ifEmpty { null }
+                ?: obj.optString("programStateMessage", "").trim().ifEmpty { null },
         )
     }
 
     private companion object {
-        const val MAX_THREADS_TO_POLL: Int = 24
+        const val MAX_THREADS_TO_POLL: Int = 12
+        const val SCAN_COOLDOWN_MS: Long = 15_000L
     }
 }

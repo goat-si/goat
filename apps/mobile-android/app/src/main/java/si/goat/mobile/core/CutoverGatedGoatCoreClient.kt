@@ -69,7 +69,6 @@ class CutoverGatedGoatCoreClient private constructor(
     ComposerAttachHostCalls by delegates,
     InboxQueueClient by delegates,
     ThreadsListActionsClient by delegates,
-    ThreadsTerminalClient by delegates,
     ThreadsListClient by delegates,
     FleetHubClient by delegates,
     GoatLibraryClient by delegates,

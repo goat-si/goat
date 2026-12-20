@@ -1118,4 +1118,66 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertEquals("arr[0] doc", linkWithCodeBracket.text)
         assertEquals("https://goat.si/ref", linkWithCodeBracket.getStringAnnotations(LINK_TAG, 0, linkWithCodeBracket.length).single().item)
     }
+
+    @Test
+    fun p0TerminalScanGuardrailsEnforceCapCooldownAndNeverFloodOnCardsCaughtUp() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        var nowMs = 1_766_200_000_000L
+        bridge.rpcResponder = { sent ->
+            if (sent.method == "terminal_list") {
+                true to """{"terminals":[]}"""
+            } else {
+                true to "{}"
+            }
+        }
+        val live = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            ioDispatcher = dispatcher,
+            clockMs = { nowMs },
+            alertContext = context,
+        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
+        val cards = JSONArray()
+        for (i in 1..30) {
+            cards.put(
+                JSONObject()
+                    .put("id", "t-$i")
+                    .put("title", "Thread $i")
+                    .put("canOpenTerminal", true)
+                    .put("status", "idle"),
+            )
+        }
+        bridge.emitInboundFrame("env-1", "sock-1", JSONObject().put("type", "cards_changed").put("cards", cards).toString())
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"cards_caught_up","subId":"sc"}""")
+        advanceUntilIdle()
+
+        // 1. cards_caught_up must NEVER automatically trigger terminal_list floods
+        assertEquals(
+            "cards_caught_up must not auto-trigger terminal_list scans",
+            0,
+            bridge.sentRpcs.count { it.method == "terminal_list" },
+        )
+
+        // 2. Explicit loadThreadsTerminals caps total targets at <= 12
+        live.loadThreadsTerminals()
+        val firstScanCount = bridge.sentRpcs.count { it.method == "terminal_list" }
+        assertTrue("First terminal scan must cap at <= 12 targets (got $firstScanCount)", firstScanCount in 1..12)
+
+        // 3. Immediate repeat within 15s cooldown sends 0 extra terminal_list RPCs
+        nowMs += 5_000L
+        live.loadThreadsTerminals()
+        assertEquals(
+            "Repeat scan inside 15s cooldown must be skipped",
+            firstScanCount,
+            bridge.sentRpcs.count { it.method == "terminal_list" },
+        )
+
+        // 4. After 15s cooldown expires, a fresh bounded scan runs
+        nowMs += 15_001L
+        live.loadThreadsTerminals()
+        val secondScanCount = bridge.sentRpcs.count { it.method == "terminal_list" }
+        assertEquals(firstScanCount * 2, secondScanCount)
+    }
 }

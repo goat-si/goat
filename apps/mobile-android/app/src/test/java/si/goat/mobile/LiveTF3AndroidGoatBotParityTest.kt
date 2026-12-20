@@ -1006,15 +1006,16 @@ class LiveTF3AndroidGoatBotParityTest {
         assertEquals("claude", initial.selectedModel?.providerInstanceId)
         assertEquals("claude-opus-4", initial.selectedModel?.modelId)
 
-        // Drive real ModelPickerState across providers (Claude -> Codex): chooseModel leaves stale providerInstanceId="claude".
+        // Drive real ModelPickerState across providers (Claude -> Codex): chooseModel resolves providerInstanceId="codex",
+        // and LiveGoatBotFullService.selectModel also defends against callers passing a stale providerInstanceId="claude".
         val codexOption = initial.availableModels.first { it.id == "gpt-5" }
         val pickerSelection = ModelPickerState(original = initial.selectedModel!!, draft = initial.selectedModel!!)
             .chooseModel(codexOption)
             .committedSelection()!!
-        assertEquals("Repro: ModelPickerState retains old providerInstanceId", "claude", pickerSelection.providerInstanceId)
+        assertEquals("codex", pickerSelection.providerInstanceId)
         assertEquals("gpt-5", pickerSelection.modelId)
 
-        val updated = svc.selectModel(pickerSelection) as M4CResult.Success
+        val updated = svc.selectModel(pickerSelection.copy(providerInstanceId = "claude")) as M4CResult.Success
         val sentModel = JSONObject(bridge.sentRpcs.last { it.method == "update_bot" }.paramsJson)
             .getJSONObject("defaultModelSelection")
         assertEquals("Cross-provider switch MUST resolve owning providerInstanceId='codex'", "codex", sentModel.getString("instanceId"))

@@ -370,7 +370,15 @@ internal class LiveGoatCoreClientFrames(
                 publishCards()
                 onCardsCaughtUp?.invoke(environmentId)
             }
-            "terminal_status", "terminal_exited", "terminal_opened", "terminal_closed",
+            "terminal_status" -> {
+                terminalState.handleTerminalStatus(environmentId, root)
+                onTerminalFrame?.invoke(environmentId, root)
+            }
+            "terminal_exited" -> {
+                terminalState.handleTerminalExited(environmentId, root)
+                onTerminalFrame?.invoke(environmentId, root)
+            }
+            "terminal_opened", "terminal_closed",
             "terminal_removed", "terminal_changed", "terminals", "terminals_snapshot" -> {
                 onTerminalFrame?.invoke(environmentId, root)
             }
@@ -414,8 +422,6 @@ internal class LiveGoatCoreClientFrames(
                 )
             }
             "terminal_output" -> terminalState.handleTerminalOutput(environmentId, root)
-            "terminal_status" -> terminalState.handleTerminalStatus(environmentId, root)
-            "terminal_exited" -> terminalState.handleTerminalExited(environmentId, root)
             "terminal_resized" -> terminalState.handleTerminalResized(environmentId, root)
             "preview_frame" -> handlePreviewFrame(root)
             "live_view_control_changed" -> handleLiveViewControlChanged(root)
@@ -642,6 +648,9 @@ internal class LiveGoatCoreClientFrames(
             val projectRoots = projectRootsByEnv[environmentId].orEmpty()
             for (card in cards) {
                 val parsed = LiveThreadCardParser.parseThreadCard(environmentId, defaultEnvName, projectNames, card, nowMs) ?: continue
+                if (parsed.first.environmentId.isNotBlank() && parsed.first.environmentId != environmentId) {
+                    remoteCardHubByNodeId[parsed.first.environmentId] = environmentId to parsed.first.environmentName
+                }
                 envCards[parsed.first.id] = parsed.first
                 envMeta[parsed.first.id] = LiveGoatCoreClientCardMetadata.parseCardMetadata(
                     transportEnvironmentId = environmentId,

@@ -231,13 +231,6 @@ internal class CutoverGatedGoatCoreClientDelegates(
             gatedM4c { svc(it).refreshFromLocalState() }
     }
 
-    // ThreadsTerminalClient
-    override suspend fun loadThreadsTerminals(): CoreValueResult<List<ThreadsTerminalSummary>> {
-        val client = resolveClient() as? ThreadsTerminalClient
-            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Terminals unavailable." }, isUnavailable = true)
-        return client.loadThreadsTerminals()
-    }
-
     // LiveTerminalStreamClient
     override fun observeTerminalSession(sessionId: String): StateFlow<TerminalSessionItem?> =
         terminalSessionFlows.computeIfAbsent(sessionId) { id ->

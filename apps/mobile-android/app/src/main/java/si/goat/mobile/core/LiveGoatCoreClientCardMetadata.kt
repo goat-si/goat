@@ -131,7 +131,7 @@ internal object LiveGoatCoreClientCardMetadata {
             prRepository = prRepo,
             prUrl = prUrl,
             settledEpochMs = settledAtMs,
-            isSubagent = kindRaw == "worker" || parentObj != null,
+            isSubagent = kindRaw == "subagent",
             isCodingBotWork = obj.optNonNullString("botWorkKind").equals("coding", ignoreCase = true),
             isSideChat = obj.optNonNullString("sideChatOf").isNotBlank(),
             workingDurationLabel = workingDurationLabel,

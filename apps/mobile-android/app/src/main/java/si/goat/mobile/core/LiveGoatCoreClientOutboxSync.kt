@@ -239,6 +239,7 @@ internal class LiveGoatCoreClientOutboxSync(
                     val advanced = nextOldest != null && nextOldest < requestedBefore
                     if (advanced) {
                         oldestSeqByThread[key] = nextOldest
+                        oldestLoadedSeqByThread.merge(key, nextOldest, ::minOf)
                     }
                     val nextHasMore = page.hasMore && advanced && (nextOldest ?: 0L) > 1L
                     hasMoreHistoryByThread[key] = nextHasMore

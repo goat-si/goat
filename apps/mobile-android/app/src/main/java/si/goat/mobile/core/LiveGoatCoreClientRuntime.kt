@@ -224,10 +224,11 @@ internal class LiveGoatCoreClientRuntime(
         remoteMachineName: String? = null,
     ): Pair<String?, JSONObject?> {
         if (!remoteMachineNodeId.isNullOrBlank()) {
-            val transport = targetEnvironmentId?.takeIf { isConnected(it) }
+            val transport = targetEnvironmentId?.takeIf { attachedSockets.containsKey(it) }
                 ?: frames.fleetState.allMachines()
-                    .firstOrNull { it.nodeId == remoteMachineNodeId && isConnected(it.hubEnvironmentId) }
+                    .firstOrNull { it.nodeId == remoteMachineNodeId && attachedSockets.containsKey(it.hubEnvironmentId) }
                     ?.hubEnvironmentId
+                ?: frames.remoteCardHub(remoteMachineNodeId)?.first?.takeIf { attachedSockets.containsKey(it) }
                 ?: activeEnvironmentId
             val ref = machineRefJson(remoteMachineNodeId).apply {
                 remoteMachineName?.trim()?.takeIf { it.isNotEmpty() }?.let { put("name", it) }
@@ -235,11 +236,16 @@ internal class LiveGoatCoreClientRuntime(
             return transport to ref
         }
         val target = targetEnvironmentId?.takeIf { it.isNotBlank() } ?: return activeEnvironmentId to null
-        if (isConnected(target)) return target to null
+        if (attachedSockets.containsKey(target)) return target to null
         val peer = frames.fleetState.allMachines().firstOrNull { !it.isLocalHub && it.nodeId == target }
-        if (peer != null && isConnected(peer.hubEnvironmentId)) {
+        if (peer != null && attachedSockets.containsKey(peer.hubEnvironmentId)) {
             val ref = machineRefJson(peer.nodeId).put("name", peer.name)
             return peer.hubEnvironmentId to ref
+        }
+        val cardHub = frames.remoteCardHub(target)
+        if (cardHub != null && attachedSockets.containsKey(cardHub.first)) {
+            val ref = machineRefJson(target).put("name", cardHub.second)
+            return cardHub.first to ref
         }
         return target to null
     }
@@ -359,7 +365,7 @@ internal class LiveGoatCoreClientRuntime(
         return true
     }
 
-    fun ensureThreadSubscribed(scoped: HostScopedThreadId) {
+    fun ensureThreadSubscribed(scoped: HostScopedThreadId, loadInitialPage: Boolean = true) {
         if (scoped.environmentId.isEmpty() || scoped.threadId.isEmpty()) return
         val (transportEnv, machineRef) = resolveTransportAndMachine(scoped.environmentId)
         val targetEnv = transportEnv ?: return
@@ -377,7 +383,9 @@ internal class LiveGoatCoreClientRuntime(
                 params = params,
                 cursor = savedCursor,
             )
-            scope.launch { outboxSync.loadThreadPage(scoped.compositeId) }
+            if (loadInitialPage) {
+                scope.launch { outboxSync.loadThreadPage(scoped.compositeId) }
+            }
         }
     }
 
@@ -793,8 +801,10 @@ internal class LiveGoatCoreClientRuntime(
             } else {
                 threadFlows[scopedId]?.update { current -> current?.copy(isStreaming = false) }
             }
-        } else if (change.text.isNotEmpty()) {
-            deltaFlow.update { it + change.text }
+        } else {
+            if (change.text.isNotEmpty()) {
+                deltaFlow.update { it + change.text }
+            }
             threadFlows[scopedId]?.update { current -> current?.copy(isStreaming = true) }
         }
     }
@@ -950,10 +960,11 @@ internal class LiveGoatCoreClientRuntime(
     ): String? {
         val attached = resolveAttachedSocket(environmentId) ?: return null
         return runCatching {
-            val outbound = bridge.subscribe(
+            val outbound = bridge.subscribeStream(
                 scopeId = scopeId,
                 environmentId = attached.environmentId,
                 socketId = attached.socketId,
+                attachmentEpoch = attached.attachmentEpoch,
                 topic = topic,
                 paramsJson = params?.toString(),
                 cursor = cursor,

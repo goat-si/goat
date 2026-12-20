@@ -123,7 +123,7 @@ internal class LivePenHttp(
     ): Pair<ByteArray, String?> {
         // Android's java.io.tmpdir is the private application cache.
         val file = File.createTempFile("goat-asset-", ".bin")
-        try {
+        return try {
             val response = request(id, requestPath, null) {
                 put("method", "GET")
                 put("sinkPath", file.absolutePath)
