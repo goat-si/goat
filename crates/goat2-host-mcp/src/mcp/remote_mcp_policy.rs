@@ -97,6 +97,7 @@ pub fn is_local_only_control_plane(path: &str, effect: Option<&str>) -> bool {
             | "project.update"
             | "project.delete"
             | "project.clone"
+            | "thread.delete"
     )
 }
 
@@ -635,6 +636,7 @@ mod tests {
             "project.update",
             "project.delete",
             "project.clone",
+            "thread.delete",
             "mcp_server.add",
         ];
 
