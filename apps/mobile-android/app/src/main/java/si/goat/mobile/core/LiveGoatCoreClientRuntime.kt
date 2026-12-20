@@ -177,7 +177,6 @@ internal class LiveGoatCoreClientRuntime(
         rpcCoordinator.onSocketClosed(
             environmentId = environmentId,
             socketId = attached?.socketId.orEmpty(),
-            attachmentEpoch = attached?.attachmentEpoch ?: 0L,
             closeCode = 1000,
         )
         rpcCoordinator.clearEnvironmentSubscriptions(environmentId)
@@ -745,7 +744,6 @@ internal class LiveGoatCoreClientRuntime(
         rpcCoordinator.onSocketClosed(
             environmentId = envId,
             socketId = socketId.ifBlank { active?.socketId.orEmpty() },
-            attachmentEpoch = if (attachmentEpoch > 0L) attachmentEpoch else (active?.attachmentEpoch ?: 0L),
             closeCode = closeCode,
         )
         frames.onEnvironmentDisconnected(envId)
@@ -862,53 +860,57 @@ internal class LiveGoatCoreClientRuntime(
             }
         }
         val replayed = rpcCoordinator.replaySubscriptionsForEnvironment(id, attached.socketId, rpcEpoch)
-        val cardsSubOk = if (replayed.isNotEmpty()) {
-            var cardsOk = false
-            for (sub in replayed) {
-                val dispatchedSubId = if (sub.fromRustFfi && !sub.payloadJson.isNullOrBlank()) {
-                    runCatching {
-                        bridge.sendRawTextFrame(attached.socketId, sub.payloadJson)
-                        sub.subscriptionId ?: sub.scopeId
-                    }.getOrNull()
-                } else {
-                    runCatching {
-                        bridge.subscribeStream(
-                            scopeId = sub.scopeId,
-                            environmentId = id,
-                            socketId = attached.socketId,
-                            attachmentEpoch = attached.attachmentEpoch,
-                            topic = sub.topic,
-                            paramsJson = sub.paramsJson,
-                            cursor = sub.cursor,
-                            sendViaPen = true,
-                        ).subscriptionId?.takeIf { it.isNotBlank() } ?: sub.scopeId
-                    }.getOrNull()
+        val replayedScopes = HashSet<String>(replayed.size)
+        var cardsSubOk = false
+        for (sub in replayed) {
+            if (sub.scopeId.isNotBlank()) replayedScopes.add(sub.scopeId)
+            // Always dispatch replayed subscriptions through `bridge.subscribeStream` so
+            // `NativeClientHandle.rpc()` stays in lockstep with `HostRpcClientHandle` (single
+            // subscription registry, live cursors, working `unsubscribeStream` & `ingestRawFrame`).
+            val dispatchedSubId = runCatching {
+                bridge.subscribeStream(
+                    scopeId = sub.scopeId.ifBlank { "${sub.topic}:$id" },
+                    environmentId = id,
+                    socketId = attached.socketId,
+                    attachmentEpoch = attached.attachmentEpoch,
+                    topic = sub.topic,
+                    paramsJson = sub.paramsJson,
+                    cursor = sub.cursor,
+                    sendViaPen = true,
+                ).subscriptionId?.takeIf { it.isNotBlank() } ?: sub.subscriptionId ?: sub.scopeId
+            }.getOrNull()
+            if (dispatchedSubId != null) {
+                if (sub.scopeId.isNotBlank()) {
+                    rpcCoordinator.bindSubscriptionId(id, sub.scopeId, dispatchedSubId)
                 }
-                if (dispatchedSubId != null) {
-                    if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS) cardsOk = true
-                    if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && sub.scopeId.startsWith("thread:")) {
-                        val scopedId = sub.scopeId.removePrefix("thread:")
-                        subscribedThreads.add(scopedId)
-                        threadSubIdsByScopedId[scopedId] = id to dispatchedSubId
-                    }
+                if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS) cardsSubOk = true
+                if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && sub.scopeId.startsWith("thread:")) {
+                    val scopedId = sub.scopeId.removePrefix("thread:")
+                    subscribedThreads.add(scopedId)
+                    threadSubIdsByScopedId[scopedId] = id to dispatchedSubId
                 }
             }
-            cardsOk
-        } else {
-            val cardsOk = subscribeOnHost(
+        }
+        // Register initial host topics on first connect (or backfill any missing topic after partial replay).
+        if ("ws:cards:$id" !in replayedScopes) {
+            cardsSubOk = subscribeOnHost(
                 scopeId = "ws:cards:$id",
                 environmentId = id,
                 topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
                 params = JSONObject().put("includeRemote", true),
                 cursor = frames.cardsCursorFor(id),
-            )
-            for ((prefix, topic) in INITIAL_HOST_TOPICS) {
-                subscribeOnHost("$prefix:$id", id, topic, null)
+            ) || cardsSubOk
+        }
+        for ((prefix, topic) in INITIAL_HOST_TOPICS) {
+            val scopeId = "$prefix:$id"
+            if (scopeId !in replayedScopes) {
+                subscribeOnHost(scopeId, id, topic, null)
             }
+        }
+        if (replayed.isEmpty()) {
             activeThreadIdsByEnv[id]?.takeIf { it.isNotBlank() }?.let { activeRawTid ->
                 ensureThreadSubscribed(HostScopedThreadId(id, activeRawTid))
             }
-            cardsOk
         }
 
         if (!cardsSubOk) {
@@ -1120,14 +1122,21 @@ internal class LiveGoatCoreClientRuntime(
 
     fun machineRefJson(machineId: String): JSONObject {
         val trimmed = machineId.trim()
+        val allPaired = allHostsProvider()
         val paired = hostLookup(trimmed)
+            ?: allPaired.firstOrNull { it.nodeId == trimmed }
         val summary = workspaceFlow.value.hosts.firstOrNull { it.id == trimmed || it.name == trimmed }
         // P0-01: MachineRef.nodeId MUST be the host device_id UUID (`environmentId`), NEVER `paired.nodeId`
         // (which is the 26-char base32 Pen QR transport identity). Delegate first to RS-9 `wire_resolve_machine_ref`.
-        val rawNodeId = paired?.environmentId?.trim()?.takeIf { it.isNotEmpty() }
+        val candidateNodeId = paired?.environmentId?.trim()?.takeIf { it.isNotEmpty() }
             ?: summary?.id?.trim()?.takeIf { it.isNotEmpty() }
             ?: trimmed
-        val ffiHosts = allHostsProvider().map {
+        val rawNodeId = if (MobileWireFfi.isValidPenNodeId(candidateNodeId)) {
+            allPaired.firstOrNull { it.nodeId == candidateNodeId }?.environmentId?.trim().orEmpty()
+        } else {
+            candidateNodeId
+        }
+        val ffiHosts = allPaired.map {
             MobileWireFfi.PairedHost(it.environmentId, it.nodeId, it.label)
         }
         MobileWireFfi.resolveMachineRef(rawNodeId, ffiHosts)?.let { resolved ->
@@ -1181,7 +1190,6 @@ internal class LiveGoatCoreClientRuntime(
             scopeId = scopeId,
             environmentId = attached.environmentId,
             socketId = attached.socketId,
-            attachmentEpoch = attached.attachmentEpoch,
             topic = topic,
             paramsJson = paramsStr,
             cursor = cursor,
@@ -1239,6 +1247,13 @@ internal class LiveGoatCoreClientRuntime(
     ): CoreValueResult<String> {
         val quotaEnv = resolveAttachedSocket(explicitEnvironmentId)?.environmentId
             ?: explicitEnvironmentId?.takeIf { it.isNotBlank() }
+        if (quotaEnv != null && rpcCoordinator.isRevoked(quotaEnv)) {
+            return CoreValueResult.Failure(
+                message = "Host revoked this device. Pair again.",
+                errorCode = "revoked",
+                isUnavailable = true,
+            )
+        }
         val quotaToken = if (quotaEnv != null) {
             rpcCoordinator.tryAcquirePendingQuota(quotaEnv)
                 ?: return CoreValueResult.Failure(
@@ -1261,7 +1276,7 @@ internal class LiveGoatCoreClientRuntime(
     /**
      * Fleet-aware canonical RPC (`S1-01`): resolves direct hub OR fleet-relayed peer via
      * [resolveTransportAndMachine], attaching `machine: { nodeId, name }` automatically when
-     * targeting a remote peer through its hub.
+     * targeting a remote peer through its hub, and enforcing `RS-6` quota & revocation fencing.
      */
     suspend fun performRoutedRpc(
         targetEnvironmentId: String?,
@@ -1280,7 +1295,7 @@ internal class LiveGoatCoreClientRuntime(
         } else {
             params
         }
-        return rpc.performCanonicalRpc(transportEnv, method, wireParams, clientRequestId, timeoutMs)
+        return performCanonicalRpc(transportEnv, method, wireParams, clientRequestId, timeoutMs)
     }
 
     suspend fun dispatchReadyOutbox(
@@ -1445,10 +1460,22 @@ private class UniFFIHostRpcAdapter(
             val payload = UniFFIReflectionSupport.readString(raw, "payloadJson")
             val parsed = runCatching { JSONObject(payload) }.getOrNull()
             val topic = parsed?.optString("type", "").orEmpty()
+            val envId = UniFFIReflectionSupport.readString(raw, "environmentId", environmentId)
+            val reconstructedScopeId = if (topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && parsed != null) {
+                val rawTid = parsed.optString("threadId", "").trim()
+                val machineNode = parsed.optJSONObject("machine")?.optString("nodeId", "")?.trim().orEmpty()
+                if (rawTid.isNotEmpty()) {
+                    "thread:${HostScopedThreadId.format(machineNode.ifEmpty { envId }, rawTid)}"
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
             ReplayedHostSubscription(
                 subscriptionId = UniFFIReflectionSupport.readNullableString(raw, "subscriptionId"),
-                scopeId = "",
-                environmentId = UniFFIReflectionSupport.readString(raw, "environmentId", environmentId),
+                scopeId = reconstructedScopeId,
+                environmentId = envId,
                 topic = topic,
                 paramsJson = null,
                 cursor = null,
@@ -1561,16 +1588,17 @@ internal class LiveHostRpcSessionCoordinator(
     fun onSocketClosed(
         environmentId: String,
         socketId: String,
-        attachmentEpoch: Long,
+        attachmentEpoch: Long? = null,
         closeCode: Int?,
     ) = synchronized(lock) {
         if (environmentId.isBlank()) return@synchronized
         val activeSocket = socketByEnv[environmentId]
         if (socketId.isNotBlank() && activeSocket != null && activeSocket != socketId) return@synchronized
+        val ownEpoch = epochByEnv[environmentId] ?: attachmentEpoch ?: 0L
         socketByEnv.remove(environmentId)
         pendingQuotaByEnv.remove(environmentId)
         val rustRevoked = runCatching {
-            ffi?.onSocketClosed(environmentId, socketId, attachmentEpoch, closeCode) ?: false
+            ffi?.onSocketClosed(environmentId, socketId, ownEpoch, closeCode) ?: false
         }.getOrDefault(false)
         if (closeCode == WS_CLOSE_REVOKED || rustRevoked) {
             revokedEnvs.add(environmentId)
@@ -1597,7 +1625,7 @@ internal class LiveHostRpcSessionCoordinator(
         scopeId: String,
         environmentId: String,
         socketId: String,
-        attachmentEpoch: Long,
+        attachmentEpoch: Long? = null,
         topic: String,
         paramsJson: String?,
         cursor: String?,
@@ -1610,9 +1638,10 @@ internal class LiveHostRpcSessionCoordinator(
                 bucket.remove(threadKeys.first())
             }
         }
+        val ownEpoch = epochByEnv[environmentId] ?: attachmentEpoch ?: 1L
         val desired = DesiredSubscription(scopeId, environmentId, topic, paramsJson, cursor)
         val rustSub = runCatching {
-            ffi?.subscribe(scopeId, environmentId, socketId, attachmentEpoch, topic, paramsJson, cursor)
+            ffi?.subscribe(scopeId, environmentId, socketId, ownEpoch, topic, paramsJson, cursor)
         }.getOrNull()
         desired.subscriptionId = rustSub?.subscriptionId
         bucket[scopeId] = desired
@@ -1668,14 +1697,33 @@ internal class LiveHostRpcSessionCoordinator(
                 localFfi.replaySubscriptionsForEnvironment(environmentId, socketId, attachmentEpoch)
             }.getOrNull().orEmpty()
             if (fromRust.isNotEmpty()) {
-                return@synchronized fromRust.mapIndexed { idx, frame ->
-                    val meta = retained.firstOrNull { it.topic == frame.topic && it.scopeId.isNotEmpty() }
-                        ?: retained.getOrNull(idx)
-                    if (frame.scopeId.isEmpty() && meta != null) {
+                val claimed = HashSet<Int>(fromRust.size)
+                return@synchronized fromRust.map { frame ->
+                    val exactScopeIdx = if (frame.scopeId.isNotEmpty()) {
+                        retained.indexOfFirst { it.scopeId == frame.scopeId }
+                    } else {
+                        -1
+                    }
+                    val matchedIdx = when {
+                        exactScopeIdx >= 0 && exactScopeIdx !in claimed -> exactScopeIdx
+                        else -> retained.indices.firstOrNull { i ->
+                            i !in claimed && retained[i].topic == frame.topic &&
+                                (frame.paramsJson == null || retained[i].paramsJson == frame.paramsJson)
+                        } ?: retained.indices.firstOrNull { i -> i !in claimed && retained[i].topic == frame.topic }
+                            ?: -1
+                    }
+                    val meta = if (matchedIdx >= 0) {
+                        claimed.add(matchedIdx)
+                        retained[matchedIdx]
+                    } else {
+                        null
+                    }
+                    if (meta != null) {
+                        // Prefer the latest cursor tracked in `desiredByEnv` over any stale initial cursor.
                         frame.copy(
-                            scopeId = meta.scopeId,
+                            scopeId = frame.scopeId.ifEmpty { meta.scopeId },
                             paramsJson = frame.paramsJson ?: meta.paramsJson,
-                            cursor = frame.cursor ?: meta.cursor,
+                            cursor = meta.cursor ?: frame.cursor,
                         )
                     } else {
                         frame

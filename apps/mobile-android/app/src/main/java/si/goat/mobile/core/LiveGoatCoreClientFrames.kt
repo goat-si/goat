@@ -1697,20 +1697,24 @@ internal object MobileWireFfi {
         topLevelClassOrNull()?.let { cls ->
             val hostClass = UniFFIReflectionSupport.loadClassOrNull("$PKG.FfiWirePairedHost")
             if (hostClass != null) {
-                val ffiHosts = pairedHosts.map { h ->
-                    UniFFIReflectionSupport.constructRecord(hostClass, h.environmentId, h.penNodeId, h.displayName)
-                }
-                val result = runCatching {
-                    UniFFIReflectionSupport.invokeStatic(cls, "wireResolveMachineRef", targetEnvId, ffiHosts)
-                }
-                if (result.isSuccess) {
-                    val raw = result.getOrNull() ?: return null
-                    val nodeId = UniFFIReflectionSupport.readString(raw, "nodeId")
-                    val name = UniFFIReflectionSupport.readString(raw, "name")
-                    if (nodeId.isNotEmpty()) return WireMachineRef(nodeId, name.ifEmpty { nodeId })
-                } else {
-                    // Explicit Rust RoutingError::ConflatedPenNodeId must fail closed.
-                    return null
+                val ffiHosts = runCatching {
+                    pairedHosts.map { h ->
+                        UniFFIReflectionSupport.constructRecord(hostClass, h.environmentId, h.penNodeId, h.displayName)
+                    }
+                }.getOrNull()
+                if (ffiHosts != null) {
+                    val result = runCatching {
+                        UniFFIReflectionSupport.invokeStatic(cls, "wireResolveMachineRef", targetEnvId, ffiHosts)
+                    }
+                    if (result.isSuccess) {
+                        val raw = result.getOrNull() ?: return null
+                        val nodeId = UniFFIReflectionSupport.readString(raw, "nodeId")
+                        val name = UniFFIReflectionSupport.readString(raw, "name")
+                        if (nodeId.isNotEmpty()) return WireMachineRef(nodeId, name.ifEmpty { nodeId })
+                    } else if (result.exceptionOrNull() !is NoSuchMethodException) {
+                        // Explicit Rust RoutingError::ConflatedPenNodeId / InvalidHostEnvironmentId fails closed.
+                        return null
+                    }
                 }
             }
         }
@@ -1764,7 +1768,7 @@ internal object MobileWireFfi {
         if (trimmed.isEmpty()) return false
         val lower = trimmed.lowercase(java.util.Locale.US)
         if (lower in EXACT_SILENT_MARKERS) return true
-        if (trimmed.startsWith("[SILENT]") && (trimmed.length == 8 || trimmed[8].isWhitespace())) return true
+        if (lower.startsWith("[silent]") && (lower.length == 8 || lower[8].isWhitespace())) return true
         val stripped = trimmed.trim { it.isWhitespace() || it in NO_REPLY_WRAPPING }.lowercase(java.util.Locale.US)
         return stripped in EXACT_SILENT_MARKERS || stripped in NO_REPLY_PHRASES
     }
@@ -1774,7 +1778,7 @@ internal object MobileWireFfi {
         topLevelClassOrNull()?.let { cls ->
             val rowClass = UniFFIReflectionSupport.loadClassOrNull("$PKG.FfiFeedReadReceiptRow")
             if (rowClass != null) {
-                runCatching {
+                val callResult = runCatching {
                     val ffiRows = rows.map { r ->
                         val ffiState = UniFFIReflectionSupport.enumConstant(
                             "$PKG.FfiFeedRowDeliveryState",
@@ -1783,7 +1787,8 @@ internal object MobileWireFfi {
                         UniFFIReflectionSupport.constructRecord(rowClass, r.id, r.isUser, ffiState)
                     }
                     UniFFIReflectionSupport.invokeStatic(cls, "resolveLatestReadUserRowId", ffiRows) as? String
-                }.getOrNull()?.let { return it }
+                }
+                if (callResult.isSuccess) return callResult.getOrNull()
             }
         }
         for (i in rows.lastIndex downTo 0) {
@@ -1894,7 +1899,15 @@ internal object LiveRequestWire {
             put("requestId", requestId)
             put("outcome", outcome)
             block()
-        }.also { MobileWireFfi.validatePhoneClientFrame("resolve_request", it.toString()) }
+        }.also { payload ->
+            val check = MobileWireFfi.validatePhoneClientFrame("resolve_request", payload.toString())
+            if (!check.valid) {
+                GoatCoreLog.w(
+                    "resolve_request contract validation failed code=${check.errorCode ?: "unknown"} " +
+                        "reason=${check.reason ?: ""}",
+                )
+            }
+        }
 
     fun approval(threadId: String, requestId: String, decision: ProviderApprovalDecision): JSONObject =
         validated(threadId, requestId, when (decision) {

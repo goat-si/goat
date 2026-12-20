@@ -1187,14 +1187,20 @@ internal class LiveWave11FThreadServices(
         automationFlows[key]?.value = emptyList()
     }
 
-    /** Dispatches an inbound `board_update` frame projected via Rust `mobile_wire_ffi` (`RS-9`). */
+    /** Dispatches an inbound `board_update` frame projected once via Rust `mobile_wire_ffi` (`RS-9`). */
     internal fun onBoardUpdateFrame(frame: JSONObject) {
-        val rawJson = frame.toString()
-        val projected = MobileWireBoardProjector.projectBoardUpdate(rawJson)
-        val boardId = projected?.boardId?.takeIf { it.isNotEmpty() }
-            ?: frame.optString("boardId", "").trim()
+        val projected = MobileWireBoardProjector.projectBoardUpdate(
+            rawJson = frame.toString(),
+            expectedMachineNodeId = null,
+            enforceMachineScope = false,
+        ) ?: return
+        val boardId = projected.boardId.ifEmpty { frame.optString("boardId", "").trim() }
         if (boardId.isEmpty()) return
-        boardBindingsById[boardId]?.onBoardUpdateFrame(rawJson)
+        for (binding in boardBindingsById.values) {
+            if (binding.boardId == boardId && binding.remoteMachineNodeId == projected.machineNodeId) {
+                binding.applyProjectedUpdate(projected)
+            }
+        }
     }
 
     override val computerUseStop: ComputerUseStopClient = ComputerUseStopClient { environmentId, machine, threadId, reason ->
@@ -1243,6 +1249,7 @@ internal class LiveWave11FThreadServices(
                     try {
                         discoverBoardForThread(key, target, flow)
                     } finally {
+                        if (flow.value == null) boardDiscoveryStarted.remove(key)
                         discoveryScope.cancel()
                     }
                 }
@@ -1290,7 +1297,8 @@ internal class LiveWave11FThreadServices(
             boardDiscoveryStarted.remove(flowKey)
             return null
         }
-        val binding = boardBindingsById.computeIfAbsent(boardId) {
+        val bindingKey = "${target.transportEnvironmentId.orEmpty()}::${target.remoteNodeId.orEmpty()}::$boardId"
+        val binding = boardBindingsById.computeIfAbsent(bindingKey) {
             RustProjectedThreadBoardBinding(
                 boardId = boardId,
                 coreClient = coreClient,
@@ -1596,15 +1604,20 @@ internal class RustProjectedThreadBoardBinding(
         return boardAction.optJSONObject("result") ?: boardAction
     }
 
-    private fun mapFailureToRefused(message: String): BoardWriteResult.Refused {
-        val lower = message.lowercase(Locale.US)
+    internal val remoteMachineNodeId: String? get() = target.remoteNodeId
+
+    private fun mapFailureToRefused(failure: CoreValueResult.Failure): BoardWriteResult.Refused {
+        val errCode = failure.errorCode?.trim()?.lowercase(Locale.US).orEmpty()
+        val lower = failure.message.lowercase(Locale.US)
         val code = when {
-            lower.contains("plan_conflict") -> BOARD_PLAN_CONFLICT_CODE
-            lower.contains("forbidden") || lower.contains("permission_denied") || lower.contains("not_authorized") -> "forbidden"
-            lower.contains("read_only") || lower.contains("tombstoned") -> "read_only"
+            errCode == BOARD_PLAN_CONFLICT_CODE || lower.contains("plan_conflict") -> BOARD_PLAN_CONFLICT_CODE
+            errCode in setOf("forbidden", "permission_denied", "not_authorized") ||
+                lower.contains("forbidden") || lower.contains("permission_denied") || lower.contains("not_authorized") -> "forbidden"
+            errCode in setOf("read_only", "tombstoned") ||
+                lower.contains("read_only") || lower.contains("tombstoned") -> "read_only"
             else -> "unavailable"
         }
-        return BoardWriteResult.Refused(code = code, message = message)
+        return BoardWriteResult.Refused(code = code, message = failure.message)
     }
 
     override val client: ThreadBoardClient = object : ThreadBoardClient {
@@ -1622,7 +1635,7 @@ internal class RustProjectedThreadBoardBinding(
                     pushSnapshotToViewModels()
                     BoardWriteResult.Ok
                 }
-                is CoreValueResult.Failure -> mapFailureToRefused(res.message)
+                is CoreValueResult.Failure -> mapFailureToRefused(res)
             }
         }
 
@@ -1653,7 +1666,7 @@ internal class RustProjectedThreadBoardBinding(
                         }
                     BoardWriteResult.Ok
                 }
-                is CoreValueResult.Failure -> mapFailureToRefused(res.message)
+                is CoreValueResult.Failure -> mapFailureToRefused(res)
             }
         }
 
@@ -1692,7 +1705,7 @@ internal class RustProjectedThreadBoardBinding(
                     }
                     BoardWriteResult.Ok
                 }
-                is CoreValueResult.Failure -> mapFailureToRefused(res.message)
+                is CoreValueResult.Failure -> mapFailureToRefused(res)
             }
         }
 
@@ -1722,8 +1735,17 @@ internal class RustProjectedThreadBoardBinding(
     }
 
     fun onBoardUpdateFrame(rawJson: String) {
-        val update = MobileWireBoardProjector.projectBoardUpdate(rawJson, target.remoteNodeId) ?: return
+        val update = MobileWireBoardProjector.projectBoardUpdate(
+            rawJson = rawJson,
+            expectedMachineNodeId = target.remoteNodeId,
+            enforceMachineScope = true,
+        ) ?: return
+        applyProjectedUpdate(update)
+    }
+
+    internal fun applyProjectedUpdate(update: ProjectedBoardUpdate) {
         if (update.boardId.isNotEmpty() && update.boardId != boardId) return
+        if (update.machineNodeId != target.remoteNodeId) return
         lastPushFrameAtMs = System.currentTimeMillis()
         var needsReload = false
         synchronized(lock) {
@@ -1838,11 +1860,34 @@ internal class RustProjectedThreadBoardBinding(
 
         synchronized(lock) {
             val liveActive = memberships.count { it.active }
+            val nextEvents = if (projectedRead != null) {
+                val sameEpoch = projectedRead.epoch == null || snapshot.epoch == null || projectedRead.epoch == snapshot.epoch
+                val newerPushEvents = if (sameEpoch) {
+                    snapshot.events.filter { it.seq > projectedRead.highWater }
+                } else {
+                    emptyList()
+                }
+                val byId = LinkedHashMap<String, BoardEvent>(projectedRead.events.size + newerPushEvents.size)
+                for (ev in projectedRead.events) byId[ev.eventId] = ev
+                for (ev in newerPushEvents) byId[ev.eventId] = ev
+                byId.values.sortedBy { it.seq }
+            } else {
+                snapshot.events
+            }
+            val nextReceipts = if (projectedRead != null) {
+                val merged = LinkedHashMap<String, BoardReceiptState>(snapshot.receipts)
+                for ((evId, st) in projectedRead.receipts) {
+                    merged[evId] = advanceBoardReceipt(merged[evId], st)
+                }
+                merged
+            } else {
+                snapshot.receipts
+            }
             snapshot = Snapshot(
                 epoch = projectedRead?.epoch ?: snapshot.epoch,
-                highWater = maxOf(projectedRead?.highWater ?: 0L, snapshot.highWater),
-                events = projectedRead?.events.orEmpty(),
-                receipts = projectedRead?.receipts.orEmpty(),
+                highWater = maxOf(projectedRead?.highWater ?: 0L, nextEvents.lastOrNull()?.seq ?: 0L, snapshot.highWater),
+                events = nextEvents,
+                receipts = nextReceipts,
                 memberships = memberships,
                 channels = channels,
                 plan = plan.copy(

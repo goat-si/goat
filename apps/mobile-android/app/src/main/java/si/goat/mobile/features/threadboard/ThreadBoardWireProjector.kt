@@ -27,14 +27,38 @@ internal data class ProjectedBoardRead(
 
 internal sealed interface ProjectedBoardUpdate {
     val boardId: String
+    val machineNodeId: String?
 
-    data class Event(override val boardId: String, val event: BoardEvent, val isResolved: Boolean = false) : ProjectedBoardUpdate
-    data class Member(override val boardId: String, val membership: BoardMembership) : ProjectedBoardUpdate
-    data class Receipt(override val boardId: String, val eventId: String, val state: BoardReceiptState) : ProjectedBoardUpdate
-    data class Plan(override val boardId: String, val plan: BoardPlanView) : ProjectedBoardUpdate
-    data class Channels(override val boardId: String, val channels: List<BoardChannel>) : ProjectedBoardUpdate
+    data class Event(
+        override val boardId: String,
+        override val machineNodeId: String? = null,
+        val event: BoardEvent,
+        val isResolved: Boolean = false,
+    ) : ProjectedBoardUpdate
+    data class Member(
+        override val boardId: String,
+        override val machineNodeId: String? = null,
+        val membership: BoardMembership,
+    ) : ProjectedBoardUpdate
+    data class Receipt(
+        override val boardId: String,
+        override val machineNodeId: String? = null,
+        val eventId: String,
+        val state: BoardReceiptState,
+    ) : ProjectedBoardUpdate
+    data class Plan(
+        override val boardId: String,
+        override val machineNodeId: String? = null,
+        val plan: BoardPlanView,
+    ) : ProjectedBoardUpdate
+    data class Channels(
+        override val boardId: String,
+        override val machineNodeId: String? = null,
+        val channels: List<BoardChannel>,
+    ) : ProjectedBoardUpdate
     data class Summary(
         override val boardId: String,
+        override val machineNodeId: String? = null,
         val epoch: String?,
         val highWater: Long?,
         val activeMemberCount: Int?,
@@ -43,10 +67,15 @@ internal sealed interface ProjectedBoardUpdate {
     ) : ProjectedBoardUpdate
     data class Resync(
         override val boardId: String,
+        override val machineNodeId: String? = null,
         val requiresFullReload: Boolean,
         val currentEpoch: String? = null,
     ) : ProjectedBoardUpdate
-    data class Unknown(override val boardId: String, val rawType: String) : ProjectedBoardUpdate
+    data class Unknown(
+        override val boardId: String,
+        override val machineNodeId: String? = null,
+        val rawType: String,
+    ) : ProjectedBoardUpdate
 }
 
 /**
@@ -111,7 +140,11 @@ internal object MobileWireBoardProjector {
         )
     }
 
-    fun projectBoardUpdate(rawJson: String, expectedMachineNodeId: String? = null): ProjectedBoardUpdate? {
+    fun projectBoardUpdate(
+        rawJson: String,
+        expectedMachineNodeId: String? = null,
+        enforceMachineScope: Boolean = expectedMachineNodeId != null,
+    ): ProjectedBoardUpdate? {
         val rawOrig = runCatching { JSONObject(rawJson) }.getOrNull()
         val projectedJson = MobileWireFfi.projectBoardUpdateJson(rawJson)
         val root = projectedJson?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -120,7 +153,7 @@ internal object MobileWireBoardProjector {
 
         val frameMachineNodeId = root.optJSONObject("machine")?.nonBlank("nodeId", "node_id")
             ?: rawOrig?.optJSONObject("machine")?.nonBlank("nodeId", "node_id")
-        if (expectedMachineNodeId != null && frameMachineNodeId != null && frameMachineNodeId != expectedMachineNodeId) {
+        if (enforceMachineScope && frameMachineNodeId != expectedMachineNodeId) {
             return null
         }
 
@@ -137,29 +170,42 @@ internal object MobileWireBoardProjector {
 
         return when (kind) {
             "event" -> {
-                val evObj = update.optJSONObject("event") ?: return null
+                val evObj = update.optJSONObject("event")
+                    ?: rawUpdate?.optJSONObject("event")
+                    ?: return null
                 val ev = decodeEvent(evObj) ?: return null
                 val resolved = evObj.optBoolean("isResolved", evObj.optBoolean("is_resolved", false))
-                ProjectedBoardUpdate.Event(boardId, ev, isResolved = resolved)
+                ProjectedBoardUpdate.Event(boardId, frameMachineNodeId, ev, isResolved = resolved)
             }
             "member" -> {
-                val memberObj = update.optJSONObject("membership") ?: return null
+                val memberObj = update.optJSONObject("membership")
+                    ?: update.optJSONObject("member")
+                    ?: rawUpdate?.optJSONObject("membership")
+                    ?: rawUpdate?.optJSONObject("member")
+                    ?: update.takeIf { it.has("member_id") || it.has("memberId") }
+                    ?: return null
                 val membership = decodeMembership(memberObj) ?: return null
-                ProjectedBoardUpdate.Member(boardId, membership)
+                ProjectedBoardUpdate.Member(boardId, frameMachineNodeId, membership)
             }
             "receipt" -> {
-                val receiptObj = update.optJSONObject("receipt") ?: return null
+                val receiptObj = update.optJSONObject("receipt")
+                    ?: rawUpdate?.optJSONObject("receipt")
+                    ?: update.takeIf { it.has("event_id") || it.has("eventId") }
+                    ?: return null
                 val eventId = receiptObj.nonBlank("eventId", "event_id") ?: return null
                 val state = parseReceiptState(receiptObj.nonBlank("state")) ?: return null
-                ProjectedBoardUpdate.Receipt(boardId, eventId, state)
+                ProjectedBoardUpdate.Receipt(boardId, frameMachineNodeId, eventId, state)
             }
             "plan" -> {
-                val planObj = update.optJSONObject("plan") ?: return null
-                ProjectedBoardUpdate.Plan(boardId, decodePlan(planObj))
+                val planObj = update.optJSONObject("plan")
+                    ?: rawUpdate?.optJSONObject("plan")
+                    ?: update.takeIf { it.has("revision") || it.has("outcomes") }
+                    ?: return null
+                ProjectedBoardUpdate.Plan(boardId, frameMachineNodeId, decodePlan(planObj))
             }
             "channels" -> {
                 val arr = update.optJSONArray("channels") ?: rawUpdate?.optJSONArray("channels")
-                ProjectedBoardUpdate.Channels(boardId, decodeChannels(arr))
+                ProjectedBoardUpdate.Channels(boardId, frameMachineNodeId, decodeChannels(arr))
             }
             "summary" -> {
                 val rawSummary = update.optJSONObject("summary") ?: rawUpdate?.optJSONObject("summary")
@@ -178,6 +224,7 @@ internal object MobileWireBoardProjector {
                     ?.optBoolean("tombstoned")
                 ProjectedBoardUpdate.Summary(
                     boardId = boardId,
+                    machineNodeId = frameMachineNodeId,
                     epoch = epoch,
                     highWater = highWater,
                     activeMemberCount = activeCount,
@@ -192,9 +239,11 @@ internal object MobileWireBoardProjector {
                     else -> true
                 }
                 val currentEpoch = update.nonBlank("current_epoch", "currentEpoch")
-                ProjectedBoardUpdate.Resync(boardId, requiresReload, currentEpoch)
+                    ?: update.optJSONObject("error")?.nonBlank("currentEpoch", "current_epoch")
+                    ?: rawUpdate?.optJSONObject("error")?.nonBlank("currentEpoch", "current_epoch")
+                ProjectedBoardUpdate.Resync(boardId, frameMachineNodeId, requiresReload, currentEpoch)
             }
-            else -> ProjectedBoardUpdate.Unknown(boardId, kind)
+            else -> ProjectedBoardUpdate.Unknown(boardId, frameMachineNodeId, kind)
         }
     }
 
@@ -225,7 +274,7 @@ internal object MobileWireBoardProjector {
             rootEventId = obj.nonBlank("rootEventId", "root_event_id") ?: eventId,
             replyTo = obj.nonBlank("replyTo", "reply_to"),
             channel = obj.nonBlank("channel"),
-            createdAtMs = parseIsoMs(obj.nonBlank("createdAt", "created_at")),
+            createdAtMs = parseTimestampMs(obj, "createdAtMs", "created_at_ms", "createdAt", "created_at"),
         )
     }
 
@@ -341,7 +390,7 @@ internal object MobileWireBoardProjector {
                 val c = arr.optJSONObject(i) ?: continue
                 if (c.optBoolean("archived", false)) continue
                 val name = c.nonBlank("name") ?: continue
-                add(BoardChannel(name = name, createdAtMs = parseIsoMs(c.nonBlank("createdAt", "created_at"))))
+                add(BoardChannel(name = name, createdAtMs = parseTimestampMs(c, "createdAtMs", "created_at_ms", "createdAt", "created_at")))
             }
         }
     }
@@ -408,6 +457,24 @@ internal object MobileWireBoardProjector {
                 arr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let(::add)
             }
         }
+    }
+
+    private fun parseTimestampMs(
+        obj: JSONObject,
+        msKeyCamel: String,
+        msKeySnake: String,
+        isoKeyCamel: String,
+        isoKeySnake: String,
+    ): Long {
+        if (obj.has(msKeyCamel) && !obj.isNull(msKeyCamel)) {
+            val v = obj.optLong(msKeyCamel, 0L)
+            if (v > 0L) return v
+        }
+        if (obj.has(msKeySnake) && !obj.isNull(msKeySnake)) {
+            val v = obj.optLong(msKeySnake, 0L)
+            if (v > 0L) return v
+        }
+        return parseIsoMs(obj.nonBlank(isoKeyCamel, isoKeySnake))
     }
 
     private fun parseIsoMs(raw: String?): Long {
