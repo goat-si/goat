@@ -1,7 +1,7 @@
 //! Per-thread FIFO dispatch, socket-generation reconnect reconciliation, ack, and retry transitions
 //! for [`OutboxDeliveryEngine`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::composer::validate_attachment_path;
 use crate::contracts::CoreContractError;
@@ -62,6 +62,66 @@ impl OutboxDeliveryEngine {
         self.socket_generations
             .insert(environment_id.to_owned(), socket_generation);
 
+        // Reconcile older-generation and lease-expired (`in_flight_timeout_ms`) `InFlight` entries
+        // for this environment before head-of-line selection so wedged sends recover automatically.
+        let mut stale_in_flight: Vec<(String, u64, &'static str)> = self
+            .entries
+            .values()
+            .filter_map(|entry| {
+                if entry.environment_id != environment_id
+                    || entry.status != OutboxEntryStatus::InFlight
+                {
+                    return None;
+                }
+                if entry
+                    .in_flight_socket_generation
+                    .is_none_or(|generation| generation < socket_generation)
+                {
+                    return Some((
+                        entry.entry_id.clone(),
+                        entry.sequence_order,
+                        "socket generation advanced before delivery ack",
+                    ));
+                }
+                let started_at = self
+                    .in_flight_started_at_ms
+                    .get(&entry.entry_id)
+                    .copied()
+                    .unwrap_or(entry.updated_at_ms);
+                if now_ms.saturating_sub(started_at) >= self.in_flight_timeout_ms {
+                    return Some((
+                        entry.entry_id.clone(),
+                        entry.sequence_order,
+                        "in-flight delivery lease expired before ack",
+                    ));
+                }
+                None
+            })
+            .collect();
+        stale_in_flight.sort_by_key(|(_, seq, _)| *seq);
+
+        for (entry_id, _, reason_msg) in stale_in_flight {
+            self.in_flight_started_at_ms.remove(&entry_id);
+            if let Some(entry) = self.entries.get_mut(&entry_id) {
+                entry.in_flight_socket_generation = None;
+                entry.updated_at_ms = now_ms;
+                entry.wait_reason = Some(OutboxWaitReason::DeliveryUncertain);
+                if entry.attempt_count >= self.policy.max_attempts {
+                    entry.status = OutboxEntryStatus::FailedPermanent;
+                    entry.next_retry_at_ms = None;
+                    entry.last_error = Some(format!(
+                        "{reason_msg} after max delivery attempts exhausted"
+                    ));
+                } else {
+                    entry.status = OutboxEntryStatus::RetryScheduled;
+                    entry.next_retry_at_ms = Some(now_ms);
+                    entry.last_error = Some(reason_msg.into());
+                }
+                let snapshot = entry.clone();
+                self.push_updated(snapshot);
+            }
+        }
+
         let mut ordered: Vec<(String, u64, String)> = self
             .entries
             .values()
@@ -110,6 +170,7 @@ impl OutboxDeliveryEngine {
         }
 
         for entry_id in tombstoned_ids {
+            self.in_flight_started_at_ms.remove(&entry_id);
             if let Some(entry) = self.entries.get_mut(&entry_id) {
                 entry.status = OutboxEntryStatus::FailedPermanent;
                 entry.is_editing = false;
@@ -134,12 +195,145 @@ impl OutboxDeliveryEngine {
                 entry.next_retry_at_ms = None;
                 entry.wait_reason = None;
                 entry.updated_at_ms = now_ms;
+                self.in_flight_started_at_ms.insert(entry_id, now_ms);
                 let snapshot = entry.clone();
                 self.push_updated(snapshot.clone());
                 dispatched.push(snapshot);
             }
         }
         Ok(dispatched)
+    }
+
+    /// Reconcile in-flight entries when `environment_id`'s socket disconnects on `socket_generation`,
+    /// moving `InFlight` entries from `<= socket_generation` to `RetryScheduled` (or
+    /// `FailedPermanent` if `max_attempts` was already exhausted).
+    ///
+    /// Stale disconnect callbacks (`socket_generation < current_known_gen`) are safely ignored
+    /// without regressing `socket_generations` or disturbing newer-generation in-flight entries.
+    pub fn on_socket_disconnected(
+        &mut self,
+        environment_id: &str,
+        socket_generation: u64,
+        now_ms: u64,
+    ) -> Result<Vec<OutboxEntry>, OutboxDeliveryError> {
+        if environment_id.trim().is_empty() {
+            return Err(OutboxDeliveryError::Contract(
+                CoreContractError::InvalidInput {
+                    field: "environment_id".into(),
+                    reason: "environment_id must not be empty".into(),
+                },
+            ));
+        }
+        if socket_generation == 0 {
+            return Err(OutboxDeliveryError::Contract(
+                CoreContractError::InvalidInput {
+                    field: "socket_generation".into(),
+                    reason: "socket_generation must be > 0".into(),
+                },
+            ));
+        }
+        if let Some(&prev_gen) = self.socket_generations.get(environment_id)
+            && socket_generation < prev_gen
+        {
+            return Ok(Vec::new());
+        }
+        self.socket_generations
+            .insert(environment_id.to_owned(), socket_generation);
+
+        let mut affected: Vec<(String, u64)> = self
+            .entries
+            .values()
+            .filter(|entry| {
+                entry.environment_id == environment_id
+                    && entry.status == OutboxEntryStatus::InFlight
+                    && entry
+                        .in_flight_socket_generation
+                        .is_none_or(|generation| generation <= socket_generation)
+            })
+            .map(|entry| (entry.entry_id.clone(), entry.sequence_order))
+            .collect();
+        affected.sort_by_key(|(_, seq)| *seq);
+
+        let mut reconciled = Vec::with_capacity(affected.len());
+        for (entry_id, _) in affected {
+            self.in_flight_started_at_ms.remove(&entry_id);
+            if let Some(entry) = self.entries.get_mut(&entry_id) {
+                entry.in_flight_socket_generation = None;
+                entry.updated_at_ms = now_ms;
+                entry.wait_reason = Some(OutboxWaitReason::DeliveryUncertain);
+                if entry.attempt_count >= self.policy.max_attempts {
+                    entry.status = OutboxEntryStatus::FailedPermanent;
+                    entry.next_retry_at_ms = None;
+                    entry.last_error =
+                        Some("socket disconnected after max delivery attempts exhausted".into());
+                } else {
+                    entry.status = OutboxEntryStatus::RetryScheduled;
+                    entry.next_retry_at_ms = Some(now_ms);
+                    entry.last_error = Some("socket disconnected before delivery ack".into());
+                }
+                let snapshot = entry.clone();
+                self.push_updated(snapshot.clone());
+                reconciled.push(snapshot);
+            }
+        }
+        Ok(reconciled)
+    }
+
+    /// Requeue an `InFlight` entry on `socket_generation` whose in-flight RPC/send was locally
+    /// cancelled, moving it to `RetryScheduled` (ready at `now_ms`) with
+    /// [`OutboxWaitReason::DeliveryUncertain`], or `FailedPermanent` if `max_attempts` is exhausted.
+    ///
+    /// Stale calls (entry no longer `InFlight`, mismatched `socket_generation`, or generation older
+    /// than the environment's active generation) are ignored idempotently and return the current entry.
+    pub fn requeue_cancelled_in_flight(
+        &mut self,
+        client_request_id: &str,
+        socket_generation: u64,
+        now_ms: u64,
+    ) -> Result<OutboxEntry, OutboxDeliveryError> {
+        let entry_id = self
+            .request_id_to_entry_id
+            .get(client_request_id)
+            .cloned()
+            .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
+                entry_id: client_request_id.to_owned(),
+            })?;
+        let policy = self.policy;
+        let active_gen = self
+            .entries
+            .get(&entry_id)
+            .and_then(|e| self.socket_generations.get(&e.environment_id).copied());
+        let entry =
+            self.entries
+                .get_mut(&entry_id)
+                .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
+                    entry_id: entry_id.clone(),
+                })?;
+
+        if entry.status != OutboxEntryStatus::InFlight
+            || entry.in_flight_socket_generation != Some(socket_generation)
+            || active_gen.is_some_and(|current| socket_generation < current)
+        {
+            return Ok(entry.clone());
+        }
+
+        entry.in_flight_socket_generation = None;
+        entry.updated_at_ms = now_ms;
+        entry.wait_reason = Some(OutboxWaitReason::DeliveryUncertain);
+        if entry.attempt_count >= policy.max_attempts {
+            entry.status = OutboxEntryStatus::FailedPermanent;
+            entry.next_retry_at_ms = None;
+            entry.last_error =
+                Some("in-flight delivery cancelled after max delivery attempts exhausted".into());
+        } else {
+            entry.status = OutboxEntryStatus::RetryScheduled;
+            entry.next_retry_at_ms = Some(now_ms);
+            entry.last_error = Some("in-flight delivery cancelled before ack".into());
+        }
+        let snapshot = entry.clone();
+        self.in_flight_started_at_ms.remove(&entry_id);
+        self.push_updated(snapshot.clone());
+        Ok(snapshot)
     }
 
     /// Reconcile in-flight entries when `environment_id` reconnects on `new_socket_generation`.
@@ -193,6 +387,7 @@ impl OutboxDeliveryEngine {
 
         let mut reconciled = Vec::with_capacity(affected.len());
         for (entry_id, _) in affected {
+            self.in_flight_started_at_ms.remove(&entry_id);
             if let Some(entry) = self.entries.get_mut(&entry_id) {
                 entry.in_flight_socket_generation = None;
                 entry.updated_at_ms = now_ms;
@@ -255,6 +450,7 @@ impl OutboxDeliveryEngine {
         }
 
         self.request_id_to_entry_id.remove(client_request_id);
+        self.in_flight_started_at_ms.remove(&entry_id);
         let Some(mut entry) = self.entries.remove(&entry_id) else {
             return Err(OutboxDeliveryError::EntryNotFound { entry_id });
         };
@@ -363,6 +559,7 @@ impl OutboxDeliveryEngine {
             }
         }
         let snapshot = entry.clone();
+        self.in_flight_started_at_ms.remove(&entry_id);
         self.push_updated(snapshot.clone());
         Ok(snapshot)
     }
@@ -435,6 +632,7 @@ impl OutboxDeliveryEngine {
             other => other,
         };
         let snapshot = entry.clone();
+        self.in_flight_started_at_ms.remove(&entry_id);
         self.push_updated(snapshot.clone());
         Ok(snapshot)
     }
@@ -658,6 +856,7 @@ impl OutboxDeliveryEngine {
         }
 
         let snapshot = entry.clone();
+        self.in_flight_started_at_ms.remove(&entry_id);
         self.push_updated(snapshot.clone());
         Ok(snapshot)
     }
@@ -772,14 +971,25 @@ impl OutboxDeliveryEngine {
         Ok(snapshot)
     }
 
-    /// Earliest pending retry deadline across all `RetryScheduled` entries.
+    /// Earliest pending retry deadline across head-of-line non-`is_editing` `RetryScheduled`
+    /// entries per `(environment_id, scope_id)` FIFO queue.
     pub fn next_retry_deadline_ms(&self, environment_id: Option<&str>) -> Option<u64> {
-        self.entries
-            .values()
-            .filter(|entry| {
-                entry.status == OutboxEntryStatus::RetryScheduled
-                    && environment_id.is_none_or(|env| entry.environment_id == env)
-            })
+        let mut heads: BTreeMap<(&str, &str), &OutboxEntry> = BTreeMap::new();
+        for entry in self.entries.values() {
+            if environment_id.is_some_and(|env| entry.environment_id != env) {
+                continue;
+            }
+            let key = (entry.environment_id.as_str(), entry.scope_id.as_str());
+            match heads.get(&key) {
+                Some(existing) if existing.sequence_order <= entry.sequence_order => {}
+                _ => {
+                    heads.insert(key, entry);
+                }
+            }
+        }
+        heads
+            .into_values()
+            .filter(|entry| !entry.is_editing && entry.status == OutboxEntryStatus::RetryScheduled)
             .filter_map(|entry| entry.next_retry_at_ms)
             .min()
     }

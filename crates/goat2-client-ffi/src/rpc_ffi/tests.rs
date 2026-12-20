@@ -470,6 +470,7 @@ fn host_rpc_handle_rejects_bad_config_redacts_malformed_json_and_fences_a_b_a() 
         wire_protocol: FfiRpcWireProtocol::HostWs,
         max_frame_bytes: 128,
         max_pending_requests: 4,
+        max_pending_per_env: 2,
         max_active_subscriptions: 4,
         default_timeout_ms: 1_000,
         max_timeout_ms: 5_000,
@@ -507,4 +508,129 @@ fn host_rpc_handle_rejects_bad_config_redacts_malformed_json_and_fences_a_b_a() 
         .unwrap_err();
     assert!(matches!(err, FfiRpcError::MalformedFrame { .. }));
     assert!(!err.to_string().contains(sentinel));
+}
+
+#[test]
+fn structured_host_command_error_and_subscription_replay_survive_rpc_ffi() {
+    let handle = HostRpcClientHandle::new();
+    let cfg = default_rpc_session_config();
+    assert_eq!(cfg.max_pending_requests, 1024);
+    assert_eq!(cfg.max_pending_per_env, 128);
+
+    let att1 = handle
+        .attach_socket("env-1".into(), "sock-1".into())
+        .unwrap();
+
+    // 1. Structured CommandError message, code, and reason survive through FfiRpcErrorPayload.
+    let out = handle
+        .begin_request(
+            FfiRpcRequestSpec {
+                environment_id: "env-1".into(),
+                method: "git_run_action".into(),
+                params_json: r#"{"cwd":"/repo","action":"push"}"#.into(),
+                timeout_ms: Some(5_000),
+            },
+            "sock-1".into(),
+            att1.attachment_epoch,
+            Some("idem-err-1".into()),
+            1_000,
+        )
+        .unwrap();
+    let req_id = out.request_id.unwrap();
+
+    let rejected = serde_json::to_string(&HostFrame::command_err(
+        req_id.clone(),
+        CommandError {
+            code: AgentSurfaceErrorCode::PermissionDenied,
+            reason: "remote_push_disabled".into(),
+            message: "Remote push is disabled on this host.".into(),
+            retryable: false,
+            details: None,
+        },
+    ))
+    .unwrap();
+    let ev = handle
+        .handle_ingress_frame(
+            "env-1".into(),
+            "sock-1".into(),
+            att1.attachment_epoch,
+            rejected,
+        )
+        .unwrap();
+    match &ev {
+        FfiRpcInboundEvent::Response { envelope, .. } => {
+            let err = envelope.error.as_ref().expect("structured host error");
+            assert_eq!(err.code, -32001);
+            assert_eq!(err.error_code.as_deref(), Some("permission_denied"));
+            assert_eq!(err.error_reason.as_deref(), Some("remote_push_disabled"));
+            assert_eq!(err.detail_message, "Remote push is disabled on this host.");
+            assert!(err.data_json.is_some());
+        }
+        other => panic!("expected Response, got {other:?}"),
+    }
+    let dbg = format!("{ev:?}");
+    assert!(!dbg.contains("Remote push is disabled"));
+    assert!(!dbg.contains("remote_push_disabled"));
+    assert!(!dbg.contains("permission_denied"));
+
+    // 2. Subscription replay survives socket disconnect/reconnect across FFI with latest cursor.
+    let sub = handle
+        .subscribe(
+            "scope-thread".into(),
+            "sock-1".into(),
+            att1.attachment_epoch,
+            FfiStreamTopic {
+                environment_id: "env-1".into(),
+                topic: "subscribe_thread".into(),
+                cursor: None,
+            },
+            Some(r#"{"threadId":"thr-9"}"#.into()),
+        )
+        .unwrap();
+    let sub_id = sub.subscription_id.unwrap();
+    let thread_cursor = ThreadCursor {
+        epoch: Epoch::from("ep-9"),
+        seq: 77,
+    };
+    handle
+        .handle_ingress_frame(
+            "env-1".into(),
+            "sock-1".into(),
+            att1.attachment_epoch,
+            serde_json::to_string(&HostFrame::ThreadCaughtUp {
+                machine: None,
+                sub_id,
+                thread_id: ThreadId::from("thr-9"),
+                cursor: thread_cursor.clone(),
+                inherited_history: None,
+                native_agents: Vec::new(),
+                native_agents_truncated: 0,
+                native_agents_from: None,
+                replay_rule: 0,
+                card: None,
+                fold: None,
+                folded_turns: Vec::new(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+    handle
+        .on_socket_closed("env-1".into(), "sock-1".into(), att1.attachment_epoch, None)
+        .unwrap();
+    let att2 = handle
+        .attach_socket("env-1".into(), "sock-2".into())
+        .unwrap();
+    let replayed = handle
+        .replay_subscriptions_for_environment(
+            "env-1".into(),
+            "sock-2".into(),
+            att2.attachment_epoch,
+        )
+        .unwrap();
+    assert_eq!(replayed.len(), 1);
+    assert!(matches!(
+        serde_json::from_str::<ClientFrame>(&replayed[0].payload_json).unwrap(),
+        ClientFrame::SubscribeThread { after: Some(ref c), .. } if c == &thread_cursor
+    ));
 }

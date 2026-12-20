@@ -148,6 +148,21 @@ impl SubscriptionRegistry {
         Some(sub.clone())
     }
 
+    /// Check whether `subscription_id` is currently active on the exact `(environment_id, socket_id, attachment_epoch)`.
+    pub fn is_active_on(
+        &self,
+        subscription_id: &str,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+    ) -> bool {
+        self.entries.get(subscription_id).is_some_and(|sub| {
+            sub.environment_id == environment_id
+                && sub.socket_id == socket_id
+                && sub.attachment_epoch == attachment_epoch
+        })
+    }
+
     /// Snapshot all active subscriptions owned by `scope_id` in deterministic order.
     pub fn list_for_scope(&self, scope_id: &str) -> Vec<ActiveSubscription> {
         self.entries

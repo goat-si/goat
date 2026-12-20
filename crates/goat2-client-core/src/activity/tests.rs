@@ -350,3 +350,297 @@ fn imported_snooze_without_start_timestamp_keeps_questions_and_runtime_errors_vi
     assert_eq!(unsnoozed2.last_read_at_ms, Some(320));
     assert_eq!(unsnoozed2.bucket, ActivityBucket::Settled);
 }
+
+#[test]
+fn enqueue_tagged_delta_enforces_utf16_contiguity_for_duplicates_overlaps_and_gaps() {
+    use crate::activity::TaggedDeltaInput;
+
+    let mut coalescer = ThreadSessionCoalescer::new();
+    coalescer.set_active_surface(ClientSurface::Thread {
+        environment_id: "env-1".into(),
+        thread_id: "t-1".into(),
+    });
+
+    // 1. First chunk with surrogate-pair emoji: "Hi 😀" = 5 UTF-16 code units.
+    let o1 = coalescer
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-1".into(),
+                item_id: "item-1".into(),
+                offset_utf16: 0,
+                text: "Hi 😀".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: false,
+                replace: false,
+            },
+            100,
+        )
+        .unwrap();
+    assert!(o1.switched_out.is_none());
+    assert!(o1.flushed.is_none());
+
+    // 2. Exact duplicate chunk MUST NOT be concatenated into "Hi 😀Hi 😀".
+    let dup = coalescer
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-1".into(),
+                item_id: "item-1".into(),
+                offset_utf16: 0,
+                text: "Hi 😀".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: false,
+                replace: false,
+            },
+            105,
+        )
+        .unwrap();
+    assert!(dup.switched_out.is_none());
+    assert!(dup.flushed.is_none());
+
+    // 3. Contiguous chunk at offset 5 merges cleanly.
+    let contig = coalescer
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-1".into(),
+                item_id: "item-1".into(),
+                offset_utf16: 5,
+                text: "!".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: false,
+                replace: false,
+            },
+            110,
+        )
+        .unwrap();
+    assert!(contig.switched_out.is_none());
+    assert!(contig.flushed.is_none());
+
+    // 4. Gapped chunk at offset 12 (> 6) MUST flush [0..6) in switched_out instead of merging.
+    let gapped = coalescer
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-1".into(),
+                item_id: "item-1".into(),
+                offset_utf16: 12,
+                text: "tail".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: true,
+                replace: false,
+            },
+            115,
+        )
+        .unwrap();
+    let prev = gapped
+        .switched_out
+        .expect("gapped chunk must flush earlier contiguous range");
+    assert_eq!(prev.meta.first_offset_utf16, 0);
+    assert_eq!(prev.packet.deltas.concat(), "Hi 😀!");
+    let tail = gapped.flushed.expect("final gapped chunk flushes");
+    assert_eq!(tail.meta.first_offset_utf16, 12);
+    assert_eq!(tail.meta.next_expected_offset_utf16, 16);
+    assert_eq!(tail.packet.deltas.concat(), "tail");
+
+    // 5. Post-flush duplicate chunk is also dropped (and preserves is_final without duplicating text).
+    let post_dup = coalescer
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-1".into(),
+                item_id: "item-1".into(),
+                offset_utf16: 12,
+                text: "tail".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: false,
+                replace: false,
+            },
+            120,
+        )
+        .unwrap();
+    assert!(post_dup.switched_out.is_none());
+    assert!(post_dup.flushed.is_none());
+
+    // 6. Clean partial overlap trims overlapping prefix and appends only the suffix.
+    let mut c2 = ThreadSessionCoalescer::new();
+    c2.enqueue_tagged_delta(
+        TaggedDeltaInput {
+            environment_id: "env-1".into(),
+            thread_id: "t-2".into(),
+            item_id: "item-2".into(),
+            offset_utf16: 0,
+            text: "Hello ".into(),
+            stream_kind: Some("assistant_message".into()),
+            stream_epoch: 1,
+            is_final: false,
+            replace: false,
+        },
+        100,
+    )
+    .unwrap();
+    let overlap = c2
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-2".into(),
+                item_id: "item-2".into(),
+                offset_utf16: 3,
+                text: "lo world".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: true,
+                replace: false,
+            },
+            110,
+        )
+        .unwrap();
+    assert!(overlap.switched_out.is_none());
+    let merged = overlap.flushed.expect("final trimmed overlap flushes");
+    assert_eq!(merged.meta.first_offset_utf16, 0);
+    assert_eq!(merged.meta.next_expected_offset_utf16, 11);
+    assert_eq!(merged.packet.deltas.concat(), "Hello world");
+
+    // 7. Mid-surrogate overlap never panics and separates packets instead of corrupting UTF-8.
+    let mut c3 = ThreadSessionCoalescer::new();
+    c3.enqueue_tagged_delta(
+        TaggedDeltaInput {
+            environment_id: "env-1".into(),
+            thread_id: "t-3".into(),
+            item_id: "item-3".into(),
+            offset_utf16: 0,
+            text: "😀".into(),
+            stream_kind: Some("assistant_message".into()),
+            stream_epoch: 1,
+            is_final: false,
+            replace: false,
+        },
+        100,
+    )
+    .unwrap();
+    let mid_surrogate = c3
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-3".into(),
+                item_id: "item-3".into(),
+                offset_utf16: 1,
+                text: "😀!".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: true,
+                replace: false,
+            },
+            110,
+        )
+        .unwrap();
+    assert!(mid_surrogate.switched_out.is_some());
+    assert!(mid_surrogate.flushed.is_some());
+
+    // 8. Conflicting rewrite starting BEFORE meta.first_offset_utf16 (after prior flush) MUST NOT
+    // bypass buffered-tail verification and corrupt buffered text.
+    let mut c4 = ThreadSessionCoalescer::new();
+    c4.set_active_surface(ClientSurface::Thread {
+        environment_id: "env-1".into(),
+        thread_id: "t-4".into(),
+    });
+    c4.enqueue_tagged_delta(
+        TaggedDeltaInput {
+            environment_id: "env-1".into(),
+            thread_id: "t-4".into(),
+            item_id: "item-4".into(),
+            offset_utf16: 0,
+            text: "Hello".into(),
+            stream_kind: Some("assistant_message".into()),
+            stream_epoch: 1,
+            is_final: false,
+            replace: false,
+        },
+        100,
+    )
+    .unwrap();
+    let flushed_part1 = c4.flush_due_tagged(150);
+    assert_eq!(flushed_part1.len(), 1);
+    c4.enqueue_tagged_delta(
+        TaggedDeltaInput {
+            environment_id: "env-1".into(),
+            thread_id: "t-4".into(),
+            item_id: "item-4".into(),
+            offset_utf16: 5,
+            text: " world".into(),
+            stream_kind: Some("assistant_message".into()),
+            stream_epoch: 1,
+            is_final: false,
+            replace: false,
+        },
+        160,
+    )
+    .unwrap();
+    let conflict = c4
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-4".into(),
+                item_id: "item-4".into(),
+                offset_utf16: 0,
+                text: "COMPLETELY_DIFFERENT".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: true,
+                replace: false,
+            },
+            170,
+        )
+        .unwrap();
+    let switched = conflict
+        .switched_out
+        .expect("conflicting pre-buffer rewrite must flush buffered text separately");
+    assert_eq!(switched.meta.first_offset_utf16, 5);
+    assert_eq!(switched.packet.deltas.concat(), " world");
+    let rewritten = conflict.flushed.expect("final rewrite flushes");
+    assert_eq!(rewritten.meta.first_offset_utf16, 0);
+    assert_eq!(rewritten.packet.deltas.concat(), "COMPLETELY_DIFFERENT");
+
+    // 9. replace: true advances last_watermark so an immediate duplicate delta is dropped.
+    let mut c5 = ThreadSessionCoalescer::new();
+    c5.enqueue_tagged_delta(
+        TaggedDeltaInput {
+            environment_id: "env-1".into(),
+            thread_id: "t-5".into(),
+            item_id: "item-5".into(),
+            offset_utf16: 0,
+            text: "Fresh".into(),
+            stream_kind: Some("assistant_message".into()),
+            stream_epoch: 1,
+            is_final: false,
+            replace: true,
+        },
+        100,
+    )
+    .unwrap();
+    let dup_after_replace = c5
+        .enqueue_tagged_delta(
+            TaggedDeltaInput {
+                environment_id: "env-1".into(),
+                thread_id: "t-5".into(),
+                item_id: "item-5".into(),
+                offset_utf16: 0,
+                text: "Fresh".into(),
+                stream_kind: Some("assistant_message".into()),
+                stream_epoch: 1,
+                is_final: false,
+                replace: false,
+            },
+            105,
+        )
+        .unwrap();
+    assert!(dup_after_replace.switched_out.is_none());
+    assert!(dup_after_replace.flushed.is_none());
+    assert!(c5.flush_due_tagged(500).is_empty());
+}
