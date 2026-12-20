@@ -187,7 +187,7 @@
     "hostRoutable": true,
     "name": "goat_task_create",
     "summary": "Delegate a bounded task locally or to a remote Pen 2 host",
-    "description": "Delegate a bounded task locally (via thread.start) or to a remote Pen 2 peer via target.host. On supporting peers, remote agent sessions have no personal capabilities; a restricted caller needs such a peer. Pick the child's provider and model with target:{providerInstanceId, model, options}. Completion wakes this thread; do not poll.",
+    "description": "Delegate a bounded task locally (thread.start) or to a remote Pen 2 peer (target.host). Remote sessions drop personal capabilities on supporting peers (required for restricted callers). Pick provider/model via target. Completion wakes this thread; do not poll.",
     "effect": "write",
     "capability": "threads.launch",
     "requires": "thread",
@@ -198,7 +198,7 @@
       "properties": {
         "capabilities": {
           "type": "object",
-          "description": "A per-spawn ceiling; each capability can only narrow the caller.",
+          "description": "Per-spawn ceiling; can only narrow caller capabilities.",
           "properties": {
             "personalMemory": { "type": "boolean" },
             "history": { "type": "boolean" },
@@ -217,13 +217,13 @@
         "model": { "type": "string" },
         "target": {
           "type": "object",
-          "description": "Where and on what the child runs, e.g. {providerInstanceId:\"codex\", model:\"gpt-6.1-terra\", options:[{id:\"reasoningEffort\", value:\"xhigh\"}]}. provider.list names instances, models and option ids.",
+          "description": "Child host/provider/model/options (see provider.list).",
           "properties": {
-            "host": { "type": "string", "description": "A Pen 2 peer's name, nodeId, or bound deviceId." },
-            "providerInstanceId": { "type": "string", "description": "Provider instance id, e.g. \"codex\"." },
+            "host": { "type": "string", "description": "Pen 2 peer name, nodeId, or deviceId." },
+            "providerInstanceId": { "type": "string", "description": "Provider instance id." },
             "instanceId": {
               "type": "string",
-              "description": "Alias of providerInstanceId (the thread.launch modelSelection spelling); if both are sent they must match."
+              "description": "Alias of providerInstanceId; if both set they must match."
             },
             "model": { "type": "string" },
             "options": {
@@ -317,12 +317,12 @@
           "required": ["nodeId", "name"],
           "additionalProperties": false
         },
-        "botWorkKind": { "type": "string", "enum": ["coding", "general"], "description": "Bot threads only: coding (shown in bot coding list) or general; default coding with worktree, else general." },
+        "botWorkKind": { "type": "string", "enum": ["coding", "general"], "description": "Bot threads only: coding or general (default coding with worktree)." },
         "attachments": {
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
-          "description": "Absolute local paths inside this workspace/worktree, thread folder (blobs/artifacts, never goat.jsonl/card.json), or scratch; no symlinks or secrets (.env, keys, .git); <=10 MB image / <=50 MB file.",
+          "description": "Absolute paths in workspace/worktree, thread folder (blobs/artifacts only), or scratch; no symlinks/secrets; <=10 MB image / <=50 MB file.",
           "items": {
             "type": "string",
             "minLength": 1,
@@ -336,9 +336,9 @@
     },
     "examples": [
       {
-        "title": "Delegate a bounded task to a remote Pen 2 peer",
+        "title": "Remote task on a Pen 2 peer",
         "args": {
-          "task": "Review the diff and report any P0/P1 findings.",
+          "task": "Review the diff for P0/P1 findings.",
           "target": {
             "host": "peer-b"
           },
@@ -346,9 +346,9 @@
         }
       },
       {
-        "title": "Delegate a review round to a chosen provider and model",
+        "title": "Review round on a chosen model",
         "args": {
-          "task": "Review the diff on branch fix/flaky-checkout against goat2. Report P0/P1 findings with path:line.",
+          "task": "Review branch fix/checkout against goat2; report P0/P1 path:line.",
           "role": "review",
           "target": {
             "providerInstanceId": "codex",
@@ -359,9 +359,9 @@
         }
       },
       {
-        "title": "Delegate a remote worktree task on any peer by githubRepo without cwd or projectId",
+        "title": "Remote worktree task by githubRepo (no cwd/projectId)",
         "args": {
-          "task": "Run the targeted regression suite and fix any failures.",
+          "task": "Run regression tests and fix failures.",
           "target": {
             "host": "peer-b"
           },
@@ -374,7 +374,7 @@
         }
       }
     ],
-    "guide": "Delegate a bounded task locally or to another Pen 2 peer host using target.host (or host). A remote worktree NEVER requires a pre-registered project or cwd on the target host — omit cwd with isolation:\"worktree\" to auto-infer your current git repo, OR pass workspaceStrategy:{type:\"worktree\", githubRepo:\"owner/repo\", baseRef:\"...\"} (or repoUrl) to auto-clone a managed mirror and create an isolated worktree on ANY remote peer. Do NOT list projects on every peer or search memory for checkout paths. Choose the child's provider and model in target, e.g. target:{providerInstanceId:\"codex\", model:\"gpt-6.1-terra\", options:[{id:\"reasoningEffort\", value:\"xhigh\"}]}. The provider field is target.providerInstanceId; target.instanceId is accepted as an alias (both at once must match). thread.launch spells the same choice modelSelection:{instanceId, model, options}. provider.list names instances, models and option ids; the result's started shows what the child got. Workers cannot start children (depth 1). Completion wakes this thread; remote tasks return boardId and auto-resolve host on subsequent thread.send/status/read/wait/interrupt. With cwd locally the child is filed under the registered project that holds that folder; without cwd it takes this thread's project and folder. continueFrom (a finished review child's taskId) needs role:'review' and keeps that reviewer's conversation for the next round; for any other follow-up with the same child, send to its childThreadId with thread.send, which starts a new round of that child. attachments (absolute file paths in this thread's workspace, thread folder or scratch folder) go with the task's first message.",
+    "guide": "Dispatch locally or to a Pen 2 peer via target.host (or host). Remote worktrees never need a target project/cwd: omit cwd with isolation:\"worktree\" to auto-infer your git origin/branch, or pass workspaceStrategy:{type:\"worktree\", githubRepo:\"owner/repo\", baseRef:\"...\"} (or repoUrl) to auto-clone a managed mirror and worktree on any peer (do not scan peer projects/memory). Set provider/model/options in target (providerInstanceId, alias instanceId; thread.launch uses modelSelection; provider.list lists ids; result.started shows actuals). Workers cannot spawn children (depth 1). Completion wakes this thread; remote tasks return boardId and auto-resolve host for thread.send/status/read/wait/interrupt. Locally, cwd files under its registered project; omitted inherits this thread's project/folder. continueFrom (finished review taskId) needs role:'review' to reuse that conversation; other follow-ups use thread.send(childThreadId). attachments go with the first message.",
     "annotations": {
       "title": "Delegate a task",
       "idempotentHint": false,

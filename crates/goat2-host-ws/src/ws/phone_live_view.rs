@@ -115,6 +115,10 @@ pub struct PhoneServices {
     pub account_router: Option<axum::Router>,
     /// Optional shared registry for ephemeral QR-approved temporary web sessions.
     pub temp_web_sessions: Option<Arc<goat2_host_mesh::temp_web_sessions::TemporaryWebSessions>>,
+    /// Loopback HTTP port of this running host (verified via [super::live_host_bound_port] or
+    /// injected in tests). Used for phone Connectors OAuth redirect URI resolution and scoped
+    /// phone device preview proxying; never exposes `HttpGuard` or CORS onto the phone router.
+    pub host_bound_port: Option<u16>,
 }
 
 /// This host's [MeshHello] carried inside [HostFrame::PhoneHello].

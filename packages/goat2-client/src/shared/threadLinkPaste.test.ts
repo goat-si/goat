@@ -1,5 +1,123 @@
 import { describe, expect, it } from "vitest";
-import { findPastedThreadLinks, splitPastedThreadLinks } from "./threadLinkPaste.ts";
+import {
+  findPastedThreadLinks,
+  scanThreadLinkMatches,
+  splitPastedThreadLinks,
+} from "./threadLinkPaste.ts";
+import { trimEndChars } from "./linearText.ts";
+import { seededTextCases } from "./linearTextTestUtils.ts";
+
+const ORIGINAL_PROTOCOL = String.raw`(?:goat-thread|t3-thread):\/\/v1\/`;
+const ORIGINAL_LABEL = String.raw`[^[\]\n]*`;
+const ORIGINAL_ID = String.raw`[^\s()<>[\]]+`;
+const ORIGINAL_LINK = new RegExp(
+  [
+    String.raw`\[(?<wrappedLabel>${ORIGINAL_LABEL})\]\(<${ORIGINAL_PROTOCOL}(?<wrappedId>[^<>\s]+)>\)`,
+    String.raw`\[(?<label>${ORIGINAL_LABEL})\]\(${ORIGINAL_PROTOCOL}(?<id>${ORIGINAL_ID})\)`,
+    String.raw`\[Thread:\s*(?<chipLabel>${ORIGINAL_LABEL})\]\(thread:(?<chipFirst>[^\s():]+)(?::(?<chipSecond>[^\s()]+))?\)`,
+    String.raw`${ORIGINAL_PROTOCOL}(?<bareId>${ORIGINAL_ID})`,
+  ].join("|"),
+  "g",
+);
+const ORIGINAL_SENTENCE_PUNCTUATION = /[.,;:!?'"]+$/;
+
+function originalThreadLinkMatches(text: string) {
+  return [...text.matchAll(ORIGINAL_LINK)].map((match) => ({
+    start: match.index,
+    end: match.index + match[0].length,
+    groups: Object.fromEntries(
+      Object.entries(match.groups ?? {}).filter(([, value]) => value !== undefined),
+    ),
+  }));
+}
+
+describe("linear GOAT thread-link scanner", () => {
+  it("matches every original global match and named capture", () => {
+    const fixed = [
+      "",
+      "[](goat-thread://v1/a)",
+      "[Title](goat-thread://v1/thr_a)",
+      "[Wrapped](<t3-thread://v1/thr_(b)>)",
+      "[Thread: Remote](thread:node%3A05:thr_c)",
+      "[Thread:\u2003 Local](thread:thr_d)",
+      "goat-thread://v1/C:\\work\\a",
+      "t3-thread://v1/\\\\server\\share",
+      "[문서 🌐](goat-thread://v1/스레드)",
+      "[Fix [the] build](goat-thread://v1/thr_e)",
+      "[Empty](goat-thread://v1/)",
+      "goat-thread://v1/",
+      "[Bad\nLabel](goat-thread://v1/no)",
+      "[Thread:   ](thread:first:second:third)",
+      "[Thread: Empty second](thread:first:)",
+      "goat-thread://v1/thr_f...!!!",
+    ];
+    const random = seededTextCases(
+      0xf0123456,
+      [
+        "goat-thread://v1/",
+        "t3-thread://v1/",
+        "[Thread:",
+        "](thread:",
+        "](",
+        "](<",
+        "[",
+        "]",
+        "(",
+        ")",
+        "<",
+        ">",
+        ":",
+        "/",
+        "\\",
+        " ",
+        "\t",
+        "\n",
+        "a",
+        "0",
+        ".",
+        "é",
+        "🌐",
+      ],
+      400,
+    ).map((text) => text.slice(0, 128));
+    for (const text of [...fixed, ...random]) {
+      expect(scanThreadLinkMatches(text), JSON.stringify(text)).toEqual(
+        originalThreadLinkMatches(text),
+      );
+    }
+  });
+
+  it("matches both original trailing-punctuation trims on fixed and seeded IDs", () => {
+    const fixed = ["", "...", "thr_a.,;:!?'\"", "C:/work/a!", "문서/🌐..."];
+    const random = seededTextCases(0x01234567, ["a", "/", ".", ",", ";", ":", "!", "?", "'", '"', "é", "🌐"]);
+    for (const id of [...fixed, ...random]) {
+      expect(trimEndChars(id, ".,;:!?'\""), JSON.stringify(id)).toBe(
+        id.replace(ORIGINAL_SENTENCE_PUNCTUATION, ""),
+      );
+    }
+  });
+
+  it("bounds scanner work on hostile 65,000-character inputs", () => {
+    const cases = [
+      "[".repeat(65_000) + "]",
+      "[Thread: " + " ".repeat(65_000) + "\u0001",
+      "[x](<goat-thread://v1/" + "a".repeat(65_000),
+      "goat-thread://v1/" + "a".repeat(65_000),
+    ];
+    for (const hostile of cases) {
+      const meter = { steps: 0 };
+      scanThreadLinkMatches(hostile, meter);
+      expect(meter.steps).toBeLessThanOrEqual(hostile.length * 12 + 16);
+    }
+  });
+
+  it("bounds punctuation trimming on a 65,000-character hostile input", () => {
+    const meter = { steps: 0 };
+    const hostile = "!".repeat(65_000) + "\u0001";
+    trimEndChars(hostile, ".,;:!?'\"", meter);
+    expect(meter.steps).toBeLessThanOrEqual(hostile.length + 1);
+  });
+});
 
 describe("findPastedThreadLinks", () => {
   it("reads GOAT thread links, machine-scoped chip links and bare links", () => {

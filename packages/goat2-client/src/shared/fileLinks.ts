@@ -4,6 +4,7 @@ import {
   isWindowsAbsolutePath,
   stripSlashPrefixedWindowsDrive,
 } from "./path.ts";
+import { trimEndChars, trimStartChars } from "./linearText.ts";
 
 // This package builds without DOM or Node types. Every client that runs it (browser, Electron, Hermes on the phone)
 // has the WHATWG URL class; this is the part of it file links read.
@@ -67,12 +68,13 @@ export function formatFilePathPosition(position: FilePathPosition): string {
 }
 
 function joinPath(base: string, next: string, separator: "/" | "\\"): string {
+  // Each trim replaces an unanchored trailing-run regex with one backward pass.
   if (separator === "\\") {
-    const cleanBase = base.replace(/[\\/]+$/, "");
+    const cleanBase = trimEndChars(base, "/\\");
     return `${cleanBase}\\${next.replaceAll("/", "\\")}`;
   }
-  const cleanBase = base.replace(/\/+$/, "");
-  return `${cleanBase}/${next.replace(/^\/+/, "")}`;
+  const cleanBase = trimEndChars(base, "/");
+  return `${cleanBase}/${trimStartChars(next, "/")}`;
 }
 
 function inferHomeFromCwd(cwd: string): string | undefined {
