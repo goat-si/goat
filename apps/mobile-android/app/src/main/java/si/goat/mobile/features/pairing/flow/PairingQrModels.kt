@@ -17,11 +17,8 @@ enum class PairingQrRejectionReason(val userMessage: String) {
 }
 
 /**
- * Validated pairing QR payload.
- *
- * Security invariant: [toString], [redactedSummary], and [dedupeFingerprint] NEVER include the raw
- * pairing token or [rawPayload]. Keep [rawPayload] strictly in memory when handing off to the
- * pairing client.
+ * Validated pairing QR payload. [toString], [redactedSummary], and [dedupeFingerprint] NEVER include
+ * the raw pairing token or [rawPayload].
  */
 class ParsedPairingQr(
     val scheme: String,
@@ -32,25 +29,12 @@ class ParsedPairingQr(
     val dedupeFingerprint: String,
     val redactedSummary: String,
 ) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is ParsedPairingQr) return false
-        return scheme == other.scheme &&
-            authority == other.authority &&
-            path == other.path &&
-            routeKind == other.routeKind &&
-            dedupeFingerprint == other.dedupeFingerprint &&
-            redactedSummary == other.redactedSummary
-    }
+    override fun equals(other: Any?): Boolean = other is ParsedPairingQr &&
+        scheme == other.scheme && authority == other.authority && path == other.path &&
+        routeKind == other.routeKind && dedupeFingerprint == other.dedupeFingerprint &&
+        redactedSummary == other.redactedSummary
 
-    override fun hashCode(): Int {
-        var result = scheme.hashCode()
-        result = 31 * result + authority.hashCode()
-        result = 31 * result + path.hashCode()
-        result = 31 * result + routeKind.hashCode()
-        result = 31 * result + dedupeFingerprint.hashCode()
-        return result
-    }
+    override fun hashCode(): Int = listOf(scheme, authority, path, routeKind, dedupeFingerprint).hashCode()
 
     override fun toString(): String =
         "ParsedPairingQr(summary=$redactedSummary, route=$routeKind, fingerprint=${dedupeFingerprint.take(12)})"
@@ -70,86 +54,41 @@ sealed interface PairingQrParseResult {
     }
 }
 
-/**
- * Fail-closed pairing QR URL parser and validator.
- *
- * Accepts only:
- * - GOAT custom schemes (`goat`, `goat-dev`, `goat-preview`, `goat2`, `goat2-dev`, `goat2-preview`,
- *   `goat2-native`, `goat2-native-dev`) with authority `pair` and empty or `/` path.
- * - `https://pair.goat.si` (empty, `/`, `/pair`, `/pair/`) and `https://goat.si/pair` or
- *   `https://app.goat.si/pair` (with optional trailing `/`).
- * - Exactly one raw URL-safe `pen` query parameter (`[A-Za-z0-9_-]{4,1024}`) and at most one
- *   optional `route` parameter from the known route set; rejects percent-encoded bypasses,
- *   unknown/duplicate parameters, userinfo, non-default ports, fragments, control chars, and
- *   payloads > 2048 chars.
- */
+/** Fail-closed pairing QR URL parser and validator. */
 object PairingQrParser {
     const val MAX_PAYLOAD_LENGTH: Int = 2048
 
-    private val ALLOWED_CUSTOM_SCHEMES: Set<String> = setOf(
-        "goat",
-        "goat-dev",
-        "goat-preview",
-        "goat2",
-        "goat2-dev",
-        "goat2-preview",
-        "goat2-native",
-        "goat2-native-dev",
-    )
-
-    private val ALLOWED_HTTPS_PAIR_SUBDOMAIN_HOSTS: Set<String> = setOf("pair.goat.si")
-    private val ALLOWED_HTTPS_PAIR_PATH_HOSTS: Set<String> = setOf("goat.si", "app.goat.si")
-    private val ALLOWED_QUERY_KEYS: Set<String> = setOf("pen", "route")
-    private val ALLOWED_ROUTE_VALUES: Set<String> = setOf("lan", "direct_lan", "tailscale", "pen", "pen_relay")
-    private val SCHEME_PREFIX_REGEX: Regex = Regex("^[a-z][a-z0-9+.-]*$")
-    private val PEN_TOKEN_REGEX: Regex = Regex("^[A-Za-z0-9_-]{4,1024}$")
+    private val ALLOWED_CUSTOM_SCHEMES = PairingInput.PEN_SCHEMES + setOf("goat2-native", "goat2-native-dev")
+    private val ALLOWED_HTTPS_PAIR_SUBDOMAIN_HOSTS = setOf("pair.goat.si")
+    private val ALLOWED_HTTPS_PAIR_PATH_HOSTS = setOf("goat.si", "app.goat.si")
+    private val ALLOWED_QUERY_KEYS = setOf("pen", "route")
+    private val ALLOWED_ROUTE_VALUES = setOf("lan", "direct_lan", "tailscale", "pen", "pen_relay")
+    private val SCHEME_PREFIX_REGEX = Regex("^[a-z][a-z0-9+.-]*$")
+    private val PEN_TOKEN_REGEX = Regex("^[A-Za-z0-9_-]{4,1024}$")
 
     fun parse(rawInput: String): PairingQrParseResult {
         val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) {
-            return PairingQrParseResult.Invalid(PairingQrRejectionReason.EMPTY)
-        }
-        if (trimmed.length > MAX_PAYLOAD_LENGTH) {
-            return PairingQrParseResult.Invalid(PairingQrRejectionReason.PAYLOAD_TOO_LARGE)
-        }
-        if (trimmed.any { it.isISOControl() || it.isWhitespace() }) {
-            return PairingQrParseResult.Invalid(PairingQrRejectionReason.MALFORMED_URL)
-        }
+        if (trimmed.isEmpty()) return PairingQrParseResult.Invalid(PairingQrRejectionReason.EMPTY)
+        if (trimmed.length > MAX_PAYLOAD_LENGTH) return PairingQrParseResult.Invalid(PairingQrRejectionReason.PAYLOAD_TOO_LARGE)
+        if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return PairingQrParseResult.Invalid(PairingQrRejectionReason.MALFORMED_URL)
 
-        // Check scheme prefix before URI() so dangerous schemes with unescaped payloads (e.g.
-        // data:text/html,<script>...) are classified strictly as UNSUPPORTED_SCHEME.
         val colonIdx = trimmed.indexOf(':')
-        if (colonIdx <= 0) {
-            return PairingQrParseResult.Invalid(PairingQrRejectionReason.MALFORMED_URL)
-        }
+        if (colonIdx <= 0) return PairingQrParseResult.Invalid(PairingQrRejectionReason.MALFORMED_URL)
         val rawSchemePrefix = trimmed.substring(0, colonIdx).lowercase()
-        if (!SCHEME_PREFIX_REGEX.matches(rawSchemePrefix)) {
-            return PairingQrParseResult.Invalid(PairingQrRejectionReason.MALFORMED_URL)
-        }
+        if (!SCHEME_PREFIX_REGEX.matches(rawSchemePrefix)) return PairingQrParseResult.Invalid(PairingQrRejectionReason.MALFORMED_URL)
         if (rawSchemePrefix !in ALLOWED_CUSTOM_SCHEMES && rawSchemePrefix != "https") {
             return PairingQrParseResult.Invalid(PairingQrRejectionReason.UNSUPPORTED_SCHEME)
         }
 
-        val uri = runCatching { URI(trimmed) }.getOrNull()
-            ?: return PairingQrParseResult.Invalid(PairingQrRejectionReason.MALFORMED_URL)
-
-        val scheme = uri.scheme?.lowercase()
-            ?: return PairingQrParseResult.Invalid(PairingQrRejectionReason.MALFORMED_URL)
-
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return PairingQrParseResult.Invalid(PairingQrRejectionReason.MALFORMED_URL)
+        val scheme = uri.scheme?.lowercase() ?: return PairingQrParseResult.Invalid(PairingQrRejectionReason.MALFORMED_URL)
         val isCustom = scheme in ALLOWED_CUSTOM_SCHEMES
         val isHttps = scheme == "https"
-        if (!isCustom && !isHttps) {
-            return PairingQrParseResult.Invalid(PairingQrRejectionReason.UNSUPPORTED_SCHEME)
-        }
+        if (!isCustom && !isHttps) return PairingQrParseResult.Invalid(PairingQrRejectionReason.UNSUPPORTED_SCHEME)
 
-        // Reject userinfo, explicit non-default ports, and fragments on all pairing URLs.
-        if (uri.rawUserInfo != null || uri.rawFragment != null) {
-            return PairingQrParseResult.Invalid(PairingQrRejectionReason.UNSAFE_URL_COMPONENT)
-        }
-        if (isCustom && uri.port != -1) {
-            return PairingQrParseResult.Invalid(PairingQrRejectionReason.UNSAFE_URL_COMPONENT)
-        }
-        if (isHttps && uri.port != -1 && uri.port != 443) {
+        if (uri.rawUserInfo != null || uri.rawFragment != null ||
+            (isCustom && uri.port != -1) || (isHttps && uri.port != -1 && uri.port != 443)
+        ) {
             return PairingQrParseResult.Invalid(PairingQrRejectionReason.UNSAFE_URL_COMPONENT)
         }
 
@@ -160,58 +99,36 @@ object PairingQrParser {
         }
 
         val normalizedPath = uri.rawPath.orEmpty()
-        if (normalizedPath.contains('%')) {
-            return PairingQrParseResult.Invalid(PairingQrRejectionReason.INVALID_PATH)
-        }
+        if (normalizedPath.contains('%')) return PairingQrParseResult.Invalid(PairingQrRejectionReason.INVALID_PATH)
         if (isCustom) {
-            if (host != "pair" || rawAuthority != "pair") {
-                return PairingQrParseResult.Invalid(PairingQrRejectionReason.UNTRUSTED_HOST)
-            }
-            if (normalizedPath.isNotEmpty() && normalizedPath != "/") {
-                return PairingQrParseResult.Invalid(PairingQrRejectionReason.INVALID_PATH)
-            }
+            if (host != "pair" || rawAuthority != "pair") return PairingQrParseResult.Invalid(PairingQrRejectionReason.UNTRUSTED_HOST)
+            if (normalizedPath.isNotEmpty() && normalizedPath != "/") return PairingQrParseResult.Invalid(PairingQrRejectionReason.INVALID_PATH)
         } else {
             val isPairSubdomain = host in ALLOWED_HTTPS_PAIR_SUBDOMAIN_HOSTS
             val isRootGoatHost = host in ALLOWED_HTTPS_PAIR_PATH_HOSTS
-            if (!isPairSubdomain && !isRootGoatHost) {
-                return PairingQrParseResult.Invalid(PairingQrRejectionReason.UNTRUSTED_HOST)
-            }
-            val validPath = if (isPairSubdomain) {
-                normalizedPath.isEmpty() || normalizedPath == "/" || normalizedPath == "/pair" || normalizedPath == "/pair/"
-            } else {
-                normalizedPath == "/pair" || normalizedPath == "/pair/"
-            }
-            if (!validPath) {
-                return PairingQrParseResult.Invalid(PairingQrRejectionReason.INVALID_PATH)
-            }
+            if (!isPairSubdomain && !isRootGoatHost) return PairingQrParseResult.Invalid(PairingQrRejectionReason.UNTRUSTED_HOST)
+            val validPath = normalizedPath == "/pair" || normalizedPath == "/pair/" ||
+                (isPairSubdomain && (normalizedPath.isEmpty() || normalizedPath == "/"))
+            if (!validPath) return PairingQrParseResult.Invalid(PairingQrRejectionReason.INVALID_PATH)
         }
 
-        val rawQuery = uri.rawQuery
+        val rawQuery = uri.rawQuery?.takeIf { it.isNotBlank() && !it.contains('%') }
             ?: return PairingQrParseResult.Invalid(PairingQrRejectionReason.MISSING_OR_INVALID_TOKEN)
-        if (rawQuery.contains('%')) {
-            return PairingQrParseResult.Invalid(PairingQrRejectionReason.MISSING_OR_INVALID_TOKEN)
-        }
-        val params = parseRawQueryPairs(rawQuery)
-            ?: return PairingQrParseResult.Invalid(PairingQrRejectionReason.MISSING_OR_INVALID_TOKEN)
-
-        val seenKeys = mutableSetOf<String>()
-        for ((rawKey, _) in params) {
-            val key = rawKey.lowercase()
-            if (key !in ALLOWED_QUERY_KEYS || !seenKeys.add(key)) {
+        val params = LinkedHashMap<String, String>()
+        for (segment in rawQuery.split('&')) {
+            val eqIdx = segment.indexOf('=')
+            if (eqIdx <= 0 || eqIdx == segment.lastIndex) {
+                return PairingQrParseResult.Invalid(PairingQrRejectionReason.MISSING_OR_INVALID_TOKEN)
+            }
+            val key = segment.substring(0, eqIdx).lowercase()
+            if (key !in ALLOWED_QUERY_KEYS || params.put(key, segment.substring(eqIdx + 1)) != null) {
                 return PairingQrParseResult.Invalid(PairingQrRejectionReason.MISSING_OR_INVALID_TOKEN)
             }
         }
 
-        val penToken = params.firstOrNull { (key, _) -> key.equals("pen", ignoreCase = true) }
-            ?.second
+        val penToken = params["pen"]?.takeIf { PEN_TOKEN_REGEX.matches(it) }
             ?: return PairingQrParseResult.Invalid(PairingQrRejectionReason.MISSING_OR_INVALID_TOKEN)
-        if (!PEN_TOKEN_REGEX.matches(penToken)) {
-            return PairingQrParseResult.Invalid(PairingQrRejectionReason.MISSING_OR_INVALID_TOKEN)
-        }
-
-        val routeRaw = params.firstOrNull { (key, _) -> key.equals("route", ignoreCase = true) }
-            ?.second
-            ?.lowercase()
+        val routeRaw = params["route"]?.lowercase()
         if (routeRaw != null && routeRaw !in ALLOWED_ROUTE_VALUES) {
             return PairingQrParseResult.Invalid(PairingQrRejectionReason.UNSAFE_URL_COMPONENT)
         }
@@ -222,52 +139,15 @@ object PairingQrParser {
         }
 
         val redactedPath = normalizedPath.ifEmpty { if (isHttps) "/pair" else "" }
-        val routeSuffix = if (routeRaw != null && routeKind != ConnectionRouteKind.PEN_RELAY) {
-            "&route=${routeKind.name.lowercase()}"
-        } else {
-            ""
-        }
+        val routeSuffix = if (routeRaw != null && routeKind != ConnectionRouteKind.PEN_RELAY) "&route=${routeKind.name.lowercase()}" else ""
         val redactedSummary = "$scheme://$host$redactedPath?pen=[REDACTED]$routeSuffix"
-        val dedupeFingerprint = sha256Hex("goat-pair-invite:$penToken")
+        val dedupeFingerprint = MessageDigest.getInstance("SHA-256")
+            .digest("goat-pair-invite:$penToken".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
 
         return PairingQrParseResult.Valid(
-            ParsedPairingQr(
-                scheme = scheme,
-                authority = host,
-                path = normalizedPath,
-                routeKind = routeKind,
-                rawPayload = trimmed,
-                dedupeFingerprint = dedupeFingerprint,
-                redactedSummary = redactedSummary,
-            ),
+            ParsedPairingQr(scheme, host, normalizedPath, routeKind, trimmed, dedupeFingerprint, redactedSummary),
         )
-    }
-
-    private fun parseRawQueryPairs(rawQuery: String): List<Pair<String, String>>? {
-        if (rawQuery.isBlank()) return null
-        val result = mutableListOf<Pair<String, String>>()
-        for (segment in rawQuery.split('&')) {
-            if (segment.isEmpty()) return null
-            val eqIdx = segment.indexOf('=')
-            if (eqIdx <= 0) return null
-            val key = segment.substring(0, eqIdx)
-            val value = segment.substring(eqIdx + 1)
-            if (value.isEmpty()) return null
-            result += key to value
-        }
-        return result
-    }
-
-    private fun sha256Hex(value: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
-        val chars = CharArray(digest.size * 2)
-        val hex = "0123456789abcdef"
-        digest.forEachIndexed { idx, byte ->
-            val v = byte.toInt() and 0xFF
-            chars[idx * 2] = hex[v ushr 4]
-            chars[idx * 2 + 1] = hex[v and 0x0F]
-        }
-        return String(chars)
     }
 }
 
@@ -293,10 +173,7 @@ sealed interface QrScanOutcome {
 
     data object IgnoredDuplicate : QrScanOutcome
 
-    class Rejected(
-        val reason: PairingQrRejectionReason,
-        val userMessage: String,
-    ) : QrScanOutcome {
+    class Rejected(val reason: PairingQrRejectionReason, val userMessage: String) : QrScanOutcome {
         override fun toString(): String = "Rejected(reason=$reason)"
     }
 }
@@ -310,13 +187,7 @@ data class LiveQrScannerUiState(
     val acceptedCount: Int = 0,
 )
 
-/**
- * Stateful frame deduplicator and capture lock for pairing QR scanning.
- *
- * Uses a monotonic clock (`System.nanoTime() / 1_000_000L` by default) so wall-clock jumps cannot
- * break deduplication, and retains only SHA-256 invite fingerprints (capped to
- * [MAX_TRACKED_FINGERPRINTS]) so plaintext pairing tokens are never retained in state.
- */
+/** Stateful frame deduplicator and capture lock for pairing QR scanning (monotonic clock, SHA-256 fingerprints only). */
 class LiveQrScannerController(
     private val dedupeWindowMs: Long = DEFAULT_DEDUPE_WINDOW_MS,
     private val monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
@@ -326,27 +197,23 @@ class LiveQrScannerController(
     var state: LiveQrScannerUiState = LiveQrScannerUiState()
         private set
 
-    fun onFrameDecoded(
-        rawText: String,
-        nowMs: Long = monotonicClockMs(),
-    ): QrScanOutcome {
-        if (state.isExited || state.isLockedAfterCapture) {
-            return QrScanOutcome.IgnoredDuplicate
-        }
+    fun onFrameDecoded(rawText: String, nowMs: Long = monotonicClockMs()): QrScanOutcome {
+        if (state.isExited || state.isLockedAfterCapture) return QrScanOutcome.IgnoredDuplicate
         return when (val parsed = PairingQrParser.parse(rawText)) {
             is PairingQrParseResult.Invalid -> {
                 state = state.copy(errorMessage = parsed.userMessage)
                 QrScanOutcome.Rejected(parsed.reason, parsed.userMessage)
             }
-
             is PairingQrParseResult.Valid -> {
-                val fingerprint = parsed.payload.dedupeFingerprint
-                val lastSeen = seenFingerprints[fingerprint]
-                if (lastSeen != null && (nowMs - lastSeen) in 0L until dedupeWindowMs) {
-                    return QrScanOutcome.IgnoredDuplicate
+                val fp = parsed.payload.dedupeFingerprint
+                val lastSeen = seenFingerprints[fp]
+                if (lastSeen != null && (nowMs - lastSeen) in 0L until dedupeWindowMs) return QrScanOutcome.IgnoredDuplicate
+                seenFingerprints[fp] = nowMs
+                val iter = seenFingerprints.entries.iterator()
+                while (seenFingerprints.size > MAX_TRACKED_FINGERPRINTS && iter.hasNext()) {
+                    iter.next()
+                    iter.remove()
                 }
-                seenFingerprints[fingerprint] = nowMs
-                trimFingerprints()
                 state = state.copy(
                     isLockedAfterCapture = true,
                     lastRedactedSummary = parsed.payload.redactedSummary,
@@ -358,31 +225,10 @@ class LiveQrScannerController(
         }
     }
 
-    fun markExited() {
-        state = state.copy(isExited = true, isLockedAfterCapture = true, errorMessage = null)
-    }
-
-    fun resumeScanning() {
-        if (state.isExited) return
-        state = state.copy(isLockedAfterCapture = false, errorMessage = null)
-    }
-
-    fun clearError() {
-        state = state.copy(errorMessage = null)
-    }
-
-    fun reset() {
-        seenFingerprints.clear()
-        state = LiveQrScannerUiState()
-    }
-
-    private fun trimFingerprints() {
-        val iterator = seenFingerprints.entries.iterator()
-        while (seenFingerprints.size > MAX_TRACKED_FINGERPRINTS && iterator.hasNext()) {
-            iterator.next()
-            iterator.remove()
-        }
-    }
+    fun markExited() { state = state.copy(isExited = true, isLockedAfterCapture = true, errorMessage = null) }
+    fun resumeScanning() { if (!state.isExited) state = state.copy(isLockedAfterCapture = false, errorMessage = null) }
+    fun clearError() { state = state.copy(errorMessage = null) }
+    fun reset() { seenFingerprints.clear(); state = LiveQrScannerUiState() }
 
     companion object {
         const val DEFAULT_DEDUPE_WINDOW_MS: Long = 3_000L
