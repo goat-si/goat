@@ -138,17 +138,25 @@ extension ThreadInlineMarkdownRenderer {
                     append(label, attributes)
                 }
             case .threadReference(let label, let href):
+                let linkURL = URL(string: href)
                 let icon = NSTextAttachment()
                 icon.image = UIImage(systemName: "text.bubble")?
                     .withConfiguration(UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
                     .withTintColor(UIColor(palette.iconMuted.color), renderingMode: .alwaysOriginal)
-                result.append(NSAttributedString(attachment: icon))
+                var iconAttributes: [NSAttributedString.Key: Any] = [
+                    .backgroundColor: UIColor(chipBackground),
+                    .paragraphStyle: paragraph,
+                ]
+                if let linkURL { iconAttributes[.link] = linkURL }
+                let iconPart = NSMutableAttributedString(attachment: icon)
+                iconPart.addAttributes(iconAttributes, range: NSRange(location: 0, length: iconPart.length))
+                result.append(iconPart)
                 var attributes: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: 13, weight: .medium),
                     .foregroundColor: UIColor(palette.foreground.color),
                     .backgroundColor: UIColor(chipBackground),
                 ]
-                if let url = URL(string: href) { attributes[.link] = url }
+                if let linkURL { attributes[.link] = linkURL }
                 append("\u{00A0}\(label)\u{00A0}", attributes)
             }
         }

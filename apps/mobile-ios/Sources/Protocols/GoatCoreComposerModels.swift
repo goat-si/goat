@@ -138,7 +138,9 @@ extension ThreadDetailSnapshot {
             providerSlashCommands: providerSlashCommands,
             sideChatAllowed: sideChatAllowed,
             feed: feed,
-            workspaceRoot: workspaceRoot
+            workspaceRoot: workspaceRoot,
+            hasMoreHistory: hasMoreHistory,
+            oldestHistorySeq: oldestHistorySeq
         )
     }
 }

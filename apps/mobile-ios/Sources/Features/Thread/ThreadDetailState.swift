@@ -531,14 +531,55 @@ public enum InlineMarkdownParser {
         return parse(source, counter: &counter)
     }
 
+    private struct InlineStyle: OptionSet {
+        let rawValue: UInt8
+        static let bold = InlineStyle(rawValue: 1 << 0)
+        static let italic = InlineStyle(rawValue: 1 << 1)
+        static let strikethrough = InlineStyle(rawValue: 1 << 2)
+    }
+
+    private static let maxNestingDepth = 4
+
     /// `parse`, counting the reads of its main loop and of the link match pass, so tests can bound the work without a clock.
     static func parse(_ source: String, counter: inout MarkdownScanCounter) -> [MarkdownInlineSpan] {
         guard !source.isEmpty else { return [] }
         if !containsInlineTriggerByte(source) {
             return [.text(source)]
         }
+        return parseChars(Array(source), style: [], depth: 0, counter: &counter)
+    }
 
-        let chars = Array(source)
+    private static func makeStyledSpan(_ text: String, style: InlineStyle) -> MarkdownInlineSpan {
+        if style.contains(.strikethrough) { return .strikethrough(text) }
+        if style.contains([.bold, .italic]) { return .boldItalic(text) }
+        if style.contains(.bold) { return .bold(text) }
+        if style.contains(.italic) { return .italic(text) }
+        return .text(text)
+    }
+
+    private static func appendStyled(_ span: MarkdownInlineSpan, to spans: inout [MarkdownInlineSpan]) {
+        switch (spans.last, span) {
+        case (.text(let a), .text(let b)):
+            spans[spans.count - 1] = .text(a + b)
+        case (.bold(let a), .bold(let b)):
+            spans[spans.count - 1] = .bold(a + b)
+        case (.italic(let a), .italic(let b)):
+            spans[spans.count - 1] = .italic(a + b)
+        case (.boldItalic(let a), .boldItalic(let b)):
+            spans[spans.count - 1] = .boldItalic(a + b)
+        case (.strikethrough(let a), .strikethrough(let b)):
+            spans[spans.count - 1] = .strikethrough(a + b)
+        default:
+            spans.append(span)
+        }
+    }
+
+    private static func parseChars(
+        _ chars: [Character],
+        style: InlineStyle,
+        depth: Int,
+        counter: inout MarkdownScanCounter
+    ) -> [MarkdownInlineSpan] {
         let count = chars.count
         var index = 0
         var spans: [MarkdownInlineSpan] = []
@@ -549,20 +590,26 @@ public enum InlineMarkdownParser {
 
         func flushPlain() {
             guard !plainBuffer.isEmpty else { return }
-            if case .text(let prev) = spans.last {
-                spans[spans.count - 1] = .text(prev + plainBuffer)
-            } else {
-                spans.append(.text(plainBuffer))
-            }
+            appendStyled(makeStyledSpan(plainBuffer, style: style), to: &spans)
             plainBuffer.removeAll(keepingCapacity: true)
         }
 
         func appendSpan(_ span: MarkdownInlineSpan) {
             flushPlain()
-            if case .text(let t) = span, case .text(let prev) = spans.last {
-                spans[spans.count - 1] = .text(prev + t)
+            appendStyled(span, to: &spans)
+        }
+
+        func appendNested(_ slice: ArraySlice<Character>, adding extra: InlineStyle) {
+            let nextStyle = style.union(extra)
+            let content = String(slice)
+            if depth < maxNestingDepth, containsInlineTriggerByte(content) {
+                let nested = parseChars(Array(slice), style: nextStyle, depth: depth + 1, counter: &counter)
+                flushPlain()
+                for item in nested {
+                    appendStyled(item, to: &spans)
+                }
             } else {
-                spans.append(span)
+                appendSpan(makeStyledSpan(content, style: nextStyle))
             }
         }
 
@@ -638,25 +685,24 @@ public enum InlineMarkdownParser {
             }
 
             // 5. Double-tilde strikethrough ~~...~~ (strictly singleTilde: false per DESIGN.md §9)
-            if ch == "~", index + 1 < count, chars[index + 1] == "~" {
-                if let closeIdx = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["~", "~"]),
+            if !style.contains(.strikethrough), ch == "~", index + 1 < count, chars[index + 1] == "~" {
+                if let closeIdx = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["~", "~"], linkMatches: &linkMatches, counter: &counter),
                    closeIdx > index + 2
                 {
-                    let content = String(chars[(index + 2)..<closeIdx])
-                    appendSpan(.strikethrough(content))
+                    appendNested(chars[(index + 2)..<closeIdx], adding: .strikethrough)
                     index = closeIdx + 2
                     continue
                 }
             }
 
             // 6. Bold + Italic ***...***
-            if ch == "*", index + 2 < count, chars[index + 1] == "*", chars[index + 2] == "*" {
-                if let closeIdx = findClosingDelimiter(in: chars, from: index + 3, delimiter: ["*", "*", "*"]),
+            if !style.contains([.bold, .italic]), ch == "*", index + 2 < count, chars[index + 1] == "*", chars[index + 2] == "*" {
+                if let closeIdx = findClosingDelimiter(in: chars, from: index + 3, delimiter: ["*", "*", "*"], linkMatches: &linkMatches, counter: &counter),
                    closeIdx > index + 3
                 {
-                    let content = String(chars[(index + 3)..<closeIdx])
-                    if !content.hasPrefix(" ") && !content.hasSuffix(" ") {
-                        appendSpan(.boldItalic(content))
+                    let slice = chars[(index + 3)..<closeIdx]
+                    if slice.first != " " && slice.last != " " {
+                        appendNested(slice, adding: [.bold, .italic])
                         index = closeIdx + 3
                         continue
                     }
@@ -664,13 +710,13 @@ public enum InlineMarkdownParser {
             }
 
             // 7. Bold **...**
-            if ch == "*", index + 1 < count, chars[index + 1] == "*" {
-                if let closeIdx = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["*", "*"]),
+            if !style.contains(.bold), ch == "*", index + 1 < count, chars[index + 1] == "*" {
+                if let closeIdx = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["*", "*"], linkMatches: &linkMatches, counter: &counter),
                    closeIdx > index + 2
                 {
-                    let content = String(chars[(index + 2)..<closeIdx])
-                    if !content.hasPrefix(" ") && !content.hasSuffix(" ") {
-                        appendSpan(.bold(content))
+                    let slice = chars[(index + 2)..<closeIdx]
+                    if slice.first != " " && slice.last != " " {
+                        appendNested(slice, adding: .bold)
                         index = closeIdx + 2
                         continue
                     }
@@ -678,16 +724,16 @@ public enum InlineMarkdownParser {
             }
 
             // 8. Underscore bold __...__ (not intraword so snake_case stays intact)
-            if ch == "_", index + 1 < count, chars[index + 1] == "_",
+            if !style.contains(.bold), ch == "_", index + 1 < count, chars[index + 1] == "_",
                (index == 0 || !isAlphanumeric(chars[index - 1]))
             {
-                if let closeIdx = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["_", "_"]),
+                if let closeIdx = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["_", "_"], linkMatches: &linkMatches, counter: &counter),
                    closeIdx > index + 2,
                    (closeIdx + 2 >= count || !isAlphanumeric(chars[closeIdx + 2]))
                 {
-                    let content = String(chars[(index + 2)..<closeIdx])
-                    if !content.hasPrefix(" ") && !content.hasSuffix(" ") {
-                        appendSpan(.bold(content))
+                    let slice = chars[(index + 2)..<closeIdx]
+                    if slice.first != " " && slice.last != " " {
+                        appendNested(slice, adding: .bold)
                         index = closeIdx + 2
                         continue
                     }
@@ -695,13 +741,13 @@ public enum InlineMarkdownParser {
             }
 
             // 9. Italic *...*
-            if ch == "*", (index + 1 >= count || chars[index + 1] != "*") {
-                if let closeIdx = findSingleItalicClose(in: chars, from: index + 1, marker: "*"),
+            if !style.contains(.italic), ch == "*", (index + 1 >= count || chars[index + 1] != "*") {
+                if let closeIdx = findSingleItalicClose(in: chars, from: index + 1, marker: "*", linkMatches: &linkMatches, counter: &counter),
                    closeIdx > index + 1
                 {
-                    let content = String(chars[(index + 1)..<closeIdx])
-                    if !content.hasPrefix(" ") && !content.hasSuffix(" ") && !content.contains("\n") {
-                        appendSpan(.italic(content))
+                    let slice = chars[(index + 1)..<closeIdx]
+                    if slice.first != " " && slice.last != " " && !slice.contains("\n") {
+                        appendNested(slice, adding: .italic)
                         index = closeIdx + 1
                         continue
                     }
@@ -709,17 +755,17 @@ public enum InlineMarkdownParser {
             }
 
             // 10. Underscore italic _..._ (not intraword so foo_bar_baz stays intact)
-            if ch == "_",
+            if !style.contains(.italic), ch == "_",
                (index + 1 >= count || chars[index + 1] != "_"),
                (index == 0 || !isAlphanumeric(chars[index - 1]))
             {
-                if let closeIdx = findSingleItalicClose(in: chars, from: index + 1, marker: "_"),
+                if let closeIdx = findSingleItalicClose(in: chars, from: index + 1, marker: "_", linkMatches: &linkMatches, counter: &counter),
                    closeIdx > index + 1,
                    (closeIdx + 1 >= count || !isAlphanumeric(chars[closeIdx + 1]))
                 {
-                    let content = String(chars[(index + 1)..<closeIdx])
-                    if !content.hasPrefix(" ") && !content.hasSuffix(" ") && !content.contains("\n") {
-                        appendSpan(.italic(content))
+                    let slice = chars[(index + 1)..<closeIdx]
+                    if slice.first != " " && slice.last != " " && !slice.contains("\n") {
+                        appendNested(slice, adding: .italic)
                         index = closeIdx + 1
                         continue
                     }
@@ -766,7 +812,37 @@ public enum InlineMarkdownParser {
         return nil
     }
 
-    private static func findClosingDelimiter(in chars: [Character], from start: Int, delimiter: [Character]) -> Int? {
+    /// O(1) jump past a complete `[label](url)` link using the single-pass `LinkMatches` table so
+    /// underscores or markers inside link destinations never close surrounding emphasis and long lines of
+    /// unclosed `[` stay strictly linear O(N).
+    private static func linkEndIndex(
+        in chars: [Character],
+        from openBracket: Int,
+        linkMatches: inout LinkMatches?,
+        counter: inout MarkdownScanCounter
+    ) -> Int? {
+        guard openBracket < chars.count, chars[openBracket] == "[" else { return nil }
+        if linkMatches == nil { linkMatches = LinkMatches(chars, counter: &counter) }
+        guard let matches = linkMatches,
+              let textEnd = matches.textClose[openBracket],
+              textEnd > openBracket + 1
+        else { return nil }
+        let openParen = textEnd + 1
+        guard openParen < chars.count,
+              chars[openParen] == "(",
+              let destinationEnd = matches.destinationClose[openParen],
+              destinationEnd > openParen + 1
+        else { return nil }
+        return destinationEnd + 1
+    }
+
+    private static func findClosingDelimiter(
+        in chars: [Character],
+        from start: Int,
+        delimiter: [Character],
+        linkMatches: inout LinkMatches?,
+        counter: inout MarkdownScanCounter
+    ) -> Int? {
         let delimCount = delimiter.count
         guard start + delimCount <= chars.count else { return nil }
         var i = start
@@ -785,6 +861,10 @@ public enum InlineMarkdownParser {
                 i += tickCount
                 continue
             }
+            if chars[i] == "[", let afterLink = linkEndIndex(in: chars, from: i, linkMatches: &linkMatches, counter: &counter) {
+                i = afterLink
+                continue
+            }
             var matched = true
             for offset in 0..<delimCount {
                 if chars[i + offset] != delimiter[offset] {
@@ -793,6 +873,12 @@ public enum InlineMarkdownParser {
                 }
             }
             if matched {
+                if delimCount == 2, delimiter[0] == "*", i + 2 < chars.count, chars[i + 2] == "*" {
+                    // Close nested `*italic*` inside `**bold *italic***` before closing the outer `**`.
+                    var runEnd = i + 2
+                    while runEnd < chars.count, chars[runEnd] == "*" { runEnd += 1 }
+                    return runEnd - 2
+                }
                 return i
             }
             i += 1
@@ -800,7 +886,13 @@ public enum InlineMarkdownParser {
         return nil
     }
 
-    private static func findSingleItalicClose(in chars: [Character], from start: Int, marker: Character) -> Int? {
+    private static func findSingleItalicClose(
+        in chars: [Character],
+        from start: Int,
+        marker: Character,
+        linkMatches: inout LinkMatches?,
+        counter: inout MarkdownScanCounter
+    ) -> Int? {
         var i = start
         while i < chars.count {
             if chars[i] == "\\" {
@@ -818,6 +910,10 @@ public enum InlineMarkdownParser {
                     continue
                 }
                 i += tickCount
+                continue
+            }
+            if chars[i] == "[", let afterLink = linkEndIndex(in: chars, from: i, linkMatches: &linkMatches, counter: &counter) {
+                i = afterLink
                 continue
             }
             if chars[i] == marker {

@@ -36,6 +36,39 @@ struct ThreadHeaderToolbar: ToolbarContent {
         Array(items.reversed())
     }
 
+    /// SF Symbol names rendered in visual trailing order (used by tests to guarantee zero duplicate `ellipsis`).
+    static func visualTrailingSymbols(from items: [ThreadHeaderItem]) -> [String] {
+        visualTrailingItems(from: items).map { symbol(for: $0) }
+    }
+
+    /// On compact phone navigation bars (iOS 26 Liquid Glass), placing 4 separate items inside
+    /// `ToolbarItemGroup(placement: .topBarTrailing)` alongside a `.topBarLeading` title causes UIKit's
+    /// `UIBarButtonItemGroup` to overflow items 3 & 4 (`.files` and `.git`) into a duplicate system `•••`
+    /// button (`[ •••  >_  ••• ]`). Bundling the compact trailing actions inside a single non-overflowing
+    /// `ToolbarItem` keeps all 4 controls visible inside one unified glass capsule with zero duplicate `•••`.
+    static func usesUnifiedCompactTrailingItem(showsNewTask: Bool, itemCount: Int) -> Bool {
+        #if os(iOS)
+        return !showsNewTask && itemCount > 0
+        #else
+        return false
+        #endif
+    }
+
+    static func symbol(for item: ThreadHeaderItem) -> String {
+        switch item {
+        case .git:
+            return "point.topleft.down.curvedto.point.bottomright.up"
+        case .files:
+            return "folder"
+        case .terminalButton(let liveCount, _):
+            return ThreadHeaderLogic.terminalSymbol(liveCount: liveCount)
+        case .terminalMenu:
+            return "terminal"
+        case .threadActions:
+            return "ellipsis"
+        }
+    }
+
     /// Leading nav-bar placement.
     private static var leadingPlacement: ToolbarItemPlacement {
         #if os(iOS)
@@ -66,12 +99,87 @@ struct ThreadHeaderToolbar: ToolbarContent {
                 .accessibilityIdentifier("thread-left-new-task")
             }
         }
-        ToolbarItemGroup(placement: Self.placement) {
-            ForEach(Self.visualTrailingItems(from: items)) { item in
-                itemView(item)
-                    .tint(tint)
+        let trailingItems = Self.visualTrailingItems(from: items)
+        if Self.usesUnifiedCompactTrailingItem(showsNewTask: showsNewTask, itemCount: trailingItems.count) {
+            ToolbarItem(placement: Self.placement) {
+                HStack(spacing: 2) {
+                    ForEach(trailingItems) { item in
+                        compactItemView(item)
+                    }
+                }
+                .padding(.horizontal, 2)
+                .fixedSize()
+            }
+        } else {
+            ToolbarItemGroup(placement: Self.placement) {
+                ForEach(trailingItems) { item in
+                    itemView(item)
+                        .tint(tint)
+                }
             }
         }
+    }
+
+    @ViewBuilder
+    private func compactItemView(_ item: ThreadHeaderItem) -> some View {
+        switch item {
+        case .git:
+            Menu {
+                ThreadMenuEntriesView(title: "Git", entries: gitEntries, onAction: onAction)
+            } label: {
+                compactIcon(Self.symbol(for: item), disabled: false)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Git actions")
+            .accessibilityIdentifier(item.id)
+        case .files(let disabled):
+            Button {
+                onAction(.openFiles)
+            } label: {
+                compactIcon(Self.symbol(for: item), disabled: disabled)
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .accessibilityLabel("Open files")
+            .accessibilityIdentifier(item.id)
+        case .terminalButton(let liveCount, let disabled):
+            Button {
+                onAction(.openTerminal(terminalID: nil))
+            } label: {
+                compactIcon(Self.symbol(for: item), disabled: disabled)
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .accessibilityLabel(ThreadHeaderLogic.terminalButtonLabel(liveCount: liveCount))
+            .accessibilityIdentifier(item.id)
+        case .terminalMenu(let disabled):
+            Menu {
+                ThreadMenuEntriesView(title: "Terminal", entries: terminalEntries, onAction: onAction)
+            } label: {
+                compactIcon(Self.symbol(for: item), disabled: disabled)
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .accessibilityLabel("Open terminal")
+            .accessibilityIdentifier(item.id)
+        case .threadActions:
+            Menu {
+                ThreadMenuEntriesView(title: "Thread actions", entries: threadActionEntries, onAction: onAction)
+            } label: {
+                compactIcon(Self.symbol(for: item), disabled: false)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Thread actions")
+            .accessibilityIdentifier(item.id)
+        }
+    }
+
+    private func compactIcon(_ symbolName: String, disabled: Bool) -> some View {
+        Image(systemName: symbolName)
+            .font(.system(size: 15.5, weight: .medium))
+            .foregroundStyle(disabled ? tint.opacity(0.35) : tint)
+            .frame(width: 34, height: 34)
+            .contentShape(Rectangle())
     }
 
     @ViewBuilder

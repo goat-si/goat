@@ -245,72 +245,19 @@ extension LiveGoatCoreClient {
             pageJSON = try await performCanonicalRPC(environmentID: envID, method: "read_page", paramsJSON: params)
         }
 
-        let activeMarkdown = bridge.activeMarkdownSnapshot(environmentID: envID, threadID: rawThreadID)
-        let projected = LiveGoatCoreClientProjections.projectThreadPage(
-            json: pageJSON,
-            activeMarkdownOverride: activeMarkdown
+        let merged = mergeLatestPageWithHistoryCache(
+            scoped: scoped,
+            rawThreadID: rawThreadID,
+            pageJSON: pageJSON
         )
-        for message in projected.messages {
-            if let apprID = message.inlineApproval?.decisionID {
-                frames.recordThreadRequestTarget(requestID: apprID, environmentID: envID, threadID: rawThreadID)
-            }
-            if let askID = message.askRequest?.decisionID {
-                frames.recordThreadRequestTarget(requestID: askID, environmentID: envID, threadID: rawThreadID)
-            }
-        }
-        if projected.maxSeq > 0 {
-            lock.withLock {
-                maxSeqByScopedThread[scoped] = max(maxSeqByScopedThread[scoped] ?? 0, projected.maxSeq)
-            }
-        }
-
-        let outboxRecords = (try? bridge.listOutbox(environmentID: envID, scopeID: rawThreadID)) ?? []
-        let outboxEntries = LiveGoatCoreClientProjections.projectOutboxEntries(outboxRecords)
-        let summary = try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: nil, fallbackArchived: nil)
-        let cardMeta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
-        let availableModels = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
-        let storedConfig = lock.withLock { composerConfigByScopedThread[scoped] }
-        let storedBaseline = frames.catalog.composerConfigBaseline(forScopedThread: scoped)
-        let config: ComposerConfiguration
-        if let engine = cardMeta?.engine {
-            if let storedConfig, storedBaseline == engine {
-                config = LiveThreadEngineConfig.enrichLabel(for: storedConfig, availableModels: availableModels)
-            } else {
-                if storedConfig != nil || storedBaseline != nil {
-                    lock.withLock { _ = composerConfigByScopedThread.removeValue(forKey: scoped) }
-                    frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
-                }
-                config = engine.toComposerConfiguration(availableModels: availableModels)
-            }
-        } else if let storedConfig {
-            config = LiveThreadEngineConfig.enrichLabel(for: storedConfig, availableModels: availableModels)
-        } else {
-            config = ComposerConfiguration()
-        }
-        let isStreaming: Bool
-        if projected.sawRunLifecycle && !projected.hasOpenRun {
-            isStreaming = false
-        } else {
-            isStreaming = projected.hasOpenRun || summary.runState == .running || activeMarkdown != nil
-        }
-        let workspaceRoot = cardMeta?.workspaceRoot ?? summary.projectWorkspaceRoot
-        let feedSource = LiveGoatCoreClientFeedProjection.projectFeedSource(
-            json: pageJSON,
-            messages: projected.messages,
-            isStreamingActive: isStreaming
-        )
-        return ThreadDetailSnapshot(
-            summary: summary,
-            messages: projected.messages,
-            activeModelLabel: config.modelLabel,
-            composerConfig: config,
-            availableModels: availableModels,
-            autocompleteItems: [],
-            outboxEntries: outboxEntries,
-            isStreamingActive: isStreaming,
-            isMachineOffline: isOffline,
-            feed: feedSource,
-            workspaceRoot: workspaceRoot
+        return try await buildThreadDetailSnapshot(
+            environmentID: envID,
+            rawThreadID: rawThreadID,
+            scoped: scoped,
+            isOffline: isOffline,
+            mergedPageJSON: merged.mergedPageJSON,
+            hasMoreHistory: merged.hasMoreHistory,
+            oldestHistorySeq: merged.oldestSeq
         )
     }
 

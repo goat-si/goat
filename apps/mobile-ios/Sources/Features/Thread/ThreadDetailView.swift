@@ -426,7 +426,9 @@ public struct ThreadDetailView: View {
             }
             return
         }
-        resolvedDestinations.openThread?(hit.threadId, floatingThread.environmentId)
+        let resolved = viewModel.resolveLinkedThread?(hit.threadId, floatingThread.environmentId, viewModel.threadID)
+            ?? GoatThreadRef(environmentId: floatingThread.environmentId, threadId: hit.threadId)
+        resolvedDestinations.openThread?(resolved.threadId, resolved.environmentId)
     }
 
     /// The shell's destinations for this thread's project (View PR needs it, RN `useOpenPullRequest`).
@@ -460,7 +462,16 @@ public struct ThreadDetailView: View {
     /// RN opens the side chat a /side or /btw started (`useSideChatCommand.ts`, `useOpenLinkedThread.ts:21-34`).
     private var sideChatOpener: ((ThreadSummary) -> Void)? {
         let machine = floatingThread.environmentId
-        return destinations.openThread.map { open in { child in open(child.id, machine) } }
+        let currentThreadID = viewModel.threadID
+        let resolve = viewModel.resolveLinkedThread
+        return destinations.openThread.map { open in
+            { child in
+                let targetMachine = child.machineID.isEmpty ? machine : child.machineID
+                let resolved = resolve?(child.id, targetMachine, currentThreadID)
+                    ?? GoatThreadRef(environmentId: targetMachine, threadId: child.id)
+                open(resolved.threadId, resolved.environmentId)
+            }
+        }
     }
 
     private var navigationTitle: String {

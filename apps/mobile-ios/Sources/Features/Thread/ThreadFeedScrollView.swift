@@ -49,9 +49,16 @@ public struct ThreadFeedScrollView: View {
     /// The thread's environment: the screen's machine, else the one the loaded thread reports (empty when neither is known).
     private var environmentID: String { viewModel.machineID ?? detail.summary.machineID }
 
-    /// A tapped thread link or child agent opens that thread (RN `useOpenLinkedThread`, U3-19).
+    /// A tapped thread link or child agent opens that thread on its owning machine across the fleet
+    /// (RN `useOpenLinkedThread` + `resolveMobileThreadLink`, U3-19).
     private var openThread: (@MainActor @Sendable (String) -> Void)? {
-        ThreadFeedNavigation.openThread(caller: onOpenThread, navigator: navigator, environmentID: environmentID)
+        ThreadFeedNavigation.openThread(
+            caller: onOpenThread,
+            navigator: navigator,
+            environmentID: environmentID,
+            currentThreadID: viewModel.threadID,
+            resolveLinkedThread: viewModel.resolveLinkedThread
+        )
     }
 
     private var openTurnDiff: ((ThreadFeedCheckpoint) -> Void)? {
@@ -84,6 +91,16 @@ public struct ThreadFeedScrollView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    if viewModel.hasMoreHistory || viewModel.isLoadingOlderHistory || viewModel.olderHistoryError != nil {
+                        ThreadFeedOlderHistoryHeader(
+                            isLoading: viewModel.isLoadingOlderHistory,
+                            errorMessage: viewModel.olderHistoryError,
+                            onLoadEarlier: {
+                                loadOlderHistoryPreservingAnchor(proxy: proxy, anchorRowID: rows.first?.id)
+                            }
+                        )
+                        .id("thread-older-history-header")
+                    }
                     ForEach(rows) { row in
                         ThreadFeedRowView(
                             row: row,
@@ -91,7 +108,10 @@ public struct ThreadFeedScrollView: View {
                             disclose: disclose,
                             onOpenThread: rowOpenThread,
                             onOpenTurnDiff: openTurnDiff,
-                            onOpenArtifact: openArtifact
+                            onOpenArtifact: openArtifact,
+                            onLoadDeferredWork: {
+                                loadOlderHistoryPreservingAnchor(proxy: proxy, anchorRowID: row.id)
+                            }
                         )
                         .id(row.id)
                     }
@@ -110,6 +130,13 @@ public struct ThreadFeedScrollView: View {
             // RN's feed never dismisses the keyboard on scroll (`keyboardDismissMode="none"`, `ThreadFeed.tsx:844-845`, U3-32).
             .scrollDismissesKeyboard(.never)
             .modifier(ThreadFeedTopEdgeEffectModifier())
+            // Soft top-edge canvas fade prevents scrolled text from appearing razor-sliced mid-glyph under the glass header (`IMG_3496`).
+            .overlay(alignment: .top) {
+                ThreadFeedTopEdgeFadeOverlay(
+                    canvas: ThreadRNFeedStyle.threadCanvas(for: palette).color,
+                    topScrolledOffset: lastMetrics?.topScrolledOffset ?? 0
+                )
+            }
             .onScrollGeometryChange(for: ThreadFeedScrollMetrics.self) { geometry in
                 ThreadFeedScrollMetrics.measure(
                     offsetY: geometry.contentOffset.y, containerHeight: geometry.containerSize.height,
@@ -121,6 +148,19 @@ public struct ThreadFeedScrollView: View {
                 // A feed that fits is at its end.
                 endFollow.geometryChanged(nearBottom: new.nearBottom || new.contentFits, userScrolling: userScrolling)
                 syncFeedEnd()
+                // Scroll-up pagination: when the reader scrolls near the top edge, automatically fetch earlier pages
+                // while holding the currently topmost row anchored in place (`IMG_3499`).
+                if !staticRendering,
+                   !endFollow.isSettling,
+                   !endFollow.isFollowing,
+                   new.nearTop,
+                   !new.contentFits,
+                   viewModel.hasMoreHistory,
+                   !viewModel.isLoadingOlderHistory,
+                   viewModel.olderHistoryError == nil
+                {
+                    loadOlderHistoryPreservingAnchor(proxy: proxy, anchorRowID: rows.first?.id)
+                }
                 guard new.contentHeight != old.contentHeight || new.viewportHeight != old.viewportHeight else { return }
                 // Rows arrived or grew (a second load step, a streamed reply, measured heights): stay at the end while following.
                 if endFollow.shouldScrollToEnd(nearBottom: new.nearBottom, disclosing: disclosureSettling), let lastRowID {
@@ -200,6 +240,28 @@ public struct ThreadFeedScrollView: View {
         .environment(\.threadUseArtifactTemplate, Self.useTemplateAction(for: viewModel))
     }
 
+    /// Loads older log lines and keeps the reader's current top anchor row pinned so prepended rows
+    /// appear smoothly above without jumping to the top or bottom of the feed.
+    private func loadOlderHistoryPreservingAnchor(proxy: ScrollViewProxy, anchorRowID: String?) {
+        guard viewModel.hasMoreHistory, !viewModel.isLoadingOlderHistory else { return }
+        disclosureSettling = true
+        endFollow.disclosed()
+        syncFeedEnd()
+        Task { @MainActor in
+            let loaded = await viewModel.loadOlderHistory()
+            if loaded, let anchorRowID {
+                await Task.yield()
+                proxy.scrollTo(anchorRowID, anchor: .top)
+            }
+            settleTask?.cancel()
+            settleTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(360))
+                guard !Task.isCancelled else { return }
+                disclosureSettling = false
+            }
+        }
+    }
+
     /// Holds the toggled row in place while the opened or closed rows lay out (RN pauses end-following for
     /// the disclosure, `thread-feed/useThreadFeedDisclosureMotion.ts:96-141`).
     private func disclose(_ change: () -> Void) {
@@ -252,21 +314,98 @@ private struct ThreadFeedTopEdgeEffectModifier: ViewModifier {
     }
 }
 
-/// What the feed reads from its scroll geometry: whether the newest row is in view, and the content and viewport heights
-/// whose changes mean rows arrived, grew or the keyboard moved.
+/// Quiet top-edge gradient fade that softens scrolled prose before the top clip boundary beneath the glass header.
+struct ThreadFeedTopEdgeFadeOverlay: View {
+    static let fadeHeight: CGFloat = 14
+    let canvas: Color
+    let topScrolledOffset: CGFloat
+
+    static func opacity(for topScrolledOffset: CGFloat) -> Double {
+        min(1, max(0, Double(topScrolledOffset) / Double(fadeHeight)))
+    }
+
+    var body: some View {
+        let alpha = Self.opacity(for: topScrolledOffset)
+        if alpha > 0.001 {
+            LinearGradient(
+                colors: [canvas, canvas.opacity(0)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: Self.fadeHeight)
+            .opacity(alpha)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Top-of-feed older history indicator / manual fallback trigger matching RN's scroll-up history pagination.
+private struct ThreadFeedOlderHistoryHeader: View {
+    @Environment(\.goatPalette) private var palette
+    let isLoading: Bool
+    let errorMessage: String?
+    let onLoadEarlier: () -> Void
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 0)
+            if isLoading {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Loading earlier messages…")
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+                .padding(.vertical, 10)
+            } else if errorMessage != nil {
+                Button(action: onLoadEarlier) {
+                    Text("Couldn't load earlier messages · Tap to retry")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.danger.color)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button(action: onLoadEarlier) {
+                    Text("Load earlier messages")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.bottom, 6)
+    }
+}
+
+/// What the feed reads from its scroll geometry: whether the newest row is in view, whether the reader reached the
+/// top edge for older-history pagination, and the content and viewport heights whose changes mean rows arrived, grew
+/// or the keyboard moved.
 struct ThreadFeedScrollMetrics: Equatable {
     let nearBottom: Bool
+    let nearTop: Bool
+    /// How many points the scroll view has scrolled past its resting top edge (drives the subtle top-edge fade).
+    let topScrolledOffset: CGFloat
     /// The whole content shows between the insets: there is nothing below to go to.
     let contentFits: Bool
     let contentHeight: CGFloat
     let viewportHeight: CGFloat
 
     /// The distance from the end counts the bottom inset the feed scrolls under (the floating control band); within 48 pt is
-    /// at the end.
+    /// at the end. Within 80 pt of the top edge triggers scroll-up history pagination.
     static func measure(offsetY: CGFloat, containerHeight: CGFloat, contentHeight: CGFloat, insetTop: CGFloat, insetBottom: CGFloat) -> Self {
-        let distance = contentHeight + insetBottom - (offsetY + containerHeight)
+        let distanceFromBottom = contentHeight + insetBottom - (offsetY + containerHeight)
+        let topOffset = max(0, offsetY + insetTop)
         return ThreadFeedScrollMetrics(
-            nearBottom: distance <= 48,
+            nearBottom: distanceFromBottom <= 48,
+            nearTop: topOffset <= 80,
+            topScrolledOffset: topOffset,
             contentFits: containerHeight > 0 && contentHeight + insetTop + insetBottom <= containerHeight + 0.5,
             contentHeight: contentHeight,
             viewportHeight: containerHeight
@@ -292,16 +431,23 @@ enum ThreadFeedNavigation {
         guard let navigator, navigator.canOpen(.threadFile) else { return nil }
         return { path, line in _ = navigator.navigate(.threadFile(GoatFilesContext(thread), path: path, line: line)) }
     }
-    /// A child agent's row opens its thread (RN `thread-work-log.tsx:1297-1309`, `thread-subagent-group.tsx:94-235`).
+    /// A child agent's row or `goat-thread://v1/<id>` link opens its thread on its owning machine across the fleet
+    /// (RN `useOpenLinkedThread` + `resolveMobileThreadLink`, `thread-work-log.tsx:1297-1309`).
     @MainActor
     static func openThread(
-        caller: (@MainActor @Sendable (String) -> Void)?, navigator: GoatNavigator?, environmentID: String
+        caller: (@MainActor @Sendable (String) -> Void)?,
+        navigator: GoatNavigator?,
+        environmentID: String,
+        currentThreadID: String = "",
+        resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> GoatThreadRef)? = nil
     ) -> (@MainActor @Sendable (String) -> Void)? {
         if let caller { return caller }
         guard let navigator, navigator.canOpen(.thread) else { return nil }
         return { threadID in
+            let ref = resolveLinkedThread?(threadID, environmentID, currentThreadID)
+                ?? GoatThreadRef(environmentId: environmentID, threadId: threadID)
             // Shell hook (S1, P15B-01): back to the thread below instead of a duplicate card (RN `useOpenLinkedThread`).
-            navigator.openLinkedThread(GoatThreadRef(environmentId: environmentID, threadId: threadID))
+            navigator.openLinkedThread(ref)
         }
     }
 
@@ -352,6 +498,7 @@ public struct ThreadFeedRowView: View {
     public let onOpenThread: ((String) -> Void)?
     public let onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?
     public let onOpenArtifact: ((GoatTurnArtifactItem) -> Void)?
+    public let onLoadDeferredWork: (() -> Void)?
 
     public init(
         row: ThreadFeedRow,
@@ -359,7 +506,8 @@ public struct ThreadFeedRowView: View {
         disclose: @escaping (() -> Void) -> Void,
         onOpenThread: ((String) -> Void)?,
         onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?,
-        onOpenArtifact: ((GoatTurnArtifactItem) -> Void)? = nil
+        onOpenArtifact: ((GoatTurnArtifactItem) -> Void)? = nil,
+        onLoadDeferredWork: (() -> Void)? = nil
     ) {
         self.row = row
         self.viewModel = viewModel
@@ -367,6 +515,7 @@ public struct ThreadFeedRowView: View {
         self.onOpenThread = onOpenThread
         self.onOpenTurnDiff = onOpenTurnDiff
         self.onOpenArtifact = onOpenArtifact
+        self.onLoadDeferredWork = onLoadDeferredWork
     }
 
     private var feedState: ThreadFeedState { viewModel.feedState }
@@ -378,7 +527,13 @@ public struct ThreadFeedRowView: View {
         case .runFold(let model):
             ThreadRunFoldRowView(
                 model: model,
-                onToggle: { disclose { feedState.toggleRunFold(model.runID) } },
+                onToggle: {
+                    let willExpand = !model.isExpanded
+                    disclose { feedState.toggleRunFold(model.runID) }
+                    if willExpand, model.loadsDeferredWork {
+                        onLoadDeferredWork?()
+                    }
+                },
                 onOpenTurnDiff: onOpenTurnDiff
             )
         case .workToggle(let model):

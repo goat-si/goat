@@ -12,6 +12,8 @@ public final class ThreadDetailViewModel {
     public let client: any GoatCoreClientProtocol
     public let renderContract: ThreadFeedRenderContract
     public let biometricAuthorizer: any BiometricApprovalAuthorizer
+    /// Cross-machine resolver for `goat-thread://v1/<id>` links across paired & fleet peer machines.
+    @ObservationIgnored public let resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> GoatThreadRef)?
     public let streamingTail = ThreadStreamingTailStore()
     /// Folds, groups and rows the reader opened; lives as long as this thread screen (RN `ThreadFeed.tsx:226-232`).
     public let feedState = ThreadFeedState()
@@ -38,6 +40,8 @@ public final class ThreadDetailViewModel {
     public internal(set) var isSending: Bool = false
     public internal(set) var isStoppingRun: Bool = false
     public internal(set) var isStagingAttachments: Bool = false
+    public internal(set) var isLoadingOlderHistory: Bool = false
+    public internal(set) var olderHistoryError: String?
     public internal(set) var inFlightOutboxIDs: Set<String> = []
     public internal(set) var inFlightDecisionIDs: Set<String> = []
     /// Approval requests the host reported as no longer open (settled on another device or closed by the agent).
@@ -111,7 +115,8 @@ public final class ThreadDetailViewModel {
         preferences: ComposerPreferences? = nil,
         settingsPreferences: SettingsPreferences = .app,
         draftStore: ComposerDraftStore? = nil,
-        draftNotificationCenter: NotificationCenter = .default
+        draftNotificationCenter: NotificationCenter = .default,
+        resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> GoatThreadRef)? = nil
     ) {
         self.fixedPreferences = preferences
         self.settingsPreferences = settingsPreferences
@@ -122,6 +127,7 @@ public final class ThreadDetailViewModel {
         self.client = client
         self.renderContract = renderContract
         self.biometricAuthorizer = biometricAuthorizer
+        self.resolveLinkedThread = resolveLinkedThread
         restoreDraft()
         observeDraftStoreErrors()
     }
@@ -182,6 +188,52 @@ public final class ThreadDetailViewModel {
     public var isDetailLoaded: Bool {
         if case .loaded = loadState { return true }
         return false
+    }
+
+    public var hasMoreHistory: Bool {
+        if case .loaded(let detail) = loadState { return detail.hasMoreHistory }
+        return false
+    }
+
+    public var oldestHistorySeq: UInt64? {
+        if case .loaded(let detail) = loadState { return detail.oldestHistorySeq }
+        return nil
+    }
+
+    /// Loads the next older page of log lines (`read_page` with `before: oldestHistorySeq`) and prepends
+    /// them into `loadState` without resetting `feedState.disclosure`. Returns `true` when older lines loaded.
+    @discardableResult
+    public func loadOlderHistory(limit: Int = ThreadHistoryPageMerger.defaultPageLimit) async -> Bool {
+        guard !isLoadingOlderHistory else { return false }
+        guard case .loaded(let current) = loadState,
+              current.hasMoreHistory,
+              let beforeSeq = current.oldestHistorySeq,
+              beforeSeq > 1,
+              let paginator = ThreadHistoryPaginationClientResolver.resolve(client) else {
+            return false
+        }
+        isLoadingOlderHistory = true
+        olderHistoryError = nil
+        let explicitGen = explicitLoadGeneration
+        let requested = beginSnapshotRequest()
+        defer { isLoadingOlderHistory = false }
+        do {
+            let page = try await paginator.loadOlderThreadHistory(
+                threadID: threadID,
+                machineID: machineID ?? current.summary.machineID,
+                beforeSeq: beforeSeq,
+                limit: limit
+            )
+            guard explicitGen == explicitLoadGeneration else { return false }
+            silentRefreshGeneration &+= 1
+            applyLoadedDetail(page.detail, requestedAt: requested)
+            return page.loadedLineCount > 0
+        } catch {
+            guard explicitGen == explicitLoadGeneration else { return false }
+            if Self.isCancellation(error) { return false }
+            olderHistoryError = error.localizedDescription
+            return false
+        }
     }
 
     var awaitingQuestionAnswer: Bool {

@@ -192,7 +192,14 @@ public final class WorkspaceViewModel {
             machineID: resolvedMachineID,
             client: client,
             biometricAuthorizer: biometricAuthorizer,
-            draftStore: .live
+            draftStore: .live,
+            resolveLinkedThread: { [weak self] targetThreadID, currentEnvironmentID, currentThreadID in
+                self?.resolveLinkedThreadRef(
+                    threadID: targetThreadID,
+                    currentEnvironmentID: currentEnvironmentID,
+                    currentThreadID: currentThreadID
+                ) ?? GoatThreadRef(environmentId: currentEnvironmentID, threadId: targetThreadID)
+            }
         )
         detailViewModels[key] = created
         return created
@@ -330,6 +337,162 @@ public final class WorkspaceViewModel {
         }
         openThread(id: created.id, machineID: created.machineID)
         return true
+    }
+
+    /// Resolves a `goat-thread://v1/<id>` target across ALL paired and fleet-relayed threads in the live workspace,
+    /// matching RN `resolveMobileThreadLink` (`apps/mobile/src/lib/mobileThreadLinks.ts`):
+    /// 1) Explicit host-scoped `env::id` or `goat2-remote:<node>:<id>` matches.
+    /// 2) Same remote machine child when the current thread is itself a `goat2-remote:<node>:...` thread.
+    /// 3) Direct match on the current environment.
+    /// 4) Match across any other paired machine or fleet-relayed peer thread in `threads` (preferring direct paired
+    ///    ownership over a relayed duplicate when both point to the same raw thread).
+    /// 5) Fallback to `(currentEnvironmentID, threadID)` only when not found anywhere in the fleet.
+    public static func resolveLinkedThreadRef(
+        threadID rawOrScopedID: String,
+        currentEnvironmentID: String,
+        currentThreadID: String? = nil,
+        threads: [ThreadSummary],
+        machines: [MachineSummary]
+    ) -> GoatThreadRef {
+        let trimmed = rawOrScopedID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return GoatThreadRef(environmentId: currentEnvironmentID, threadId: rawOrScopedID)
+        }
+        let decoded = trimmed.removingPercentEncoding ?? trimmed
+        let candidates = decoded == trimmed ? [trimmed] : [trimmed, decoded]
+
+        func parseRemote(_ value: String) -> (nodeID: String, rawThreadID: String)? {
+            let raw = HostScopedThreadID.rawThreadID(from: value)
+            guard raw.hasPrefix("goat2-remote:") else { return nil }
+            let rest = raw.dropFirst("goat2-remote:".count)
+            guard let colon = rest.firstIndex(of: ":") else { return nil }
+            let nodeID = String(rest[..<colon])
+            let inner = String(rest[rest.index(after: colon)...])
+            guard !nodeID.isEmpty, !inner.isEmpty else { return nil }
+            return (nodeID, inner)
+        }
+
+        func resolveMachineID(_ candidate: String) -> String {
+            if machines.contains(where: { $0.id == candidate }) { return candidate }
+            if let byName = machines.first(where: { $0.name == candidate }) { return byName.id }
+            return candidate
+        }
+
+        // 1. Explicit HostScopedThreadID (`env::raw`)
+        for candidate in candidates {
+            if let parsed = HostScopedThreadID.parse(candidate) {
+                let envID = resolveMachineID(parsed.environmentID)
+                if let exact = threads.first(where: { $0.id == candidate || (resolveMachineID($0.machineID) == envID && HostScopedThreadID.rawThreadID(from: $0.id) == parsed.threadID) }) {
+                    return GoatThreadRef(environmentId: resolveMachineID(exact.machineID), threadId: exact.id)
+                }
+                if machines.contains(where: { $0.id == envID }) {
+                    return GoatThreadRef(environmentId: envID, threadId: candidate)
+                }
+            }
+        }
+
+        // 2. Explicit `goat2-remote:<node>:<raw>`
+        for candidate in candidates where parseRemote(candidate) != nil {
+            if let own = threads.first(where: { resolveMachineID($0.machineID) == currentEnvironmentID && HostScopedThreadID.rawThreadID(from: $0.id) == candidate }) {
+                return GoatThreadRef(environmentId: resolveMachineID(own.machineID), threadId: own.id)
+            }
+            let exact = threads.filter { HostScopedThreadID.rawThreadID(from: $0.id) == candidate }
+            if exact.count == 1 {
+                return GoatThreadRef(environmentId: resolveMachineID(exact[0].machineID), threadId: exact[0].id)
+            }
+            return GoatThreadRef(environmentId: currentEnvironmentID, threadId: candidate)
+        }
+
+        // 3. Same remote peer when linking from inside a `goat2-remote:<contextNode>:...` thread
+        if let currentThreadID, let contextRemote = parseRemote(currentThreadID) {
+            for candidate in candidates {
+                let remoteID = "goat2-remote:\(contextRemote.nodeID):\(candidate)"
+                if let samePeer = threads.first(where: {
+                    resolveMachineID($0.machineID) == currentEnvironmentID
+                        && HostScopedThreadID.rawThreadID(from: $0.id) == remoteID
+                }) {
+                    return GoatThreadRef(environmentId: resolveMachineID(samePeer.machineID), threadId: samePeer.id)
+                }
+            }
+        }
+
+        // 4. Current environment match
+        for candidate in candidates {
+            if let own = threads.first(where: {
+                resolveMachineID($0.machineID) == currentEnvironmentID
+                    && ($0.id == candidate || HostScopedThreadID.rawThreadID(from: $0.id) == candidate)
+            }) {
+                return GoatThreadRef(environmentId: resolveMachineID(own.machineID), threadId: own.id)
+            }
+        }
+
+        // 5. Cross-machine match across all paired & fleet peer threads
+        for candidate in candidates {
+            var directMatches: [ThreadSummary] = []
+            var relayedMatches: [ThreadSummary] = []
+            var seenKeys: Set<String> = []
+            for thread in threads {
+                let machineID = resolveMachineID(thread.machineID)
+                let key = "\(machineID)\u{0000}\(thread.id)"
+                guard seenKeys.insert(key).inserted else { continue }
+                let raw = HostScopedThreadID.rawThreadID(from: thread.id)
+                if thread.id == candidate || raw == candidate {
+                    directMatches.append(thread)
+                } else if let remote = parseRemote(raw), remote.rawThreadID == candidate {
+                    relayedMatches.append(thread)
+                }
+            }
+            if directMatches.count == 1 {
+                let match = directMatches[0]
+                return GoatThreadRef(environmentId: resolveMachineID(match.machineID), threadId: match.id)
+            }
+            if directMatches.isEmpty, relayedMatches.count == 1 {
+                let match = relayedMatches[0]
+                return GoatThreadRef(environmentId: resolveMachineID(match.machineID), threadId: match.id)
+            }
+            // Prefer a direct match on an online machine when duplicates exist across an offline/relayed host.
+            let onlineDirect = directMatches.filter { thread in
+                let mID = resolveMachineID(thread.machineID)
+                return machines.first(where: { $0.id == mID })?.status.countsAsOnline == true
+            }
+            if onlineDirect.count == 1 {
+                let match = onlineDirect[0]
+                return GoatThreadRef(environmentId: resolveMachineID(match.machineID), threadId: match.id)
+            }
+        }
+
+        // 6. Fallback to current environment
+        return GoatThreadRef(environmentId: currentEnvironmentID, threadId: trimmed)
+    }
+
+    /// Resolves a linked thread ID against the live workspace snapshot across all paired + fleet peer machines.
+    public func resolveLinkedThreadRef(
+        threadID: String,
+        currentEnvironmentID: String,
+        currentThreadID: String? = nil
+    ) -> GoatThreadRef {
+        Self.resolveLinkedThreadRef(
+            threadID: threadID,
+            currentEnvironmentID: currentEnvironmentID,
+            currentThreadID: currentThreadID,
+            threads: snapshot?.threads ?? [],
+            machines: snapshot?.machines ?? []
+        )
+    }
+
+    /// Opens a linked thread after resolving its owning machine across all paired + fleet peer machines.
+    @discardableResult
+    public func openLinkedThread(
+        threadID: String,
+        currentEnvironmentID: String,
+        currentThreadID: String? = nil
+    ) -> Bool {
+        let resolved = resolveLinkedThreadRef(
+            threadID: threadID,
+            currentEnvironmentID: currentEnvironmentID,
+            currentThreadID: currentThreadID
+        )
+        return navigator.openLinkedThread(resolved)
     }
 
     public func openThread(id: String, machineID: String? = nil) {
