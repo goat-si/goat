@@ -316,7 +316,7 @@ public final class UsageViewModel {
             isLoading = true
         }
         do {
-            let result = try await service.loadUsage(window: window)
+            let result = try await service.loadUsage(window: window, forceRefresh: refreshing)
             guard generation == reloadGeneration else { return }
             snapshot = result
             loadError = nil

@@ -38,9 +38,12 @@ public struct ThreadsTabView: View {
     }
 
     private var threads: [ThreadSummary] {
-        viewModel.listedThreads(snapshot: workspace.snapshot, selectedThreadID: workspace.selectedThreadID)
+        viewModel.listedThreads(
+            workspaceThreads: workspace.loadPhase == .loaded ? workspace.threads : nil,
+            selectedThreadID: workspace.selectedThreadID
+        )
     }
-    private var machines: [MachineSummary] { workspace.snapshot?.machines ?? [] }
+    private var machines: [MachineSummary] { workspace.machines }
     /// RN: enabled and connected environments (`ThreadsTerminalsView.tsx:30-40`).
     var connectedMachineIDs: Set<String> { Set(machines.filter { $0.status.countsAsOnline }.map(\.id)) }
 
@@ -187,7 +190,7 @@ public struct ThreadsTabView: View {
             machine.status.countsAsOnline && (viewModel.selectedMachineID == nil || viewModel.selectedMachineID == machine.id)
         }
         let onlineIDs = Set(resolvedMachines.filter { $0.status.countsAsOnline }.map(\.id))
-        let allThreads = (workspace.snapshot?.threads ?? []) + resolvedThreads
+        let allThreads = workspace.threads + resolvedThreads
         var titles: [String: String] = [:]
         titles.reserveCapacity(allThreads.count * 2)
         for thread in allThreads {
@@ -220,9 +223,9 @@ public struct ThreadsTabView: View {
     ) -> some View {
         let allPending = workspace.pendingNewTaskDrafts?.drafts ?? []
         let pending = pendingDrafts(projectOptions: projectOptions)
-        if case .loaded(let snapshot) = workspace.loadState,
+        if workspace.loadPhase == .loaded,
            Self.showsList(
-               hasThreads: viewModel.hasAnyThreads(layout: layout, snapshot: snapshot),
+               hasThreads: viewModel.hasAnyThreads(layout: layout, threads: workspace.threads),
                hasPending: !allPending.isEmpty,
                pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
            ) {
@@ -239,7 +242,6 @@ public struct ThreadsTabView: View {
                     }
                     ForEach(displayItems) { item in
                         displayItemView(item, layout: layout, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines)
-                            .threadsScrollOffset(scrollOffset)
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
                             .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
@@ -259,6 +261,7 @@ public struct ThreadsTabView: View {
                             .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
                 }
+                .threadsScrollOffset(scrollOffset)
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .scrollIndicators(.hidden)
@@ -443,7 +446,7 @@ public struct ThreadsTabView: View {
             query: viewModel.isSearchPresented ? viewModel.searchQuery : "",
             pagingFailed: viewModel.searchFailed,
             searchPending: viewModel.isSearchPending,
-            searchFailed: false,
+            searchFailed: viewModel.searchFailed,
             projectTitle: viewModel.selectedProjectLabel(in: projectOptions),
             machineLabel: machineLabel
         )
@@ -521,8 +524,8 @@ public struct ThreadsTabView: View {
 
     /// Quiet connection subtitle shown only when connectivity is not healthy (`PHIL-02`).
     var quietConnectionSubtitle: String? {
-        guard case .loaded(let snapshot) = workspace.loadState else { return nil }
-        guard let active = snapshot.activeMachine else { return "Not paired" }
+        guard workspace.loadPhase == .loaded else { return nil }
+        guard let active = workspace.activeMachine else { return "Not paired" }
         switch active.status {
         // A degraded route still works: RN's pill stays silent while a connection is up.
         case .online, .degraded: return nil
@@ -548,7 +551,7 @@ private struct ThreadsLiveObservers: ViewModifier {
     let hostFetch: ThreadListPager.Fetch
 
     func body(content: Content) -> some View {
-        content
+        let withWorkspaceSignals = content
             .onChange(of: isTabActive, initial: true) { _, active in
                 viewModel.setTabActive(active)
             }
@@ -559,7 +562,13 @@ private struct ThreadsLiveObservers: ViewModifier {
             .onChange(of: workspace.selectedThreadID) { _, selectedID in
                 viewModel.noteSelectedThread(selectedID)
             }
-            .onChange(of: workspace.snapshot, initial: true) { _, snapshot in viewModel.noteWorkspace(snapshot) }
+            .onChange(of: workspace.threads, initial: true) { _, nextThreads in
+                let loaded = workspace.loadPhase == .loaded
+                viewModel.noteWorkspaceThreads(loaded ? nextThreads : nil)
+            }
+            .onChange(of: workspace.loadPhase) { _, nextPhase in
+                viewModel.noteWorkspaceThreads(nextPhase == .loaded ? workspace.threads : nil)
+            }
             .onChange(of: viewModel.pager.isPending) { _, pending in
                 if !pending { viewModel.notePriorityRows(layout.priorityThreadIDs) }
             }
@@ -575,6 +584,8 @@ private struct ThreadsLiveObservers: ViewModifier {
             ) { _ in
                 viewModel.noteTerminalsChanged()
             }
+
+        withWorkspaceSignals
             .task(id: destinations.openTerminal != nil) {
                 // Without the ThreadTerminal route there is no roster, so a session's Terminals choice reads as All.
                 if destinations.openTerminal == nil && viewModel.showsTerminals { viewModel.toggleTerminals() }

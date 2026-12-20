@@ -153,6 +153,13 @@ struct ThreadRowView: View, Equatable {
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
                         }
+                    } else if showsPreview && !thread.previewText.isEmpty {
+                        // Settled/snoozed FTS search hits render as `.slim`; keep match snippet visible while searching.
+                        Text(thread.previewText)
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
+                            .padding(.top, 2)
                     }
                 }
                 .opacity(isReceded ? 0.55 : 1.0)

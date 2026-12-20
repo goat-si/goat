@@ -15,6 +15,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         .markRead,
         .autoSettle,
         .regenerateTitle,
+        .move,
     ]
 
     public func loadThreadListLifecycle(threadIDs: [String]) async throws -> ThreadListLifecycleSnapshot {
@@ -75,7 +76,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         var softDeleteReceipts: [String: Bool] = [:]
         let presets = LiveThreadListCatalogStore.defaultSnoozePresets(now: now)
         for (envID, hostCaps) in batch.hostStatusByEnv {
-            var caps: ThreadListCapabilities = [.settlement, .snooze, .pinning, .autoSettleOptOut, .titleRegeneration]
+            var caps: ThreadListCapabilities = [.settlement, .snooze, .pinning, .pinReorder, .autoSettleOptOut, .titleRegeneration]
             if hostCaps.remoteThreadCommands {
                 caps.insert(.remoteThreadCommands)
             }
@@ -89,6 +90,9 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             var caps: ThreadListCapabilities = [.settlement, .snooze, .pinning, .autoSettleOptOut, .titleRegeneration]
             if hostCaps.remoteThreadCommands {
                 caps.insert(.remoteThreadCommands)
+            }
+            if hostCaps.remoteMoreThreadCommands {
+                caps.insert(.pinReorder)
             }
             capabilities[remoteNodeID] = caps
             snoozePresets[remoteNodeID] = presets
@@ -324,7 +328,160 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     }
 
     public func moveThread(threadID: String, direction: ThreadListMoveDirection) async throws {
-        throw GoatCoreError.rpcFailure(message: "Reordering threads is not exposed on this host protocol.")
+        let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteMoreThreadCommands)
+        let ownerMachineID = target.remoteMachineNodeID ?? target.transportEnvironmentID
+        let scoped = HostScopedThreadID.format(environmentID: ownerMachineID, threadID: target.rawThreadID)
+        let pinned = frames.pinnedEntriesInOrder(forMachineID: ownerMachineID)
+        guard let currentIndex = pinned.firstIndex(where: { $0.scopedID == scoped || $0.scopedID == threadID }) else {
+            throw GoatCoreError.rpcFailure(message: "Only pinned threads can be reordered on this host.")
+        }
+        let targetIndex: Int = switch direction {
+        case .up: currentIndex - 1
+        case .down: currentIndex + 1
+        }
+        guard targetIndex >= 0, targetIndex < pinned.count else {
+            return
+        }
+        var reordered = pinned
+        let moved = reordered.remove(at: currentIndex)
+        reordered.insert(moved, at: targetIndex)
+        let beforeKey: String? = targetIndex > 0 ? reordered[targetIndex - 1].pinOrderKey : nil
+        let afterKey: String? = targetIndex + 1 < reordered.count ? reordered[targetIndex + 1].pinOrderKey : nil
+        let beforeUsable = targetIndex == 0 || beforeKey != nil
+        let afterUsable = targetIndex == reordered.count - 1 || afterKey != nil
+        if beforeUsable && afterUsable,
+           let orderKey = Self.pinOrderKeyBetween(before: beforeKey, after: afterKey) {
+            var params: [String: Any] = [
+                "threadId": target.rawThreadID,
+                "orderKey": orderKey,
+            ]
+            if let machine = target.remoteMachineWire { params["machine"] = machine }
+            _ = try await performCanonicalRPC(
+                environmentID: target.transportEnvironmentID,
+                method: "reorder_pinned_thread",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+                clientRequestID: UUID().uuidString
+            )
+            return
+        }
+        // Fallback matching `planPinnedReorder` (`packages/goat2-client/src/shared/threadSort.ts`):
+        // rewrite spread `[a-z]` keys when neighbors are unkeyed, duplicate, or corrupt.
+        let spreadKeys = Self.generateSpreadPinOrderKeys(count: reordered.count)
+        for (idx, entry) in reordered.enumerated() where idx < spreadKeys.count {
+            let entryTarget = try resolveThreadListTarget(for: entry.scopedID, remoteCapability: \.remoteThreadCommands)
+            var params: [String: Any] = [
+                "threadId": entryTarget.rawThreadID,
+                "orderKey": spreadKeys[idx],
+            ]
+            if let machine = entryTarget.remoteMachineWire { params["machine"] = machine }
+            _ = try await performCanonicalRPC(
+                environmentID: entryTarget.transportEnvironmentID,
+                method: "reorder_pinned_thread",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+                clientRequestID: UUID().uuidString
+            )
+        }
+    }
+
+    private static let pinOrderDigits: [UInt8] = Array("abcdefghijklmnopqrstuvwxyz".utf8)
+    private static let leadingOrderTier: UInt8 = UInt8(ascii: "0")
+
+    /// Validates a pin order key matching RN/Web `isValidPinOrderKey`
+    /// (`packages/goat2-client/src/shared/threadSort.ts:242-251`): lowercase `[a-z]`
+    /// with optional leading `"0"` tier, never empty and never ending in `'a'`.
+    static func isValidPinOrderKey(_ key: String) -> Bool {
+        var bytes = Array(key.utf8)
+        if bytes.first == leadingOrderTier {
+            bytes.removeFirst()
+        }
+        guard !bytes.isEmpty else { return false }
+        for b in bytes {
+            guard b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z") else { return false }
+        }
+        return bytes.last != pinOrderDigits[0]
+    }
+
+    /// Exact port of `pinOrderMidpoint` (`packages/goat2-client/src/shared/threadSort.ts:255-268`).
+    private static func pinOrderMidpoint(_ a: [UInt8], _ b: [UInt8]) -> [UInt8] {
+        let base = pinOrderDigits.count
+        let minDigit = pinOrderDigits[0]
+        if !b.isEmpty {
+            var n = 0
+            while n < b.count {
+                let aChar = n < a.count ? a[n] : minDigit
+                if aChar != b[n] { break }
+                n += 1
+            }
+            if n > 0 {
+                let aTail = n < a.count ? Array(a[n...]) : []
+                let bTail = n < b.count ? Array(b[n...]) : []
+                return Array(b[..<n]) + pinOrderMidpoint(aTail, bTail)
+            }
+        }
+        let digitA = a.isEmpty ? 0 : Int(a[0] - minDigit)
+        let digitB = b.isEmpty ? base : Int(b[0] - minDigit)
+        if digitB - digitA > 1 {
+            // JS `Math.round((digitA + digitB) / 2)` rounds `.5` up.
+            let mid = (digitA + digitB + 1) / 2
+            return [pinOrderDigits[mid]]
+        }
+        if b.count > 1 {
+            return [b[0]]
+        }
+        let aTail = a.count > 1 ? Array(a[1...]) : []
+        return [pinOrderDigits[digitA]] + pinOrderMidpoint(aTail, [])
+    }
+
+    /// Exact port of RN/Web `pinOrderKeyBetween` (`packages/goat2-client/src/shared/threadSort.ts:273-283`):
+    /// computes a `[a-z]` key strictly between `before` and `after` (never ending in `'a'`),
+    /// returning `nil` if bounds are invalid or out of order so callers can spread-rewrite.
+    static func pinOrderKeyBetween(before: String?, after: String?) -> String? {
+        let a = before ?? ""
+        let b = after ?? ""
+        if !a.isEmpty && !isValidPinOrderKey(a) { return nil }
+        if !b.isEmpty && !isValidPinOrderKey(b) { return nil }
+        if !b.isEmpty && a >= b { return nil }
+        let tierPrefix = String(bytes: [leadingOrderTier], encoding: .utf8) ?? "0"
+        if b.hasPrefix(tierPrefix) {
+            let aStripped = a.hasPrefix(tierPrefix) ? String(a.dropFirst()) : a
+            let bStripped = String(b.dropFirst())
+            let mid = pinOrderMidpoint(Array(aStripped.utf8), Array(bStripped.utf8))
+            return tierPrefix + (String(bytes: mid, encoding: .utf8) ?? "n")
+        }
+        if a.hasPrefix(tierPrefix) {
+            let aStripped = String(a.dropFirst())
+            let mid = pinOrderMidpoint(Array(aStripped.utf8), [])
+            return tierPrefix + (String(bytes: mid, encoding: .utf8) ?? "n")
+        }
+        let mid = pinOrderMidpoint(Array(a.utf8), Array(b.utf8))
+        return String(bytes: mid, encoding: .utf8)
+    }
+
+    /// Exact port of RN/Web `generateSpreadPinOrderKeys`
+    /// (`packages/goat2-client/src/shared/threadSort.ts:285-305`).
+    static func generateSpreadPinOrderKeys(count: Int) -> [String] {
+        guard count > 0 else { return [] }
+        let base = pinOrderDigits.count
+        var width = 2
+        var space = base * base
+        while space <= (count + 1) * 2 {
+            width += 1
+            space *= base
+        }
+        let step = Double(space) / Double(count + 1)
+        var keys: [String] = []
+        keys.reserveCapacity(count)
+        for i in 0..<count {
+            var value = Int((step * Double(i + 1)).rounded())
+            if value % base == 0 { value += 1 }
+            var chars: [UInt8] = Array(repeating: pinOrderDigits[0], count: width)
+            for pos in stride(from: width - 1, through: 0, by: -1) {
+                chars[pos] = pinOrderDigits[value % base]
+                value /= base
+            }
+            keys.append(String(bytes: chars, encoding: .utf8) ?? "nn")
+        }
+        return keys
     }
 
     public func turnThreadIntoProject(threadID: String) async throws {
@@ -398,9 +555,6 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     }
 
     private static func formatRFC3339UTC(_ date: Date) -> String {
-        let fmt = ISO8601DateFormatter()
-        fmt.timeZone = TimeZone(secondsFromGMT: 0)
-        fmt.formatOptions = [.withInternetDateTime]
-        return fmt.string(from: date)
+        LiveGoatCoreClientFrames.formatRFC3339UTC(date)
     }
 }

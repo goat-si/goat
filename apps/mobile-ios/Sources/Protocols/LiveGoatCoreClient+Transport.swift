@@ -50,6 +50,79 @@ extension LiveGoatCoreClient {
         )
     }
 
+    /// Strict allowlist of pure read-only RPCs eligible for global single-flight deduplication
+    /// (writes, mutations, token creators, and `refresh: true` requests are NEVER deduplicated).
+    private static let singleFlightReadOnlyMethods: Set<String> = [
+        "query_usage",
+        "read_page",
+        "get_turn_item",
+        "search_threads",
+        "workspace_list_entries",
+        "workspace_read_file",
+        "workspace_search_entries",
+        "browse_directory",
+        "list_refs",
+        "git_status",
+        "vcs_diff",
+        "vcs_diff_file_contents",
+        "vcs_patch",
+        "terminal_list",
+        "list_scheduled_tasks",
+        "read_appearance",
+        "computer_use_permissions",
+        "pull_request_list",
+        "pull_request_get",
+        "pull_request_capabilities",
+        "pull_request_timeline",
+        "pull_request_diff",
+        "pull_request_viewed_files",
+        "pull_request_linked_threads",
+        "pull_request_search",
+        "pull_request_label_candidates",
+        "pull_request_reviewer_candidates",
+        "pull_request_check_log",
+        "thread_pull_request",
+        "forge_providers",
+        "artifact_list",
+        "artifact_get",
+        "artifact_read_text",
+        "memory_list_files",
+        "memory_read_file",
+        "memory_list_history_runs",
+        "memory_effective_prompt",
+        "memory_external_sources",
+        "memory_search",
+        "get_machine_new_thread_options",
+    ]
+
+    private static func normalizedSingleFlightKey(
+        environmentID: String,
+        socketID: String,
+        method: String,
+        paramsJSON: String
+    ) -> ReadRPCFlightKey? {
+        guard singleFlightReadOnlyMethods.contains(method) else { return nil }
+        let trimmed = paramsJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("\"refresh\":true") || trimmed.contains("\"refresh\": true") {
+            return nil
+        }
+        let normalizedParams: String
+        if trimmed.isEmpty || trimmed == "{}" {
+            normalizedParams = "{}"
+        } else if let obj = LiveGoatCoreClientProjections.parseJSONObject(trimmed) {
+            if (obj["refresh"] as? Bool) == true { return nil }
+            normalizedParams = LiveGoatCoreClientProjections.encodeJSON(obj)
+        } else {
+            normalizedParams = trimmed
+        }
+        return ReadRPCFlightKey(
+            environmentID: environmentID,
+            socketID: socketID,
+            method: method,
+            paramsJSON: normalizedParams
+        )
+    }
+
     private func performCanonicalRPCInternal(
         environmentID: String,
         method: String,
@@ -63,6 +136,21 @@ extension LiveGoatCoreClient {
         if let expectedSocketID, socketID != expectedSocketID {
             throw GoatCoreError.environmentOffline(environmentID: environmentID)
         }
+        if let flightKey = Self.normalizedSingleFlightKey(
+            environmentID: environmentID,
+            socketID: socketID,
+            method: method,
+            paramsJSON: paramsJSON
+        ) {
+            return try await performSingleFlightReadRPC(
+                key: flightKey,
+                paramsJSON: paramsJSON,
+                clientRequestID: clientRequestID,
+                timeoutMs: timeoutMs,
+                preserveStructuredReason: preserveStructuredReason
+            )
+        }
+
         let requestID = try bridge.sendRpcRequest(
             socketID: socketID,
             environmentID: environmentID,
@@ -120,6 +208,195 @@ extension LiveGoatCoreClient {
         } catch let err as LiveStructuredRPCError where !preserveStructuredReason {
             throw GoatCoreError.rpcFailure(message: err.message)
         }
+    }
+
+    /// Idempotently completes a `SharedReadRPCFlight` under `self.lock`, storing `completedResult`
+    /// so any waiter still in `pendingRegistrations` observes the terminal outcome without losing it.
+    private func finishSharedFlightLocked(
+        _ flight: SharedReadRPCFlight,
+        result: Result<String?, any Error>
+    ) -> [CheckedContinuation<String?, any Error>] {
+        guard flight.completedResult == nil else { return [] }
+        flight.completedResult = result
+        flight.isSending = false
+        if inFlightReadRPCs[flight.key] === flight {
+            inFlightReadRPCs.removeValue(forKey: flight.key)
+        }
+        if let reqID = flight.requestID, sharedFlightByRequestID[reqID] === flight {
+            sharedFlightByRequestID.removeValue(forKey: reqID)
+        }
+        let waiters = Array(flight.waiters.values)
+        flight.waiters.removeAll()
+        return waiters
+    }
+
+    private func performSingleFlightReadRPC(
+        key: ReadRPCFlightKey,
+        paramsJSON: String,
+        clientRequestID: String?,
+        timeoutMs: UInt64,
+        preserveStructuredReason: Bool
+    ) async throws -> String? {
+        let waiterID = UUID()
+        let (flight, isLeader, sendTimeoutMs): (SharedReadRPCFlight, Bool, UInt64) = lock.withLock {
+            if let existing = inFlightReadRPCs[key], existing.completedResult == nil {
+                existing.maxTimeoutMs = max(existing.maxTimeoutMs, timeoutMs)
+                existing.pendingRegistrations += 1
+                return (existing, false, existing.maxTimeoutMs)
+            }
+            let created = SharedReadRPCFlight(key: key, timeoutMs: timeoutMs)
+            created.pendingRegistrations = 1
+            inFlightReadRPCs[key] = created
+            return (created, true, created.maxTimeoutMs)
+        }
+
+        if isLeader {
+            // Never call `bridge.sendRpcRequest` while holding `self.lock` (avoids lock-order inversion).
+            do {
+                let requestID = try bridge.sendRpcRequest(
+                    socketID: key.socketID,
+                    environmentID: key.environmentID,
+                    method: key.method,
+                    paramsJSON: paramsJSON,
+                    clientRequestID: clientRequestID,
+                    timeoutMs: sendTimeoutMs
+                )
+                enum LeaderOutcome {
+                    case attached
+                    case immediate(Result<String?, any Error>, [CheckedContinuation<String?, any Error>], cancelRequestID: String?)
+                }
+                let outcome: LeaderOutcome = lock.withLock {
+                    flight.isSending = false
+                    flight.requestID = requestID
+                    if let alreadyDone = flight.completedResult {
+                        flight.pendingRegistrations = max(0, flight.pendingRegistrations - 1)
+                        return .immediate(alreadyDone, [], cancelRequestID: requestID)
+                    }
+                    if let early = earlyRPCResponses.removeValue(forKey: requestID) {
+                        earlyRPCOrder.removeAll { $0 == requestID }
+                        flight.pendingRegistrations = max(0, flight.pendingRegistrations - 1)
+                        let waiters = finishSharedFlightLocked(flight, result: early)
+                        return .immediate(early, waiters, cancelRequestID: nil)
+                    }
+                    guard socketIDByEnv[key.environmentID] == key.socketID else {
+                        flight.pendingRegistrations = max(0, flight.pendingRegistrations - 1)
+                        let err: Result<String?, any Error> = .failure(
+                            GoatCoreError.environmentOffline(environmentID: key.environmentID)
+                        )
+                        let waiters = finishSharedFlightLocked(flight, result: err)
+                        return .immediate(err, waiters, cancelRequestID: requestID)
+                    }
+                    sharedFlightByRequestID[requestID] = flight
+                    return .attached
+                }
+                if case .immediate(let result, let joinedWaiters, let cancelReqID) = outcome {
+                    if let cancelReqID {
+                        bridge.cancelRpcRequest(requestID: cancelReqID)
+                    }
+                    for cont in joinedWaiters {
+                        cont.resume(with: result)
+                    }
+                    switch result {
+                    case .success(let value):
+                        return value
+                    case .failure(let err):
+                        if let structured = err as? LiveStructuredRPCError, !preserveStructuredReason {
+                            throw GoatCoreError.rpcFailure(message: structured.message)
+                        }
+                        throw err
+                    }
+                }
+            } catch {
+                let joinedWaiters: [CheckedContinuation<String?, any Error>] = lock.withLock {
+                    flight.pendingRegistrations = max(0, flight.pendingRegistrations - 1)
+                    return finishSharedFlightLocked(flight, result: .failure(error))
+                }
+                for cont in joinedWaiters {
+                    cont.resume(throwing: error)
+                }
+                if let structured = error as? LiveStructuredRPCError, !preserveStructuredReason {
+                    throw GoatCoreError.rpcFailure(message: structured.message)
+                }
+                throw error
+            }
+        }
+
+        let timeoutTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: timeoutMs * 1_000_000)
+            } catch {
+                return
+            }
+            self?.cancelSingleFlightWaiter(
+                flight: flight,
+                waiterID: waiterID,
+                error: GoatCoreError.rpcFailure(message: "RPC '\(key.method)' timed out after \(timeoutMs)ms.")
+            )
+        }
+        defer { timeoutTask.cancel() }
+
+        do {
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let (immediateResult, cancelRequestID): (Result<String?, any Error>?, String?) = lock.withLock {
+                        flight.pendingRegistrations = max(0, flight.pendingRegistrations - 1)
+                        if Task.isCancelled {
+                            var reqToCancel: String?
+                            if flight.completedResult == nil,
+                               !flight.isSending,
+                               flight.waiters.isEmpty,
+                               flight.pendingRegistrations == 0 {
+                                reqToCancel = flight.requestID
+                                _ = finishSharedFlightLocked(flight, result: .failure(CancellationError()))
+                            }
+                            return (.failure(CancellationError()), reqToCancel)
+                        }
+                        if let done = flight.completedResult {
+                            return (done, nil)
+                        }
+                        guard socketIDByEnv[key.environmentID] == key.socketID else {
+                            let err = GoatCoreError.environmentOffline(environmentID: key.environmentID)
+                            return (.failure(err), nil)
+                        }
+                        flight.waiters[waiterID] = continuation
+                        return (nil, nil)
+                    }
+                    if let cancelRequestID {
+                        bridge.cancelRpcRequest(requestID: cancelRequestID)
+                    }
+                    if let immediateResult {
+                        continuation.resume(with: immediateResult)
+                    }
+                }
+            } onCancel: { [weak self] in
+                self?.cancelSingleFlightWaiter(flight: flight, waiterID: waiterID, error: CancellationError())
+            }
+        } catch let err as LiveStructuredRPCError where !preserveStructuredReason {
+            throw GoatCoreError.rpcFailure(message: err.message)
+        }
+    }
+
+    private func cancelSingleFlightWaiter(
+        flight: SharedReadRPCFlight,
+        waiterID: UUID,
+        error: any Error
+    ) {
+        let (continuation, cancelRequestID): (CheckedContinuation<String?, any Error>?, String?) = lock.withLock {
+            let cont = flight.waiters.removeValue(forKey: waiterID)
+            var reqToCancel: String?
+            if flight.completedResult == nil,
+               !flight.isSending,
+               flight.waiters.isEmpty,
+               flight.pendingRegistrations == 0 {
+                reqToCancel = flight.requestID
+                _ = finishSharedFlightLocked(flight, result: .failure(error))
+            }
+            return (cont, reqToCancel)
+        }
+        if let cancelRequestID {
+            bridge.cancelRpcRequest(requestID: cancelRequestID)
+        }
+        continuation?.resume(throwing: error)
     }
 
     func sendFireAndForgetFrame(environmentID: String, frameJSON: String) throws {
@@ -250,6 +527,9 @@ extension LiveGoatCoreClient {
             cachedDiffRefsByKey.removeAll()
             cachedDiffFileMetaByKey.removeAll()
             cachedReviewCommentsList.removeAll()
+            cachedUsageLedgerByEnv.removeAll()
+            cachedPRListPagesByKey.removeAll()
+            cachedPRStatsByKey.removeAll()
             uploadedAttachmentPreviewsByKey.removeAll()
             uploadedAttachmentPreviewOrder.removeAll()
             uploadedAttachmentPreviewTotalBytes = 0
@@ -334,29 +614,9 @@ extension LiveGoatCoreClient {
     }
 
     private func refreshBotsAsync(environmentID: String) {
-        let gen = lock.withLock { () -> UInt64 in
-            let next = (botsCacheGenerationByEnv[environmentID] ?? 0) &+ 1
-            botsCacheGenerationByEnv[environmentID] = next
-            return next
-        }
-        Task { [weak self] in
-            guard let self else { return }
-            if let raw = try? await self.performCanonicalRPC(
-                environmentID: environmentID,
-                method: "list_bots",
-                paramsJSON: "{}",
-                clientRequestID: UUID().uuidString
-            ) {
-                let applied = self.lock.withLock { () -> Bool in
-                    guard self.botsCacheGenerationByEnv[environmentID] == gen else { return false }
-                    self.cachedBotsRawJSONByEnv[environmentID] = raw
-                    return true
-                }
-                if applied {
-                    self.notifyWorkspaceChanged()
-                }
-            }
-        }
+        // Route through the shared c533cc7356 cap-3 / 10s guard so 21-host connects never launch
+        // 21 concurrent `list_bots` RPCs.
+        _ = enqueueBotHydration(envIDs: [environmentID], fromConnect: true)
     }
 
     func resubscribeFocusedThreadIfNeeded(environmentID: String) {
@@ -562,6 +822,9 @@ extension LiveGoatCoreClient {
                     return (activeMatch, pendingMatch, pairedMachines[envID] != nil)
                 }
                 if wasActive {
+                    lock.withLock {
+                        _ = cachedUsageLedgerByEnv.removeValue(forKey: envID)
+                    }
                     presenceAndPush.clearSocket(socketID)
                     frames.memory.clear(envID, socketID: socketID)
                     frames.livePreview.handleDisconnected(environmentID: envID)
@@ -601,9 +864,12 @@ extension LiveGoatCoreClient {
 
     /// Delivers a real Rust drain response, caching into bounded `earlyRPCResponses` if it arrived pre-registration.
     func deliverRPCResponse(requestID: String, result: Result<String?, any Error>) {
-        let continuation: CheckedContinuation<String?, any Error>? = lock.withLock {
+        let continuations: [CheckedContinuation<String?, any Error>] = lock.withLock {
             if let entry = pendingRPCs.removeValue(forKey: requestID) {
-                return entry.continuation
+                return [entry.continuation]
+            }
+            if let flight = sharedFlightByRequestID[requestID] {
+                return finishSharedFlightLocked(flight, result: result)
             }
             if earlyRPCResponses[requestID] == nil {
                 earlyRPCOrder.append(requestID)
@@ -613,9 +879,11 @@ extension LiveGoatCoreClient {
                 }
             }
             earlyRPCResponses[requestID] = result
-            return nil
+            return []
         }
-        continuation?.resume(with: result)
+        for continuation in continuations {
+            continuation.resume(with: result)
+        }
     }
 
     /// Resolves an in-flight pending RPC on timeout or cancellation ONLY (never pollutes `earlyRPCResponses`).
@@ -632,6 +900,12 @@ extension LiveGoatCoreClient {
             for (reqID, entry) in pendingRPCs where entry.environmentID == environmentID {
                 matched.append(entry.continuation)
                 pendingRPCs.removeValue(forKey: reqID)
+            }
+            let matchingKeys = inFlightReadRPCs.keys.filter { $0.environmentID == environmentID }
+            for key in matchingKeys {
+                if let flight = inFlightReadRPCs[key] {
+                    matched.append(contentsOf: finishSharedFlightLocked(flight, result: .failure(error)))
+                }
             }
             return matched
         }
@@ -688,7 +962,9 @@ extension LiveGoatCoreClient {
         fallbackArchived: Bool?
     ) async throws -> ThreadSummary {
         let scoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
-        if let live = frames.liveThreads(environmentID: environmentID).first(where: { $0.id == scoped }) {
+        // Search deduped live threads across transports so relayed remote threads (stored under
+        // hub transport envID rather than `remoteNodeID`) resolve their real card summary.
+        if let live = frames.liveThreads().first(where: { $0.id == scoped }) {
             return live.copying(
                 isPinned: fallbackPinned ?? live.isPinned,
                 isArchived: fallbackArchived ?? live.isArchived
@@ -718,10 +994,20 @@ extension LiveGoatCoreClient {
     func buildWorkspaceSnapshot(
         shellCards: [NativeShellCardRecord]? = nil
     ) -> WorkspaceSnapshot {
+        let hotShell = lock.withLock { cachedHotShellSnapshot }
         let liveThreads = frames.liveThreads()
+        let caughtUpEnvs = frames.caughtUpCardEnvironments()
         let threads: [ThreadSummary]
         if !liveThreads.isEmpty {
-            threads = liveThreads
+            // Merge cached hot-shell cards per machine so when Host 1 connects first (1/21),
+            // cached cards for Hosts 2..21 stay populated on screen AND in `hot-shell-v1.json`
+            // until each host delivers its own live cards or `cards_caught_up`.
+            let authoritativeEnvs = Set(liveThreads.map(\.machineID)).union(caughtUpEnvs)
+            let liveIDs = Set(liveThreads.map(\.id))
+            let cachedRemainder = hydratedHotShellThreads(from: hotShell, machineIDFilter: nil).filter {
+                !authoritativeEnvs.contains($0.machineID) && !liveIDs.contains($0.id)
+            }
+            threads = liveThreads + cachedRemainder
         } else {
             let fallbackCards: [NativeShellCardRecord]
             if let provided = shellCards {
@@ -730,9 +1016,15 @@ extension LiveGoatCoreClient {
                 lock.withLock { perfShellCardsQueryCount &+= 1 }
                 fallbackCards = (try? bridge.queryShellCards(environmentID: nil, limit: 200)) ?? []
             }
-            threads = fallbackCards.map { card in
+            let sqliteThreads = fallbackCards.map { card in
                 LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
             }
+            let authoritativeEnvs = Set(sqliteThreads.map(\.machineID)).union(caughtUpEnvs)
+            let sqliteIDs = Set(sqliteThreads.map(\.id))
+            let cachedRemainder = hydratedHotShellThreads(from: hotShell, machineIDFilter: nil).filter {
+                !authoritativeEnvs.contains($0.machineID) && !sqliteIDs.contains($0.id)
+            }
+            threads = sqliteThreads + cachedRemainder
         }
         // #6664: Inbox is fed strictly by authoritative live `HostFrame::Inbox` frames
         // (zero activity-feed fallback, so running/unread-done/snoozed activities never leak
@@ -791,6 +1083,10 @@ extension LiveGoatCoreClient {
         } else {
             cachedCountsByMachine = [:]
         }
+        let hotShellMachinesByID: [String: NativeHotShellMachineSummary] = Dictionary(
+            (hotShell?.machines ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         var seenFleetNodeIDs = Set<String>()
         var pairedMachinesList: [MachineSummary] = []
         pairedMachinesList.reserveCapacity(pairedRecords.count)
@@ -800,21 +1096,25 @@ extension LiveGoatCoreClient {
             seenFleetNodeIDs.insert(rec.nodeID)
             let count = threadCountByMachine[rec.environmentID] ?? 0
             let cached = entry.isLive ? nil : (cachedCountsByMachine[rec.environmentID] ?? cachedCountsByMachine[rec.nodeID])
+            let hotMachine = entry.isLive ? nil : (hotShellMachinesByID[rec.environmentID] ?? hotShellMachinesByID[rec.nodeID])
+            let waitingCount = cached.map { Int($0.needsYouCards) } ?? hotMachine?.waiting
+            let runningCount = cached.map { Int($0.runningCards) } ?? hotMachine?.running
             pairedMachinesList.append(
                 rec.toMachineSummary(
                     status: entry.status,
                     activeThreadCount: count,
-                    waitingCount: cached.map { Int($0.needsYouCards) },
-                    runningCount: cached.map { Int($0.runningCards) }
+                    waitingCount: waitingCount,
+                    runningCount: runningCount
                 )
             )
         }
-        let fleetMachines: [MachineSummary] = rawFleetPeers.compactMap { peer -> MachineSummary? in
+        var fleetMachines: [MachineSummary] = rawFleetPeers.compactMap { peer -> MachineSummary? in
             guard !peer.isHidden, seenFleetNodeIDs.insert(peer.nodeID).inserted else { return nil }
             let transportOnline = connectedEnvs.contains(peer.transportEnvironmentID)
             let peerStatus: MachineConnectionStatus = (transportOnline && peer.isEnabled && peer.isOnline) ? .online : .offline
             let threadCount = threadCountByMachine[peer.nodeID] ?? 0
             let cached = (peerStatus == .online) ? nil : cachedCountsByMachine[peer.nodeID]
+            let hotMachine = (peerStatus == .online) ? nil : hotShellMachinesByID[peer.nodeID]
             let hubName = machineDisplayName(for: peer.transportEnvironmentID)
             let address = peer.hostAddress.isEmpty ? (peer.isHub ? "Hub" : "via \(hubName)") : peer.hostAddress
             return MachineSummary(
@@ -825,23 +1125,121 @@ extension LiveGoatCoreClient {
                 activeThreadCount: max(threadCount, peer.activeThreadCount ?? 0),
                 routeKind: peer.routeKind,
                 hostAddress: address,
-                waitingCount: peer.waitingCount ?? cached.map { Int($0.needsYouCards) },
-                runningCount: peer.runningCount ?? cached.map { Int($0.runningCards) }
+                waitingCount: peer.waitingCount ?? cached.map { Int($0.needsYouCards) } ?? hotMachine?.waiting,
+                runningCount: peer.runningCount ?? cached.map { Int($0.runningCards) } ?? hotMachine?.running
             )
+        }
+        // Cold-start fleet hydration: before `subscribe_fleet` arrives from 0/21 connecting sockets,
+        // hydrate cached fleet peers from the persisted hot-shell snapshot (up to 30 total machines).
+        if rawFleetPeers.isEmpty, let cachedMachines = hotShell?.machines, !cachedMachines.isEmpty {
+            let maxMachines = NativeHotShellSnapshot.maxMachines
+            for cached in cachedMachines where (pairedMachinesList.count + fleetMachines.count) < maxMachines {
+                guard seenFleetNodeIDs.insert(cached.id).inserted else { continue }
+                let routeKind = ConnectionRouteKind(rawValue: cached.routeKind) ?? .penRelay
+                fleetMachines.append(MachineSummary(
+                    id: cached.id,
+                    name: cached.name,
+                    transportLabel: cached.routeKind,
+                    status: connectedEnvs.isEmpty ? .connecting : .offline,
+                    activeThreadCount: threadCountByMachine[cached.id] ?? 0,
+                    routeKind: routeKind,
+                    hostAddress: cached.hostAddress ?? "",
+                    waitingCount: cached.waiting,
+                    runningCount: cached.running
+                ))
+            }
         }
         let machines = pairedMachinesList + fleetMachines
         let activeMachine = activeID.flatMap { id in machines.first(where: { $0.id == id }) } ?? machines.first
-        let bots = projectWorkspaceBots(
+        var bots = projectWorkspaceBots(
             envOrder: envOrder,
             rawBotsByEnv: rawBotsByEnv,
             remotePoolBots: remotePoolBots,
             inbox: inbox
         )
-        return WorkspaceSnapshot(
+        // Cold-start bot hydration: for environments whose live bot frames / RPCs haven't arrived yet,
+        // hydrate cached bot roster summaries from `NativeHotShellSnapshot` so BotsTab never blanks
+        // while 0/21 sockets are still connecting. Once a connected host returns an authoritative
+        // `bots_snapshot` OR `list_bots` response (even if empty `{"bots":[]}`), never resurrect cached bots.
+        if let cachedBots = hotShell?.bots, !cachedBots.isEmpty {
+            let coveredMachines = Set(bots.map(\.machineID))
+            let knownMachineIDs = Set(machines.map(\.id))
+            var seenBotIDs = Set(bots.map(\.id))
+            for cached in cachedBots {
+                let envID = cached.environmentID
+                guard knownMachineIDs.contains(envID),
+                      !coveredMachines.contains(envID),
+                      seenBotIDs.insert(cached.id).inserted else {
+                    continue
+                }
+                if connectedEnvs.contains(envID) {
+                    let botSnap = frames.botSettings.snapshot(for: envID)
+                    if botSnap.botsSnapshotReady || rawBotsByEnv[envID] != nil {
+                        continue
+                    }
+                }
+                bots.append(cached.toBotRosterItem())
+            }
+        }
+        let snapshot = WorkspaceSnapshot(
             accountInitials: "G2", activeMachine: activeMachine, machines: machines, bots: bots,
             threads: threads, inboxItems: inbox,
             librarySections: LiveGoatCoreClientProjections.defaultLibrarySections(threadCount: threads.count, machineCount: machines.count)
         )
+        // Persist compacted hot-shell snapshot (<=256 KiB / <=30 machines / <=50 cards + bots)
+        // whenever live connected data is present (never overwrite good cache with empty cold-start data).
+        if !connectedEnvs.isEmpty && (!liveThreads.isEmpty || !bots.isEmpty) {
+            scheduleHotShellPersist(from: snapshot)
+        }
+        return snapshot
+    }
+
+    /// Returns an immediate synchronous cached workspace snapshot hydrated from disk hot-shell cache
+    /// (plus paired machine records) for Frame 0 cold-launch rendering before 0/21 sockets finish dialing.
+    func cachedHotShellWorkspaceSnapshot() -> WorkspaceSnapshot? {
+        let (hasPaired, hotShell) = lock.withLock { (!machineOrder.isEmpty, cachedHotShellSnapshot) }
+        guard hasPaired, let hotShell, (!hotShell.cards.isEmpty || !hotShell.bots.isEmpty) else {
+            return nil
+        }
+        return buildWorkspaceSnapshot(shellCards: [])
+    }
+
+    func hydratedHotShellThreads(machineIDFilter: String?) -> [ThreadSummary] {
+        let hotShell = lock.withLock { cachedHotShellSnapshot }
+        return hydratedHotShellThreads(from: hotShell, machineIDFilter: machineIDFilter)
+    }
+
+    private func hydratedHotShellThreads(
+        from hotShell: NativeHotShellSnapshot?,
+        machineIDFilter: String?
+    ) -> [ThreadSummary] {
+        guard let cards = hotShell?.cards, !cards.isEmpty else { return [] }
+        let knownMachines: Set<String> = lock.withLock {
+            var ids = Set(pairedMachines.keys)
+            for m in hotShell?.machines ?? [] { ids.insert(m.id) }
+            return ids
+        }
+        return cards.compactMap { card -> ThreadSummary? in
+            guard knownMachines.contains(card.environmentID) else { return nil }
+            if let filter = machineIDFilter, !filter.isEmpty, card.environmentID != filter {
+                return nil
+            }
+            let machineName = card.machineName ?? machineDisplayName(for: card.environmentID)
+            return card.toThreadSummary(machineName: machineName)
+        }
+    }
+
+    private func scheduleHotShellPersist(from snapshot: WorkspaceSnapshot) {
+        let candidate = NativeHotShellSnapshot.build(from: snapshot)
+        let signature = "\(candidate.activeMachineID ?? "")|\(candidate.machines.count)|\(candidate.cards.count)|\(candidate.cards.first?.threadID ?? "")|\(candidate.cards.first?.updatedAtMs ?? 0)|\(candidate.bots.count)|\(candidate.inboxCounts.needsYou)"
+        let shouldWrite: Bool = lock.withLock {
+            cachedHotShellSnapshot = candidate
+            guard signature != hotShellLastPersistKey else { return false }
+            hotShellLastPersistKey = signature
+            return true
+        }
+        guard shouldWrite else { return }
+        hotShellStore.writeAsync(candidate)
     }
 
     private func projectWorkspaceBots(
@@ -1141,5 +1539,371 @@ extension LiveGoatCoreClient {
         let repo = parts.count == 2 ? String(parts[0]) : prID
         let number = parts.count == 2 ? (UInt64(parts[1]) ?? 0) : 0
         return ["host": "github.com", "repository": repo, "number": number]
+    }
+}
+
+// MARK: - RN-Parity Hot-Shell Snapshot Persistence (256 KiB / 30 machines / 50 cards + bots)
+
+public struct NativeHotShellMachineSummary: Codable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let routeKind: String
+    public let hostAddress: String?
+    public let waiting: Int
+    public let running: Int
+}
+
+public struct NativeHotShellCardSummary: Codable, Sendable, Equatable {
+    public let id: String
+    public let environmentID: String
+    public let threadID: String
+    public let projectID: String
+    public let projectName: String
+    public let machineName: String?
+    public let title: String
+    public let status: String
+    public let isPinned: Bool
+    public let isOwnedAgent: Bool
+    public let unreadCount: Int
+    public let updatedAtMs: Int64
+    public var preview: String?
+
+    func toThreadSummary(machineName fallbackMachineName: String) -> ThreadSummary {
+        let resolvedStatus: ThreadListStatus = switch status {
+        case "approval": .approval
+        case "input": .input
+        case "request": .request
+        case "working": .working
+        case "waiting": .waiting
+        case "failed": .failed
+        case "limited": .limited
+        default: .ready
+        }
+        return ThreadSummary(
+            id: id,
+            title: title,
+            projectName: projectName,
+            machineName: fallbackMachineName,
+            previewText: preview ?? "",
+            runState: resolvedStatus.runState,
+            unreadCount: unreadCount,
+            isPinned: isPinned,
+            isArchived: false,
+            isOwnedAgent: isOwnedAgent,
+            machineID: environmentID,
+            status: resolvedStatus,
+            projectID: projectID,
+            projectTitle: projectName.isEmpty ? nil : projectName,
+            updatedAt: updatedAtMs > 0 ? Date(timeIntervalSince1970: Double(updatedAtMs) / 1000.0) : nil
+        )
+    }
+}
+
+public struct NativeHotShellBotSummary: Codable, Sendable, Equatable {
+    public let id: String
+    public let environmentID: String
+    public let name: String
+    public let roleSummary: String
+    public let activeThreadID: String?
+    public let unreadCount: Int
+    public let needsYou: Bool
+    public let isOwnedAgent: Bool
+    public let latestAnswerExcerpt: String?
+
+    func toBotRosterItem() -> BotRosterItem {
+        BotRosterItem(
+            id: id,
+            name: name,
+            roleSummary: roleSummary,
+            machineID: environmentID,
+            activityState: .idle,
+            needsYou: needsYou,
+            unreadCount: unreadCount,
+            activeThreadID: activeThreadID,
+            isOwnedAgent: isOwnedAgent,
+            latestAnswerExcerpt: latestAnswerExcerpt
+        )
+    }
+}
+
+public struct NativeHotShellInboxCounts: Codable, Sendable, Equatable {
+    public let needsYou: Int
+    public let unread: Int
+}
+
+/// Compact cold-start shell snapshot matching RN `hotShellSnapshotCodec.ts` (`hot-shell:v1`):
+/// max 256 KiB JSON UTF-8, max 30 machines, max 50 prioritized cards (pinned > waiting > active > idle),
+/// plus cached bot roster summaries so cold launch renders immediately before 0/21 sockets finish connecting.
+public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
+    public static let schemaVersion = 1
+    public static let maxBytes = 256 * 1024
+    public static let maxMachines = 30
+    public static let maxCards = 50
+    public static let maxBots = 30
+
+    public let schemaVersion: Int
+    public let savedAtMs: Int64
+    public let activeMachineID: String?
+    public var machines: [NativeHotShellMachineSummary]
+    public var cards: [NativeHotShellCardSummary]
+    public var bots: [NativeHotShellBotSummary]
+    public let inboxCounts: NativeHotShellInboxCounts
+
+    static func build(from snapshot: WorkspaceSnapshot, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000.0)) -> NativeHotShellSnapshot {
+        let machines = Array(snapshot.machines.prefix(maxMachines)).map { m in
+            NativeHotShellMachineSummary(
+                id: m.id,
+                name: String(m.name.prefix(48)),
+                routeKind: m.routeKind.rawValue,
+                hostAddress: m.hostAddress.isEmpty ? nil : String(m.hostAddress.prefix(128)),
+                waiting: max(0, m.waitingCount ?? 0),
+                running: max(0, m.runningCount ?? 0)
+            )
+        }
+        func cardPriority(_ t: ThreadSummary) -> Int {
+            if t.isPinned { return 0 }
+            if [.approval, .input, .request, .waiting].contains(t.status) { return 1 }
+            if t.status == .working { return 2 }
+            return 3
+        }
+        let sortedCards = snapshot.threads
+            .filter { !$0.isArchived }
+            .sorted { lhs, rhs in
+                let lp = cardPriority(lhs)
+                let rp = cardPriority(rhs)
+                if lp != rp { return lp < rp }
+                let lt = lhs.updatedAt?.timeIntervalSince1970 ?? 0
+                let rt = rhs.updatedAt?.timeIntervalSince1970 ?? 0
+                return lt > rt
+            }
+            .prefix(maxCards)
+            .map { t -> NativeHotShellCardSummary in
+                let rawID = HostScopedThreadID.rawThreadID(from: t.id)
+                let statusStr: String = switch t.status {
+                case .approval: "approval"
+                case .input: "input"
+                case .request: "request"
+                case .working: "working"
+                case .waiting: "waiting"
+                case .failed: "failed"
+                case .limited: "limited"
+                case .ready: "ready"
+                }
+                return NativeHotShellCardSummary(
+                    id: t.id,
+                    environmentID: t.machineID,
+                    threadID: rawID,
+                    projectID: t.projectID,
+                    projectName: String((t.projectTitle ?? t.projectName).prefix(64)),
+                    machineName: String(t.machineName.prefix(48)),
+                    title: String(t.title.prefix(120)),
+                    status: statusStr,
+                    isPinned: t.isPinned,
+                    isOwnedAgent: t.isOwnedAgent,
+                    unreadCount: max(0, t.unreadCount),
+                    updatedAtMs: Int64((t.updatedAt?.timeIntervalSince1970 ?? 0) * 1000.0),
+                    preview: t.previewText.isEmpty ? nil : String(t.previewText.prefix(200))
+                )
+            }
+        let bots = Array(snapshot.bots.prefix(maxBots)).map { b in
+            NativeHotShellBotSummary(
+                id: b.id,
+                environmentID: b.machineID,
+                name: String(b.name.prefix(48)),
+                roleSummary: String(b.roleSummary.prefix(120)),
+                activeThreadID: b.activeThreadID,
+                unreadCount: max(0, b.unreadCount),
+                needsYou: b.needsYou,
+                isOwnedAgent: b.isOwnedAgent,
+                latestAnswerExcerpt: b.latestAnswerExcerpt.map { String($0.prefix(160)) }
+            )
+        }
+        return NativeHotShellSnapshot(
+            schemaVersion: Self.schemaVersion,
+            savedAtMs: nowMs,
+            activeMachineID: snapshot.activeMachine?.id,
+            machines: machines,
+            cards: sortedCards,
+            bots: bots,
+            inboxCounts: NativeHotShellInboxCounts(
+                needsYou: max(0, snapshot.needsYouCount),
+                unread: snapshot.threads.reduce(0) { $0 + max(0, $1.unreadCount) }
+            )
+        )
+    }
+
+    /// Projects a cold-start `WorkspaceSnapshot` directly from persisted `hot-shell-v1.json`
+    /// without opening SQLite, Keychain, or `LiveGoatCoreClient` (used by `WorkspaceViewModel`
+    /// when `DeferredLiveGoatCoreClient` has not resolved yet on Frame 0).
+    public func toColdWorkspaceSnapshot() -> WorkspaceSnapshot? {
+        guard !machines.isEmpty || !cards.isEmpty || !bots.isEmpty else { return nil }
+        let machineNameByID = Dictionary(
+            machines.map { ($0.id, $0.name) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let projectedThreads = cards.map { card in
+            card.toThreadSummary(
+                machineName: card.machineName ?? machineNameByID[card.environmentID] ?? card.environmentID
+            )
+        }
+        let threadCountByMachine: [String: Int] = projectedThreads.reduce(into: [:]) { counts, thread in
+            counts[thread.machineID, default: 0] += 1
+        }
+        let projectedMachines = machines.map { cached in
+            let routeKind = ConnectionRouteKind(rawValue: cached.routeKind) ?? .penRelay
+            return MachineSummary(
+                id: cached.id,
+                name: cached.name,
+                transportLabel: cached.routeKind,
+                status: .connecting,
+                activeThreadCount: threadCountByMachine[cached.id] ?? 0,
+                routeKind: routeKind,
+                hostAddress: cached.hostAddress ?? "",
+                waitingCount: cached.waiting,
+                runningCount: cached.running
+            )
+        }
+        let activeMachine = activeMachineID.flatMap { id in
+            projectedMachines.first(where: { $0.id == id })
+        } ?? projectedMachines.first
+        let projectedBots = bots.map { $0.toBotRosterItem() }
+        return WorkspaceSnapshot(
+            accountInitials: "G2",
+            activeMachine: activeMachine,
+            machines: projectedMachines,
+            bots: projectedBots,
+            threads: projectedThreads,
+            inboxItems: [],
+            librarySections: LiveGoatCoreClientProjections.defaultLibrarySections(
+                threadCount: projectedThreads.count,
+                machineCount: projectedMachines.count
+            )
+        )
+    }
+
+    func removingMachine(id: String) -> NativeHotShellSnapshot {
+        NativeHotShellSnapshot(
+            schemaVersion: schemaVersion,
+            savedAtMs: savedAtMs,
+            activeMachineID: activeMachineID == id ? nil : activeMachineID,
+            machines: machines.filter { $0.id != id },
+            cards: cards.filter { $0.environmentID != id },
+            bots: bots.filter { $0.environmentID != id },
+            inboxCounts: inboxCounts
+        )
+    }
+
+    /// Multi-pass compaction guaranteeing encoded UTF-8 JSON stays `<= maxBytes` (RN `compactHotShellSnapshot`).
+    public func compactedData(maxBytes: Int = NativeHotShellSnapshot.maxBytes) -> (snapshot: NativeHotShellSnapshot, data: Data)? {
+        let budget = max(256, maxBytes)
+        let encoder = JSONEncoder()
+        var candidate = self
+        if candidate.machines.count > Self.maxMachines {
+            candidate.machines = Array(candidate.machines.prefix(Self.maxMachines))
+        }
+        if candidate.cards.count > Self.maxCards {
+            candidate.cards = Array(candidate.cards.prefix(Self.maxCards))
+        }
+        if candidate.bots.count > Self.maxBots {
+            candidate.bots = Array(candidate.bots.prefix(Self.maxBots))
+        }
+        guard var data = try? encoder.encode(candidate) else { return nil }
+        if data.count <= budget { return (candidate, data) }
+
+        // Pass 1: drop optional card previews and bot excerpts
+        candidate.cards = candidate.cards.map { var c = $0; c.preview = nil; return c }
+        candidate.bots = candidate.bots.map {
+            NativeHotShellBotSummary(
+                id: $0.id, environmentID: $0.environmentID, name: $0.name, roleSummary: "",
+                activeThreadID: $0.activeThreadID, unreadCount: $0.unreadCount, needsYou: $0.needsYou,
+                isOwnedAgent: $0.isOwnedAgent, latestAnswerExcerpt: nil
+            )
+        }
+        if let d = try? encoder.encode(candidate) { data = d }
+        if data.count <= budget { return (candidate, data) }
+
+        // Pass 2: halve lower-priority cards until within budget
+        while !candidate.cards.isEmpty && data.count > budget {
+            candidate.cards = Array(candidate.cards.prefix(candidate.cards.count / 2))
+            if let d = try? encoder.encode(candidate) { data = d } else { break }
+        }
+        if data.count <= budget { return (candidate, data) }
+
+        // Pass 3: trim bots
+        while !candidate.bots.isEmpty && data.count > budget {
+            candidate.bots = Array(candidate.bots.prefix(candidate.bots.count / 2))
+            if let d = try? encoder.encode(candidate) { data = d } else { break }
+        }
+        if data.count <= budget { return (candidate, data) }
+
+        // Pass 4: trim machines
+        while !candidate.machines.isEmpty && data.count > budget {
+            candidate.machines = Array(candidate.machines.prefix(candidate.machines.count / 2))
+            if let d = try? encoder.encode(candidate) { data = d } else { break }
+        }
+        return (candidate, data)
+    }
+}
+
+/// Thread-safe disk or in-memory persistence store for `NativeHotShellSnapshot`.
+public final class NativeHotShellSnapshotStore: @unchecked Sendable {
+    private let fileURL: URL?
+    private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "si.goat.native.hot-shell-store", qos: .utility)
+    private var memorySnapshot: NativeHotShellSnapshot?
+
+    public init(fileURL: URL?) {
+        self.fileURL = fileURL
+    }
+
+    public static func inMemory() -> NativeHotShellSnapshotStore {
+        NativeHotShellSnapshotStore(fileURL: nil)
+    }
+
+    public static func liveDefault(bundleIdentifier: String) -> NativeHotShellSnapshotStore {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let safeBundle = bundleIdentifier.isEmpty ? "si.goat.mobile" : bundleIdentifier
+        let url = base
+            .appendingPathComponent("goat-hot-shell-\(safeBundle)", isDirectory: true)
+            .appendingPathComponent("hot-shell-v1.json")
+        return NativeHotShellSnapshotStore(fileURL: url)
+    }
+
+    public func readSync() -> NativeHotShellSnapshot? {
+        if let cached = lock.withLock({ memorySnapshot }) {
+            return cached
+        }
+        guard let fileURL,
+              let data = try? Data(contentsOf: fileURL),
+              data.count <= NativeHotShellSnapshot.maxBytes * 2,
+              let decoded = try? JSONDecoder().decode(NativeHotShellSnapshot.self, from: data),
+              decoded.schemaVersion == NativeHotShellSnapshot.schemaVersion else {
+            return nil
+        }
+        lock.withLock { memorySnapshot = decoded }
+        return decoded
+    }
+
+    public func writeSync(_ snapshot: NativeHotShellSnapshot, maxBytes: Int = NativeHotShellSnapshot.maxBytes) {
+        guard let compacted = snapshot.compactedData(maxBytes: maxBytes) else { return }
+        lock.withLock { memorySnapshot = compacted.snapshot }
+        guard let fileURL else { return }
+        let dir = fileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? compacted.data.write(to: fileURL, options: [.atomic])
+    }
+
+    public func writeAsync(_ snapshot: NativeHotShellSnapshot, maxBytes: Int = NativeHotShellSnapshot.maxBytes) {
+        ioQueue.async { [weak self] in
+            self?.writeSync(snapshot, maxBytes: maxBytes)
+        }
+    }
+
+    public func clearSync() {
+        lock.withLock { memorySnapshot = nil }
+        if let fileURL {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
     }
 }
