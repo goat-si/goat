@@ -24,11 +24,11 @@ const EXACT_SANDBOX_SHELL_PATHS = new Set([
 ]);
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-const RAW_URL_PATH_RE = /^[^:/?#\\]+:\/\/[^/?#@\\]+(\/[^?#\\]*)(?=[?#]|$)/;
+const RAW_URL_PATH_RE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#@\\]+(\/[^?#\\]*)(?=[?#]|$)/;
 
 /** Converts a loopback host WebSocket/HTTP URL into its canonical HTTP(S) origin, or null if invalid/non-loopback. */
 export function loopbackHttpOriginFromWsUrl(wsUrl: string | null | undefined): string | null {
-  if (!wsUrl || CONTROL_CHAR_RE.test(wsUrl)) return null;
+  if (!wsUrl || wsUrl.trim() !== wsUrl || CONTROL_CHAR_RE.test(wsUrl)) return null;
   try {
     const parsed = new URL(wsUrl);
     if (
@@ -63,6 +63,7 @@ export function isAllowedSubframeNavigation(input: {
   readonly hostHttpOrigin?: string | null | undefined;
 }): boolean {
   if (input.navigationUrl === "about:srcdoc") return true;
+  if (input.navigationUrl.trim() !== input.navigationUrl) return false;
   const rawPath = CONTROL_CHAR_RE.test(input.navigationUrl)
     ? null
     : (RAW_URL_PATH_RE.exec(input.navigationUrl)?.[1] ?? null);

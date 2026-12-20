@@ -1,8 +1,13 @@
 const UNTRUSTED_SANDBOX_SHELL_PATHS = new Set(["/live-visual-shell.html", "/doc-viewer-shell.html", "/artifact-shell.html"]);
 
 function normalizePathname(pathname: string): string {
-  const collapsed = pathname.replace(/\/+/g, "/");
-  return collapsed.length > 1 && collapsed.endsWith("/") ? collapsed.slice(0, -1) : collapsed;
+  const out: string[] = [];
+  for (const seg of pathname.replace(/\\/g, "/").split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") out.pop();
+    else out.push(seg);
+  }
+  return `/${out.join("/")}`;
 }
 
 /** The untrusted sandboxed shell a pathname names (normalized, decoded), or null for any other app path. */
@@ -20,8 +25,8 @@ export function untrustedSandboxShellPath(pathname: string): string | null {
 }
 
 /**
- * True when `pathname` targets an untrusted sandboxed shell (`/live-visual-shell.html`, `/doc-viewer-shell.html`).
- * These routes must never load as a privileged top-level app window with preload IPC bridges,
+ * True when `pathname` targets an untrusted sandboxed shell (`/live-visual-shell.html`, `/doc-viewer-shell.html`,
+ * `/artifact-shell.html`). These routes must never load as a privileged top-level app window with preload IPC bridges,
  * and must always receive their isolated zero-egress sandbox CSP.
  */
 export function isUntrustedSandboxShellPathname(pathname: string): boolean {

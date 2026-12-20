@@ -124,20 +124,21 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
   const ownUrl = threadPopoutUrl(deps.applicationUrl, request);
   const guard =
     (kind: "navigate" | "redirect") =>
-    (event: { preventDefault(): void; readonly isMainFrame?: boolean }, url: string) => {
+    (event: { preventDefault(): void; readonly isMainFrame?: boolean; readonly url?: string }, url?: string) => {
+      const targetUrl = typeof url === "string" ? url : (event.url ?? "");
       if (event.isMainFrame === false) {
-        if (!deps.isAppUrl(url)) {
+        if (!deps.isAppUrl(targetUrl)) {
           event.preventDefault();
           deps.log("thread popout: stopped a subframe navigation away from its page; nothing was opened");
         }
         return;
       }
-      const target = threadPopoutNavigation(url, ownUrl, deps.isAppUrl);
+      const target = threadPopoutNavigation(targetUrl, ownUrl, deps.isAppUrl);
       if (target === "stay") return;
       event.preventDefault();
       if (kind === "redirect" || target === "refuse") deps.log("thread popout: stopped a " + kind + " away from its page; nothing was opened");
-      else if (target === "main-window") deps.openAppUrl(url);
-      else void deps.openExternalIfSafe(url);
+      else if (target === "main-window") deps.openAppUrl(targetUrl);
+      else void deps.openExternalIfSafe(targetUrl);
     };
   const isAllowedSubframeUrl =
     deps.isAllowedSubframeUrl ??
