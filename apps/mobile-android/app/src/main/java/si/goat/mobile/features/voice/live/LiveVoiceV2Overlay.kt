@@ -764,23 +764,12 @@ private fun OverlayPillButton(
     destructive: Boolean = false,
 ) {
     val colors = GoatTheme.colors
-    val containerColor = when {
-        destructive -> colors.dangerSurface
-        prominent -> colors.primary
-        else -> colors.groupedCard
-    }
-    val contentColor = when {
-        destructive -> colors.danger
-        prominent -> colors.onPrimary
-        else -> colors.foreground
-    }
+    val containerColor = when { destructive -> colors.dangerSurface; prominent -> colors.primary; else -> colors.groupedCard }
+    val contentColor = when { destructive -> colors.danger; prominent -> colors.onPrimary; else -> colors.foreground }
     val borderColor = if (destructive) colors.dangerBorder else colors.border
     val alpha = if (enabled) 1f else 0.42f
-
     Box(
-        modifier = Modifier
-            .heightIn(min = GoatTokens.MinTouchTarget)
-            .widthIn(min = GoatTokens.MinTouchTarget)
+        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget).widthIn(min = GoatTokens.MinTouchTarget)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -794,20 +783,8 @@ private fun OverlayPillButton(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (icon != null) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = contentColor.copy(alpha = alpha),
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Text(
-                    text = label,
-                    style = LiveVoiceV2OverlayTokens.ControlLabelStyle,
-                    color = contentColor.copy(alpha = alpha),
-                    maxLines = 1,
-                )
+                if (icon != null) Icon(icon, null, tint = contentColor.copy(alpha = alpha), modifier = Modifier.size(16.dp))
+                Text(label, style = LiveVoiceV2OverlayTokens.ControlLabelStyle, color = contentColor.copy(alpha = alpha), maxLines = 1)
             }
         }
     }

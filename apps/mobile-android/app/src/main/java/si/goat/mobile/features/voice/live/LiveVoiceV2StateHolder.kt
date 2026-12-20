@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /**
  * Full-duplex Live Voice v2 session lifecycle state machine.
@@ -97,6 +98,7 @@ class LiveVoiceV2StateHolder(
     private val maxReconnectAttempts: Int = 3,
     private val baseReconnectDelayMs: Long = 500L,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val voiceSession: RustWave2LiveVoiceAdapter = RustWave2LiveVoiceAdapter.create(),
 ) : DefaultLifecycleObserver {
 
     private val stateLock = Any()
@@ -170,6 +172,7 @@ class LiveVoiceV2StateHolder(
 
     fun setMuted(muted: Boolean) {
         audioBridge.setCaptureMuted(muted)
+        runCatching { voiceSession.setMuted(muted) }
         _state.update {
             it.copy(
                 isMuted = muted,
@@ -189,6 +192,7 @@ class LiveVoiceV2StateHolder(
             val binding = activeBinding
             cutGeneration = generation
             isPlaybackCut = true
+            runCatching { voiceSession.triggerBargeIn("user_barge_in") }
             audioBridge.cutPlayback()
             _state.update {
                 it.copy(
@@ -207,6 +211,7 @@ class LiveVoiceV2StateHolder(
     }
 
     fun stop() {
+        runCatching { voiceSession.endSession("user_end") }
         teardownSession(targetState = LiveVoiceV2SessionState.IDLE, error = null, notifyHostStop = true)
     }
 
@@ -215,6 +220,7 @@ class LiveVoiceV2StateHolder(
      * the app enters the background.
      */
     fun onBackgrounded() {
+        runCatching { voiceSession.onAppBackgrounded() }
         val shouldTeardown = synchronized(stateLock) { _state.value.isActive || activeSocket != null }
         if (shouldTeardown) {
             teardownSession(targetState = LiveVoiceV2SessionState.IDLE, error = null, notifyHostStop = true)
@@ -238,6 +244,15 @@ class LiveVoiceV2StateHolder(
         retryAfterMs: Long?,
     ) {
         sessionJob?.cancel()
+        runCatching {
+            voiceSession.dispatchEventJson(
+                JSONObject()
+                    .put("type", if (reconnectAttempt == 0) "begin_connect" else "reconnecting")
+                    .put("targetRef", params.targetRef)
+                    .apply { params.voice?.let { put("voice", it) } }
+                    .toString(),
+            )
+        }
         _state.update {
             it.copy(
                 sessionState = if (reconnectAttempt == 0) {
@@ -357,6 +372,15 @@ class LiveVoiceV2StateHolder(
                 audioBridge.setCaptureMuted(_state.value.isMuted)
             }
 
+            runCatching {
+                voiceSession.dispatchEventJson(
+                    JSONObject()
+                        .put("type", "session_started")
+                        .put("started", JSONObject().put("sessionId", started.sessionId).put("epoch", started.epoch))
+                        .toString(),
+                )
+                voiceSession.dispatchEventJson(JSONObject().put("type", "media_connected").toString())
+            }
             _state.update {
                 it.copy(
                     sessionState = LiveVoiceV2SessionState.LISTENING,
@@ -512,70 +536,25 @@ class LiveVoiceV2StateHolder(
         val key = caption.turnId to caption.segmentId
         val existing = captionOrder[key]
         if (existing != null && caption.rev < existing.rev) return
-
-        when (caption.op) {
-            LiveV2CaptionOp.DISCARD -> {
-                captionOrder.remove(key)
+        if (caption.op == LiveV2CaptionOp.DISCARD) {
+            captionOrder.remove(key)
+        } else {
+            val (text, isFinal, interrupted) = when (caption.op) {
+                LiveV2CaptionOp.APPEND -> Triple(if (existing == null) caption.text.orEmpty() else existing.text + caption.text.orEmpty(), false, false)
+                LiveV2CaptionOp.REPLACE -> Triple(caption.text.orEmpty(), false, false)
+                LiveV2CaptionOp.FINAL -> Triple(caption.text ?: existing?.text.orEmpty(), true, existing?.interrupted ?: false)
+                LiveV2CaptionOp.INTERRUPT -> {
+                    cutGeneration = caption.outputGeneration ?: cutGeneration
+                    isPlaybackCut = true
+                    audioBridge.cutPlayback()
+                    Triple(caption.text ?: truncateCodePoints(existing?.text.orEmpty(), caption.heardChars), true, true)
+                }
+                LiveV2CaptionOp.DISCARD -> return
             }
-            LiveV2CaptionOp.APPEND -> {
-                val addition = caption.text.orEmpty()
-                val nextText = if (existing == null) addition else existing.text + addition
-                captionOrder[key] = LiveVoiceV2CaptionItem(
-                    turnId = caption.turnId,
-                    segmentId = caption.segmentId,
-                    utteranceId = caption.utteranceId,
-                    role = caption.role,
-                    text = nextText,
-                    isFinal = false,
-                    interrupted = false,
-                    rev = caption.rev,
-                    firstSeq = existing?.firstSeq ?: seq,
-                )
-            }
-            LiveV2CaptionOp.REPLACE -> {
-                captionOrder[key] = LiveVoiceV2CaptionItem(
-                    turnId = caption.turnId,
-                    segmentId = caption.segmentId,
-                    utteranceId = caption.utteranceId,
-                    role = caption.role,
-                    text = caption.text.orEmpty(),
-                    isFinal = false,
-                    interrupted = false,
-                    rev = caption.rev,
-                    firstSeq = existing?.firstSeq ?: seq,
-                )
-            }
-            LiveV2CaptionOp.FINAL -> {
-                val finalText = caption.text ?: existing?.text.orEmpty()
-                captionOrder[key] = LiveVoiceV2CaptionItem(
-                    turnId = caption.turnId,
-                    segmentId = caption.segmentId,
-                    utteranceId = caption.utteranceId,
-                    role = caption.role,
-                    text = finalText,
-                    isFinal = true,
-                    interrupted = existing?.interrupted ?: false,
-                    rev = caption.rev,
-                    firstSeq = existing?.firstSeq ?: seq,
-                )
-            }
-            LiveV2CaptionOp.INTERRUPT -> {
-                val cutText = caption.text ?: truncateCodePoints(existing?.text.orEmpty(), caption.heardChars)
-                captionOrder[key] = LiveVoiceV2CaptionItem(
-                    turnId = caption.turnId,
-                    segmentId = caption.segmentId,
-                    utteranceId = caption.utteranceId,
-                    role = caption.role,
-                    text = cutText,
-                    isFinal = true,
-                    interrupted = true,
-                    rev = caption.rev,
-                    firstSeq = existing?.firstSeq ?: seq,
-                )
-                cutGeneration = caption.outputGeneration ?: cutGeneration
-                isPlaybackCut = true
-                audioBridge.cutPlayback()
-            }
+            captionOrder[key] = LiveVoiceV2CaptionItem(
+                caption.turnId, caption.segmentId, caption.utteranceId, caption.role,
+                text, isFinal, interrupted, caption.rev, existing?.firstSeq ?: seq,
+            )
         }
         trimCaptionHistoryLocked()
         _state.update { it.copy(captions = captionOrder.values.toList()) }
@@ -584,14 +563,8 @@ class LiveVoiceV2StateHolder(
     private fun applyPhaseLocked(phase: LiveV2Phase) {
         if (phase.output == LiveV2OutputPhase.PLAYING) {
             val gen = phase.outputGeneration
-            // Suppress stale PLAYING frames still referencing a generation we already cut.
-            if (isPlaybackCut && (gen == null || gen == cutGeneration)) {
-                return
-            }
-            if (gen != null && gen != cutGeneration) {
-                isPlaybackCut = false
-                cutGeneration = null
-            }
+            if (isPlaybackCut && (gen == null || gen == cutGeneration)) return
+            if (gen != null && gen != cutGeneration) { isPlaybackCut = false; cutGeneration = null }
         }
         if (phase.output == LiveV2OutputPhase.CUT) {
             audioBridge.cutPlayback()
@@ -604,67 +577,32 @@ class LiveVoiceV2StateHolder(
             phase.output == LiveV2OutputPhase.THINKING -> LiveVoiceV2SessionState.THINKING
             else -> LiveVoiceV2SessionState.LISTENING
         }
-        val nextGen = if (phase.output == LiveV2OutputPhase.PLAYING) {
-            phase.outputGeneration
-        } else {
-            null
-        }
-        _state.update {
-            it.copy(
-                sessionState = nextState,
-                activeOutputGeneration = nextGen,
-            )
-        }
+        _state.update { it.copy(sessionState = nextState, activeOutputGeneration = phase.outputGeneration.takeIf { phase.output == LiveV2OutputPhase.PLAYING }) }
     }
 
     private fun applySnapshotLocked(snapshot: LiveV2Snapshot) {
-        // Strictly reject stale snapshots that would rewind lastSeq; ignore redundant equal-seq
-        // snapshots when not recovering from a gap or initial epoch start.
         if (snapshot.throughSeq < lastSeq) return
-        val recovering = needsResync || lastSeq == 0L
-        if (snapshot.throughSeq == lastSeq && !recovering) return
-
+        if (snapshot.throughSeq == lastSeq && !needsResync && lastSeq != 0L) return
         captionOrder.clear()
-        val combined = (snapshot.recentFinals + snapshot.activeSegments).sortedBy { it.firstSeq }
-        for (segment in combined) {
+        for (segment in (snapshot.recentFinals + snapshot.activeSegments).sortedBy { it.firstSeq }) {
             val c = segment.caption
-            val key = c.turnId to c.segmentId
-            captionOrder[key] = LiveVoiceV2CaptionItem(
-                turnId = c.turnId,
-                segmentId = c.segmentId,
-                utteranceId = c.utteranceId,
-                role = c.role,
-                text = c.text.orEmpty(),
-                isFinal = c.op == LiveV2CaptionOp.FINAL || c.op == LiveV2CaptionOp.INTERRUPT,
-                interrupted = c.op == LiveV2CaptionOp.INTERRUPT,
-                rev = c.rev,
-                firstSeq = segment.firstSeq,
+            captionOrder[c.turnId to c.segmentId] = LiveVoiceV2CaptionItem(
+                c.turnId, c.segmentId, c.utteranceId, c.role, c.text.orEmpty(),
+                c.op == LiveV2CaptionOp.FINAL || c.op == LiveV2CaptionOp.INTERRUPT,
+                c.op == LiveV2CaptionOp.INTERRUPT, c.rev, segment.firstSeq,
             )
         }
-        lastSeq = snapshot.throughSeq
-        needsResync = false
-        resyncRequestedAtSeq = -1L
-
-        val lastGen = snapshot.generations.lastOrNull()
-        val candidateGen = lastGen?.takeIf { !it.cut }?.outputGeneration
-        val playingGen = if (isPlaybackCut && candidateGen == cutGeneration) {
-            null
-        } else {
-            if (candidateGen != null && candidateGen != cutGeneration) {
-                isPlaybackCut = false
-                cutGeneration = null
-            }
+        lastSeq = snapshot.throughSeq; needsResync = false; resyncRequestedAtSeq = -1L
+        val candidateGen = snapshot.generations.lastOrNull()?.takeIf { !it.cut }?.outputGeneration
+        val playingGen = if (isPlaybackCut && candidateGen == cutGeneration) null else {
+            if (candidateGen != null && candidateGen != cutGeneration) { isPlaybackCut = false; cutGeneration = null }
             candidateGen
         }
         _state.update {
             it.copy(
                 captions = captionOrder.values.toList(),
                 activeOutputGeneration = playingGen,
-                sessionState = if (playingGen != null) {
-                    LiveVoiceV2SessionState.SPEAKING
-                } else {
-                    LiveVoiceV2SessionState.LISTENING
-                },
+                sessionState = if (playingGen != null) LiveVoiceV2SessionState.SPEAKING else LiveVoiceV2SessionState.LISTENING,
             )
         }
     }
