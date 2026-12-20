@@ -7,16 +7,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.models.CoreConnectionState
-import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.auth.LiveCloudAuthAndQrController
-import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
+import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
+import si.goat.mobile.features.devtools.CoreValueResult
 
 /**
  * Live `M3-INT` implementation of [PairingHost] bridging the A5 (`#6611`) Pairing & Connections
- * screens (`IncomingPenLinkCard`, 6-digit `PenPairingView.Code` confirmation, `ConnectionsRouteScreen`)
- * directly onto [LiveGoatCoreClientPairing] and the Rust `PenPairingService` / `PenTransportManager`.
+ * screens directly onto [LiveGoatCoreClientPairing] + Rust `PenPairingService` and
+ * [LiveCloudAuthAndQrController] (`CloudAuthManagerHandle` + `DpopSignerBridge`).
  */
 internal class LivePairingHost(
     private val scope: CoroutineScope,
@@ -37,12 +37,8 @@ internal class LivePairingHost(
     override val accountSession: StateFlow<AccountSessionSnapshot> = cloudAuth.accountSession
 
     override val connections: StateFlow<PairingConnectionsSnapshot> = workspaceFlow
-        .map { snapshot -> buildConnectionsSnapshot(snapshot) }
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.Eagerly,
-            initialValue = buildConnectionsSnapshot(workspaceFlow.value),
-        )
+        .map(::buildConnectionsSnapshot)
+        .stateIn(scope, SharingStarted.Eagerly, buildConnectionsSnapshot(workspaceFlow.value))
 
     override suspend fun rememberHub(intent: ConnectHubIntent, environmentId: String): CoreActionResult {
         val trimmed = environmentId.trim()
@@ -65,13 +61,13 @@ internal class LivePairingHost(
         is PenPairingRequest.Payload -> pairingController.runPenPairingForHost(request.payload, onView)
         is PenPairingRequest.Resume -> {
             val host = pairingController.allHosts().firstOrNull { it.nodeId == request.nodeId }
-            if (host != null) {
-                val paired = PenPairingView.Paired(deviceId = host.deviceId, machineNodeId = host.nodeId)
-                onView(paired)
-                PenPairingOutcome.Finished(paired)
+            val view = if (host != null) {
+                PenPairingView.Paired(deviceId = host.deviceId, machineNodeId = host.nodeId)
             } else {
-                PenPairingOutcome.Finished(PenPairingView.PendingUnresolved(request.nodeId))
+                PenPairingView.PendingUnresolved(request.nodeId)
             }
+            if (host != null) onView(view)
+            PenPairingOutcome.Finished(view)
         }
     }
 
@@ -83,11 +79,8 @@ internal class LivePairingHost(
         while (clockMs() < deadlineMs) {
             if (isAuthExpired()) return PenIdentityOutcome.REFUSED
             val ws = workspaceFlow.value
-            val envOnline = isConnected(targetEnvId) &&
-                ws.hosts.any { it.id == targetEnvId && it.isOnline }
-            if (envOnline || (ws.connectionState is CoreConnectionState.Connected &&
-                    (ws.connectionState as CoreConnectionState.Connected).environmentId == targetEnvId)
-            ) {
+            val envOnline = isConnected(targetEnvId) && ws.hosts.any { it.id == targetEnvId && it.isOnline }
+            if (envOnline || (ws.connectionState as? CoreConnectionState.Connected)?.environmentId == targetEnvId) {
                 return PenIdentityOutcome.COMPLETED
             }
             delay(IDENTITY_POLL_INTERVAL_MS)
@@ -95,21 +88,15 @@ internal class LivePairingHost(
         return if (isAuthExpired()) PenIdentityOutcome.REFUSED else PenIdentityOutcome.PENDING
     }
 
-    override suspend fun cancelPenPairing(discardPending: Boolean) {
-        pairingController.cancelActivePenPairing()
-    }
+    override suspend fun cancelPenPairing(discardPending: Boolean) = pairingController.cancelActivePenPairing()
 
-    override suspend fun discardPendingPen(nodeId: String?) {
-        pairingController.cancelActivePenPairing()
-    }
+    override suspend fun discardPendingPen(nodeId: String?) = pairingController.cancelActivePenPairing()
 
     override suspend fun verifyPenRoute(routeFor: String, payload: String?, resumeNodeId: String?): String? {
         val target = routeFor.trim()
         if (target.isEmpty()) return null
         val expectedNodeId = pairingController.allHosts()
-            .firstOrNull { it.environmentId == target || it.nodeId == target }
-            ?.nodeId
-            ?: target
+            .firstOrNull { it.environmentId == target || it.nodeId == target }?.nodeId ?: target
         val resolvedNodeId = when {
             !payload.isNullOrBlank() -> pairingController.inspectPenInviteNodeId(payload)
                 ?: return "This QR code is not a valid Pen pairing invite."
@@ -118,55 +105,33 @@ internal class LivePairingHost(
         }
         return if (resolvedNodeId.isNotBlank() && resolvedNodeId != expectedNodeId) {
             "This QR code belongs to a different machine."
-        } else {
-            null
-        }
+        } else null
     }
 
-    override suspend fun beginAccountSignIn(): CoreActionResult =
-        cloudAuth.beginAccountSignIn()
+    override suspend fun beginAccountSignIn(): CoreActionResult = cloudAuth.beginAccountSignIn()
+    override suspend fun continueAccountSignIn(): CoreActionResult = cloudAuth.continueAccountSignIn()
+    override suspend fun cancelAccountSignIn(): CoreActionResult = cloudAuth.cancelAccountSignIn()
+    override suspend fun connectAccountMachine(nodeId: String): CoreActionResult = cloudAuth.connectAccountMachine(nodeId)
+    override suspend fun signOutAccount(): CoreActionResult = cloudAuth.signOutAccount()
 
-    override suspend fun continueAccountSignIn(): CoreActionResult =
-        cloudAuth.continueAccountSignIn()
-
-    override suspend fun cancelAccountSignIn(): CoreActionResult =
-        cloudAuth.cancelAccountSignIn()
-
-    override suspend fun connectAccountMachine(nodeId: String): CoreActionResult =
-        cloudAuth.connectAccountMachine(nodeId)
-
-    override suspend fun signOutAccount(): CoreActionResult =
-        cloudAuth.signOutAccount()
-
-    override suspend fun listPenMachines(): CoreValueResult<PenMachinesSnapshot> {
-        val machines = pairingController.allHosts().map { host ->
-            PenMachine(
-                nodeId = host.nodeId,
-                label = host.label,
-                environmentId = host.environmentId,
-                relays = host.relays,
-                direct = host.direct,
-                pairedAtEpochMs = 1L,
-            )
-        }
-        return CoreValueResult.Success(PenMachinesSnapshot(machines = machines))
-    }
+    override suspend fun listPenMachines(): CoreValueResult<PenMachinesSnapshot> = CoreValueResult.Success(
+        PenMachinesSnapshot(
+            machines = pairingController.allHosts().map { host ->
+                PenMachine(host.nodeId, host.label, host.environmentId, host.relays, host.direct, pairedAtEpochMs = 1L)
+            },
+        ),
+    )
 
     override suspend fun recoverPenIdentities(): CoreActionResult {
-        val hosts = pairingController.allHosts()
-        if (hosts.isEmpty()) return CoreActionResult.Accepted
-        hosts.forEach { host ->
+        pairingController.allHosts().forEach { host ->
             val result = onReconnectHost(host.environmentId)
             if (result != CoreActionResult.Accepted) return result
         }
         return CoreActionResult.Accepted
     }
 
-    override suspend fun reconnectEnvironment(environmentId: String): CoreActionResult =
-        onReconnectHost(environmentId)
-
-    override suspend fun removeEnvironment(environmentId: String): CoreActionResult =
-        onForgetHost(environmentId)
+    override suspend fun reconnectEnvironment(environmentId: String): CoreActionResult = onReconnectHost(environmentId)
+    override suspend fun removeEnvironment(environmentId: String): CoreActionResult = onForgetHost(environmentId)
 
     private fun buildConnectionsSnapshot(snapshot: WorkspaceSnapshot): PairingConnectionsSnapshot {
         val persistedByEnv = pairingController.allHosts().associateBy { it.environmentId }
@@ -205,8 +170,7 @@ internal class LivePairingHost(
             attached = true,
             loaded = true,
             environments = envs,
-            storedHubId = rememberedHubId?.takeIf { id -> envs.any { it.environmentId == id } }
-                ?: envs.firstOrNull()?.environmentId,
+            storedHubId = rememberedHubId?.takeIf { id -> envs.any { it.environmentId == id } } ?: envs.firstOrNull()?.environmentId,
             networkOffline = snapshot.isOffline,
         )
     }
