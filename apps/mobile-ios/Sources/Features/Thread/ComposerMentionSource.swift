@@ -63,6 +63,50 @@ public enum ComposerMentionSource {
         }
     }
 
+    /// Maps live thread summaries into `@thread:` mention candidates inserting RN's canonical
+    /// `[Title](goat-thread://v1/<rawThreadID>)` markdown link.
+    public static func threadCandidates(
+        _ threads: [ThreadSummary],
+        excludingThreadID: String? = nil
+    ) -> [ComposerTriggerCandidate] {
+        let excludedRaw = excludingThreadID.map { HostScopedThreadID.rawThreadID(from: $0) }
+        return threads.compactMap { thread in
+            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+            guard !rawID.isEmpty, rawID != excludedRaw else { return nil }
+            let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayTitle = title.isEmpty ? rawID : title
+            let project = thread.projectLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let machine = thread.machineName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let subtitle = [project, machine]
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+            let safeLabel = displayTitle.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
+            return ComposerTriggerCandidate(
+                id: "thread:\(thread.id)",
+                kind: .thread,
+                title: displayTitle,
+                subtitle: subtitle.isEmpty ? nil : subtitle,
+                symbol: "text.bubble",
+                aliases: [rawID, project, machine].filter { !$0.isEmpty },
+                action: .insert("[\(safeLabel)](goat-thread://v1/\(rawID))")
+            )
+        }
+    }
+
+    /// The thread search query for an `@` trigger, or nil for none. Triggers on `@thread:` (even empty)
+    /// and unprefixed typed queries matching RN `use-composer-command-menu.ts`.
+    public static func threadSearchQuery(for trigger: ComposerTrigger) -> String? {
+        let parsed = parseMentionQuery(trigger.query)
+        switch parsed.prefix {
+        case .thread?:
+            return parsed.query
+        case nil:
+            return parsed.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : parsed.query
+        default:
+            return nil
+        }
+    }
+
     /// Rows for an @ trigger with the unsupported categories removed.
     public static func rows(trigger: ComposerTrigger, candidates: [ComposerTriggerCandidate]) -> [ComposerTriggerRow] {
         rankComposerTriggerRows(trigger: trigger, candidates: candidates)
@@ -116,35 +160,48 @@ final class ComposerMentionSearch {
     @ObservationIgnored private let debounceDuration: Duration
     @ObservationIgnored private let sleep: Sleep
     @ObservationIgnored private let search: @Sendable (String) async throws -> [FileSearchMatchItem]
+    @ObservationIgnored private let searchThreads: (@Sendable (String) async throws -> [ThreadSummary])?
+    @ObservationIgnored private let excludingThreadID: String?
+    private var lastThreadQuery: String?
 
     init(
         debounceDuration: Duration = ComposerMentionSearch.debounceDuration,
         sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
-        search: @escaping @Sendable (String) async throws -> [FileSearchMatchItem]
+        search: @escaping @Sendable (String) async throws -> [FileSearchMatchItem],
+        searchThreads: (@Sendable (String) async throws -> [ThreadSummary])? = nil,
+        excludingThreadID: String? = nil
     ) {
         self.debounceDuration = debounceDuration
         self.sleep = sleep
         self.search = search
+        self.searchThreads = searchThreads
+        self.excludingThreadID = excludingThreadID
     }
 
-    var canRetry: Bool { errorMessage != nil && lastQuery != nil }
+    var canRetry: Bool { errorMessage != nil && (lastQuery != nil || lastThreadQuery != nil) }
 
     func load(_ query: String?) async {
-        await runLoad(query, debounce: true)
+        await runLoad(fileQuery: query, threadQuery: nil, debounce: true)
+    }
+
+    func load(fileQuery: String?, threadQuery: String?) async {
+        await runLoad(fileQuery: fileQuery, threadQuery: threadQuery, debounce: true)
     }
 
     func retry() async {
-        await runLoad(lastQuery, debounce: false)
+        await runLoad(fileQuery: lastQuery, threadQuery: lastThreadQuery, debounce: false)
     }
 
-    private func runLoad(_ query: String?, debounce: Bool) async {
+    private func runLoad(fileQuery: String?, threadQuery: String?, debounce: Bool) async {
         generation &+= 1
         let current = generation
-        lastQuery = query
+        lastQuery = fileQuery
+        lastThreadQuery = threadQuery
         // Results of an earlier query are never selectable while the new one loads.
         candidates = []
         errorMessage = nil
-        guard let query else {
+        let effectiveThreadQuery = searchThreads != nil ? threadQuery : nil
+        guard fileQuery != nil || effectiveThreadQuery != nil else {
             isLoading = false
             return
         }
@@ -154,11 +211,23 @@ final class ComposerMentionSearch {
                 try await sleep(debounceDuration)
                 guard current == generation, !Task.isCancelled else { return }
             }
-            let matches = try await search(query)
+            var combined: [ComposerTriggerCandidate] = []
+            if let fileQuery {
+                let matches = try await search(fileQuery)
+                combined.append(contentsOf: ComposerMentionSource.fileCandidates(matches))
+            }
+            if let effectiveThreadQuery, let searchThreads {
+                if let threads = try? await searchThreads(effectiveThreadQuery) {
+                    combined.append(contentsOf: ComposerMentionSource.threadCandidates(
+                        threads,
+                        excludingThreadID: excludingThreadID
+                    ))
+                }
+            }
             guard current == generation else { return }
             isLoading = false
             guard !Task.isCancelled else { return }
-            candidates = ComposerMentionSource.fileCandidates(matches)
+            candidates = combined
         } catch is CancellationError {
             if current == generation { isLoading = false }
         } catch {
@@ -188,9 +257,24 @@ struct ComposerMentionMenu: View {
         self.onApply = onApply
         let client = viewModel.client
         let threadID = viewModel.threadID
-        _search = State(initialValue: ComposerMentionSearch { query in
-            try await client.searchFiles(threadID: threadID, query: query, limit: 20)
-        })
+        let machineID = viewModel.machineID
+        _search = State(initialValue: ComposerMentionSearch(
+            search: { query in
+                try await client.searchFiles(threadID: threadID, query: query, limit: 20)
+            },
+            searchThreads: { query in
+                let page = try await client.searchThreads(
+                    query: ThreadSearchQuery(
+                        query: query,
+                        machineID: machineID,
+                        cursor: nil,
+                        limit: 12
+                    )
+                )
+                return page.items
+            },
+            excludingThreadID: threadID
+        ))
     }
 
     private var trigger: ComposerTrigger? {
@@ -214,9 +298,12 @@ struct ComposerMentionMenu: View {
                     onDismiss: { dismissedStart = trigger.rangeStart },
                     onRetry: search.canRetry ? { Task { await search.retry() } } : nil
                 )
-                // Keyed on prefix and query, so choosing the Files row (@file:) searches at once.
+                // Keyed on prefix and query, so choosing the Files row (@file:) or @thread: searches at once.
                 .task(id: MentionSearchKey(trigger: trigger)) {
-                    await search.load(ComposerMentionSource.fileSearchQuery(for: trigger))
+                    await search.load(
+                        fileQuery: ComposerMentionSource.fileSearchQuery(for: trigger),
+                        threadQuery: ComposerMentionSource.threadSearchQuery(for: trigger)
+                    )
                 }
             }
         }
@@ -230,10 +317,12 @@ struct ComposerMentionMenu: View {
 
 private struct MentionSearchKey: Hashable {
     let prefix: String?
-    let query: String?
+    let fileQuery: String?
+    let threadQuery: String?
 
     init(trigger: ComposerTrigger) {
         prefix = parseMentionQuery(trigger.query).prefix?.rawValue
-        query = ComposerMentionSource.fileSearchQuery(for: trigger)
+        fileQuery = ComposerMentionSource.fileSearchQuery(for: trigger)
+        threadQuery = ComposerMentionSource.threadSearchQuery(for: trigger)
     }
 }

@@ -96,6 +96,11 @@ public enum RichBlockDetector {
         }
     }
 
+    private static let wideModeRegex = try? NSRegularExpression(
+        pattern: #"(?:^|\s)(?:mode=)?wide(?:\s|$)"#,
+        options: [.caseInsensitive]
+    )
+
     /// Parses fence metadata matching `@goat2/client` `parseLiveHtmlFenceMeta`.
     public static func parseFenceMetadata(_ rawMeta: String) -> RichFenceMetadata {
         let trimmed = rawMeta.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -103,11 +108,7 @@ public enum RichBlockDetector {
             return RichFenceMetadata()
         }
 
-        let modePattern = #"(?:^|\s)(?:mode=)?wide(?:\s|$)"#
-        let isWide = (try? NSRegularExpression(pattern: modePattern, options: [.caseInsensitive]))
-            .flatMap { regex in
-                regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed))
-            } != nil
+        let isWide = wideModeRegex?.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil
 
         // (?i)(?:^|\s)title=(?:"([^"]+)"|'([^']+)'|(\S+)) as a scan: the regex ran out of ICU's backtracking stack on a
         // long info string and lost the title.
@@ -1210,11 +1211,12 @@ public enum GoatChartParser {
         return collapsed.count > maxChars ? String(collapsed.prefix(maxChars)) : collapsed
     }
 
+    private static let hexColorRegex = try? NSRegularExpression(pattern: #"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"#)
+
     private static func sanitizeHexColor(_ value: Any?) -> String? {
         guard let str = value as? String else { return nil }
         let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pattern = #"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
+        guard let regex = hexColorRegex,
               regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil else {
             return nil
         }

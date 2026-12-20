@@ -164,9 +164,19 @@ struct ThreadScreenFocusEffects: ViewModifier {
                 default: break
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .goatLiveThreadDidChange)) { notification in
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatLiveThreadDidChange)
+                    .receive(on: DispatchQueue.main)
+            ) { notification in
                 guard !isDraft else { return }
                 viewModel.handleLiveThreadNotification(notification.userInfo)
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatPendingOutboxDidChange)
+                    .receive(on: DispatchQueue.main)
+            ) { notification in
+                guard !isDraft else { return }
+                viewModel.handlePendingOutboxNotification(notification.userInfo)
             }
             .onChange(of: ThreadScreenFocusState.visitShell(viewModel)) { _, _ in focus.shellChanged(viewModel) }
             .onChange(of: ThreadFeedReturnTracker.tailSignature(viewModel)) { _, _ in focus.tailChanged() }

@@ -66,8 +66,8 @@ public struct ThreadDetailView: View {
             )
         ) {
             feedBody
-                .environment(\.goatActiveThreadRef, floatingThread)
-                .environment(\.sentAttachmentLoader, SentAttachmentAccess.loader(viewModel.client, for: floatingThread))
+                .environment(\.goatActiveThreadRef, sentAttachmentThreadRef)
+                .environment(\.sentAttachmentLoader, SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef))
                 // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
                 // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
                 // their keyboard; links and buttons in the feed still get their tap. On iOS a UIKit recognizer, because
@@ -128,6 +128,8 @@ public struct ThreadDetailView: View {
             ThreadComposerBarView(
                 viewModel: viewModel,
                 onOpenBoard: composerBoardOpener,
+                onFork: viewModel.canForkThread ? { Task { await viewModel.forkThread() } } : nil,
+                onClear: viewModel.canClearSession ? { Task { await viewModel.clearSession() } } : nil,
                 onOpenSideChat: sideChatOpener
             ) {
                 // RN ThreadDetailScreen.tsx:1319-1333: follow the end, close the keyboard, then scroll on the next
@@ -189,6 +191,7 @@ public struct ThreadDetailView: View {
         } message: {
             Text(floating.backgroundStopFailure ?? "")
         }
+        .modifier(ThreadSessionActionsModifier(viewModel: viewModel, onOpenForked: sideChatOpener))
         .alert(
             chrome.alert?.title ?? "",
             isPresented: Binding(get: { chrome.alert != nil }, set: { if !$0 { chrome.alert = nil } }),
@@ -358,6 +361,45 @@ public struct ThreadDetailView: View {
     /// The thread the background work was read from: its machine and id.
     private var floatingThread: GoatThreadRef {
         GoatThreadRef(environmentId: viewModel.machineID ?? loadedMachineID, threadId: viewModel.threadID)
+    }
+
+    /// Normalized thread ref for sent attachment reads (`create_asset_url` + Pen HTTP `/api/assets/...`).
+    /// Unwraps `goat2-remote:<nodeId>:<innerThreadId>` so `LiveGoatCoreClient.resolveSentMediaTarget`
+    /// resolves the owning machine (direct paired or fleet-relayed with `machine: { nodeId, name }`),
+    /// and aligns `environmentId` with the thread's host scope when scoped (`env::thr`).
+    private var sentAttachmentThreadRef: GoatThreadRef {
+        Self.resolvedSentAttachmentThreadRef(
+            threadID: viewModel.threadID,
+            machineID: viewModel.machineID,
+            loadedMachineID: loadedMachineID
+        )
+    }
+
+    nonisolated static func resolvedSentAttachmentThreadRef(
+        threadID: String,
+        machineID: String?,
+        loadedMachineID: String
+    ) -> GoatThreadRef {
+        let trimmedThreadID = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedScope = HostScopedThreadID.parse(trimmedThreadID)
+        let rawID = parsedScope?.threadID ?? trimmedThreadID
+        if rawID.hasPrefix("goat2-remote:") {
+            let rest = rawID.dropFirst("goat2-remote:".count)
+            if let colon = rest.firstIndex(of: ":") {
+                let rawNode = String(rest[..<colon])
+                let nodeID = (rawNode.removingPercentEncoding ?? rawNode).trimmingCharacters(in: .whitespacesAndNewlines)
+                let innerID = String(rest[rest.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !nodeID.isEmpty, !innerID.isEmpty {
+                    return GoatThreadRef(environmentId: nodeID, threadId: innerID)
+                }
+            }
+        }
+        if let scopedEnv = parsedScope?.environmentID, !scopedEnv.isEmpty {
+            return GoatThreadRef(environmentId: scopedEnv, threadId: trimmedThreadID)
+        }
+        let explicitEnv = machineID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedEnv = (explicitEnv?.isEmpty == false ? explicitEnv! : loadedMachineID.trimmingCharacters(in: .whitespacesAndNewlines))
+        return GoatThreadRef(environmentId: resolvedEnv, threadId: trimmedThreadID)
     }
 
     private var backgroundStopping: Bool { floating.isBackgroundStopPending(thread: floatingThread) }
@@ -637,5 +679,31 @@ private struct ThreadNavigationSubtitle: ViewModifier {
         #else
         content
         #endif
+    }
+}
+
+private struct ThreadSessionActionsModifier: ViewModifier {
+    let viewModel: ThreadDetailViewModel
+    let onOpenForked: ((ThreadSummary) -> Void)?
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                viewModel.sessionActionAlert?.title ?? "",
+                isPresented: Binding(
+                    get: { viewModel.sessionActionAlert != nil },
+                    set: { if !$0 { viewModel.dismissSessionActionAlert() } }
+                ),
+                presenting: viewModel.sessionActionAlert
+            ) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { alert in
+                Text(alert.message)
+            }
+            .onChange(of: viewModel.openedForkedThread?.id) { _, forkedID in
+                guard forkedID != nil, let forked = viewModel.openedForkedThread else { return }
+                onOpenForked?(forked)
+                viewModel.consumeOpenedForkedThread()
+            }
     }
 }

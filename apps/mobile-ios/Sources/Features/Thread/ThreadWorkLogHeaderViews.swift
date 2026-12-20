@@ -473,15 +473,44 @@ struct ThreadWorkGroupDetailList<Content: View>: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     let groupID: String
-    @Binding var savedOffset: CGFloat
+    let initialOffset: CGFloat
+    let onSaveOffset: (CGFloat) -> Void
     @ViewBuilder let content: () -> Content
-    @State private var metrics = ScrollMetrics()
+    @State private var fadeState = EdgeFadeState()
     @State private var position = ScrollPosition(edge: .top)
 
-    struct ScrollMetrics: Equatable {
-        var offset: CGFloat = 0
-        var contentHeight: CGFloat = 0
-        var viewportHeight: CGFloat = 0
+    /// Coarse quantized edge-fade state (0 = hidden, 1 = partial, 2 = full) so steady 120Hz scrolling
+    /// inside an expanded work-log group triggers ZERO SwiftUI view body re-evaluations.
+    struct EdgeFadeState: Equatable {
+        var topBucket: UInt8 = 0
+        var bottomBucket: UInt8 = 0
+
+        static func from(offset: CGFloat, contentHeight: CGFloat, viewportHeight: CGFloat) -> Self {
+            let fadeHeight = ThreadWorkLogMetrics.groupEdgeFadeHeight
+            let top = bucket(distance: max(0, offset), fadeHeight: fadeHeight)
+            let bottomDistance = max(0, contentHeight - viewportHeight - offset)
+            let bottom = bucket(distance: bottomDistance, fadeHeight: fadeHeight)
+            return Self(topBucket: top, bottomBucket: bottom)
+        }
+
+        private static func bucket(distance: CGFloat, fadeHeight: CGFloat) -> UInt8 {
+            if distance <= 0.5 { return 0 }
+            if distance < fadeHeight { return 1 }
+            return 2
+        }
+
+        static func opacity(forBucket bucket: UInt8) -> CGFloat {
+            switch bucket {
+            case 0: return 0
+            case 1: return 0.5
+            default: return 1
+            }
+        }
+    }
+
+    private struct ScrollSnapshot: Equatable {
+        let roundedOffset: Int
+        let fade: EdgeFadeState
     }
 
     var body: some View {
@@ -508,22 +537,26 @@ struct ThreadWorkGroupDetailList<Content: View>: View {
         .contentMargins(.zero, for: .scrollContent)
         .onAppear {
             // An opened group comes back at the offset the reader left it (`thread-work-log.tsx:707-716`).
-            if savedOffset > 0 { position.scrollTo(y: savedOffset) }
+            if initialOffset > 0 { position.scrollTo(y: initialOffset) }
         }
-        .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
-            ScrollMetrics(
-                offset: geometry.contentOffset.y,
-                contentHeight: geometry.contentSize.height,
-                viewportHeight: geometry.containerSize.height
+        .onScrollGeometryChange(for: ScrollSnapshot.self) { geometry in
+            let offset = geometry.contentOffset.y
+            return ScrollSnapshot(
+                roundedOffset: Int(offset.rounded()),
+                fade: EdgeFadeState.from(
+                    offset: offset,
+                    contentHeight: geometry.contentSize.height,
+                    viewportHeight: geometry.containerSize.height
+                )
             )
         } action: { _, new in
-            metrics = new
-            savedOffset = new.offset
+            if new.fade != fadeState {
+                fadeState = new.fade
+            }
+            onSaveOffset(CGFloat(new.roundedOffset))
         }
-        .overlay(alignment: .top) { fade(down: true, opacity: min(1, max(0, metrics.offset) / ThreadWorkLogMetrics.groupEdgeFadeHeight)) }
-        .overlay(alignment: .bottom) {
-            fade(down: false, opacity: min(1, max(0, metrics.contentHeight - metrics.viewportHeight - metrics.offset) / ThreadWorkLogMetrics.groupEdgeFadeHeight))
-        }
+        .overlay(alignment: .top) { fade(down: true, opacity: EdgeFadeState.opacity(forBucket: fadeState.topBucket)) }
+        .overlay(alignment: .bottom) { fade(down: false, opacity: EdgeFadeState.opacity(forBucket: fadeState.bottomBucket)) }
     }
 
     private func fade(down: Bool, opacity: CGFloat) -> some View {

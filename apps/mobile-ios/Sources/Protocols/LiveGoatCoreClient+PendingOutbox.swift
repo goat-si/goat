@@ -28,9 +28,33 @@ extension LiveGoatCoreClient {
         return messageID.isEmpty ? nil : messageID
     }
 
-    func notifyPendingOutboxChanged() {
+    func notifyPendingOutboxChanged(
+        environmentID: String? = nil,
+        threadID: String? = nil,
+        isNewThreadCreation: Bool = true
+    ) {
         guard !bridge.publishesPendingOutboxChanges else { return }
-        NotificationCenter.default.post(name: .goatPendingOutboxDidChange, object: self)
+        var userInfo: [AnyHashable: Any] = [
+            PendingOutboxNotificationKey.hasNewThreadChanges: isNewThreadCreation,
+        ]
+        let trimmedEnv = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedThread = threadID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedEnv.isEmpty {
+            userInfo[PendingOutboxNotificationKey.affectedEnvironmentIDs] = [trimmedEnv]
+        }
+        if !trimmedThread.isEmpty {
+            let rawThread = HostScopedThreadID.rawThreadID(from: trimmedThread)
+            userInfo[PendingOutboxNotificationKey.affectedRawThreadIDs] = [rawThread]
+            let scoped = trimmedEnv.isEmpty
+                ? trimmedThread
+                : HostScopedThreadID.format(environmentID: trimmedEnv, threadID: rawThread)
+            userInfo[PendingOutboxNotificationKey.affectedThreadIDs] = [scoped]
+        }
+        NotificationCenter.default.post(
+            name: .goatPendingOutboxDidChange,
+            object: self,
+            userInfo: userInfo
+        )
     }
 }
 

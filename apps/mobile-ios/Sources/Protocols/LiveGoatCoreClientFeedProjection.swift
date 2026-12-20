@@ -18,11 +18,28 @@ enum LiveGoatCoreClientFeedProjection {
               !unsortedEntries.isEmpty else {
             return nil
         }
+        let foldedTurns = (pageObj["foldedTurns"] as? [[String: Any]]) ?? (root["foldedTurns"] as? [[String: Any]])
+        return projectFeedSource(
+            lines: unsortedEntries,
+            foldedTurns: foldedTurns,
+            messages: messages,
+            isStreamingActive: isStreamingActive
+        )
+    }
+
+    static func projectFeedSource(
+        lines unsortedEntries: [[String: Any]],
+        foldedTurns: [[String: Any]]?,
+        messages: [ThreadMessageItem],
+        isStreamingActive: Bool
+    ) -> ThreadFeedSource? {
+        guard !unsortedEntries.isEmpty else { return nil }
         let rawEntries = LiveGoatCoreClientProjections.sortedEntriesBySeqAscending(unsortedEntries)
 
         let messagesByID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let (coveredInputIDs, suppressedInputIDs) = LiveGoatCoreClientProjections.collectCoveredAndSuppressedInputIDs(from: rawEntries)
         let inputAttributionByID = LiveGoatCoreClientProjections.collectInputAttributions(from: rawEntries)
+        let inputAttachmentsByID = LiveGoatCoreClientProjections.collectInputAttachments(from: rawEntries)
         let completedAssistantTextsByRun = LiveGoatCoreClientProjections.collectCompletedAssistantTextsByRun(from: rawEntries)
         let requestLookup = buildRequestLookup(from: rawEntries)
         let finishedRunIDs = collectFinishedRunIDs(from: rawEntries)
@@ -98,16 +115,20 @@ enum LiveGoatCoreClientFeedProjection {
                 )))
 
             case "user_message":
-                let id = (entry["id"] as? String) ?? "msg-\(index)"
-                guard seenEntryIDs.insert(id).inserted else { continue }
-                let userMsgID = (entry["messageId"] as? String)?.feedTrimmedNonEmpty ?? id
-                let inherited = inputAttributionByID[userMsgID] ?? inputAttributionByID[id]
+                let rawID = (entry["id"] as? String) ?? "msg-\(index)"
+                let userMsgID = (entry["messageId"] as? String)?.feedTrimmedNonEmpty ?? rawID
+                guard seenEntryIDs.insert(userMsgID).inserted else { continue }
+                let inherited = inputAttributionByID[userMsgID] ?? inputAttributionByID[rawID]
                 let resolvedRole = LiveGoatCoreClientProjections.resolveInputRole(entry: entry, inherited: inherited)
-                let item = messagesByID[id] ?? ThreadMessageItem(
-                    id: id, role: resolvedRole, authorLabel: resolvedRole == .user ? "You" : "System",
+                let decodedAtts = LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"])
+                let effectiveAtts = decodedAtts.isEmpty
+                    ? (inputAttachmentsByID[userMsgID] ?? inputAttachmentsByID[rawID] ?? [])
+                    : decodedAtts
+                let item = messagesByID[userMsgID] ?? ThreadMessageItem(
+                    id: userMsgID, role: resolvedRole, authorLabel: resolvedRole == .user ? "You" : "System",
                     body: (entry["text"] as? String) ?? "", timestampLabel: "", isStreaming: false,
                     createdAt: entryCreatedAt, updatedAt: entryUpdatedAt,
-                    attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"]),
+                    attachments: effectiveAtts,
                     inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: (entry["text"] as? String) ?? "", context: entry["context"])
                 )
                 guard !item.body.isEmpty || !item.attachments.isEmpty else { continue }
@@ -154,6 +175,7 @@ enum LiveGoatCoreClientFeedProjection {
                     runID: itemRunID,
                     finishedRunIDs: finishedRunIDs,
                     inputAttributionByID: inputAttributionByID,
+                    inputAttachmentsByID: inputAttachmentsByID,
                     messagesByID: messagesByID,
                     requestLookup: requestLookup,
                     seenEntryIDs: &seenEntryIDs,
@@ -175,7 +197,7 @@ enum LiveGoatCoreClientFeedProjection {
             }
         }
 
-        if let foldedTurns = (pageObj["foldedTurns"] as? [[String: Any]]) ?? (root["foldedTurns"] as? [[String: Any]]) {
+        if let foldedTurns, !foldedTurns.isEmpty {
             appendDeferredFoldMarkers(foldedTurns, fallbackDate: lastKnownDate ?? Date(timeIntervalSince1970: 0), seenEntryIDs: &seenEntryIDs, entries: &entries)
         }
 
@@ -226,6 +248,7 @@ enum LiveGoatCoreClientFeedProjection {
         runID: String?,
         finishedRunIDs: Set<String>,
         inputAttributionByID: [String: LiveGoatCoreClientProjections.InputAttribution],
+        inputAttachmentsByID: [String: [ThreadMessageAttachment]],
         messagesByID: [String: ThreadMessageItem],
         requestLookup: RequestLookup,
         seenEntryIDs: inout Set<String>,
@@ -241,11 +264,15 @@ enum LiveGoatCoreClientFeedProjection {
             guard seenEntryIDs.insert(userMsgID).inserted else { return }
             let inherited = inputAttributionByID[userMsgID] ?? inputAttributionByID[id]
             let resolvedRole = LiveGoatCoreClientProjections.resolveInputRole(entry: item, inherited: inherited)
+            let decodedAtts = LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"])
+            let effectiveAtts = decodedAtts.isEmpty
+                ? (inputAttachmentsByID[userMsgID] ?? inputAttachmentsByID[id] ?? [])
+                : decodedAtts
             let itemMsg = messagesByID[userMsgID] ?? ThreadMessageItem(
                 id: userMsgID, role: resolvedRole, authorLabel: resolvedRole == .user ? "You" : "System",
                 body: (item["text"] as? String) ?? "", timestampLabel: "", isStreaming: false,
                 createdAt: createdAt, updatedAt: updatedAt,
-                attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"]),
+                attachments: effectiveAtts,
                 inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: (item["text"] as? String) ?? (item["markdown"] as? String) ?? "", context: item["context"])
             )
             guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }

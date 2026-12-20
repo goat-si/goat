@@ -751,10 +751,8 @@ public struct ThreadFeedRowView: View {
         } else if model.isGroupDetail {
             ThreadWorkGroupDetailList(
                 groupID: model.id,
-                savedOffset: Binding(
-                    get: { feedState.groupScrollOffsets[model.id] ?? 0 },
-                    set: { feedState.groupScrollOffsets[model.id] = $0 }
-                )
+                initialOffset: feedState.groupScrollOffsets[model.id] ?? 0,
+                onSaveOffset: { feedState.groupScrollOffsets[model.id] = $0 }
             ) {
                 ForEach(model.rows) { activityRow($0) }
             }
@@ -776,10 +774,48 @@ public struct ThreadFeedRowView: View {
         )
     }
 
+    private func forkAction(for model: ThreadFeedMessageRow) -> (@MainActor @Sendable () -> Void)? {
+        let message = model.message.item
+        guard message.role == .assistant,
+              !message.isStreaming,
+              model.showsAssistantMeta,
+              let runID = model.message.runID,
+              !runID.isEmpty,
+              viewModel.canForkThread else { return nil }
+        let vm = viewModel
+        return {
+            Task { @MainActor in
+                await vm.forkThread(runID: runID)
+            }
+        }
+    }
+
+    private func editQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
+        guard case .queued(let entry) = message.localTime,
+              entry.status != .sending,
+              !viewModel.inFlightOutboxIDs.contains(entry.id) else { return nil }
+        let vm = viewModel
+        return {
+            vm.beginEditingQueuedMessage(entry)
+        }
+    }
+
+    private func cancelQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
+        guard case .queued(let entry) = message.localTime else { return nil }
+        let vm = viewModel
+        let entryID = entry.id
+        return {
+            Task { @MainActor in
+                await vm.cancelOutboxEntry(id: entryID)
+            }
+        }
+    }
+
     @ViewBuilder
     private func messageRow(_ model: ThreadFeedMessageRow) -> some View {
         let message = model.message.item
         let askDecisionID = message.askRequest?.decisionID ?? message.id
+        let isForkBusy = model.message.runID != nil && viewModel.forkingRunID == model.message.runID
         VStack(alignment: .leading, spacing: 0) {
             ThreadMessageCardView(
                 message: message,
@@ -801,6 +837,10 @@ public struct ThreadFeedRowView: View {
                 }
             )
             .equatable()
+            .environment(\.threadMessageForkAction, forkAction(for: model))
+            .environment(\.threadMessageForkBusy, isForkBusy)
+            .environment(\.threadMessageEditQueuedAction, editQueuedAction(for: message))
+            .environment(\.threadMessageCancelQueuedAction, cancelQueuedAction(for: message))
             // Role-qualified identity prevents LazyVStack from reusing trailing user-bubble layout state
             // for a leading assistant/system message (or vice versa) during scroll recycling.
             .id("\(message.id)::\(message.role.rawValue)")

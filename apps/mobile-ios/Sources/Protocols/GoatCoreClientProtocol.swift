@@ -583,3 +583,30 @@ public extension GoatCoreClientProtocol {
         throw GoatCoreError.coreBindingNotAttached(operation: "downloadMediaFile(\(path))")
     }
 }
+
+/// Optional Thread Detail session & queue actions matching RN `fork_thread`, `clear_session`, and
+/// `edit_queued`, forwarded cleanly across `LiveGoatCoreClient`, `CutoverGatedGoatCoreClient`, and
+/// `DeferredLiveGoatCoreClient` without breaking test doubles that conform to `GoatCoreClientProtocol`.
+public protocol ThreadSessionActionsClient: Sendable {
+    var supportsThreadSessionActions: Bool { get }
+
+    /// Forks the thread (optionally from a specific settled assistant `runID`) via `fork_thread`.
+    func forkThread(threadID: String, runID: String?, title: String?) async throws -> ThreadSummary
+
+    /// Clears the active session context via `clear_session` (`reason: "user_clear"`).
+    /// Local threads only: remote phone clear_session is refused by host policy.
+    func clearThreadSession(threadID: String) async throws -> ThreadDetailSnapshot
+
+    /// Edits a queued outbox/follow-up message text (`edit_queued` when connected, or local outbox update).
+    func editQueuedMessage(threadID: String, entryID: String, newText: String) async throws -> OutboxMessageEntry
+}
+
+public enum ThreadSessionActionsClientResolver {
+    public static func resolve(_ client: any GoatCoreClientProtocol) -> (any ThreadSessionActionsClient)? {
+        guard let actions = client as? any ThreadSessionActionsClient,
+              actions.supportsThreadSessionActions else {
+            return nil
+        }
+        return actions
+    }
+}
