@@ -109,7 +109,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private var fleetSummarySeqByTransport: [String: UInt64] = [:]
     private var hasFleetSummaryByTransport: Set<String> = []
     private var fleetHomeNodeIDByTransport: [String: String] = [:]
-    private var localNodeIDByTransport: [String: String] = [:]
+    private var localNodeIDsByTransport: [String: Set<String>] = [:]
     private var poolOwnerByEnv: [String: LivePoolOwnerRecord] = [:]
     private var botChatTabsSupportedByEnv: [String: Bool] = [:]
     private var composerConfigBaselineByScopedThread: [String: LiveThreadEngineConfig] = [:]
@@ -124,7 +124,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             fleetSummarySeqByTransport.removeValue(forKey: environmentID)
             hasFleetSummaryByTransport.remove(environmentID)
             fleetHomeNodeIDByTransport.removeValue(forKey: environmentID)
-            localNodeIDByTransport.removeValue(forKey: environmentID)
+            localNodeIDsByTransport.removeValue(forKey: environmentID)
             poolOwnerByEnv.removeValue(forKey: environmentID)
             botChatTabsSupportedByEnv.removeValue(forKey: environmentID)
             composerConfigBaselineByScopedThread = composerConfigBaselineByScopedThread.filter { !$0.key.hasPrefix(scopedPrefix) }
@@ -151,12 +151,12 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         lock.withLock {
-            localNodeIDByTransport[transportEnvironmentID] = trimmed
+            _ = localNodeIDsByTransport[transportEnvironmentID, default: []].insert(trimmed)
         }
     }
 
     func localNodeID(forTransport transportEnvironmentID: String) -> String? {
-        lock.withLock { localNodeIDByTransport[transportEnvironmentID] }
+        lock.withLock { localNodeIDsByTransport[transportEnvironmentID]?.sorted().first }
     }
 
     /// Resolves a Pen 2 node ID reported on a cross-machine `launchedBy.environmentId` back to the
@@ -165,7 +165,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         return lock.withLock {
-            for (transportEnv, localNode) in localNodeIDByTransport where localNode == trimmed {
+            for (transportEnv, localNodes) in localNodeIDsByTransport where localNodes.contains(trimmed) {
                 return transportEnv
             }
             return nil
@@ -384,7 +384,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
         lock.withLock {
             if let detectedLocalNodeID {
-                localNodeIDByTransport[transportEnvironmentID] = detectedLocalNodeID
+                _ = localNodeIDsByTransport[transportEnvironmentID, default: []].insert(detectedLocalNodeID)
             }
             // Once `fleet_summary` + `fleet_delta` have answered for this transport, keep the
             // monotonic compact feed authoritative so independent `subscribe_fleet` frames never
@@ -512,11 +512,11 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             var merged: [String: LiveFleetPeerRecord] = [:]
             for transportEnv in fleetPeersByTransport.keys.sorted() {
                 guard let peers = fleetPeersByTransport[transportEnv] else { continue }
-                let localNodeID = localNodeIDByTransport[transportEnv]
+                let localNodeIDs = localNodeIDsByTransport[transportEnv] ?? []
                 for nodeID in peers.keys.sorted() {
                     guard let peer = peers[nodeID],
                           nodeID != transportEnv,
-                          nodeID != localNodeID,
+                          !localNodeIDs.contains(nodeID),
                           !peer.isHidden else { continue }
                     if let existing = merged[nodeID] {
                         if Self.shouldPreferFleetPeer(peer, over: existing, connectedTransports: connectedTransports) {
@@ -541,8 +541,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             var best: LiveFleetPeerRecord?
             for transportEnv in fleetPeersByTransport.keys.sorted() {
                 guard let peers = fleetPeersByTransport[transportEnv] else { continue }
-                let localNodeID = localNodeIDByTransport[transportEnv]
-                guard nodeID != transportEnv, nodeID != localNodeID, let peer = peers[nodeID], !peer.isHidden else { continue }
+                let localNodeIDs = localNodeIDsByTransport[transportEnv] ?? []
+                guard nodeID != transportEnv, !localNodeIDs.contains(nodeID), let peer = peers[nodeID], !peer.isHidden else { continue }
                 if let current = best {
                     if Self.shouldPreferFleetPeer(peer, over: current, connectedTransports: connectedTransports) {
                         best = peer
@@ -576,7 +576,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     ) -> [String] {
         lock.withLock {
             guard let peers = fleetPeersByTransport[transportEnvironmentID] else { return [] }
-            let localNodeID = localNodeIDByTransport[transportEnvironmentID]
+            let localNodeIDs = localNodeIDsByTransport[transportEnvironmentID] ?? []
             let reachableElsewhere: Set<String> = Set(
                 fleetPeersByTransport
                     .filter { $0.key != transportEnvironmentID }
@@ -587,7 +587,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 .filter { peer in
                     !peer.isHidden
                         && peer.nodeID != transportEnvironmentID
-                        && peer.nodeID != localNodeID
+                        && !localNodeIDs.contains(peer.nodeID)
                         && !excludingNodeIDs.contains(peer.nodeID)
                         && !reachableElsewhere.contains(peer.nodeID)
                 }

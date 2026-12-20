@@ -807,14 +807,13 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 let rawStatus = (root["status"] as? String)?.lowercased()
                 let live = root["live"] as? Bool
                 let status: TerminalStatus
-                if rawStatus == "error" {
-                    status = .error
-                } else if live == false || rawStatus == "exited" {
-                    status = .exited
-                } else if rawStatus == "starting" {
-                    status = .starting
-                } else {
-                    status = .running
+                switch rawStatus {
+                case "error": status = .error
+                case "exited": status = .exited
+                case "starting": status = .starting
+                case "running": status = .running
+                default:
+                    status = (live == false) ? .exited : .running
                 }
                 let exitCode = (root["exitCode"] as? NSNumber).map {
                     CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue

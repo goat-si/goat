@@ -39,20 +39,21 @@ public func summarizeLaunchGroup(_ states: [LaunchChildState], hostCounts: Threa
     let extraRunning = max(0, running - loadedRunning)
     let extraFinished = max(0, count - states.count - extraAttention - extraRunning)
     if extraAttention > 0 || extraRunning > 0 || extraFinished > 0 {
-        // Synthesize only up to maxDots visual dots (attention -> working -> finished) without allocating 1,000 elements.
+        // Synthesize at most min(count, maxDots) visual dots (attention -> working -> finished).
+        // Host `running` and `needsYou` can overlap on the same child (card.rs:294), so total dots never exceed `count`.
+        let dotCap = min(count, LaunchFoldConstants.maxDots)
         var dots: [LaunchChildState] = []
-        dots.reserveCapacity(LaunchFoldConstants.maxDots)
-        for _ in 0..<min(attention, LaunchFoldConstants.maxDots) {
+        dots.reserveCapacity(dotCap)
+        for _ in 0..<min(attention, dotCap) {
             dots.append(.attention)
         }
-        if dots.count < LaunchFoldConstants.maxDots {
-            for _ in 0..<min(running, LaunchFoldConstants.maxDots - dots.count) {
+        if dots.count < dotCap {
+            for _ in 0..<min(running, dotCap - dots.count) {
                 dots.append(.working)
             }
         }
-        if dots.count < LaunchFoldConstants.maxDots {
-            let finished = max(0, count - attention - running)
-            for _ in 0..<min(finished, LaunchFoldConstants.maxDots - dots.count) {
+        if dots.count < dotCap {
+            for _ in 0..<(dotCap - dots.count) {
                 dots.append(.finished)
             }
         }

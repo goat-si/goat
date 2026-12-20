@@ -181,10 +181,13 @@ public struct ThreadsTabView: View {
         let connected = machines.filter { machine in
             machine.status.countsAsOnline && (viewModel.selectedMachineID == nil || viewModel.selectedMachineID == machine.id)
         }
+        let allThreads = (workspace.snapshot?.threads ?? []) + threads
         var titles: [String: String] = [:]
-        titles.reserveCapacity(threads.count * 2)
-        for thread in threads {
-            titles[thread.id] = thread.title
+        titles.reserveCapacity(allThreads.count * 2)
+        for thread in allThreads {
+            if titles[thread.id] == nil {
+                titles[thread.id] = thread.title
+            }
             let raw = HostScopedThreadID.rawThreadID(from: thread.id)
             if titles[raw] == nil {
                 titles[raw] = thread.title
@@ -531,6 +534,9 @@ private struct ThreadsLiveObservers: ViewModifier {
             .onChange(of: layout.priorityThreadIDs) { _, ids in viewModel.notePriorityRows(ids) }
             .onChange(of: layout.launchRevealParentIDs, initial: true) { _, ids in
                 if !ids.isEmpty { viewModel.revealLaunchGroups(ids) }
+            }
+            .onChange(of: workspace.selectedThreadID) { _, selectedID in
+                viewModel.noteSelectedThread(selectedID)
             }
             .onChange(of: workspace.snapshot, initial: true) { _, snapshot in viewModel.noteWorkspace(snapshot) }
             .onChange(of: viewModel.pager.isPending) { _, pending in

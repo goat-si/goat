@@ -163,6 +163,8 @@ public struct ThreadListLayout: Sendable, Equatable {
     public let launchRouteAncestorIDs: [String]
     /// Ancestor launch-group IDs opened automatically for the selected child that should be persisted.
     public let launchRevealParentIDs: [String]
+    /// Folded unseen descendant thread IDs grouped under each parent row ID (for Priority mark-read/clear parity).
+    public let foldedUnseenByParentID: [String: [String]]
 
     public var rows: [ThreadListRowModel] {
         items.compactMap { if case .row(let row) = $0 { return row } else { return nil } }
@@ -212,6 +214,7 @@ public enum ThreadListPartition {
         let parentByChildID: [String: String]
         let liftByID: [String: LaunchLift]
         let stateByID: [String: LaunchChildState]
+        let unseenChildIDs: Set<String>
     }
 
     public static func build(_ input: ThreadListPartitionInput) -> ThreadListLayout {
@@ -369,7 +372,10 @@ public enum ThreadListPartition {
             let children = fold.childrenByParentID[thread.id] ?? []
             let loadedStates = children.map { fold.stateByID[$0.id] ?? .finished }
             let summary = summarizeLaunchGroup(loadedStates, hostCounts: thread.childCounts)
-            let hasGroup = summary.count > 0
+            // C-Gate P1-1: Host `children.total` includes archived subagents (card.rs:290-314).
+            // Never fabricate an empty phantom fold row solely from archived-only counts.
+            let hasActiveHostChildren = thread.childCounts.running > 0 || thread.childCounts.needsYou > 0
+            let hasGroup = !children.isEmpty || hasActiveHostChildren
             items.append(.row(ThreadListRowModel(
                 thread: thread,
                 lifecycle: lifecycle.lifecycle(for: thread.id),
@@ -393,17 +399,18 @@ public enum ThreadListPartition {
                 loadedCount: children.count,
                 onRoute: routeAncestorSet.contains(thread.id)
             )))
-            guard expanded else { return }
+            guard expanded, !children.isEmpty else { return }
 
             let limit = input.launchGroupLimits[thread.id] ?? LaunchFoldConstants.page
             let routeIndex = routeKeySet.isEmpty ? nil : children.firstIndex(where: { routeKeySet.contains($0.id) })
-            let unsent = max(0, summary.count - children.count)
+            // Pass `unsent: 0` until host `launch_pages` pagination is wired so `+N more` is only
+            // shown when more loaded children can actually be revealed by `showMoreLaunchChildren`.
             let groupLayout = layoutLaunchGroup(
                 children,
                 expanded: true,
                 limit: limit,
                 routeIndex: routeIndex,
-                unsent: unsent
+                unsent: 0
             )
             for child in groupLayout.shown {
                 let childState = state(child)
@@ -465,6 +472,15 @@ public enum ThreadListPartition {
                 appendRowWithChildren(thread, variant: .slim, snoozed: false, pinned: false, depth: 0, into: &items)
             }
         }
+        var foldedUnseenByParentID: [String: [String]] = [:]
+        if !fold.unseenChildIDs.isEmpty {
+            for thread in windowPriority {
+                let unseen = collectFoldedUnseenIDs(under: thread.id, fold: fold)
+                if !unseen.isEmpty {
+                    foldedUnseenByParentID[thread.id] = unseen
+                }
+            }
+        }
         return ThreadListLayout(
             items: items,
             priorityThreadIDs: windowPriority.map(\.id),
@@ -476,7 +492,8 @@ public enum ThreadListPartition {
             idleCount: window.idleCount,
             hasAnyThreads: hasAnyThreads,
             launchRouteAncestorIDs: routeAncestors,
-            launchRevealParentIDs: revealParentIDs
+            launchRevealParentIDs: revealParentIDs,
+            foldedUnseenByParentID: foldedUnseenByParentID
         )
     }
 
@@ -609,7 +626,7 @@ public enum ThreadListPartition {
         lifecycle: ThreadListLifecycleSnapshot
     ) -> FoldResult {
         guard !listed.isEmpty else {
-            return FoldResult(roots: [], childrenByParentID: [:], parentByChildID: [:], liftByID: [:], stateByID: [:])
+            return FoldResult(roots: [], childrenByParentID: [:], parentByChildID: [:], liftByID: [:], stateByID: [:], unseenChildIDs: [])
         }
         let index = ThreadLookupIndex(listed)
         var positionByID: [String: Int] = [:]
@@ -628,7 +645,7 @@ public enum ThreadListPartition {
 
         // Fast path: no parent-child edges at all -> skip cycle detection & DFS
         guard !candidateParent.isEmpty else {
-            return FoldResult(roots: listed, childrenByParentID: [:], parentByChildID: [:], liftByID: [:], stateByID: [:])
+            return FoldResult(roots: listed, childrenByParentID: [:], parentByChildID: [:], liftByID: [:], stateByID: [:], unseenChildIDs: [])
         }
 
         // Pass 2: O(N) cycle detection — any thread on a cycle stays a top-level root.
@@ -668,9 +685,10 @@ public enum ThreadListPartition {
         var parentByChildID: [String: String] = [:]
         var liftByID: [String: LaunchLift] = [:]
         var stateByID: [String: LaunchChildState] = [:]
+        var unseenChildIDs = Set<String>()
         stateByID.reserveCapacity(listed.count)
 
-        func ownLift(of thread: ThreadSummary, canFold: Bool) -> LaunchLift? {
+        func ownLift(of thread: ThreadSummary, canFold: Bool, snoozed: Bool) -> LaunchLift? {
             let life = lifecycle.lifecycle(for: thread.id)
             if thread.status == .approval { return .approval }
             if thread.status == .input || life.needsInput { return .input }
@@ -679,7 +697,7 @@ public enum ThreadListPartition {
                 || (life.isWaiting && thread.status == .ready) || life.isWorking {
                 return .working
             }
-            if canFold && (thread.unreadCount > 0 || life.isWoke) {
+            if canFold && !snoozed && (thread.unreadCount > 0 || life.isWoke) {
                 return .unseen
             }
             return nil
@@ -701,12 +719,18 @@ public enum ThreadListPartition {
                             launcherEnvironmentID: child.launchOrigin?.environmentID,
                             isSubagentLineage: child.parentThreadID != nil
                         )
+                    // C-Gate P1-3: local `parent.threadId` workers are never settled individually;
+                    // settling their parent must keep finished workers folded under it instead of
+                    // exploding them into the top-level Active list (matching RN's remoteTask rule).
+                    let isLocalSubagent = child.organizedParent == .unspecified
+                        && child.parentThreadID != nil
+                        && child.launchOrigin == nil
                     let effectiveLift: LaunchLift? = isRemoteTask
                         ? ((childLift == .approval || childLift == .input) ? childLift : nil)
                         : childLift
                     let stays = staysFoldedUnderLauncher(
                         childLift: effectiveLift,
-                        childSettled: isRemoteTask || childState.settled,
+                        childSettled: isRemoteTask || isLocalSubagent || childState.settled,
                         launcherSnoozed: parentState.snoozed,
                         launcherSettled: parentState.settled
                     )
@@ -718,7 +742,10 @@ public enum ThreadListPartition {
             if let below {
                 liftByID[id] = below
             }
-            let own = ownLift(of: thread, canFold: candidateParent[id] != nil)
+            let own = ownLift(of: thread, canFold: candidateParent[id] != nil, snoozed: parentState.snoozed)
+            if own == .unseen {
+                unseenChildIDs.insert(id)
+            }
             let combined = moreUrgentLaunchLift(own, below)
             stateByID[id] = launchStateOfLift(combined)
             return combined
@@ -761,13 +788,65 @@ public enum ThreadListPartition {
         }
 
         let roots = listed.filter { parentByChildID[$0.id] == nil }
+        let foldedUnseen = unseenChildIDs.filter { parentByChildID[$0] != nil }
         return FoldResult(
             roots: roots,
             childrenByParentID: childrenByParentID,
             parentByChildID: parentByChildID,
             liftByID: liftByID,
-            stateByID: stateByID
+            stateByID: stateByID,
+            unseenChildIDs: foldedUnseen
         )
+    }
+
+    private static func collectFoldedUnseenIDs(under parentID: String, fold: FoldResult) -> [String] {
+        var found: [String] = []
+        var queue = [parentID]
+        var cursor = 0
+        while cursor < queue.count {
+            let current = queue[cursor]
+            cursor += 1
+            for child in fold.childrenByParentID[current] ?? [] {
+                if fold.unseenChildIDs.contains(child.id) {
+                    found.append(child.id)
+                }
+                queue.append(child.id)
+            }
+        }
+        return found
+    }
+
+    /// Resolves foldable descendants in `candidates` whose ancestor is already present in `roots` via O(N) BFS
+    /// (used by `ThreadsViewModel.listedThreads` so orphaned/detached children never bypass host pagination).
+    static func collectFoldableDescendants(of roots: [ThreadSummary], from candidates: [ThreadSummary]) -> [ThreadSummary] {
+        guard !roots.isEmpty, !candidates.isEmpty else { return [] }
+        let liveCandidates = candidates.filter { !$0.isArchived && $0.sideChatOfThreadID == nil }
+        var combined: [ThreadSummary] = roots
+        var seenCombined = Set(roots.map(\.id))
+        for thread in liveCandidates where seenCombined.insert(thread.id).inserted {
+            combined.append(thread)
+        }
+        let index = ThreadLookupIndex(combined)
+        var childrenByParent: [String: [ThreadSummary]] = [:]
+        for thread in liveCandidates {
+            if let parentID = index.resolveCandidateParentID(for: thread) {
+                childrenByParent[parentID, default: []].append(thread)
+            }
+        }
+        guard !childrenByParent.isEmpty else { return [] }
+        var known = Set(roots.map(\.id))
+        var result: [ThreadSummary] = []
+        var queue = roots.map(\.id)
+        var cursor = 0
+        while cursor < queue.count {
+            let parentID = queue[cursor]
+            cursor += 1
+            for child in childrenByParent[parentID] ?? [] where known.insert(child.id).inserted {
+                result.append(child)
+                queue.append(child.id)
+            }
+        }
+        return result
     }
 
     private static func ancestorIDs(of threadID: String?, parentByChildID: [String: String]) -> [String] {
@@ -841,7 +920,8 @@ public enum ThreadListPartition {
             idleCount: 0,
             hasAnyThreads: hasAny,
             launchRouteAncestorIDs: [],
-            launchRevealParentIDs: []
+            launchRevealParentIDs: [],
+            foldedUnseenByParentID: [:]
         )
     }
 }

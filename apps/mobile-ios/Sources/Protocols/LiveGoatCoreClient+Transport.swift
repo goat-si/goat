@@ -82,6 +82,7 @@ extension LiveGoatCoreClient {
     }
 
     func connectMachineSocket(_ machine: PersistedPairedMachineRecord) throws {
+        frames.catalog.recordLocalNodeID(machine.nodeID, forTransport: machine.environmentID)
         frames.memory.clear(machine.environmentID)
         let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(
             for: machine,
@@ -782,16 +783,28 @@ extension LiveGoatCoreClient {
     ) {
         lock.withLock {
             guard let existing = cachedTerminals[sessionID] else { return }
+            let resolvedExitCode: Int? = (status == .running || status == .starting)
+                ? nil
+                : (exitCode ?? existing.exitCode)
             cachedTerminals[sessionID] = TerminalSessionItem(
                 sessionID: existing.sessionID,
                 environmentID: existing.environmentID.isEmpty ? environmentID : existing.environmentID,
                 threadID: existing.threadID,
                 cwd: existing.cwd,
                 status: status,
-                exitCode: exitCode ?? existing.exitCode,
+                exitCode: resolvedExitCode,
                 dimensions: existing.dimensions,
-                metadata: existing.metadata
+                metadata: existing.metadata,
+                reconnectGeneration: existing.reconnectGeneration,
+                cursor: existing.cursor,
+                outputLines: existing.outputLines
             )
+        }
+    }
+
+    func clearCachedTerminals(environmentID: String) {
+        lock.withLock {
+            cachedTerminals = cachedTerminals.filter { $0.value.environmentID != environmentID }
         }
     }
 

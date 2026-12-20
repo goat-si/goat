@@ -71,6 +71,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
     var onThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Void)?
+    var onCardsCaughtUp: (@Sendable (_ environmentID: String) -> Void)?
 
     static func buildPongReplyIfPing(_ rawJSON: String) -> String? {
         guard rawJSON.contains("\"ping\""),
@@ -281,6 +282,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             let count = lock.withLock { cardsByEnv[environmentID]?.count ?? 0 }
             GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
             onWorkspaceChanged?()
+            onCardsCaughtUp?(environmentID)
 
         case "inbox":
             handleInboxFrame(root, environmentID: environmentID, machineNameLookup: machineNameLookup)

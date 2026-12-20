@@ -177,6 +177,11 @@ public final class WorkspaceViewModel {
         return client is LiveGoatCoreClient || client is DeferredLiveGoatCoreClient
     }
 
+    /// True when this view model already owns a live `.goatLiveWorkspaceDidChange` observer.
+    var autoObservesLiveWorkspaceChanges: Bool {
+        liveWorkspaceObserver != nil
+    }
+
     /// Coalesces live workspace change notifications into a single serial `refresh()` on MainActor.
     public func scheduleLiveRefresh(debounceMs: UInt64 = 80) {
         guard !isBlockedByCutover else { return }

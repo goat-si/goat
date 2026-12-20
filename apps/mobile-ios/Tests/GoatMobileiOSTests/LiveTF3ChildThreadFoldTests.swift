@@ -698,4 +698,228 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         let workspace = WorkspaceViewModel(client: alreadyGated, identity: .preview, cutoverGate: gate)
         XCTAssertTrue(workspace.client as AnyObject === alreadyGated as AnyObject, "WorkspaceViewModel must not double-wrap an already-gated client")
     }
+
+    // MARK: - 7. C-Gate Round 1 Regression Tests (P1-1 .. P1-5 & P2s)
+
+    func testP1_1ArchivedOnlyChildCountsNeverFabricatePhantomGroupOrDeadShowMoreOrExtraDots() {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        // Archived-only childCounts (total: 5, running: 0, needsYou: 0) with 0 live loaded children
+        let archivedOnlyParent = ThreadSummary(
+            id: "env-1::thr_arch", title: "Archived kids only", projectName: "goat", machineName: "Mac",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-1",
+            updatedAt: base, childCounts: ThreadChildCounts(running: 0, total: 5, needsYou: 0)
+        )
+        let archivedLayout = ThreadListPartition.build(ThreadListPartitionInput(threads: [archivedOnlyParent]))
+        XCTAssertFalse(
+            archivedLayout.items.contains(where: { if case .launchGroup = $0 { return true }; return false }),
+            "Archived-only childCounts.total must not fabricate an empty phantom launchGroup row"
+        )
+
+        // Parent with 2 loaded children and host total 10: expanding shows the 2 loaded children with NO dead `+8 more`
+        let partialParent = ThreadSummary(
+            id: "env-1::thr_partial", title: "Partial host count", projectName: "goat", machineName: "Mac",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-1",
+            updatedAt: base, childCounts: ThreadChildCounts(running: 1, total: 10, needsYou: 0)
+        )
+        let c1 = ThreadSummary(
+            id: "env-1::thr_c1", title: "C1", projectName: "goat", machineName: "Mac",
+            previewText: "", runState: .running, unreadCount: 0, isPinned: false, machineID: "env-1",
+            updatedAt: base, launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_partial", via: "thread_launch")
+        )
+        let c2 = ThreadSummary(
+            id: "env-1::thr_c2", title: "C2", projectName: "goat", machineName: "Mac",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-1",
+            updatedAt: base, launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_partial", via: "thread_launch")
+        )
+        var expandedInput = ThreadListPartitionInput(threads: [partialParent, c1, c2])
+        expandedInput.expandedLaunchGroups = [partialParent.id: true]
+        let expanded = ThreadListPartition.build(expandedInput)
+        XCTAssertFalse(
+            expanded.items.contains(where: { if case .launchMore = $0 { return true }; return false }),
+            "Must not emit a dead +N more row when all loaded children are already shown"
+        )
+
+        // Overlapping host running=1 + needsYou=1 on total=1 must cap synthesized dots to 1 (never 2 dots for 1 thread)
+        let overlapSummary = summarizeLaunchGroup([], hostCounts: ThreadChildCounts(running: 1, total: 1, needsYou: 1))
+        XCTAssertEqual(overlapSummary.count, 1)
+        XCTAssertEqual(overlapSummary.dots.count, 1)
+        XCTAssertEqual(overlapSummary.dots, [.attention])
+    }
+
+    @MainActor
+    func testP1_2ListedThreadsDropsOrphansKeepsCrossMachineChildrenAndSearchFiltersRelayedPeer() async throws {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let parent = ThreadSummary(
+            id: "env-mbp::thr_p", title: "Coordinator", projectName: "goat", machineName: "MBP",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-mbp", updatedAt: base
+        )
+        let remoteChild = ThreadSummary(
+            id: "node-studio::thr_rc", title: "Remote Child", projectName: "goat", machineName: "Studio",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "node-studio", updatedAt: base,
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p", environmentID: "env-mbp", via: "delegate_task")
+        )
+        let orphanChild = ThreadSummary(
+            id: "env-mbp::thr_orphan", title: "Orphan Child", projectName: "goat", machineName: "MBP",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-mbp", updatedAt: base,
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_missing_parent", via: "thread_launch")
+        )
+        let detachedChild = ThreadSummary(
+            id: "env-mbp::thr_detached", title: "Detached", projectName: "goat", machineName: "MBP",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-mbp", updatedAt: base,
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p", via: "thread_launch"),
+            organizedParent: .detached
+        )
+
+        let suiteName = "LiveTF3P1_2.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let vm = ThreadsViewModel(preferences: ThreadListPreferencesStore(defaults: defaults))
+        vm.selectMachine("env-mbp")
+        await vm.loadPage(fetch: { _ in
+            ThreadPageResult(items: [parent], nextCursor: nil, hasMore: false, totalCount: 1)
+        })
+        let mac = MachineSummary(id: "env-mbp", name: "MBP", transportLabel: "Pen", status: .online, activeThreadCount: 3)
+        let studio = MachineSummary(id: "node-studio", name: "Studio", transportLabel: "Pen", status: .online, activeThreadCount: 1)
+        let snap = WorkspaceSnapshot(
+            accountInitials: "G", activeMachine: mac, machines: [mac, studio], bots: [],
+            threads: [parent, remoteChild, orphanChild, detachedChild], inboxItems: [], librarySections: []
+        )
+        let listedIDs = Set(vm.listedThreads(snapshot: snap).map(\.id))
+        XCTAssertTrue(listedIDs.contains(parent.id))
+        XCTAssertTrue(listedIDs.contains(remoteChild.id), "Cross-machine child of a listed parent must be retained under machine filter")
+        XCTAssertFalse(listedIDs.contains(orphanChild.id), "Orphan child whose parent is not on the page must not bypass paging")
+        XCTAssertFalse(listedIDs.contains(detachedChild.id), "Detached thread not on the page must not bypass paging")
+
+        // Relayed remote peer machine filter in LiveGoatCoreClient.searchThreads
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        store.savePairedMachines([PersistedPairedMachineRecord(
+            environmentID: "env-mbp", nodeID: "node-mbp", displayName: "MBP",
+            remoteNoisePubB64: Data(repeating: 0x61, count: 32).base64EncodedString(),
+            relays: [], direct: [], hostAddress: "", routeKindRaw: "tailscale_direct"
+        )])
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        _ = try await client.loadWorkspaceSnapshot()
+        let socket = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+        bridge.emitInboundFrame(environmentID: "env-mbp", socketID: socket, rawJSON: #"{"type":"phone_hello","environmentId":"env-mbp","label":"MBP"}"#)
+        bridge.emitInboundFrame(
+            environmentID: "env-mbp", socketID: socket,
+            rawJSON: #"{"type":"card_changed","card":{"id":"thr_studio_1","kind":"thread","title":"Studio Work","machine":{"nodeId":"node-studio","name":"mac-studio"},"status":"idle","updatedAt":"2026-12-20T08:00:00Z","children":{"running":0,"total":0},"engine":{"providerInstanceId":"codex","cwd":"/repo"}}}"#
+        )
+        let page = try await client.searchThreads(query: ThreadSearchQuery(machineID: "node-studio"))
+        XCTAssertEqual(page.items.map(\.id), ["node-studio::thr_studio_1"], "searchThreads(machineID:) must return relayed fleet peer cards")
+    }
+
+    func testP1_3SettlingParentKeepsFinishedLocalWorkersFoldedAndSnoozedChildDoesNotLiftUnseen() {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let parent = ThreadSummary(
+            id: "env-1::thr_p", title: "Settled Parent", projectName: "goat", machineName: "Mac",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-1", updatedAt: base
+        )
+        let worker = ThreadSummary(
+            id: "env-1::thr_w", title: "Finished Local Worker", projectName: "goat", machineName: "Mac",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-1", updatedAt: base,
+            parentThreadID: "thr_p"
+        )
+        let snoozedUnreadChild = ThreadSummary(
+            id: "env-1::thr_snoozed_c", title: "Snoozed Child", projectName: "goat", machineName: "Mac",
+            previewText: "", runState: .idle, unreadCount: 2, isPinned: false, machineID: "env-1", updatedAt: base,
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p", via: "thread_launch")
+        )
+        var input = ThreadListPartitionInput(threads: [parent, worker, snoozedUnreadChild])
+        input.now = base
+        input.lifecycle = ThreadListLifecycleSnapshot(
+            lifecycles: [
+                parent.id: ThreadListLifecycle(settled: true),
+                worker.id: ThreadListLifecycle(settled: false),
+                snoozedUnreadChild.id: ThreadListLifecycle(settled: true, snoozedUntil: base.addingTimeInterval(3600)),
+            ],
+            capabilities: ["env-1": [.settlement, .snooze, .pinning]]
+        )
+        let layout = ThreadListPartition.build(input)
+        // Parent stays settled (collapsed shelf -> 0 visible rows); worker must NOT explode into top-level Active!
+        XCTAssertTrue(layout.rows.isEmpty, "Settling parent must keep finished local parent.threadId worker folded, got: \(layout.rows.map(\.id))")
+        XCTAssertTrue(layout.priorityThreadIDs.isEmpty, "Snoozed unread child must not lift settled parent into Priority")
+    }
+
+    @MainActor
+    func testP1_4CardsCaughtUpTriggersTerminalDiscoveryNotification() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        store.savePairedMachines([PersistedPairedMachineRecord(
+            environmentID: "env-cold", nodeID: "node-cold", displayName: "Cold Mac",
+            remoteNoisePubB64: Data(repeating: 0x71, count: 32).base64EncodedString(),
+            relays: [], direct: [], hostAddress: "", routeKindRaw: "tailscale_direct"
+        )])
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        _ = try await client.loadWorkspaceSnapshot()
+        let socket = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            func inc() { lock.withLock { n += 1 } }
+            var value: Int { lock.withLock { n } }
+        }
+        let counter = Counter()
+        let obs = NotificationCenter.default.addObserver(forName: .goatLiveTerminalsDidChange, object: nil, queue: nil) { _ in
+            counter.inc()
+        }
+        defer { NotificationCenter.default.removeObserver(obs) }
+
+        bridge.emitInboundFrame(environmentID: "env-cold", socketID: socket, rawJSON: #"{"type":"cards_caught_up"}"#)
+        XCTAssertEqual(counter.value, 1, "cards_caught_up must trigger terminal discovery so cold-start host terminals are never missed")
+    }
+
+    @MainActor
+    func testP1_5LiftedRowStatusAndPriorityClearAndMarkAllIncludeFoldedUnseen() {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let parentApproval = ThreadSummary(
+            id: "env-1::thr_pa", title: "Parent A", projectName: "goat", machineName: "Mac",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-1", updatedAt: base
+        )
+        let childApproval = ThreadSummary(
+            id: "env-1::thr_ca", title: "Child Approval", projectName: "goat", machineName: "Mac",
+            previewText: "", runState: .needsApproval, unreadCount: 1, isPinned: false, machineID: "env-1",
+            status: .approval, updatedAt: base,
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_pa", via: "thread_launch")
+        )
+        let parentUnseen = ThreadSummary(
+            id: "env-1::thr_pu", title: "Parent U", projectName: "goat", machineName: "Mac",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-1", updatedAt: base
+        )
+        let childUnseen = ThreadSummary(
+            id: "env-1::thr_cu", title: "Child Unseen", projectName: "goat", machineName: "Mac",
+            previewText: "", runState: .idle, unreadCount: 1, isPinned: false, machineID: "env-1", updatedAt: base,
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_pu", via: "thread_launch")
+        )
+        let all = [parentApproval, childApproval, parentUnseen, childUnseen]
+
+        let suiteName = "LiveTF3P1_5.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let vm = ThreadsViewModel(preferences: ThreadListPreferencesStore(defaults: defaults))
+        // Seed lifecycle with markRead capability
+        let layout = ThreadListPartition.build({
+            var input = ThreadListPartitionInput(threads: all)
+            input.now = base
+            input.lifecycle = ThreadListLifecycleSnapshot(
+                lifecycles: [:],
+                capabilities: ["env-1": [.settlement, .snooze, .pinning]],
+                calls: [.markRead]
+            )
+            return input
+        }())
+        let rowA = layout.rows.first(where: { $0.id == parentApproval.id })!
+        let rowU = layout.rows.first(where: { $0.id == parentUnseen.id })!
+        XCTAssertEqual(ThreadRowVoiceOver.status(rowA), .approval, "Idle parent lifted by child approval must show Approval status")
+        XCTAssertTrue(ThreadRowVoiceOver.isUnread(rowU), "Idle parent lifted by folded unseen child must show unread emphasis")
+        XCTAssertEqual(layout.foldedUnseenByParentID[parentUnseen.id], [childUnseen.id])
+
+        // Hold both parents in Priority and verify `priorityClearPlan` NEVER clears parentApproval (rank 0 lift)
+        vm.notePriorityRows([parentApproval.id, parentUnseen.id])
+        let clearWithoutMarkRead = vm.priorityClearPlan(threads: all)
+        XCTAssertFalse(clearWithoutMarkRead.releaseIDs.contains(parentApproval.id), "Parent lifted by child approval must NEVER be released as clearable read")
+        XCTAssertFalse(clearWithoutMarkRead.releaseIDs.contains(parentUnseen.id), "Parent lifted by folded unseen child must not be dropped when markRead is unavailable")
+    }
 }

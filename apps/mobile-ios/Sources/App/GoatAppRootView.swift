@@ -7,23 +7,40 @@ public final class LiveRefreshCoalescer {
     private var debounceTask: Task<Void, Never>?
     private var inFlightTask: Task<Void, Never>?
     private var pendingFollowUp: (@MainActor () async -> Void)?
+    private var burstStart: ContinuousClock.Instant?
 
     public init() {}
 
-    /// Schedules `action` after `debounceMs` if idle, or queues a single coalesced follow-up pass
-    /// if a prior refresh is already executing — never cancelling the in-flight refresh.
-    public func schedule(debounceMs: UInt64, action: @escaping @MainActor () async -> Void) {
+    /// Schedules `action` after `debounceMs` if idle (bounded by `maxWaitMs` so sustained bursts never starve),
+    /// or queues a single coalesced follow-up pass if a prior refresh is already executing — never cancelling
+    /// the in-flight refresh.
+    public func schedule(
+        debounceMs: UInt64,
+        maxWaitMs: UInt64 = 250,
+        action: @escaping @MainActor () async -> Void
+    ) {
         if inFlightTask != nil {
             pendingFollowUp = action
             return
         }
+        let now = ContinuousClock.now
+        let start = burstStart ?? now
+        burstStart = start
+        let elapsedMs: UInt64 = {
+            let comps = (now - start).components
+            let secs = max(0, comps.seconds)
+            let attos = max(0, comps.attoseconds)
+            return UInt64(secs) * 1_000 + UInt64(attos / 1_000_000_000_000_000)
+        }()
+        let remainingWait = elapsedMs >= maxWaitMs ? 0 : min(debounceMs, maxWaitMs - elapsedMs)
         debounceTask?.cancel()
         debounceTask = Task { @MainActor [weak self] in
-            if debounceMs > 0 {
-                try? await Task.sleep(for: .milliseconds(debounceMs))
+            if remainingWait > 0 {
+                try? await Task.sleep(for: .milliseconds(remainingWait))
             }
             guard let self, !Task.isCancelled else { return }
             self.debounceTask = nil
+            self.burstStart = nil
             self.runSerialLoop(initial: action)
         }
     }
@@ -55,7 +72,6 @@ public struct GoatAppRootView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var workspaceViewModel: WorkspaceViewModel
-    @State private var workspaceRefreshCoalescer = LiveRefreshCoalescer()
     @State private var threadRefreshCoalescer = LiveRefreshCoalescer()
     @State private var draftLifecycleObserver: ComposerDraftLifecycleObserver
     private let draftStore: ComposerDraftStore
@@ -107,7 +123,11 @@ public struct GoatAppRootView: View {
                 NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
                     .receive(on: DispatchQueue.main)
             ) { _ in
-                workspaceViewModel.scheduleLiveRefresh(debounceMs: 80)
+                // Live clients already observe `.goatLiveWorkspaceDidChange` directly on `WorkspaceViewModel`;
+                // avoid queueing a duplicate refresh pass when both are active.
+                if !workspaceViewModel.autoObservesLiveWorkspaceChanges {
+                    workspaceViewModel.scheduleLiveRefresh(debounceMs: 80)
+                }
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatLiveThreadDidChange)

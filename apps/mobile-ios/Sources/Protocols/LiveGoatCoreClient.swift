@@ -102,6 +102,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             pairedMachines[record.environmentID] = record
             machineOrder.append(record.environmentID)
             connectionStatusByEnv[record.environmentID] = .offline
+            frames.catalog.recordLocalNodeID(record.nodeID, forTransport: record.environmentID)
         }
         activeMachineID = hydrated.activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } ?? machineOrder.first
 
@@ -116,6 +117,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.onThreadChanged = { [weak self] envID, rawThreadID in
             self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawThreadID)
+        }
+        frames.onCardsCaughtUp = { [weak self] _ in
+            self?.notifyTerminalsChanged()
         }
         frames.botSettings.onTerminalStateChanged = { [weak self] envID, termID, status, exitCode in
             guard let self else { return }
@@ -287,6 +291,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.clearEnvironment(id)
         historyPages.clearEnvironment(id)
+        clearCachedTerminals(environmentID: id)
+        notifyTerminalsChanged()
         lock.withLock {
             // If activeMachineID pointed to a fleet peer whose only transport was the removed hub, reset it.
             if let active = activeMachineID, pairedMachines[active] == nil,
@@ -547,7 +553,15 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     public func searchThreads(query: ThreadSearchQuery) async throws -> ThreadPageResult {
-        let liveThreads = frames.liveThreads(environmentID: query.machineID)
+        // C-Gate P1-2: `cardsByEnv` is keyed by transport environment ID, while relayed fleet peer cards
+        // carry their own `summary.machineID`. Filter by `summary.machineID` so fleet peer queries return
+        // relayed cards instead of `[]`.
+        let liveThreads: [ThreadSummary]
+        if let machineID = query.machineID, !machineID.isEmpty {
+            liveThreads = frames.liveThreads().filter { $0.machineID == machineID }
+        } else {
+            liveThreads = frames.liveThreads()
+        }
         var threads: [ThreadSummary]
         if !liveThreads.isEmpty {
             threads = liveThreads

@@ -278,8 +278,13 @@ extension LiveGoatCoreClient {
             }
         }
 
+        let maxConcurrentRPCs = 6
         await withTaskGroup(of: (String, String, [TerminalSessionItem]?).self) { group in
-            for target in targets {
+            var nextIndex = 0
+            func enqueueNext() {
+                guard nextIndex < targets.count else { return }
+                let target = targets[nextIndex]
+                nextIndex += 1
                 group.addTask {
                     let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": target.rawThreadID])
                     guard let raw = try? await self.performCanonicalRPC(
@@ -299,10 +304,14 @@ extension LiveGoatCoreClient {
                     return (target.envID, target.rawThreadID, projected)
                 }
             }
+            for _ in 0..<min(maxConcurrentRPCs, targets.count) {
+                enqueueNext()
+            }
             for await (envID, rawThreadID, projected) in group {
                 if let projected {
                     reconcileTerminalSessions(environmentID: envID, rawThreadID: rawThreadID, sessions: projected)
                 }
+                enqueueNext()
             }
         }
 

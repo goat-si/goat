@@ -3,20 +3,30 @@ import Foundation
 /// The row's spoken label, status and title weight (RN `ThreadListV2Row`), kept apart from the view so tests can
 /// read them.
 enum ThreadRowVoiceOver {
-    /// RN `resolveThreadListRowStatus`: the host status, or Waiting while the runtime is idle or blocked on another
-    /// thread, which the lifecycle reports for a row the host still calls ready. A failed run the person has seen
-    /// reads as ready (`threadListPriority.ts:86-94`); unread stands in for RN's unseen failure.
+    /// RN `resolveThreadListRowStatus` + `liftedThreadListV2Status` (`threadListPriority.ts:86-94`,
+    /// `threadListV2LaunchFold.ts:215-222`): the host status (or Waiting while runtime is idle/blocked),
+    /// lifted to Approval/Input when a folded descendant asks for the person. A failed run the person has seen
+    /// reads as ready; unread stands in for RN's unseen failure.
     static func status(_ row: ThreadListRowModel) -> ThreadListStatus {
+        let base: ThreadListStatus
         switch row.thread.status {
-        case .ready where row.lifecycle.isWaiting: return .waiting
-        case .failed where row.thread.unreadCount == 0: return .ready
-        case let status: return status
+        case .ready where row.lifecycle.isWaiting: base = .waiting
+        case .failed where row.thread.unreadCount == 0: base = .ready
+        case let status: base = status
+        }
+        if base == .approval || base == .input {
+            return base
+        }
+        switch row.lift {
+        case .approval: return .approval
+        case .input: return .input
+        case .working, .unseen, nil: return base
         }
     }
 
-    /// RN `isUnread` (`thread-list-v2-items.tsx:481-482`): an unseen completion on a ready row only.
+    /// RN `isUnread` (`thread-list-v2-items.tsx:481-482`): an unseen completion on a ready row (or lifted from a folded child).
     static func isUnread(_ row: ThreadListRowModel) -> Bool {
-        status(row) == .ready && row.thread.unreadCount > 0
+        status(row) == .ready && (row.thread.unreadCount > 0 || row.lift == .unseen)
     }
 
     /// RN `showsWoke` (`thread-list-v2-items.tsx:486`).
