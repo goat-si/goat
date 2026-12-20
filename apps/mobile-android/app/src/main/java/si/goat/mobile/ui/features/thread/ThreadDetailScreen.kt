@@ -304,6 +304,7 @@ fun ThreadDetailScreen(
                             draftQuestionAttachments = state.draftQuestionAttachments,
                             onQuestionAttachmentsAdded = viewModel::addQuestionAttachments,
                             onRemoveQuestionAttachment = viewModel::removeQuestionAttachment,
+                            onStopThread = if (state.isStreaming) viewModel::stopRun else null,
                         )
                     }
                 }

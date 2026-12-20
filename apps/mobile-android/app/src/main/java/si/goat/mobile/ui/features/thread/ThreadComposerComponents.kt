@@ -45,6 +45,7 @@ import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerModelOption
 import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.ComposerSuggestion
+import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.OutboxMessageItem
 import si.goat.mobile.core.OutboxStatus
 import si.goat.mobile.ui.components.GoatGlyphRenderingMode
@@ -180,6 +181,13 @@ internal fun ComposerAutocompletePanel(
     }
 }
 
+internal fun composerPlaceholderText(state: ThreadUiState): String = when {
+    !state.hasSnapshot -> "Connect a host to message"
+    state.items.any { it.approval?.decisionState == InlineDecisionState.PENDING } -> "Decline with feedback"
+    state.isOffline -> "Queue message for reconnect..."
+    else -> "Message GOAT 2 (@mention, /slash)"
+}
+
 @Composable
 internal fun ThreadComposerBar(
     state: ThreadUiState,
@@ -274,13 +282,7 @@ internal fun ThreadComposerBar(
                 onValueChange = onDraftChange,
                 enabled = state.hasSnapshot,
                 placeholder = {
-                    Text(
-                        when {
-                            !state.hasSnapshot -> "Connect a host to message"
-                            state.isOffline -> "Queue message for reconnect..."
-                            else -> "Message GOAT 2 (@mention, /slash)"
-                        },
-                    )
+                    Text(composerPlaceholderText(state))
                 },
                 maxLines = 4,
                 shape = RoundedCornerShape(GoatTokens.CardRadius),

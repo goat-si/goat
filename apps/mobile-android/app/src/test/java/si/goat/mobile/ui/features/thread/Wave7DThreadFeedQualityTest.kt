@@ -933,7 +933,8 @@ class Wave7DThreadFeedQualityTest {
         assertFalse("ThreadInteractiveCards must not use 11.sp labelSmall", cardsSource.contains("labelSmall"))
         assertFalse("ThreadInteractiveCards must not use GoatSemanticBadge (11.sp)", cardsSource.contains("GoatSemanticBadge"))
 
-        // P0-1: Each interactive card has exactly 1 Surface layer and uses HorizontalDivider
+        // P0-1: Each interactive card has exactly 1 Surface layer; ToolCall/Diff use HorizontalDivider
+        // between header and body while Approval/Ask follow RN 1:1 dividerless 20dp pending cards.
         listOf(
             "internal fun ToolCallCard(",
             "internal fun DiffPreviewCard(",
@@ -943,11 +944,13 @@ class Wave7DThreadFeedQualityTest {
             val fn = functionBody(cardsSource, signature)
             val surfaceCount = Regex("""\bSurface\(""").findAll(fn).count()
             val borderCount = Regex("""\bBorderStroke\(""").findAll(fn).count()
-            assertTrue("$signature must use HorizontalDivider between header and body", fn.contains("HorizontalDivider"))
+            if (signature.contains("ToolCallCard") || signature.contains("DiffPreviewCard")) {
+                assertTrue("$signature must use HorizontalDivider between header and body", fn.contains("HorizontalDivider"))
+            }
             assertEquals("$signature must have exactly 1 Surface card layer", 1, surfaceCount)
             assertTrue(
                 "$signature must not nest bordered Surfaces (found $borderCount BorderStrokes)",
-                borderCount <= 2, // outer card + at most 1 Deny outlined button
+                borderCount <= 2,
             )
         }
 

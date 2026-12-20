@@ -53,6 +53,15 @@ data class SubagentEntry(
     val updatedAtMs: Long,
     val workflow: String? = null,
     val childThreadId: String? = null,
+    val completedAtMs: Long? = null,
+    val providerName: String? = null,
+    val modelLabel: String? = null,
+    val effortLabel: String? = null,
+    val memoryLimitLabel: String? = null,
+    val detail: String? = null,
+    val workspaceLabel: String? = null,
+    val workspaceBranch: Boolean = false,
+    val remoteHost: String? = null,
 )
 
 data class ThreadTurnSubagents(

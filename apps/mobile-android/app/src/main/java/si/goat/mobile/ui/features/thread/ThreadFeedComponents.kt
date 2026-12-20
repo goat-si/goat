@@ -184,6 +184,8 @@ internal fun ThreadFeedRow(
     draftQuestionAttachments: Map<QuestionAttachmentKey, List<ComposerAttachment>> = emptyMap(),
     onQuestionAttachmentsAdded: (String, String, List<ComposerAttachment>) -> Int = { _, _, _ -> 0 },
     onRemoveQuestionAttachment: (String, String, String) -> Unit = { _, _, _ -> },
+    onStopThread: (() -> Unit)? = null,
+    onAllowSessionApproval: ((String) -> Unit)? = null,
 ) {
     val plan = resolveThreadFeedRowPlan(item = item, hasStreamingDelta = streamingState != null)
     val localNavigator = LocalThreadLinkNavigator.current
@@ -277,6 +279,7 @@ internal fun ThreadFeedRow(
                 errorMessage = errorMessage,
                 requiresBiometric = biometricPolicy(approval),
                 onRetry = retryCallback,
+                onAllowSession = onAllowSessionApproval?.let { handler -> { handler(approvalId) } },
             )
         }
         item.ask?.let { ask ->
@@ -326,6 +329,7 @@ internal fun ThreadFeedRow(
                 otherQuestionsAttachmentCount = otherQuestionCount,
                 onAttachmentsAdded = { added -> onQuestionAttachmentsAdded(askId, ask.questionId, added) },
                 onRemoveAttachment = { attachmentId -> onRemoveQuestionAttachment(askId, ask.questionId, attachmentId) },
+                onStopThread = onStopThread,
             )
         }
     }
