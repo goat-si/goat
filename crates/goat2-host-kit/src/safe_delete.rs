@@ -13,6 +13,7 @@
 //!   to or outside `allowed_root`, directory trees deeper than [`MAX_DELETE_TRAVERSAL_DEPTH`]
 //!   (200 levels relative to the target), and directory/symlink loops.
 
+#[cfg(unix)]
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -540,6 +541,7 @@ fn make_entry_writable(path: &Path, is_dir: bool) {
         {
             let mut perms = meta.permissions();
             if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)] // -- Windows RO blocks unlink
                 perms.set_readonly(false);
                 let _ = fs::set_permissions(path, perms);
             }
