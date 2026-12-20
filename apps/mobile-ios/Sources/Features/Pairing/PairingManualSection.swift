@@ -21,7 +21,7 @@ struct PairingManualSection: View {
                 }
                 .padding(.horizontal, 16)
                 .frame(minHeight: 52)
-                .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(palette.groupedCard.color))
+                .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(RNWorkspaceSurfaces.cardAlt(for: palette)))
                 .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             }
             .buttonStyle(.plain)
@@ -99,7 +99,7 @@ struct PairingManualSection: View {
 
     private func fieldGroup<Content: View>(hasError: Bool, @ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 0, content: content)
-            .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(palette.groupedCard.color))
+            .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(RNWorkspaceSurfaces.cardAlt(for: palette)))
             .overlay(
                 RoundedRectangle(cornerRadius: 26, style: .continuous)
                     .strokeBorder(hasError ? palette.danger.color : Color.clear, lineWidth: GoatTokens.Layout.borderWidth)

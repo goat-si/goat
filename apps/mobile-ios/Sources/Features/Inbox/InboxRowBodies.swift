@@ -74,7 +74,12 @@ struct InboxExpandedBody: View {
             case .approval:
                 approvalBody
             case .userInput:
-                if presentation != .row {
+                if presentation == .decisions {
+                    // RN DecisionsRouteScreen.tsx:365 wraps questions in "Fill in the pending answers".
+                    Text("Fill in the pending answers")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(palette.foreground.color)
+                } else if presentation == .focus {
                     // RN Focus wraps the questions in an "Answer to continue" card (InboxTabScreen.tsx:1150-1154).
                     Text("Answer to continue")
                         .font(.system(size: 18, weight: .semibold))

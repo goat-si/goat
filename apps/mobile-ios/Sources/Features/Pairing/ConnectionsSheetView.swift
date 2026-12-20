@@ -31,47 +31,72 @@ public struct ConnectionsSheetView: View {
     }
 
     public var body: some View {
-        List {
-            switch model.phase {
-            case .loading:
-                Section { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
-            case .failed(let message):
-                Section {
-                    Text(message).font(.subheadline).foregroundStyle(palette.danger.color)
-                    Button("Try again") { Task { await model.load() } }
-                        .foregroundStyle(palette.foreground.color)
-                }
-                .listRowBackground(palette.groupedCard.color)
-            case .loaded where model.showsEmpty:
-                Section { ConnectionsEmptyCard().listRowBackground(palette.groupedCard.color) }
-            case .loaded:
-                Section {
-                    ForEach(model.records) { record in
-                        ConnectionsSheetRow(
-                            record: record,
-                            expanded: model.expandedID == record.id,
-                            onToggle: { model.toggle(record.id) },
-                            onReconnect: { Task { await model.reconnect(record.id) } },
-                            onRemove: { model.requestRemove(record.id) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                switch model.phase {
+                case .loading:
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 32)
+                case .failed(let message):
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(message)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.danger.color)
+                        Button("Try again") { Task { await model.load() } }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RNWorkspaceSurfaces.cardAlt(for: palette), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                case .loaded where model.showsEmpty:
+                    ConnectionsEmptyCard()
+                        .background(RNWorkspaceSurfaces.cardAlt(for: palette), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                case .loaded:
+                    VStack(spacing: 0) {
+                        ForEach(Array(model.records.enumerated()), id: \.element.id) { index, record in
+                            if index > 0 {
+                                Rectangle()
+                                    .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                                    .frame(height: GoatTokens.Layout.hairlineWidth)
+                                    .padding(.leading, 16)
+                            }
+                            ConnectionsSheetRow(
+                                record: record,
+                                expanded: model.expandedID == record.id,
+                                onToggle: { model.toggle(record.id) },
+                                onReconnect: { Task { await model.reconnect(record.id) } },
+                                onRemove: { model.requestRemove(record.id) }
+                            )
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                        }
+                    }
+                    .background(RNWorkspaceSurfaces.cardAlt(for: palette), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+                    if let routing = model.pullRequestRouting {
+                        ConnectionsPullRequestRoutingSection(
+                            routing: routing,
+                            toggle: { model.toggleRouting($0) },
+                            select: { id, permission in Task { await model.selectRouting(environmentID: id, permission: permission) } }
                         )
-                        .listRowBackground(palette.groupedCard.color)
                     }
                 }
-                if let routing = model.pullRequestRouting {
-                    SettingsPullRequestRoutingSection(
-                        routing: routing,
-                        toggle: { model.toggleRouting($0) },
-                        select: { id, permission in Task { await model.selectRouting(environmentID: id, permission: permission) } }
-                    )
-                }
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 36)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(ConnectionsSheetModel.title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .presentationDragIndicator(.visible)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button(action: model.add) {
@@ -136,7 +161,113 @@ struct ConnectionsEmptyCard: View {
                 .foregroundStyle(palette.foregroundMuted.color)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 20)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 32)
+    }
+}
+
+/// RN `PullRequestRoutingSettings.tsx` rendered inside the Connections sheet with sentence-case section title,
+/// crisp 24pt white card, vertically centered trailing value + chevron, and explanatory footer below.
+struct ConnectionsPullRequestRoutingSection: View {
+    @Environment(\.goatPalette) private var palette
+    let routing: SettingsPullRequestRoutingPresentation
+    let toggle: (String) -> Void
+    let select: (String, SettingsPullRequestRoutingPermission) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(routing.title)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .padding(.horizontal, 4)
+                    .accessibilityAddTraits(.isHeader)
+
+                VStack(spacing: 0) {
+                    ForEach(Array(routing.rows.enumerated()), id: \.element.id) { index, row in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                                .frame(height: GoatTokens.Layout.hairlineWidth)
+                                .padding(.leading, 16)
+                        }
+                        VStack(spacing: 0) {
+                            Button { toggle(row.id) } label: {
+                                HStack(alignment: .center, spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(row.label)
+                                            .font(.system(size: 16, weight: .bold))
+                                            .foregroundStyle(palette.foreground.color)
+                                            .lineLimit(1)
+                                        Text(row.subtitle)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(palette.foregroundMuted.color)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Text(row.valueLabel)
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                    Image(systemName: row.expanded ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(palette.iconMuted.color)
+                                        .accessibilityHidden(true)
+                                }
+                                .padding(16)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(GoatPlainChromeButtonStyle())
+                            .accessibilityLabel(row.accessibilityLabel)
+                            .accessibilityValue("\(row.valueLabel), \(row.expanded ? "Expanded" : "Collapsed")")
+
+                            if row.expanded {
+                                ForEach(row.options) { option in
+                                    Rectangle()
+                                        .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                                        .frame(height: GoatTokens.Layout.hairlineWidth)
+                                        .padding(.leading, 16)
+                                    Button { select(row.id, option.id) } label: {
+                                        HStack(alignment: .center, spacing: 12) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(option.label)
+                                                    .font(.system(size: 15, weight: option.selected ? .semibold : .regular))
+                                                    .foregroundStyle(palette.foreground.color)
+                                                Text(option.detail)
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(palette.foregroundMuted.color)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
+                                            Spacer(minLength: 8)
+                                            if option.selected {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 13, weight: .semibold))
+                                                    .foregroundStyle(palette.foreground.color)
+                                                    .accessibilityHidden(true)
+                                            }
+                                        }
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 12)
+                                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(GoatPlainChromeButtonStyle())
+                                    .disabled(!option.enabled)
+                                    .opacity(option.enabled ? 1 : 0.5)
+                                    .accessibilityAddTraits(option.selected ? .isSelected : [])
+                                }
+                            }
+                        }
+                    }
+                }
+                .background(RNWorkspaceSurfaces.cardAlt(for: palette), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            }
+
+            Text(routing.footer)
+                .font(.system(size: 14))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8)
+        }
     }
 }
 
@@ -177,8 +308,9 @@ struct ConnectionsSheetRow: View {
 
     private var statusDot: some View {
         let tone = Self.dotTone(record.status)
+        let showsHalo = Self.showsHalo(record.status)
         return ZStack {
-            if Self.showsHalo(record.status) {
+            if showsHalo {
                 Circle()
                     .fill(color(tone).opacity(Self.haloAlpha(tone)))
                     .frame(width: ConnectionsSheetLayout.haloSize, height: ConnectionsSheetLayout.haloSize)
@@ -188,7 +320,10 @@ struct ConnectionsSheetRow: View {
                 .fill(color(tone))
                 .frame(width: ConnectionsSheetLayout.dotSize, height: ConnectionsSheetLayout.dotSize)
         }
-        .frame(width: ConnectionsSheetLayout.dotBox, height: ConnectionsSheetLayout.dotBox)
+        .frame(
+            width: showsHalo ? ConnectionsSheetLayout.dotBox : ConnectionsSheetLayout.dotSize,
+            height: ConnectionsSheetLayout.dotBox
+        )
         .accessibilityHidden(true)
     }
 
@@ -243,7 +378,10 @@ struct ConnectionsSheetRow: View {
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.iconMuted.color)
                             .frame(width: ConnectionsSheetLayout.actionSize, height: ConnectionsSheetLayout.actionSize)
-                            .background(palette.card.color, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background(
+                                RNWorkspaceSurfaces.isDark(palette) ? palette.card.color : palette.groupedCard.color,
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
