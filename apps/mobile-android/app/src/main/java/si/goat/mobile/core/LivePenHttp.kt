@@ -83,9 +83,16 @@ internal class LivePenHttp(
         }
     }
 
-    suspend fun image(id: String, path: String): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun image(id: String, path: String, machineNodeId: String? = null): ByteArray = withContext(Dispatchers.IO) {
         require(avatarPath.matches(path)) { "Invalid bot avatar." }
-        fetchAsset(id, path, MAX_AVATAR_BYTES.toLong()).first
+        val requestPath = if (machineNodeId != null) {
+            val trimmed = machineNodeId.trim()
+            require(MACHINE_NODE_ID_PATTERN.matches(trimmed)) { "Invalid bot avatar machine." }
+            "$path?machine=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
+        } else {
+            path
+        }
+        fetchAssetInternal(id, requestPath, MAX_AVATAR_BYTES.toLong()).first
     }
 
     /** Downloads a host-minted asset (`/api/assets/...` or `/api/bots/avatars/...`) over Pen HTTP. */
@@ -96,10 +103,18 @@ internal class LivePenHttp(
     ): Pair<ByteArray, String?> = withContext(Dispatchers.IO) {
         val cleanPath = path.trim()
         require(isAllowedAssetPath(cleanPath)) { "Invalid asset path." }
+        fetchAssetInternal(id, cleanPath, maxBytes)
+    }
+
+    private suspend fun fetchAssetInternal(
+        id: String,
+        requestPath: String,
+        maxBytes: Long,
+    ): Pair<ByteArray, String?> {
         // Android's java.io.tmpdir is the private application cache.
         val file = File.createTempFile("goat-asset-", ".bin")
         try {
-            val response = request(id, cleanPath, null) {
+            val response = request(id, requestPath, null) {
                 put("sinkPath", file.absolutePath)
                 put("maxBytes", maxBytes)
             }
@@ -160,6 +175,7 @@ internal class LivePenHttp(
         const val MAX_JSON_BYTES = 16L * 1024L * 1024L
         const val MAX_MEDIA_BYTES = 50L * 1024L * 1024L
         const val MAX_ASSET_BYTES: Long = 25L * 1024L * 1024L
+        private val MACHINE_NODE_ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
 
         internal fun isAllowedAssetPath(path: String): Boolean {
             if (path.isEmpty() || path.length > 4096) return false

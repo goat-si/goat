@@ -170,7 +170,7 @@ internal class LiveGoatCoreClientFrames(
             }
             "card_removed" -> {
                 val threadId = root.optString("threadId", "").trim()
-                if (threadId.isNotEmpty()) removeCard(environmentId, threadId)
+                if (threadId.isNotEmpty()) removeCard(environmentId, frameMachineEnvId(environmentId, root), threadId)
             }
             "cards_caught_up" -> {
                 val count = synchronized(cardsLock) { cardsByEnv[environmentId]?.size ?: 0 }
@@ -178,24 +178,33 @@ internal class LiveGoatCoreClientFrames(
                 publishCards()
             }
             "inbox" -> handleInboxFrame(environmentId, root)
-            "thread_reset" -> handleThreadReset(
-                root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { environmentId },
-                root,
-            )
+            "thread_reset" -> handleThreadReset(frameMachineEnvId(environmentId, root), root)
             "thread_event" -> {
                 val rawThreadId = root.optString("threadId", "").trim()
                 val line = root.optJSONObject("line") ?: return
-                val targetEnv = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { environmentId }
-                if (rawThreadId.isNotEmpty()) applyThreadLines(targetEnv, rawThreadId, listOf(line), replace = false)
+                if (rawThreadId.isNotEmpty()) {
+                    applyThreadLines(
+                        environmentId = frameMachineEnvId(environmentId, root),
+                        rawThreadId = rawThreadId,
+                        lines = listOf(line),
+                        replace = false,
+                        transportEnvId = environmentId,
+                    )
+                }
             }
             "thread_event_batch" -> {
                 val rawThreadId = root.optString("threadId", "").trim()
                 val arr = root.optJSONArray("lines") ?: return
                 if (rawThreadId.isEmpty()) return
-                val targetEnv = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { environmentId }
                 val lines = ArrayList<JSONObject>(arr.length())
                 for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(lines::add)
-                applyThreadLines(targetEnv, rawThreadId, lines, replace = false)
+                applyThreadLines(
+                    environmentId = frameMachineEnvId(environmentId, root),
+                    rawThreadId = rawThreadId,
+                    lines = lines,
+                    replace = false,
+                    transportEnvId = environmentId,
+                )
             }
             "error" -> {
                 val code = root.optString("code", "unknown")
@@ -317,10 +326,14 @@ internal class LiveGoatCoreClientFrames(
         publishCards()
     }
 
-    private fun removeCard(environmentId: String, rawThreadId: String) {
-        val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
+    private fun frameMachineEnvId(environmentId: String, root: JSONObject): String =
+        root.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: environmentId
+
+    private fun removeCard(transportEnvId: String, targetEnvId: String, rawThreadId: String) {
+        val scopedId = HostScopedThreadId.format(targetEnvId, rawThreadId)
         synchronized(cardsLock) {
-            cardsByEnv[environmentId]?.remove(scopedId)
+            cardsByEnv[transportEnvId]?.remove(scopedId)
             threadModels.remove(scopedId)
         }
         publishCards()
@@ -434,6 +447,7 @@ internal class LiveGoatCoreClientFrames(
         rawThreadId: String,
         lines: List<JSONObject>,
         replace: Boolean,
+        transportEnvId: String = environmentId,
     ) {
         val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
         val flow = threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }
@@ -511,7 +525,7 @@ internal class LiveGoatCoreClientFrames(
                 items = merged,
                 runBoundaries = nextBoundaries,
                 isStreaming = nextStreaming,
-                isOffline = !isConnected(environmentId),
+                isOffline = !isConnected(transportEnvId),
             )
         }
     }

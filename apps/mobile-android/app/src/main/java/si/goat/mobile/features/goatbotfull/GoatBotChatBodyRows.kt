@@ -10,6 +10,7 @@ internal fun GoatBotEntryBody(
     botName: String,
     canAnswer: Boolean,
     state: GoatBotFullUiState,
+    loadAvatarImage: (suspend (String) -> ByteArray?)? = null,
     onOpenArtifact: ((String, Int?) -> Unit)?,
     onAnswer: (String, Int) -> Unit,
     onRespond: (String, String) -> Unit,
@@ -19,12 +20,20 @@ internal fun GoatBotEntryBody(
         is GoatBotEntry.User -> GoatBotUserBubble(entry = entry, botName = botName, showReceipt = showReceipt)
         is GoatBotEntry.Bot -> {
             if (entry.text.isNotBlank()) {
+                val snap = state.snapshot
                 GoatBotProseRow(
                     text = entry.text,
                     botName = botName,
                     tone = entry.tone,
                     proactive = entry.proactive,
                     position = position,
+                    isMember = snap?.isMember == true,
+                    avatar = snap?.avatar.orEmpty(),
+                    avatarColor = snap?.avatarColor,
+                    avatarImageUrl = snap?.avatarImageUrl,
+                    avatarCrop = snap?.avatarCrop,
+                    loadAvatarImage = loadAvatarImage,
+                    visualScopeId = "goat-bot:${entry.id}",
                 )
             }
             if (entry.options.isNotEmpty()) {

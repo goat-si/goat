@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -49,30 +50,61 @@ internal fun GoatBotProseRow(
     tone: GoatBotBotTone,
     proactive: Boolean,
     position: GoatBotGroupPosition,
+    isMember: Boolean = false,
+    avatar: String = "",
+    avatarColor: String? = null,
+    avatarImageUrl: String? = null,
+    avatarCrop: String? = null,
+    loadAvatarImage: (suspend (String) -> ByteArray?)? = null,
+    visualScopeId: String? = null,
 ) {
     val colors = GoatTheme.colors
-    val ink = if (tone == GoatBotBotTone.FAILURE) colors.danger else colors.foreground
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.Start,
     ) {
         if (proactive && (position == GoatBotGroupPosition.FIRST || position == GoatBotGroupPosition.SINGLE)) {
+            Row(
+                modifier = Modifier.padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                GoatBotFaceMark(
+                    size = 20.dp,
+                    botName = botName,
+                    isMember = isMember,
+                    avatar = avatar,
+                    avatarColor = avatarColor,
+                    avatarImageUrl = avatarImageUrl,
+                    avatarCrop = avatarCrop,
+                    loadAvatarImage = loadAvatarImage,
+                )
+                Text(
+                    text = "$botName · Update",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                )
+            }
+        }
+        if (tone == GoatBotBotTone.FAILURE) {
             Text(
-                text = botName + " · Update",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.foregroundMuted,
-                modifier = Modifier.padding(bottom = 4.dp),
+                text = text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.danger,
+                textAlign = TextAlign.Start,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "$botName: $text" },
+            )
+        } else {
+            RichMarkdownDocument(
+                markdown = text,
+                visualScopeId = visualScopeId,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "$botName: $text" },
             )
         }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyLarge,
-            color = ink,
-            textAlign = TextAlign.Start,
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics { contentDescription = botName + ": " + text },
-        )
     }
 }
 

@@ -162,8 +162,12 @@ class LiveGoatCoreClient private constructor(
             { runtime.resolveAttachedSocket(it)?.socketId },
         )
     }
+    private val botAvatarCache = LiveBotAvatarCache()
+    private val attachmentUploaderFactory: ((String) -> LiveAttachmentUpload)? =
+        (openAttachmentStream ?: applicationContext?.let { ctx -> ctx.contentResolver::openInputStream })
+            ?.let { streamOpener -> runtime.attachmentUploader(streamOpener, penHttp) }
     private val roster = LiveBotRoster(runtime, workspace, { pairingController.getHost(it) != null },
-        ::reconnectHostById, penHttp)
+        ::reconnectHostById, penHttp, botAvatarCache)
 
     private val richContent = LiveGoatRichContentHost(
         runtime = runtime,
@@ -195,8 +199,7 @@ class LiveGoatCoreClient private constructor(
         threadFlows = threadFlows,
         allHostsProvider = { pairingController.allHosts() },
         clockMs = clockMs,
-        uploader = (openAttachmentStream ?: applicationContext?.let { ctx -> ctx.contentResolver::openInputStream })
-            ?.let { streamOpener -> runtime.attachmentUploader(streamOpener, penHttp) },
+        uploader = attachmentUploaderFactory,
         answerAttachmentError = {
             applicationContext?.getString(si.goat.mobile.R.string.a8_composer_answer_files_unsupported)
                 ?: "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread."
@@ -221,7 +224,15 @@ class LiveGoatCoreClient private constructor(
 
     override fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService =
         botServices.computeIfAbsent(botId to rosterEnvironmentId) { (bId, envId) ->
-            LiveGoatBotFullService(bId, envId, runtime, actions, workspace, liveSettingsSuite)
+            LiveGoatBotFullService(
+                botId = bId,
+                rosterEnvironmentId = envId,
+                runtime = runtime,
+                settingsService = liveSettingsSuite,
+                penHttp = penHttp,
+                avatarCache = botAvatarCache,
+                uploader = attachmentUploaderFactory,
+            )
         }
 
     init {
@@ -419,6 +430,7 @@ class LiveGoatCoreClient private constructor(
             return CoreActionResult.Unavailable(failure.message.orEmpty())
         }
         phoneKeyProblems.remove(hostId)
+        botAvatarCache.clearEnvironment(hostId)
         runtime.frames.clearEnvironment(hostId)
         if (runtime.activeEnvironmentId == hostId) {
             runtime.activeEnvironmentId = pairingController.allHosts().firstOrNull()?.environmentId

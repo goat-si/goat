@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,7 @@ class GoatBotFullViewModel(
     private val loadGeneration = AtomicLong(0L)
     private val searchGeneration = AtomicLong(0L)
     private val peekGeneration = AtomicLong(0L)
+    private var updatesJob: Job? = null
     private val _uiState = MutableStateFlow(GoatBotFullUiState())
     val uiState: StateFlow<GoatBotFullUiState> = _uiState.asStateFlow()
 
@@ -63,6 +65,23 @@ class GoatBotFullViewModel(
                 is M4CResult.Success -> {
                     if (generation != loadGeneration.get()) return@launch
                     edit { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
+                    ensureLiveUpdatesStarted()
+                }
+            }
+        }
+    }
+
+    suspend fun loadAvatarImage(url: String): ByteArray? = service.loadAvatarImage(url)
+
+    private fun ensureLiveUpdatesStarted() {
+        if (updatesJob?.isActive == true) return
+        updatesJob = viewModelScope.launch {
+            service.observeUpdates().collect {
+                if (writeMutex.isLocked) return@collect
+                val generation = loadGeneration.incrementAndGet()
+                val refreshed = service.refreshFromLocalState()
+                if (refreshed is M4CResult.Success && generation == loadGeneration.get()) {
+                    edit { it.copy(loadState = GoatBotLoadState.Loaded(refreshed.value)) }
                 }
             }
         }

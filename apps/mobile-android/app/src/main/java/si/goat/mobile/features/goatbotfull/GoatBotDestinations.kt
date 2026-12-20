@@ -81,6 +81,7 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
                     openGoatBotHomeTarget(navigator, GoatBotHomeActionTarget.OpenThread(route))
                 }
             },
+            useAmbientNavigator = true,
         )
     }
 }

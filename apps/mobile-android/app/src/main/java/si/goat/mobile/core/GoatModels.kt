@@ -75,6 +75,14 @@ data class BotSummary(
     val schedules: List<BotScheduleSummary> = emptyList(),
     val rosterEnvironmentId: String? = null,
     val sessionThreadId: String? = null,
+    val isMain: Boolean = false,
+    val avatar: String = "",
+    val avatarColor: String? = null,
+    val avatarImageUrl: String? = null,
+    val avatarCrop: String? = null,
+    val defaultModelId: String? = null,
+    val defaultProviderInstanceId: String? = null,
+    val defaultReasoningEffort: String = "",
 )
 
 enum class PullRequestBadgeState {

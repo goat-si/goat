@@ -15,6 +15,7 @@ internal class LiveBotRoster(
     private val paired: (String) -> Boolean,
     private val reconnect: suspend (String) -> CoreActionResult,
     private val http: LivePenHttp,
+    private val avatarCache: LiveBotAvatarCache = LiveBotAvatarCache(),
 ) : GoatBotRosterClient {
     private val selected = MutableStateFlow<String?>(null)
     private val machines = runtime.frames.botRoster.machines
@@ -183,8 +184,15 @@ internal class LiveBotRoster(
     }
 
     override suspend fun botAvatarImage(environmentId: String, url: String): ByteArray {
-        check(live(environmentId) != null) { "Computer unavailable." }
-        return http.image(environmentId, url)
+        if (live(environmentId) != null) {
+            return avatarCache.getOrFetch(environmentId, url) { http.image(environmentId, url) }
+        }
+        val relay = runtime.frames.fleetState.findTransportForPoolHub(environmentId, runtime::isConnected)
+        check(relay != null) { "Computer unavailable." }
+        val (transportEnv, _) = relay
+        return avatarCache.getOrFetch(environmentId, url) {
+            http.image(transportEnv, url, machineNodeId = environmentId)
+        }
     }
 
     override suspend fun uploadBotAvatar(environmentId: String, bytes: ByteArray, mimeType: String): String {
