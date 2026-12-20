@@ -45,6 +45,7 @@ internal class LiveGoatCoreClientCardsStore(
     private val onFleetUpdated: () -> Unit,
     private val onCardsCaughtUpProvider: () -> ((String) -> Unit)?,
     private val onCardsCursorUpdatedProvider: () -> ((String, String) -> Unit)?,
+    private val localNodeIdMapProvider: () -> Map<String, String> = { emptyMap() },
     private val clockMs: () -> Long,
     private val coalesceScope: CoroutineScope?,
     private val cardsPublishDebounceMs: Long,
@@ -319,8 +320,16 @@ internal class LiveGoatCoreClientCardsStore(
             val envMeta = metadataByEnv.getOrPut(environmentId) { LinkedHashMap() }
             val projectNames = projectNamesByEnv[environmentId].orEmpty()
             val projectRoots = projectRootsByEnv[environmentId].orEmpty()
+            val localNodeMap = localNodeIdMapProvider()
             for (card in cards) {
-                val parsed = LiveThreadCardParser.parseThreadCard(environmentId, defaultEnvName, projectNames, card, nowMs) ?: continue
+                val parsed = LiveThreadCardParser.parseThreadCard(
+                    environmentId = environmentId,
+                    defaultEnvName = defaultEnvName,
+                    projectNames = projectNames,
+                    obj = card,
+                    nowMs = nowMs,
+                    localNodeIdToEnvId = localNodeMap,
+                ) ?: continue
                 if (parsed.first.environmentId.isNotBlank() && parsed.first.environmentId != environmentId) {
                     remoteCardHubByNodeId[parsed.first.environmentId] = environmentId to parsed.first.environmentName
                 }
@@ -333,6 +342,7 @@ internal class LiveGoatCoreClientCardsStore(
                     projectRootsById = projectRoots,
                     obj = card,
                     nowMs = nowMs,
+                    localNodeIdToEnvId = localNodeMap,
                 )
                 threadModels.card(parsed.first.id, card)
                 val appliedSeq = card.optLong("appliedSeq", 0L)

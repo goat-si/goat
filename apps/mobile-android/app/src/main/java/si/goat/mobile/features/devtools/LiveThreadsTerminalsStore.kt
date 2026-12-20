@@ -3,6 +3,7 @@ package si.goat.mobile.features.devtools
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -29,6 +30,7 @@ internal class LiveThreadsTerminalsStore(
     private val scanInFlight = AtomicBoolean(false)
     private val lastScanAtMs = AtomicLong(Long.MIN_VALUE)
     private val lastSnapshotPushAtMsByEnv = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val coldStartScannedEnvs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     override val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>> = _terminals.asStateFlow()
 
@@ -38,12 +40,35 @@ internal class LiveThreadsTerminalsStore(
         _terminals.value = terminalsByKey.values.toList()
     }
 
+    fun onEnvironmentDisconnected(environmentId: String) {
+        if (environmentId.isNotBlank()) coldStartScannedEnvs.remove(environmentId)
+    }
+
     fun clearEnvironment(environmentId: String) {
         lastSnapshotPushAtMsByEnv.remove(environmentId)
+        coldStartScannedEnvs.remove(environmentId)
         synchronized(lock) {
             if (terminalsByKey.entries.removeAll { it.value.environmentId == environmentId }) {
                 publishLocked()
             }
+        }
+    }
+
+    /**
+     * Triggers one bounded terminal discovery scan per connect epoch once initial cards catch up,
+     * so cold-start terminal rosters never stay stuck at `0` when initial `loadThreadsTerminals()`
+     * ran before cards arrived. Strictly single-shot per connect epoch (never spams on subsequent
+     * `cards_caught_up` frames).
+     */
+    fun onCardsCaughtUp(environmentId: String) {
+        if (environmentId.isBlank()) return
+        val hasCandidate = runtime.workspaceFlow.value.threads.any { thread ->
+            thread.canOpenTerminal && !thread.isArchived && thread.environmentId == environmentId
+        }
+        if (!hasCandidate) return
+        if (!coldStartScannedEnvs.add(environmentId)) return
+        runtime.scope.launch {
+            loadThreadsTerminals()
         }
     }
 
@@ -235,9 +260,14 @@ internal class LiveThreadsTerminalsStore(
                 if (res is CoreValueResult.Success) {
                     recordListedJsonForThread(envId, rawTid, res.value)
                 }
+                coldStartScannedEnvs.add(envId)
             }
             mergeLiveTerminalFrameSummaries()
-            lastScanAtMs.set(runtime.clockMs())
+            // Only arm the 15s scan cooldown when at least one candidate thread was actually polled;
+            // an empty cold-start scan before cards arrive must never block discovery after cards_caught_up.
+            if (candidateThreads.isNotEmpty()) {
+                lastScanAtMs.set(runtime.clockMs())
+            }
             return CoreValueResult.Success(_terminals.value)
         } finally {
             scanInFlight.set(false)

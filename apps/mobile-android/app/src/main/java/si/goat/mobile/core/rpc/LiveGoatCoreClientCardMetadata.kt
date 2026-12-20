@@ -32,6 +32,7 @@ internal object LiveGoatCoreClientCardMetadata {
         projectRootsById: Map<String, String>,
         obj: JSONObject,
         nowMs: Long,
+        localNodeIdToEnvId: Map<String, String> = emptyMap(),
     ): ThreadListItemMetadata {
         val rawStatus = obj.optNonNullString("status").lowercase()
         val needsYouKind = obj.optJSONObject("needsYou")?.optNonNullString("kind")?.lowercase().orEmpty()
@@ -85,12 +86,42 @@ internal object LiveGoatCoreClientCardMetadata {
         val isRemote = remoteMachine != null && cardEnvId != transportEnvironmentId
         val remoteName = remoteMachine?.optNonNullString("name")?.ifBlank { null }
 
+        val kindRaw = obj.optNonNullString("kind").lowercase()
+        val isSubagent = kindRaw == "subagent"
+        val hasOrganizedParentKey = obj.has("organizedParentThreadId")
+        val organizedParentId = if (hasOrganizedParentKey && !obj.isNull("organizedParentThreadId")) {
+            obj.optNonNullString("organizedParentThreadId").trim().ifEmpty { null }
+        } else {
+            null
+        }
+        val launchedByDetached = hasOrganizedParentKey && organizedParentId == null
         val launchedBy = obj.optJSONObject("launchedBy")
         val parentObj = obj.optJSONObject("parent")
-        val launchedByThreadId = launchedBy?.optNonNullString("threadId")?.ifBlank { null }
-            ?: parentObj?.optNonNullString("threadId")?.ifBlank { null }
-        val launchedByEnvId = launchedBy?.optNonNullString("environmentId")?.ifBlank { null }
-            ?: if (launchedByThreadId != null) cardEnvId else null
+        val launchedKind = launchedBy?.optNonNullString("kind")?.lowercase().orEmpty()
+        val launchedVia = launchedBy?.optNonNullString("via")?.lowercase().orEmpty()
+        val rawLaunchedEnv = launchedBy?.optNonNullString("environmentId")?.trim()?.ifEmpty { null }
+        val isRemoteDelegatedChild = !hasOrganizedParentKey &&
+            !isSubagent &&
+            (launchedKind.isEmpty() || launchedKind == "launch") &&
+            launchedVia == "delegate_task" &&
+            rawLaunchedEnv != null
+        val launchedFolds = (launchedKind.isEmpty() || launchedKind == "launch") &&
+            (launchedVia != "delegate_task" || rawLaunchedEnv != null)
+        val launchedByThreadId = when {
+            hasOrganizedParentKey -> organizedParentId
+            launchedBy != null -> launchedBy.optNonNullString("threadId").trim().takeIf { it.isNotEmpty() && launchedFolds }
+            else -> parentObj?.optNonNullString("threadId")?.trim()?.ifEmpty { null }
+        }
+        val launchedByEnvId = when {
+            launchedByThreadId == null -> null
+            hasOrganizedParentKey -> cardEnvId
+            launchedBy != null -> LiveGoatCoreClientProjections.canonicalizeMachineNodeId(rawLaunchedEnv, localNodeIdToEnvId)
+                ?: cardEnvId
+            else -> LiveGoatCoreClientProjections.canonicalizeMachineNodeId(
+                parentObj?.optNonNullString("environmentId")?.trim()?.ifEmpty { null },
+                localNodeIdToEnvId,
+            ) ?: cardEnvId
+        }
 
         val prsArr = obj.optJSONArray("pullRequests")
         val firstPr = prsArr?.optJSONObject(0)
@@ -98,7 +129,6 @@ internal object LiveGoatCoreClientCardMetadata {
         val prUrl = firstPr?.optNonNullString("url")?.ifBlank { null }
         val prCount = prsArr?.length() ?: 0
 
-        val kindRaw = obj.optNonNullString("kind").lowercase()
         val isArchived = obj.optNonNullString("archivedAt").isNotBlank()
         val activeRunStartedMs = LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("activeRunStartedAt"))
         val hasAuthoredPromptKey = obj.has("latestUserAuthoredMessageAt")
@@ -147,7 +177,7 @@ internal object LiveGoatCoreClientCardMetadata {
             prRepository = prRepo,
             prUrl = prUrl,
             settledEpochMs = settledAtMs,
-            isSubagent = kindRaw == "subagent",
+            isSubagent = isSubagent,
             isCodingBotWork = obj.optNonNullString("botWorkKind").equals("coding", ignoreCase = true),
             isSideChat = obj.optNonNullString("sideChatOf").isNotBlank(),
             workingDurationLabel = workingDurationLabel,
@@ -171,6 +201,11 @@ internal object LiveGoatCoreClientCardMetadata {
             canForkIntoWorktree = hasWorkspace,
             pinOrderKey = obj.optNonNullString("pinOrderKey").ifBlank { null },
             lastPromptEpochMs = lastPromptEpochMs,
+            createdAtEpochMs = createdAtMs,
+            unsettledEpochMs = unsettledAtMs,
+            hasParsedPromptTimestamp = true,
+            launchedByDetached = launchedByDetached,
+            isRemoteDelegatedChild = isRemoteDelegatedChild,
         )
     }
 

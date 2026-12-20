@@ -214,7 +214,7 @@ internal class LiveHostRpcSessionCoordinator(
         val scopeId: String,
         val environmentId: String,
         val topic: String,
-        val paramsJson: String?,
+        var paramsJson: String?,
         var cursor: String?,
         var ffiSubscriptionId: String? = null,
         var bridgeSubscriptionId: String? = null,
@@ -342,7 +342,14 @@ internal class LiveHostRpcSessionCoordinator(
     }
 
     fun updateSubscriptionCursor(environmentId: String, scopeId: String, cursor: String) = synchronized(lock) {
-        desiredByEnv[environmentId]?.get(scopeId)?.cursor = cursor
+        val sub = desiredByEnv[environmentId]?.get(scopeId) ?: return@synchronized
+        sub.cursor = cursor
+        if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS && cursor.isNotBlank()) {
+            sub.paramsJson = LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
+                cursor = cursor,
+                existingParamsJson = sub.paramsJson,
+            ).toString()
+        }
     }
 
     fun unregisterSubscription(environmentId: String, subscriptionId: String) = synchronized(lock) {

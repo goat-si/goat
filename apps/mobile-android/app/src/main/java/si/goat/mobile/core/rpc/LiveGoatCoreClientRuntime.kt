@@ -136,6 +136,7 @@ internal class LiveGoatCoreClientRuntime(
         onPhoneHelloConnected = ::handlePhoneHelloConnected,
         onFleetUpdated = ::rebuildHostList,
         onThreadReset = { scopedId -> oldestLoadedSeqByThread.remove(scopedId) },
+        pairedHostsProvider = allHostsProvider,
         clockMs = clockMs,
         coalesceScope = scope,
         coalesceYieldOnly = isTestDispatcher(ioDispatcher),
@@ -493,7 +494,15 @@ internal class LiveGoatCoreClientRuntime(
         cursor: String? = null,
     ): String? {
         val attached = resolveAttachedSocket(environmentId) ?: return null
-        val paramsStr = params?.toString()
+        val sanitizedParams = if (topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS && !cursor.isNullOrBlank()) {
+            LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
+                cursor = cursor,
+                existingParamsJson = params?.toString(),
+            )
+        } else {
+            params
+        }
+        val paramsStr = sanitizedParams?.toString()
         val registered = rpcCoordinator.registerSubscription(
             scopeId = scopeId,
             environmentId = attached.environmentId,

@@ -304,11 +304,20 @@ internal object LiveGoatCoreClientProjections {
         }
     }
 
+    fun canonicalizeMachineNodeId(
+        rawNodeId: String?,
+        localNodeIdToEnvId: Map<String, String>,
+    ): String? {
+        val trimmed = rawNodeId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return localNodeIdToEnvId[trimmed]?.trim()?.takeIf { it.isNotEmpty() } ?: trimmed
+    }
+
     fun parseDecisionItem(
         environmentId: String,
         envName: String,
         obj: JSONObject,
         nowMs: Long,
+        localNodeIdToEnvId: Map<String, String> = emptyMap(),
     ): Pair<InboxItem, InboxResolutionMeta>? {
         val itemId = obj.optString("id", "").trim()
         if (itemId.isEmpty()) return null
@@ -337,8 +346,14 @@ internal object LiveGoatCoreClientProjections {
         val approvalObj = pendingObj?.optJSONObject("approval")
         val hasApproval = approvalObj != null
         val machineObj = obj.optJSONObject("machine")
-        val remoteMachineNodeId = machineObj?.optNonNullString("nodeId")?.trim()?.takeIf { it.isNotEmpty() }
-        val remoteMachineName = machineObj?.optNonNullString("name")?.trim()?.takeIf { it.isNotEmpty() }
+        val rawRemoteMachineNodeId = machineObj?.optNonNullString("nodeId")?.trim()?.takeIf { it.isNotEmpty() }
+        val canonicalRemoteEnvId = canonicalizeMachineNodeId(rawRemoteMachineNodeId, localNodeIdToEnvId)
+        val remoteMachineNodeId = canonicalRemoteEnvId?.takeIf { it != environmentId }
+        val remoteMachineName = if (remoteMachineNodeId != null) {
+            machineObj?.optNonNullString("name")?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
 
         val kind = when {
             rawKind == "handoff" || rawKind == "secret" || rawKind == "signin" || rawKind == "resend" ->

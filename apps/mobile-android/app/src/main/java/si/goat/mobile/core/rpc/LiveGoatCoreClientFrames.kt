@@ -101,6 +101,7 @@ internal class LiveGoatCoreClientFrames(
     private val onPhoneHelloConnected: (String, String) -> Unit = { _, _ -> },
     private val onFleetUpdated: () -> Unit = {},
     private val onThreadReset: (String) -> Unit = {},
+    private val pairedHostsProvider: () -> List<si.goat.mobile.core.transport.PersistedPairedHost> = { emptyList() },
     private val clockMs: () -> Long,
     private val coalesceScope: CoroutineScope? = null,
     private val cardsPublishDebounceMs: Long = DEFAULT_CARDS_PUBLISH_DEBOUNCE_MS,
@@ -111,6 +112,7 @@ internal class LiveGoatCoreClientFrames(
     @Volatile var onArtifactFrame: ((String, JSONObject) -> Unit)? = null
     @Volatile var onRecordAttachmentThread: ((String, String, String) -> Unit)? = null
     @Volatile var onCardsCaughtUp: ((String) -> Unit)? = null
+    @Volatile var onEnvironmentDisconnectedCallback: ((String) -> Unit)? = null
     @Volatile var onPushTargetAvailable: ((String) -> Unit)? = null
     @Volatile var onAttentionFrame: ((String, String) -> Unit)? = null
     @Volatile var onCardsCursorUpdated: ((String, String) -> Unit)? = null
@@ -138,6 +140,7 @@ internal class LiveGoatCoreClientFrames(
         onFleetUpdated = onFleetUpdated,
         onCardsCaughtUpProvider = { onCardsCaughtUp },
         onCardsCursorUpdatedProvider = { onCardsCursorUpdated },
+        localNodeIdMapProvider = ::localNodeIdToEnvironmentIdSnapshot,
         clockMs = clockMs,
         coalesceScope = coalesceScope,
         cardsPublishDebounceMs = cardsPublishDebounceMs,
@@ -189,6 +192,26 @@ internal class LiveGoatCoreClientFrames(
     private val computerUseStateListeners = Collections.newSetFromMap(ConcurrentHashMap<(String, JSONObject) -> Unit, Boolean>())
     private val pushTargetsByEnv = ConcurrentHashMap<String, PhonePushTargetRecord>()
     private val phoneIdsByEnv = ConcurrentHashMap<String, String>()
+    private val localNodeIdToEnvId = ConcurrentHashMap<String, String>()
+
+    internal fun localNodeIdToEnvironmentIdSnapshot(): Map<String, String> {
+        val map = LinkedHashMap<String, String>(localNodeIdToEnvId.size + 8)
+        for (host in pairedHostsProvider()) {
+            if (host.environmentId.isNotBlank()) {
+                map[host.environmentId] = host.environmentId
+                if (host.nodeId.isNotBlank()) map[host.nodeId] = host.environmentId
+                if (host.deviceId.isNotBlank()) map[host.deviceId] = host.environmentId
+            }
+        }
+        for (machine in fleetState.allMachines()) {
+            if (machine.isLocalHub && machine.hubEnvironmentId.isNotBlank()) {
+                if (machine.nodeId.isNotBlank()) map[machine.nodeId] = machine.hubEnvironmentId
+                if (machine.penNodeId.isNotBlank()) map[machine.penNodeId] = machine.hubEnvironmentId
+            }
+        }
+        map.putAll(localNodeIdToEnvId)
+        return map
+    }
 
     private data class PendingInboxParts(
         val snapshotId: String,
@@ -204,7 +227,10 @@ internal class LiveGoatCoreClientFrames(
         cardsStore.cardPagesFor(environmentId, projectKey)
     fun markThreadVisitedLocally(scopedId: String, visitedAtEpochMs: Long) =
         cardsStore.markThreadVisitedLocally(scopedId, visitedAtEpochMs)
-    fun onEnvironmentDisconnected(environmentId: String) = cardsStore.onEnvironmentDisconnected(environmentId)
+    fun onEnvironmentDisconnected(environmentId: String) {
+        cardsStore.onEnvironmentDisconnected(environmentId)
+        onEnvironmentDisconnectedCallback?.invoke(environmentId)
+    }
     fun projectsForEnvironment(environmentId: String): List<LiveProjectRecord> =
         cardsStore.projectsForEnvironment(environmentId)
     fun allProjects(): List<Pair<String, LiveProjectRecord>> = cardsStore.allProjects()
@@ -321,6 +347,7 @@ internal class LiveGoatCoreClientFrames(
         terminalState.clearEnvironment(environmentId)
         pushTargetsByEnv.remove(environmentId)
         phoneIdsByEnv.remove(environmentId)
+        localNodeIdToEnvId.entries.removeAll { it.value == environmentId }
         notifyPreviewEnvironmentDisconnected(environmentId)
         cardsStore.flushCardsNow(forceIfDirtyOnly = true)
         publishInbox()
@@ -439,6 +466,12 @@ internal class LiveGoatCoreClientFrames(
 
     private fun handlePhoneHello(environmentId: String, socketId: String, root: JSONObject) {
         val reportedEnv = root.optNullableString("environmentId")?.trim().orEmpty()
+        val helloNodeId = root.optJSONObject("hello")?.optNullableString("nodeId")?.trim().orEmpty()
+        if (environmentId.isNotBlank()) {
+            localNodeIdToEnvId[environmentId] = environmentId
+            if (reportedEnv.isNotEmpty()) localNodeIdToEnvId[reportedEnv] = environmentId
+            if (helloNodeId.isNotEmpty()) localNodeIdToEnvId[helloNodeId] = environmentId
+        }
         val label = root.optNullableString("label")?.trim().orEmpty()
         val phoneId = root.optNullableString("phoneId")?.trim().orEmpty()
         if (phoneId.isNotEmpty()) phoneIdsByEnv[environmentId] = phoneId
@@ -512,8 +545,12 @@ internal class LiveGoatCoreClientFrames(
         )
     }
 
-    private fun resolveFrameScopeEnv(transportEnvId: String, root: JSONObject): String =
-        root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { transportEnvId }
+    private fun resolveFrameScopeEnv(transportEnvId: String, root: JSONObject): String {
+        val raw = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
+        if (raw.isEmpty()) return transportEnvId
+        return LiveGoatCoreClientProjections.canonicalizeMachineNodeId(raw, localNodeIdToEnvironmentIdSnapshot())
+            ?: transportEnvId
+    }
 
     private fun handleInboxFrame(environmentId: String, root: JSONObject) {
         val itemsArr = root.optJSONArray("items") ?: JSONArray()
@@ -553,11 +590,18 @@ internal class LiveGoatCoreClientFrames(
             ?: workspaceFlow.value.activeEnvironmentName
             ?: environmentId
         val nowMs = clockMs()
+        val localNodeMap = localNodeIdToEnvironmentIdSnapshot()
         val projected = ArrayList<InboxItem>(completedItems.size)
         val metas = ArrayList<InboxResolutionMeta>(completedItems.size)
         for (obj in completedItems) {
             if (obj.optString("status", "open").lowercase() != "open") continue
-            val (item, meta) = LiveGoatCoreClientProjections.parseDecisionItem(environmentId, envName, obj, nowMs) ?: continue
+            val (item, meta) = LiveGoatCoreClientProjections.parseDecisionItem(
+                environmentId = environmentId,
+                envName = envName,
+                obj = obj,
+                nowMs = nowMs,
+                localNodeIdToEnvId = localNodeMap,
+            ) ?: continue
             projected.add(item)
             metas.add(meta)
         }

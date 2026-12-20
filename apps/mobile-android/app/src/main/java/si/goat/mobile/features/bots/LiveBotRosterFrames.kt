@@ -208,6 +208,12 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             return
         }
         val sub = frame.string("subId") ?: return
+        // Ignore one-shot card pagination subIds so list/page reads never hijack the main bot subscription.
+        if (sub.startsWith("sub-ws:cards:list:") || sub.startsWith("sub-ws:cards:page:") ||
+            sub.startsWith("ws:cards:list:") || sub.startsWith("ws:cards:page:")
+        ) {
+            return
+        }
         if (current.subscription != null && sub != current.subscription && type != "cards_reset") return
         val state = current.copy(subscription = sub)
         val next = when (type) {
@@ -230,7 +236,8 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             "error" -> if (current.subscription == sub) state.failed() else return
             else -> return
         }
-        val affectsWorkspace = next.ready || current.ready || id in summariesByMachine
+        val hasPublishableBots = next.ready || (next.profiles.isNotEmpty() && next.error == null && !next.resetAfterReady)
+        val affectsWorkspace = hasPublishableBots || current.ready || id in summariesByMachine
         publish(id, next, workspaceChanged = affectsWorkspace)
     }
 
@@ -238,8 +245,9 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
         val all = if (next == null) machines.value - id else machines.value + (id to next)
         machines.value = all
         if (!workspaceChanged) return
-        if (next != null && next.ready) {
-            summariesByMachine[id] = buildMachineSummaries(id, next)
+        val hasPublishableBots = next != null && (next.ready || (next.profiles.isNotEmpty() && next.error == null && !next.resetAfterReady))
+        if (hasPublishableBots) {
+            summariesByMachine[id] = buildMachineSummaries(id, next!!)
         } else {
             summariesByMachine.remove(id)
         }

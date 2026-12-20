@@ -301,9 +301,29 @@ internal class LiveBotRoster(
         }
     }
 
+    private fun hasAvailableBots(hostId: String, states: Map<String, BotMachine>): Boolean {
+        val st = states[hostId]
+        if (st != null && st.error == null && !st.resetAfterReady && (st.ready || st.profiles.isNotEmpty())) {
+            return true
+        }
+        return persistence.load(hostId) != null
+    }
+
     private fun snapshot(id: String?, ws: WorkspaceSnapshot, states: Map<String, BotMachine>): BotRosterSnapshot {
-        val host = if (id != null) ws.hosts.find { it.id == id }
-            else ws.hosts.find { it.isActive } ?: ws.hosts.singleOrNull()
+        val host = if (id != null) {
+            ws.hosts.find { it.id == id }
+        } else {
+            val active = ws.hosts.find { it.isActive }
+            // Never let 1 slow/offline active peer out of 20 trap the default Bots tab when another
+            // connected host already has bots ready or arrived.
+            when {
+                active != null && (active.authExpired || (active.isOnline && hasAvailableBots(active.id, states))) -> active
+                else -> ws.hosts.firstOrNull { !it.authExpired && it.isOnline && hasAvailableBots(it.id, states) }
+                    ?: active
+                    ?: ws.hosts.firstOrNull { !it.authExpired && it.isOnline }
+                    ?: ws.hosts.singleOrNull()
+            }
+        }
         if (host == null) return BotRosterSnapshot(catalogLoading = ws.isLoading)
         val state = states[host.id]
         val base = BotRosterSnapshot(environmentId = host.id, computerLabel = host.name, canRetry = paired(host.id))
@@ -335,17 +355,21 @@ internal class LiveBotRoster(
                 persistence.clear(host.id)
                 return base.copy(connected = true, reading = true)
             }
-            if (cached != null) {
-                return base.copy(
-                    entries = cached.entries,
-                    phase = BotRosterPhase.READY,
-                    connected = true,
-                    reading = true,
-                    supportsMembers = true,
-                    canCreate = false,
-                )
+            // Once bot_changed frames arrive from a connected host, surface them immediately instead
+            // of trapping the Bots tab on "Syncing..." while cards_caught_up waits on slow remote peers.
+            if (state.profiles.isEmpty()) {
+                if (cached != null) {
+                    return base.copy(
+                        entries = cached.entries,
+                        phase = BotRosterPhase.READY,
+                        connected = true,
+                        reading = true,
+                        supportsMembers = true,
+                        canCreate = false,
+                    )
+                }
+                return base.copy(connected = true, reading = true)
             }
-            return base.copy(connected = true, reading = true)
         }
         val profiles = state.profiles.values
         if (profiles.isEmpty() && !state.didReset && cached != null) {
@@ -389,13 +413,14 @@ internal class LiveBotRoster(
         }
         if (entries.isNotEmpty()) {
             persistence.save(host.id, host.name, entries, debounceScope = runtime.scope)
-        } else if (state.didReset) {
+        } else if (state.didReset && state.ready) {
             persistence.clear(host.id)
         }
         return base.copy(
             entries = entries,
             phase = BotRosterPhase.READY,
             connected = true,
+            reading = !state.ready,
             supportsMembers = true,
             canCreate = paired(host.id) && writable(state),
         )

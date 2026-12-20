@@ -237,6 +237,18 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         var cardsSubOk = false
         for (sub in replayed) {
             if (sub.scopeId.isNotBlank()) replayedScopes.add(sub.scopeId)
+            val isMainCardsScope = sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS &&
+                (sub.scopeId.isBlank() || sub.scopeId == "ws:cards:$id")
+            val effectiveCursor = if (isMainCardsScope) rt.frames.cardsCursorFor(id) else sub.cursor
+            val effectiveParamsJson = if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS) {
+                LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
+                    cursor = effectiveCursor,
+                    includeRemote = true,
+                    existingParamsJson = sub.paramsJson,
+                ).toString()
+            } else {
+                sub.paramsJson
+            }
             val dispatchedSubId = runCatching {
                 rt.bridge.subscribeStream(
                     scopeId = sub.scopeId.ifBlank { "${sub.topic}:$id" },
@@ -244,8 +256,8 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                     socketId = attached.socketId,
                     attachmentEpoch = attached.attachmentEpoch,
                     topic = sub.topic,
-                    paramsJson = sub.paramsJson,
-                    cursor = sub.cursor,
+                    paramsJson = effectiveParamsJson,
+                    cursor = effectiveCursor,
                     sendViaPen = true,
                 ).subscriptionId?.takeIf { it.isNotBlank() } ?: sub.subscriptionId ?: sub.scopeId
             }.getOrNull()
@@ -260,12 +272,16 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             }
         }
         if ("ws:cards:$id" !in replayedScopes) {
+            val savedCursor = rt.frames.cardsCursorFor(id)
             cardsSubOk = rt.subscribeOnHost(
                 scopeId = "ws:cards:$id",
                 environmentId = id,
                 topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
-                params = JSONObject().put("includeRemote", true),
-                cursor = rt.frames.cardsCursorFor(id),
+                params = LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
+                    cursor = savedCursor,
+                    includeRemote = true,
+                ),
+                cursor = savedCursor,
             ) || cardsSubOk
         }
         for ((prefix, topic) in INITIAL_HOST_TOPICS) {

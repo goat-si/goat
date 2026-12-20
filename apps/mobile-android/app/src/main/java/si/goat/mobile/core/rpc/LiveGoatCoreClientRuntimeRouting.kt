@@ -133,6 +133,40 @@ internal object LiveGoatCoreClientRuntimeRouting {
         rt.reconnect.retryOfflineHostsImmediately(reason)
     }
 
+    /**
+     * Builds canonical `subscribe_cards` params matching RN `shellMethod.ts:852-857` and Rust
+     * `crates/goat2-host-ws/src/ws/connection/dispatch.rs:39`:
+     * - When `cursor` (`after`) is null/blank: sends bounded `projectPage: {"kind":"initial","sort":"settled","launchChildren":true}`
+     *   (unless an explicit page request like `next`/`list` is already present in [existingParamsJson]).
+     * - When `cursor` is non-null: ALWAYS strips `projectPage` so the host never rejects the frame with `bad_frame`.
+     */
+    fun buildSubscribeCardsParams(
+        cursor: String?,
+        includeRemote: Boolean = true,
+        existingParamsJson: String? = null,
+    ): JSONObject {
+        val obj = existingParamsJson?.takeIf { it.isNotBlank() }?.let {
+            runCatching { JSONObject(it) }.getOrNull()
+        } ?: JSONObject()
+        if (!obj.has("includeRemote")) {
+            obj.put("includeRemote", includeRemote)
+        }
+        if (cursor.isNullOrBlank()) {
+            if (!obj.has("projectPage")) {
+                obj.put(
+                    "projectPage",
+                    JSONObject()
+                        .put("kind", "initial")
+                        .put("sort", "settled")
+                        .put("launchChildren", true),
+                )
+            }
+        } else {
+            obj.remove("projectPage")
+        }
+        return obj
+    }
+
     fun loadNextCardPage(
         rt: LiveGoatCoreClientRuntime,
         environmentId: String? = null,
