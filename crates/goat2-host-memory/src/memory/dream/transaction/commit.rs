@@ -8,7 +8,15 @@ impl MemoryDreamEngine {
         run: DreamRun,
         stage: Gated,
     ) -> Result<TransactionalDreamResult, MemoryError> {
+        run.verify_bindings(
+            stage
+                .gated_plans
+                .iter()
+                .chain(&stage.deferred_relocation_plans),
+            &stage.pending_l1_list,
+        )?;
         let DreamRun {
+            agentic_bindings: _,
             policy_generation,
             run_id,
             ts_str,
@@ -24,8 +32,6 @@ impl MemoryDreamEngine {
             bounded,
             reached_tail,
             tombstones,
-            agentic_failed_at_runtime,
-            agentic_attempted_for_migration,
             entry_target_paths,
             facts_extracted,
             deferred_entry_ids,
@@ -274,6 +280,9 @@ impl MemoryDreamEngine {
                     if matches!(meta.path.as_str(), "MEMORY.md" | "USER.md" | "TAXONOMY.md")
                         || meta.path.starts_with("episodic/")
                         || deferred_paths.contains(&meta.path)
+                        || !deferred_paths
+                            .iter()
+                            .any(|p| agentic::same_scope(p, &meta.path))
                     {
                         continue;
                     }
@@ -294,12 +303,13 @@ impl MemoryDreamEngine {
             for plan in deferred_relocation_plans {
                 let mut preserved = BTreeSet::new();
                 for (other_path, claims) in &verified_on_disk_by_path {
-                    if other_path != &plan.path {
+                    if other_path != &plan.path && agentic::same_scope(&plan.path, other_path) {
                         preserved.extend(claims.iter().cloned());
                     }
                 }
                 let cleanup_b = CleanupGateOptions {
-                    allow_broken_fragments: needs_cleanup_migration,
+                    allow_broken_fragments: needs_cleanup_migration
+                        && !plan.path.starts_with("projects/"),
                     cross_file_preserved_claims: Some(&preserved),
                 };
                 if let Err(trust_err) = MemoryTrustGate::validate_edit(
@@ -429,6 +439,7 @@ impl MemoryDreamEngine {
                     for meta in files {
                         if matches!(meta.path.as_str(), "MEMORY.md" | "USER.md" | "TAXONOMY.md")
                             || meta.path.starts_with("episodic/")
+                            || meta.path.starts_with("projects/")
                         {
                             continue;
                         }
@@ -619,29 +630,17 @@ impl MemoryDreamEngine {
             let had_agentic_rejections = agentic_telemetry
                 .as_ref()
                 .is_some_and(AgenticRunTelemetry::has_rejections_or_errors);
-            let agentic_migration_ok =
-                !agentic_attempted_for_migration || executed_mode == "agentic";
-            if needs_cleanup_migration
-                && skipped_paths.is_empty()
-                && agentic_migration_ok
-                && !had_agentic_rejections
-            {
+            if needs_cleanup_migration && skipped_paths.is_empty() && !had_agentic_rejections {
                 cursor.cleanup_migration_version = DREAM_CLEANUP_MIGRATION_VERSION;
             }
             if needs_zero_edit_recovery {
                 cursor.zero_edit_recovery_version = DREAM_ZERO_EDIT_RECOVERY_VERSION;
             }
-            // Protect `.dream/cursor.json` from silent data loss:
-            // When 0 edits were committed/staged AND there were tool rejections, permission
-            // denials, gate denials, conflicts, or a runtime agentic failure falling back to 0-edit
-            // Tier 0, do NOT mark newly scanned episodic entries as consumed.
-            let no_edits_produced = file_changes.is_empty() && pending_l1_list.is_empty();
-            let block_cursor_consumption = no_edits_produced
-                && ((executed_mode == "agentic"
-                    && (had_agentic_rejections
-                        || !conflicts.is_empty()
-                        || !skipped_paths.is_empty()))
-                    || agentic_failed_at_runtime);
+            // Rejections with no accepted edits must leave the evidence retryable.
+            let block_cursor_consumption = file_changes.is_empty()
+                && pending_l1_list.is_empty()
+                && executed_mode == "agentic"
+                && (had_agentic_rejections || !conflicts.is_empty() || !skipped_paths.is_empty());
             let mut consumed_count = 0usize;
             let mut unique_consumed_count = 0usize;
             if !block_cursor_consumption {

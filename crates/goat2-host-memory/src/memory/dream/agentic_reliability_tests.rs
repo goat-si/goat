@@ -289,6 +289,7 @@ async fn one_time_zero_edit_recovery_requeues_recent_entries_idempotently() {
         .run_transactional_dream_at(
             TransactionalDreamOptions {
                 force: true,
+                model_policy: Some(DreamModelPolicy::DeterministicOnly),
                 require_l1_approval: false,
                 ..Default::default()
             },
@@ -306,6 +307,7 @@ async fn one_time_zero_edit_recovery_requeues_recent_entries_idempotently() {
         .run_transactional_dream_at(
             TransactionalDreamOptions {
                 force: true,
+                model_policy: Some(DreamModelPolicy::DeterministicOnly),
                 require_l1_approval: false,
                 ..Default::default()
             },
@@ -569,8 +571,17 @@ async fn live_fallback_first_completed_session_is_due() {
         .run_transactional_dream_now(Default::default())
         .await
         .unwrap();
-    assert_eq!(out.entries_consumed, 1);
+    assert_eq!(out.report.status, MemoryDreamStatus::Failed);
+    assert_eq!(out.entries_consumed, 0);
     assert_eq!(runner.calls.lock().unwrap().len(), 2);
+    assert_eq!(
+        svc.dream_engine()
+            .cursor_store()
+            .load()
+            .unwrap()
+            .completed_sessions_since_dream,
+        1
+    );
 }
 
 #[tokio::test]

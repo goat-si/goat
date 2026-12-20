@@ -467,6 +467,7 @@ impl MemoryDreamEngine {
                 for meta in files {
                     if matches!(meta.path.as_str(), "MEMORY.md" | "USER.md" | "TAXONOMY.md")
                         || meta.path.starts_with("episodic/")
+                        || meta.path.starts_with("projects/")
                     {
                         continue;
                     }

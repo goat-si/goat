@@ -18,6 +18,7 @@ impl MemoryDreamEngine {
             mut pending_l1_list,
         } = stage;
 
+        run.verify_bindings(plans.iter(), &pending_l1_list)?;
         self.stage_tx.send_replace(Some(DreamStage::Gate));
         if self.cancel_flag.load(Ordering::SeqCst) {
             return Ok(cancelled_transactional_result(
@@ -83,7 +84,8 @@ impl MemoryDreamEngine {
                 continue;
             }
             let cleanup_phase_a = CleanupGateOptions {
-                allow_broken_fragments: needs_cleanup_migration,
+                allow_broken_fragments: needs_cleanup_migration
+                    && !plan.path.starts_with("projects/"),
                 cross_file_preserved_claims: None,
             };
             let phase_a_gate = validate_claim_level_diff_gate_with_cleanup(
@@ -239,22 +241,23 @@ impl MemoryDreamEngine {
         // has actually committed to disk!
         let allow_cross_file_relocation = needs_cleanup_migration || executed_mode == "agentic";
         if opts.dry_run && allow_cross_file_relocation && !deferred_relocation_plans.is_empty() {
-            let mut phase_a_claims = BTreeSet::new();
-            for p in &gated_plans {
-                if !p.is_l1 {
-                    for line in p.new_content.lines() {
-                        if is_bullet_line(line) {
-                            let norm = normalize_for_dedup(strip_bullet_metadata(line));
-                            if !norm.is_empty() {
-                                phase_a_claims.insert(norm);
+            for plan in deferred_relocation_plans.drain(..) {
+                let mut phase_a_claims = BTreeSet::new();
+                for p in &gated_plans {
+                    if !p.is_l1 && agentic::same_scope(&plan.path, &p.path) {
+                        for line in p.new_content.lines() {
+                            if is_bullet_line(line) {
+                                let norm = normalize_for_dedup(strip_bullet_metadata(line));
+                                if !norm.is_empty() {
+                                    phase_a_claims.insert(norm);
+                                }
                             }
                         }
                     }
                 }
-            }
-            for plan in deferred_relocation_plans.drain(..) {
                 let cleanup_b = CleanupGateOptions {
-                    allow_broken_fragments: needs_cleanup_migration,
+                    allow_broken_fragments: needs_cleanup_migration
+                        && !plan.path.starts_with("projects/"),
                     cross_file_preserved_claims: Some(&phase_a_claims),
                 };
                 if let Err(gate_err) = validate_claim_level_diff_gate_with_cleanup(
