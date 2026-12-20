@@ -66,7 +66,10 @@ data class ThreadPullRequestsUiState(
      * (useLinkedPullRequestActions.ts:44, WORKER-BRIEF & SLICE-files).
      */
     val canLink: Boolean
-        get() = environment?.connected == true && environment.canOperate && environment.linksThreads
+        get() = environment?.connected == true &&
+            environment.canOperate &&
+            environment.linksThreads &&
+            environment.canManageThreadLinks
 
     val canWatch: Boolean
         get() = environment?.connected == true && environment.canOperate && environment.canWatch

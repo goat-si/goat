@@ -2,14 +2,21 @@ package si.goat.mobile.features.notes
 
 import java.text.Normalizer
 import java.util.WeakHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
@@ -263,33 +270,64 @@ class NotesOutboxController(
         send: suspend (NoteWriteRequest) -> NoteDelivery,
         canSend: () -> Boolean,
         connectionGeneration: Int = 0,
-    ) = coroutineScope {
-        val existing: Deferred<Unit>? = flushMutex.withLock {
-            val running = flushingEnvs[environmentId]
-            if (running != null) {
-                requestedDuringFlush[environmentId] = maxOf(
-                    connectionGeneration,
-                    requestedDuringFlush[environmentId] ?: 0,
-                )
+    ) {
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            var existing: Deferred<Unit>? = null
+            coroutineScope {
+                var ownedDeferred: Deferred<Unit>? = null
+                flushMutex.withLock {
+                    val running = flushingEnvs[environmentId]
+                    if (running != null && running.isActive) {
+                        requestedDuringFlush[environmentId] = maxOf(
+                            connectionGeneration,
+                            requestedDuringFlush[environmentId] ?: 0,
+                        )
+                        existing = running
+                    } else {
+                        if (running != null) {
+                            flushingEnvs.remove(environmentId)
+                            requestedDuringFlush.remove(environmentId)
+                        }
+                        val created = async(start = CoroutineStart.LAZY) {
+                            runFlushLoop(environmentId, send, canSend)
+                        }
+                        flushingEnvs[environmentId] = created
+                        ownedDeferred = created
+                    }
+                }
+                val activeOwned = ownedDeferred
+                if (activeOwned != null) {
+                    try {
+                        activeOwned.start()
+                        activeOwned.await()
+                    } finally {
+                        withContext(NonCancellable) {
+                            flushMutex.withLock {
+                                if (flushingEnvs[environmentId] === activeOwned) {
+                                    flushingEnvs.remove(environmentId)
+                                    requestedDuringFlush.remove(environmentId)
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            running
-        }
-        if (existing != null) {
-            existing.await()
-            return@coroutineScope
-        }
-        val deferred = async {
-            runFlushLoop(environmentId, send, canSend)
-        }
-        flushMutex.withLock {
-            flushingEnvs[environmentId] = deferred
-        }
-        try {
-            deferred.await()
-        } finally {
-            flushMutex.withLock {
-                flushingEnvs.remove(environmentId)
-                requestedDuringFlush.remove(environmentId)
+            val waited = existing ?: return
+            try {
+                waited.await()
+                return
+            } catch (ce: CancellationException) {
+                if (!currentCoroutineContext().isActive) throw ce
+                // The prior flusher's scope cancelled while this caller is still active: clean up and retry.
+                withContext(NonCancellable) {
+                    flushMutex.withLock {
+                        if (flushingEnvs[environmentId] === waited) {
+                            flushingEnvs.remove(environmentId)
+                            requestedDuringFlush.remove(environmentId)
+                        }
+                    }
+                }
             }
         }
     }
@@ -312,7 +350,7 @@ class NotesOutboxController(
             val requested = generation != null && generation !in replayedGenerations
             val changed = writeMutex.withLock { environmentId in changedDuringFlush }
             if (!changed && !requested) break
-            if (requested && generation != null) replayedGenerations.add(generation)
+            if (requested) replayedGenerations.add(generation!!)
         } while (canSend())
     }
 
@@ -353,6 +391,14 @@ class NotesOutboxController(
             }
             val delivery = try {
                 send(noteWriteInput(sent))
+            } catch (ce: CancellationException) {
+                withContext(NonCancellable) {
+                    writeMutex.withLock {
+                        val row = findLocked(environmentId, sent.path)
+                        if (row != null) runCatching { replaceLocked(row, row.copy(inFlight = null)) }
+                    }
+                }
+                throw ce
             } catch (err: Throwable) {
                 NoteDelivery.Retry(
                     err.message?.takeIf { it.isNotBlank() }?.let(NotesText::Raw)

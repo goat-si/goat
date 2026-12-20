@@ -315,28 +315,28 @@ private fun PullRequestRowLabelPill(
     mutedColor: Color,
 ) {
     val labelColor = parseLabelHexColor(label.color)
-    val bgColor = labelColor?.copy(alpha = 0.14f) ?: GoatTheme.colors.groupedCard
+    val badge = si.goat.mobile.features.pullrequests.ui.pullRequestLabelBadgeColors(GoatTheme.colors, labelColor)
     Row(
         modifier = Modifier
             .widthIn(max = 152.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(bgColor)
+            .background(badge.background)
             .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (labelColor != null) {
+        if (badge.dot != null) {
             Box(
                 modifier = Modifier
                     .size(6.dp)
                     .clip(CircleShape)
-                    .background(labelColor),
+                    .background(badge.dot),
             )
         }
         Text(
             text = label.name,
             style = MaterialTheme.typography.labelMedium,
-            color = mutedColor,
+            color = badge.foreground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

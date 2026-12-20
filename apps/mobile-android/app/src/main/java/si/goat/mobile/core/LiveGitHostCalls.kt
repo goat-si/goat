@@ -2,6 +2,7 @@ package si.goat.mobile.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLDecoder
 import java.util.UUID
 
 /**
@@ -12,39 +13,121 @@ internal class LiveGitHostCalls(
     private val runtime: LiveGoatCoreClientRuntime,
 ) : GitHostCalls {
 
+    private data class DecodedThreadRoute(
+        val targetEnvId: String,
+        val remoteNodeId: String?,
+        val rawThreadId: String,
+    )
+
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
-    private fun resolveCwd(environmentId: String, threadId: String): String {
-        val scoped = HostScopedThreadId.format(environmentId, HostScopedThreadId.parse(threadId, environmentId).threadId)
-        val summary = runtime.workspaceFlow.value.threads.firstOrNull {
-            it.id == scoped || it.id == threadId
-        }
-        return summary?.threadCwd?.takeIf { it.isNotBlank() }
-            ?: summary?.workspaceRoot?.takeIf { it.isNotBlank() }
-            ?: "."
+    private fun isAbsoluteWorkspacePath(path: String?): Boolean {
+        val p = path?.trim().orEmpty()
+        if (p.isEmpty() || p == ".") return false
+        return p.startsWith("/") || (p.length >= 3 && p[0].isLetter() && p[1] == ':' && (p[2] == '\\' || p[2] == '/'))
     }
 
-    private fun rawThreadId(environmentId: String, threadId: String): String =
-        HostScopedThreadId.parse(threadId, environmentId).threadId
+    private fun decodeThreadRoute(environmentId: String, threadId: String): DecodedThreadRoute {
+        val parsed = HostScopedThreadId.parse(threadId, environmentId)
+        val raw = parsed.threadId
+        if (raw.startsWith(REMOTE_THREAD_PREFIX)) {
+            val rest = raw.removePrefix(REMOTE_THREAD_PREFIX)
+            val sep = rest.indexOf(':')
+            if (sep > 0 && sep < rest.lastIndex) {
+                val decodedNode = runCatching { URLDecoder.decode(rest.substring(0, sep), "UTF-8") }
+                    .getOrDefault(rest.substring(0, sep))
+                    .trim()
+                val innerTid = rest.substring(sep + 1)
+                if (decodedNode.isNotEmpty() && innerTid.isNotEmpty()) {
+                    return DecodedThreadRoute(
+                        targetEnvId = parsed.environmentId.ifBlank { decodedNode },
+                        remoteNodeId = decodedNode,
+                        rawThreadId = innerTid,
+                    )
+                }
+            }
+        }
+        val env = parsed.environmentId.ifBlank { environmentId }
+        return DecodedThreadRoute(targetEnvId = env, remoteNodeId = null, rawThreadId = raw)
+    }
+
+    private fun resolveTransportRoute(route: DecodedThreadRoute): Pair<String, JSONObject?> {
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(
+            targetEnvironmentId = route.targetEnvId,
+            remoteMachineNodeId = route.remoteNodeId,
+        )
+        return (transportEnv ?: route.targetEnvId) to machineRef
+    }
+
+    private fun resolveAbsoluteCwd(
+        environmentId: String,
+        threadId: String,
+        route: DecodedThreadRoute,
+        transportEnvId: String,
+    ): String? {
+        val scoped = HostScopedThreadId.format(route.targetEnvId, route.rawThreadId)
+        val summary = runtime.workspaceFlow.value.threads.firstOrNull { t ->
+            t.id == scoped ||
+                t.id == threadId ||
+                (HostScopedThreadId.parse(t.id, t.environmentId).threadId == route.rawThreadId &&
+                    (t.environmentId == route.targetEnvId || t.environmentId == environmentId || t.environmentId == route.remoteNodeId))
+        }
+        val directCwd = summary?.threadCwd?.trim()?.takeIf(::isAbsoluteWorkspacePath)
+            ?: summary?.workspaceRoot?.trim()?.takeIf(::isAbsoluteWorkspacePath)
+        if (directCwd != null) return directCwd
+        val envProjects = runtime.frames.projectsForEnvironment(route.targetEnvId).ifEmpty {
+            if (route.remoteNodeId == null) runtime.frames.projectsForEnvironment(transportEnvId) else emptyList()
+        }
+        val byProjectName = summary?.projectName?.takeIf { it.isNotBlank() }?.let { name ->
+            envProjects.firstOrNull { it.title == name }?.workspaceRoot?.trim()?.takeIf(::isAbsoluteWorkspacePath)
+        }
+        if (byProjectName != null) return byProjectName
+        return envProjects.firstOrNull()?.workspaceRoot?.trim()?.takeIf(::isAbsoluteWorkspacePath)
+    }
+
+    private suspend fun <T> runGitRpc(
+        environmentId: String,
+        threadId: String,
+        method: String,
+        requireCwd: Boolean = true,
+        buildParams: JSONObject.(rawTid: String, cwd: String?) -> Unit,
+        parse: (String) -> T,
+    ): CoreValueResult<T> {
+        val route = decodeThreadRoute(environmentId, threadId)
+        val (transportEnvId, machineRef) = resolveTransportRoute(route)
+        val cwd = if (requireCwd) {
+            resolveAbsoluteCwd(environmentId, threadId, route, transportEnvId)
+                ?: return CoreValueResult.Failure("Workspace root is unavailable for this thread.", isUnavailable = false)
+        } else {
+            null
+        }
+        val params = JSONObject().apply {
+            if (cwd != null) put("cwd", cwd)
+            buildParams(route.rawThreadId, cwd)
+            if (machineRef != null && !has("machine")) put("machine", machineRef)
+        }
+        return when (val res = runtime.performCanonicalRpc(transportEnvId, method, params, freshCid())) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> CoreValueResult.Success(parse(res.value))
+        }
+    }
 
     override suspend fun loadGitStatus(
         environmentId: String,
         threadId: String,
         refresh: Boolean,
-    ): CoreValueResult<GitThreadStatusSnapshot> {
-        val rawTid = rawThreadId(environmentId, threadId)
-        val params = JSONObject().apply {
-            put("cwd", resolveCwd(environmentId, threadId))
+    ): CoreValueResult<GitThreadStatusSnapshot> = runGitRpc(
+        environmentId = environmentId,
+        threadId = threadId,
+        method = METHOD_GIT_STATUS,
+        buildParams = { rawTid, _ ->
             if (rawTid.isNotEmpty()) put("threadId", rawTid)
             put("includeBranchChanges", true)
             put("includePr", true)
             if (refresh) put("refreshUpstream", true)
-        }
-        return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_GIT_STATUS, params, freshCid())) {
-            is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(parseGitStatus(res.value))
-        }
-    }
+        },
+        parse = ::parseGitStatus,
+    )
 
     override suspend fun listGitBranches(
         environmentId: String,
@@ -53,10 +136,11 @@ internal class LiveGitHostCalls(
         limit: Int,
         refKind: GitRefKind,
         refresh: Boolean,
-    ): CoreValueResult<GitBranchPage> {
-        val rawTid = rawThreadId(environmentId, threadId)
-        val params = JSONObject().apply {
-            put("cwd", resolveCwd(environmentId, threadId))
+    ): CoreValueResult<GitBranchPage> = runGitRpc(
+        environmentId = environmentId,
+        threadId = threadId,
+        method = METHOD_LIST_REFS,
+        buildParams = { rawTid, _ ->
             if (rawTid.isNotEmpty()) put("threadId", rawTid)
             cursor?.let { put("cursor", it) }
             put("limit", limit.coerceIn(1, 200))
@@ -69,148 +153,166 @@ internal class LiveGitHostCalls(
                 },
             )
             if (refresh) put("refresh", true)
-        }
-        return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_LIST_REFS, params, freshCid())) {
-            is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(parseBranchPage(res.value))
-        }
-    }
+        },
+        parse = ::parseBranchPage,
+    )
 
     override suspend fun runGitStackedAction(
         environmentId: String,
         threadId: String,
         request: GitStackedActionRequest,
-    ): CoreValueResult<GitStackedActionOutcome> {
-        val rawTid = rawThreadId(environmentId, threadId)
-        val params = JSONObject().apply {
-            put("cwd", resolveCwd(environmentId, threadId))
+    ): CoreValueResult<GitStackedActionOutcome> = runGitStackedActionWithPrOptions(
+        environmentId = environmentId,
+        threadId = threadId,
+        request = request,
+    )
+
+    internal suspend fun runGitStackedActionWithPrOptions(
+        environmentId: String,
+        threadId: String,
+        request: GitStackedActionRequest,
+        prTitle: String? = null,
+        prBody: String? = null,
+        prBaseBranch: String? = null,
+        prDraft: Boolean? = null,
+    ): CoreValueResult<GitStackedActionOutcome> = runGitRpc(
+        environmentId = environmentId,
+        threadId = threadId,
+        method = METHOD_GIT_RUN_ACTION,
+        buildParams = { rawTid, _ ->
             if (rawTid.isNotEmpty()) put("threadId", rawTid)
             put("action", request.action.wireValue)
-            request.commitMessage?.takeIf { it.isNotBlank() }?.let { put("commitMessage", it) }
+            request.commitMessage?.trim()?.takeIf { it.isNotEmpty() }?.let { put("commitMessage", it) }
             if (request.featureBranch) put("featureBranch", true)
             request.filePaths?.takeIf { it.isNotEmpty() }?.let { put("filePaths", JSONArray(it)) }
-        }
-        return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_GIT_RUN_ACTION, params, freshCid())) {
-            is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(parseStackedActionOutcome(res.value, request))
-        }
-    }
+            prTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { put("prTitle", it) }
+            prBody?.trim()?.takeIf { it.isNotEmpty() }?.let { put("prBody", it) }
+            prBaseBranch?.trim()?.takeIf { it.isNotEmpty() }?.let { put("prBaseBranch", it) }
+            prDraft?.let { put("prDraft", it) }
+        },
+        parse = { parseStackedActionOutcome(it, request) },
+    )
 
     override suspend fun pullGitBranch(
         environmentId: String,
         threadId: String,
-    ): CoreValueResult<GitPullOutcome> {
-        val rawTid = rawThreadId(environmentId, threadId)
-        val params = JSONObject().apply {
-            put("cwd", resolveCwd(environmentId, threadId))
+    ): CoreValueResult<GitPullOutcome> = runGitRpc(
+        environmentId = environmentId,
+        threadId = threadId,
+        method = METHOD_GIT_PULL,
+        buildParams = { rawTid, _ ->
             if (rawTid.isNotEmpty()) put("threadId", rawTid)
-        }
-        return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_GIT_PULL, params, freshCid())) {
-            is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> {
-                val outer = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val root = outer.optJSONObject("gitPull") ?: outer
-                val statusStr = root.optString("status", "pulled").lowercase()
-                val status = if (statusStr.contains("skip") || statusStr.contains("up_to_date")) {
-                    GitPullOutcomeStatus.SKIPPED_UP_TO_DATE
-                } else {
-                    GitPullOutcomeStatus.PULLED
-                }
-                val refName = root.optString("refName").ifBlank { root.optString("branch", "") }
-                val updated = (root.optJSONObject("statusSnapshot")
-                    ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) }
-                CoreValueResult.Success(GitPullOutcome(status = status, refName = refName, updatedStatus = updated))
+        },
+        parse = { raw ->
+            val outer = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+            val root = outer.optJSONObject("gitPull") ?: outer
+            val statusStr = root.optString("status", "pulled").lowercase()
+            val status = if (statusStr.contains("skip") || statusStr.contains("up_to_date")) {
+                GitPullOutcomeStatus.SKIPPED_UP_TO_DATE
+            } else {
+                GitPullOutcomeStatus.PULLED
             }
-        }
-    }
+            val refName = root.optString("refName").ifBlank { root.optString("branch", "") }
+            val updated = (root.optJSONObject("statusSnapshot")
+                ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) }
+            GitPullOutcome(status = status, refName = refName, updatedStatus = updated)
+        },
+    )
 
     override suspend fun switchGitBranch(
         environmentId: String,
         threadId: String,
         branchName: String,
-    ): CoreValueResult<GitBranchMutationOutcome> {
-        val rawTid = rawThreadId(environmentId, threadId)
-        val params = JSONObject().apply {
-            put("cwd", resolveCwd(environmentId, threadId))
+    ): CoreValueResult<GitBranchMutationOutcome> = runGitRpc(
+        environmentId = environmentId,
+        threadId = threadId,
+        method = METHOD_GIT_CHECKOUT_BRANCH,
+        buildParams = { rawTid, _ ->
             if (rawTid.isNotEmpty()) put("threadId", rawTid)
             put("branch", branchName)
-        }
-        return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_GIT_CHECKOUT_BRANCH, params, freshCid())) {
-            is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> {
-                val outer = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val root = outer.optJSONObject("gitCheckoutBranch") ?: outer
-                val updated = (root.optJSONObject("status")
-                    ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) }
-                CoreValueResult.Success(
-                    GitBranchMutationOutcome(
-                        refName = root.optString("branch").ifBlank { branchName },
-                        updatedStatus = updated,
-                    ),
-                )
-            }
-        }
-    }
+        },
+        parse = { raw ->
+            val outer = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+            val root = outer.optJSONObject("gitCheckoutBranch") ?: outer
+            val updated = (root.optJSONObject("status")
+                ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) }
+            GitBranchMutationOutcome(
+                refName = root.optString("branch").ifBlank { branchName },
+                updatedStatus = updated,
+            )
+        },
+    )
 
     override suspend fun createGitBranch(
         environmentId: String,
         threadId: String,
         branchName: String,
         switchRef: Boolean,
-    ): CoreValueResult<GitBranchMutationOutcome> {
-        val rawTid = rawThreadId(environmentId, threadId)
-        val params = JSONObject().apply {
-            put("cwd", resolveCwd(environmentId, threadId))
+    ): CoreValueResult<GitBranchMutationOutcome> = runGitRpc(
+        environmentId = environmentId,
+        threadId = threadId,
+        method = METHOD_GIT_CREATE_BRANCH,
+        buildParams = { rawTid, _ ->
             if (rawTid.isNotEmpty()) put("threadId", rawTid)
             put("branch", branchName)
             put("checkout", switchRef)
-        }
-        return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_GIT_CREATE_BRANCH, params, freshCid())) {
-            is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> {
-                val outer = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val root = outer.optJSONObject("gitCreateBranch") ?: outer
-                val updated = (root.optJSONObject("status")
-                    ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) }
-                CoreValueResult.Success(
-                    GitBranchMutationOutcome(
-                        refName = root.optString("branch").ifBlank { branchName },
-                        updatedStatus = updated,
-                    ),
-                )
-            }
-        }
-    }
+        },
+        parse = { raw ->
+            val outer = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+            val root = outer.optJSONObject("gitCreateBranch") ?: outer
+            val updated = (root.optJSONObject("status")
+                ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) }
+            GitBranchMutationOutcome(
+                refName = root.optString("branch").ifBlank { branchName },
+                updatedStatus = updated,
+            )
+        },
+    )
 
     override suspend fun createGitWorktree(
         environmentId: String,
         threadId: String,
         baseBranch: String,
         newBranch: String,
-    ): CoreValueResult<GitWorktreeMutationOutcome> {
-        val rawTid = rawThreadId(environmentId, threadId)
-        val params = JSONObject().apply {
+    ): CoreValueResult<GitWorktreeMutationOutcome> = runGitRpc(
+        environmentId = environmentId,
+        threadId = threadId,
+        method = METHOD_HANDOFF_WORKTREE,
+        requireCwd = false,
+        buildParams = { rawTid, _ ->
             put("threadId", rawTid)
             put("branch", newBranch)
             if (baseBranch.isNotBlank()) put("baseRef", baseBranch)
+        },
+        parse = { raw ->
+            val outer = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+            val root = outer.optJSONObject("worktreeHandoff") ?: outer
+            val path = root.optString("worktreePath").ifBlank { root.optString("path", "") }
+            val updated = (root.optJSONObject("status")
+                ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) }
+            GitWorktreeMutationOutcome(
+                branchName = root.optString("branch").ifBlank { newBranch },
+                worktreePath = path,
+                updatedStatus = updated,
+            )
+        },
+    )
+
+    internal fun subscribeVcsStatus(environmentId: String, threadId: String): String? {
+        val route = decodeThreadRoute(environmentId, threadId)
+        val (transportEnvId, machineRef) = resolveTransportRoute(route)
+        val cwd = resolveAbsoluteCwd(environmentId, threadId, route, transportEnvId) ?: return null
+        val params = JSONObject().apply {
+            put("cwd", cwd)
+            if (route.rawThreadId.isNotEmpty()) put("threadId", route.rawThreadId)
+            machineRef?.let { put("machine", it) }
         }
-        return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_HANDOFF_WORKTREE, params, freshCid())) {
-            is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> {
-                val outer = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val root = outer.optJSONObject("worktreeHandoff") ?: outer
-                val path = root.optString("worktreePath").ifBlank { root.optString("path", "") }
-                val updated = (root.optJSONObject("status")
-                    ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) }
-                CoreValueResult.Success(
-                    GitWorktreeMutationOutcome(
-                        branchName = root.optString("branch").ifBlank { newBranch },
-                        worktreePath = path,
-                        updatedStatus = updated,
-                    ),
-                )
-            }
-        }
+        return runtime.subscribeOnHostWithId(
+            scopeId = "vcs:${route.targetEnvId}:${route.rawThreadId}",
+            environmentId = transportEnvId,
+            topic = TOPIC_SUBSCRIBE_VCS_STATUS,
+            params = params,
+        )
     }
 
     private fun parseGitStatus(raw: String): GitThreadStatusSnapshot {
@@ -243,11 +345,21 @@ internal class LiveGitHostCalls(
         }
         val branch = obj.optString("refName").ifBlank { obj.optString("branch").ifBlank { null } }
         val scp = obj.optJSONObject("sourceControlProvider")
+        val providerKind = parseSourceControlProviderKind(scp?.optString("kind"))
         val repoHost = obj.optString("repositoryHost").ifBlank {
-            scp?.optString("host").orEmpty().ifBlank { null }
+            scp?.optString("host").orEmpty().ifBlank {
+                scp?.optString("baseUrl").orEmpty()
+                    .removePrefix("https://")
+                    .removePrefix("http://")
+                    .substringBefore('/')
+                    .ifBlank { null }
+            }
         }
         val repoName = obj.optString("repositoryName").ifBlank {
             scp?.optString("repository").orEmpty().ifBlank { null }
+        }
+        val resolvedWorktreePath = obj.optString("worktreePath").ifBlank {
+            wt?.optString("rootPath").orEmpty().ifBlank { null }
         }
         return GitThreadStatusSnapshot(
             isRepo = obj.optBoolean("isRepo", true),
@@ -265,12 +377,28 @@ internal class LiveGitHostCalls(
             ),
             workingTreeFiles = files,
             pr = pr,
+            sourceControlProviderKind = providerKind,
             cwd = obj.optString("cwd").ifBlank { null },
-            worktreePath = obj.optString("worktreePath").ifBlank { null },
+            worktreePath = resolvedWorktreePath,
             repositoryHost = repoHost,
             repositoryName = repoName,
         )
     }
+
+    private fun parseSourceControlProviderKind(raw: String?): GitSourceControlProviderKind =
+        when (raw?.trim()?.lowercase()?.replace('-', '_')) {
+            "github" -> GitSourceControlProviderKind.GITHUB
+            "gitlab" -> GitSourceControlProviderKind.GITLAB
+            "bitbucket" -> GitSourceControlProviderKind.BITBUCKET
+            "forgejo", "gitea" -> GitSourceControlProviderKind.FORGEJO
+            "azure_devops", "azuredevops" -> GitSourceControlProviderKind.AZURE_DEVOPS
+            "gitcafe" -> GitSourceControlProviderKind.GITCAFE
+            "cursor_origin", "cursororigin" -> GitSourceControlProviderKind.CURSOR_ORIGIN
+            "unknown" -> GitSourceControlProviderKind.UNKNOWN
+            "default" -> GitSourceControlProviderKind.DEFAULT
+            null, "" -> GitSourceControlProviderKind.GITHUB
+            else -> GitSourceControlProviderKind.UNKNOWN
+        }
 
     private fun parseBranchPage(raw: String): GitBranchPage {
         val outer = runCatching { JSONObject(raw) }.getOrNull() ?: return GitBranchPage(emptyList())
@@ -337,6 +465,8 @@ internal class LiveGitHostCalls(
     }
 
     companion object {
+        private const val REMOTE_THREAD_PREFIX = "goat2-remote:"
+        const val TOPIC_SUBSCRIBE_VCS_STATUS = "subscribe_vcs_status"
         const val METHOD_GIT_STATUS = "git_status"
         const val METHOD_LIST_REFS = "list_refs"
         const val METHOD_GIT_RUN_ACTION = "git_run_action"

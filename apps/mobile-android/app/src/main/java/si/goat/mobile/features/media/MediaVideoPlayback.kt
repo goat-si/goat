@@ -7,8 +7,8 @@ import java.io.InputStream
 import java.util.Locale
 import kotlin.math.max
 
-/** Matches RN `DEFAULT_VIDEO_CACHE_MAX_BYTES` (`apps/mobile/src/connection/penHttpTunnel.ts:50`). */
-internal const val MAX_VIDEO_CACHE_BYTES: Long = 96L * 1024L * 1024L
+/** Matches Rust `MAX_GENERATED_VIDEO_BYTES` (100 MiB). */
+internal const val MAX_VIDEO_CACHE_BYTES: Long = 100L * 1024L * 1024L
 internal const val MEDIA_VIDEO_CACHE_SUBDIR: String = "goat-media-video-cache"
 private const val VIDEO_STREAM_CHUNK_BYTES: Int = 64 * 1024
 private val SAFE_VIDEO_EXTENSIONS = setOf(".mp4", ".m4v", ".mov", ".webm", ".mkv", ".ogv")
