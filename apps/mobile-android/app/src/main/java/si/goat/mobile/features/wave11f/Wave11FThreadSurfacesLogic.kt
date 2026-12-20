@@ -17,10 +17,13 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 
-/** Menu entries in the Thread actions dropdown (RN ThreadHeader.tsx:55-88). */
+/** Menu entries in the Thread actions dropdown (RN ThreadHeader.tsx:55-96). */
 enum class Wave11FThreadActionId {
     BOARD,
+    COPY_THREAD,
     FIND_IN_THREAD,
+    OPEN_SIDE_CHAT,
+    COMPUTER_USE_HISTORY,
 }
 
 data class Wave11FThreadActionItem(
@@ -30,9 +33,7 @@ data class Wave11FThreadActionItem(
 )
 
 /**
- * Thread actions menu items for an open thread: Board with RN's subtitle when available
- * (RN ThreadHeader.tsx:55-59, lib/threadBoardEntry.ts:54-64) and Find in thread always
- * (RN ThreadHeader.tsx:62-76).
+ * Legacy 2-item subset retained for Wave 11F mount tests (`Wave11FThreadSurfacesTest`).
  */
 fun wave11fThreadActionItems(boardSummary: Wave11FBoardSummary?): List<Wave11FThreadActionItem> {
     val items = ArrayList<Wave11FThreadActionItem>(2)
@@ -51,6 +52,60 @@ fun wave11fThreadActionItems(boardSummary: Wave11FBoardSummary?): List<Wave11FTh
             title = Wave11FText.Res(R.string.w11f_find_in_thread),
         ),
     )
+    return items
+}
+
+/**
+ * Full RN Thread actions menu items in RN order (`ThreadHeader.tsx:55-96`, Screenshot 8):
+ * Board (when available) -> Copy thread -> Find in thread -> Open side chat (when enabled) ->
+ * Computer use history (when available).
+ */
+fun wave11fThreadActionMenuItems(
+    boardSummary: Wave11FBoardSummary?,
+    includeCopyThread: Boolean = true,
+    includeSideChat: Boolean = true,
+    includeComputerUseHistory: Boolean = true,
+): List<Wave11FThreadActionItem> {
+    val items = ArrayList<Wave11FThreadActionItem>(5)
+    if (boardSummary != null) {
+        items.add(
+            Wave11FThreadActionItem(
+                id = Wave11FThreadActionId.BOARD,
+                title = Wave11FText.Res(R.string.w11f_board_title),
+                subtitleParts = boardMenuSubtitle(boardSummary.needsYou, boardSummary.active),
+            ),
+        )
+    }
+    if (includeCopyThread) {
+        items.add(
+            Wave11FThreadActionItem(
+                id = Wave11FThreadActionId.COPY_THREAD,
+                title = Wave11FText.Res(R.string.w11f_mount_copy_thread),
+            ),
+        )
+    }
+    items.add(
+        Wave11FThreadActionItem(
+            id = Wave11FThreadActionId.FIND_IN_THREAD,
+            title = Wave11FText.Res(R.string.w11f_find_in_thread),
+        ),
+    )
+    if (includeSideChat) {
+        items.add(
+            Wave11FThreadActionItem(
+                id = Wave11FThreadActionId.OPEN_SIDE_CHAT,
+                title = Wave11FText.Res(R.string.w11f_mount_open_side_chat),
+            ),
+        )
+    }
+    if (includeComputerUseHistory) {
+        items.add(
+            Wave11FThreadActionItem(
+                id = Wave11FThreadActionId.COMPUTER_USE_HISTORY,
+                title = Wave11FText.Res(R.string.w11f_mount_computer_use_history),
+            ),
+        )
+    }
     return items
 }
 

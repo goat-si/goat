@@ -10,6 +10,7 @@ enum class ThreadMessageKind(val wireName: String) {
     USER("user"),
     ASSISTANT("assistant"),
     TOOL("tool"),
+    SUBAGENT("subagent"),
     SYSTEM("system"),
     APPROVAL("approval"),
     ASK("ask"),
@@ -29,6 +30,44 @@ data class ToolCallPayload(
     val outputPreview: String,
     val status: ToolCallStatus,
     val durationLabel: String,
+    val exitCode: Int? = null,
+    val itemType: String = "",
+    val additions: Int? = null,
+    val deletions: Int? = null,
+    val isSevereError: Boolean = false,
+    val isUsageLimit: Boolean = false,
+    val errorLog: String? = null,
+)
+
+enum class SubagentRunStatus {
+    PENDING,
+    RUNNING,
+    WAITING,
+    IDLE,
+    COMPLETED,
+    FAILED,
+    CANCELLED,
+    INTERRUPTED,
+    ;
+
+    val isActive: Boolean
+        get() = this == PENDING || this == RUNNING || this == WAITING
+
+    val isTerminal: Boolean
+        get() = this == COMPLETED || this == FAILED || this == CANCELLED || this == INTERRUPTED
+}
+
+data class SubagentCallPayload(
+    val subagentId: String,
+    val title: String,
+    val status: SubagentRunStatus,
+    val providerId: String? = null,
+    val modelLabel: String? = null,
+    val detail: String? = null,
+    val durationLabel: String = "",
+    val startedAtEpochMs: Long? = null,
+    val completedAtEpochMs: Long? = null,
+    val childThreadId: String? = null,
 )
 
 data class DiffPayload(
@@ -159,6 +198,7 @@ data class ThreadFeedItem(
     val timestampLabel: String,
     val isStreaming: Boolean = false,
     val toolCall: ToolCallPayload? = null,
+    val subagent: SubagentCallPayload? = null,
     val diff: DiffPayload? = null,
     val approval: InlineApprovalPayload? = null,
     val ask: InlineAskPayload? = null,

@@ -2,21 +2,22 @@ package si.goat.mobile.ui.features.thread
 
 import si.goat.mobile.features.wave11f.Wave11FAutomationStripSlot
 import si.goat.mobile.features.wave11f.Wave11FBoardSheetHost
+import si.goat.mobile.features.wave11f.Wave11FComputerUseHistoryDialog
 import si.goat.mobile.features.wave11f.Wave11FDictationControl
 import si.goat.mobile.features.wave11f.Wave11FFeedOverlays
 import si.goat.mobile.features.wave11f.visiblePreviewChips
 import si.goat.mobile.features.wave11f.wave11fDictationActive
-
 import si.goat.mobile.features.wave11f.rememberWave11FThreadSurfaces
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -47,13 +48,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.features.agentawareness.SubagentFloatingCapsule
 import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
 import si.goat.mobile.features.composerattach.resolve
 import si.goat.mobile.features.git.GitActionProgressOverlay
-import si.goat.mobile.ui.components.GoatHeaderCircleButton
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.ui.components.GoatFeedbackBanner
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -101,9 +103,37 @@ fun ThreadDetailScreen(
     val feed by feedController.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val wave11f = rememberWave11FThreadSurfaces(coreClient, environmentId, rawId)
+    val boardBinding by wave11f.board.collectAsStateWithLifecycle()
+    LaunchedEffect(viewModel, boardBinding != null) {
+        viewModel.setHasBoard(boardBinding != null)
+    }
+    var showComputerUseHistory by remember(coreClient, threadKey) { mutableStateOf(false) }
+    val computerUseHistoryEntries = remember(state.items) {
+        state.items.asReversed().mapNotNull { item ->
+            if (item.toolCall == null) return@mapNotNull null
+            val glyph = resolveWorkLogGlyph(item)
+            if (glyph == WorkLogMicroGlyphKind.COMPUTER ||
+                glyph == WorkLogMicroGlyphKind.BROWSER ||
+                glyph == WorkLogMicroGlyphKind.PHONE
+            ) {
+                "${item.timestampLabel} · ${resolveWorkLogRowLabel(item, expanded = false)}"
+            } else {
+                null
+            }
+        }
+    }
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
     // Keyed strictly per (coreClient, threadId) so scroll position never bleeds across threads.
     val listState = remember(coreClient, threadKey) { LazyListState() }
+    var pendingRevealSubagents by remember(coreClient, threadKey) { mutableStateOf(false) }
+    LaunchedEffect(pendingRevealSubagents, feed.rows) {
+        if (!pendingRevealSubagents) return@LaunchedEffect
+        val idx = feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Subagents }
+        if (idx >= 0) {
+            pendingRevealSubagents = false
+            listState.animateScrollToItem(idx)
+        }
+    }
     val showJumpToBottom by remember(listState) {
         derivedStateOf { listState.canScrollBackward }
     }
@@ -142,7 +172,18 @@ fun ThreadDetailScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        ThreadRouteHeader(ref, state, workspace, feed.presentation, wave11f, onNavigateBack, destinations)
+        ThreadRouteHeader(
+            ref = ref,
+            state = state,
+            workspace = workspace,
+            presentation = feed.presentation,
+            surfaces = wave11f,
+            onBack = onNavigateBack,
+            destinations = destinations,
+            onCopyThreadFeedback = viewModel::showFeedback,
+            onOpenSideChat = viewModel::prepareSideChat,
+            onOpenComputerUseHistory = { showComputerUseHistory = true },
+        )
         Wave11FAutomationStripSlot(wave11f)
 
         val navigator = si.goat.mobile.navigation.LocalGoatNavigator.current
@@ -173,16 +214,48 @@ fun ThreadDetailScreen(
                     ),
                 )
 
-                if (showJumpToBottom) {
-                    JumpToBottomPill(
-                        onClick = {
-                            viewModel.markScrolledToBottom()
-                            uiScope.launch { listState.animateScrollToItem(0) }
-                        },
+                if (state.subagentPill != null || showJumpToBottom) {
+                    Row(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(16.dp),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (state.subagentPill != null) {
+                            SubagentFloatingCapsule(
+                                pill = state.subagentPill,
+                                statusLabel = null,
+                                stopAction = null,
+                                onOpenAgents = {
+                                    viewModel.revealLatestSubagents()
+                                    val immediateIdx = feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Subagents }
+                                    if (immediateIdx >= 0) {
+                                        uiScope.launch { listState.animateScrollToItem(immediateIdx) }
+                                    } else {
+                                        val latestSubagentRunId = state.items.firstOrNull { it.subagent != null }?.runId
+                                        val foldToExpand = feed.rows.asReversed()
+                                            .filterIsInstance<ThreadFeedRow.RunFold>()
+                                            .firstOrNull { !it.expanded && (latestSubagentRunId == null || it.fold.runId == latestSubagentRunId) }
+                                            ?: feed.rows.asReversed().filterIsInstance<ThreadFeedRow.RunFold>().firstOrNull { !it.expanded }
+                                        if (foldToExpand != null) {
+                                            pendingRevealSubagents = true
+                                            feedController.toggleRunFold(foldToExpand.fold.runId)
+                                        }
+                                    }
+                                },
+                                onStop = {},
+                            )
+                        }
+                        if (showJumpToBottom) {
+                            JumpToBottomPill(
+                                onClick = {
+                                    viewModel.markScrolledToBottom()
+                                    uiScope.launch { listState.animateScrollToItem(0) }
+                                },
+                            )
+                        }
+                    }
                 }
 
                 // RN ThreadRouteScreen.tsx:1220-1224 GitActionProgressOverlay: git actions report here after their sheet closes.
@@ -212,10 +285,17 @@ fun ThreadDetailScreen(
             )
         }
 
-        if (state.autocompleteSuggestions.isNotEmpty()) {
-            ComposerAutocompletePanel(
-                suggestions = state.autocompleteSuggestions,
-                onSelect = viewModel::applySuggestion,
+        val popover = state.popoverState
+        if (popover != null && popover.isVisible) {
+            ThreadComposerPopover(
+                state = popover,
+                onSelect = { row ->
+                    viewModel.selectPopoverRow(
+                        row = row,
+                        onOpenBoard = { wave11f.openBoard() },
+                    )
+                },
+                onDismiss = viewModel::dismissPopover,
             )
         }
 
@@ -262,6 +342,12 @@ fun ThreadDetailScreen(
         }
     }
     Wave11FBoardSheetHost(wave11f) // Hook for Wave 11F (N5-201): RN MobileBoardHost.tsx
+    if (showComputerUseHistory) {
+        Wave11FComputerUseHistoryDialog(
+            entries = computerUseHistoryEntries,
+            onDismiss = { showComputerUseHistory = false },
+        )
+    }
 }
 
 @Composable

@@ -6,7 +6,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.HostScopedThreadId
 import si.goat.mobile.core.ThreadSummary
@@ -81,19 +83,36 @@ internal fun ThreadRouteHeader(
     surfaces: Wave11FThreadSurfaces,
     onBack: (() -> Unit)?,
     destinations: ThreadChromeDestinations?,
+    onCopyThreadFeedback: ((String) -> Unit)? = null,
+    onOpenSideChat: (() -> Unit)? = null,
+    onOpenComputerUseHistory: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val haptics = LocalGoatHaptics.current
     val navigator = LocalGoatNavigator.current
+    val copiedLabel = stringResource(R.string.adaptive_copy_thread_success)
     val binding by surfaces.board.collectAsStateWithLifecycle()
     val summary = binding?.let { it.summary.collectAsStateWithLifecycle().value }
-    val chrome = headerProjection(ref, state, workspace, presentation == ThreadContentPresentation.Loading)
-    val title = threadHeaderTitle(state.title, chrome)
+    val baseChrome = headerProjection(ref, state, workspace, presentation == ThreadContentPresentation.Loading)
     val routes = destinations ?: ThreadChromeDestinations.routed(
-        navigator, ref, workspace.summaryFor(ref)?.threadCwd, chrome.projectTitle,
+        navigator, ref, workspace.summaryFor(ref)?.threadCwd, baseChrome.projectTitle,
     )
+    val resolvedSideChat = routes.openSideChat ?: onOpenSideChat
+    val resolvedComputerUseHistory = routes.openComputerUseHistory ?: onOpenComputerUseHistory
+    val chrome = baseChrome.copy(
+        sideChat = if (resolvedSideChat != null && baseChrome.sideChat is ThreadSideChatRole.MainThread) {
+            ThreadSideChatRole.MainThread(canOpen = true)
+        } else {
+            baseChrome.sideChat
+        },
+        canReadComputerUseHistory = baseChrome.canReadComputerUseHistory || resolvedComputerUseHistory != null,
+    )
+    val title = threadHeaderTitle(state.title, chrome)
     val copy: (() -> Unit)? = if (ref.environmentId.isBlank()) null else ({
-        if (writeThreadCopyTarget(context, resolveThreadCopyTarget(ref, title, null))) haptics.lightTap()
+        if (writeThreadCopyTarget(context, resolveThreadCopyTarget(ref, title, null))) {
+            haptics.lightTap()
+            onCopyThreadFeedback?.invoke(copiedLabel)
+        }
     })
     // N17-102. Use #6708's binding and single Board/Find hosts. Copy belongs between their menu entries.
     val actions = wave11fThreadActionItems(summary).map { item ->
@@ -105,7 +124,16 @@ internal fun ThreadRouteHeader(
             onClick = if (board) surfaces::openBoard else ({ surfaces.openFind() }),
         )
     }
-    val other = threadActionsMenuItems(chrome, routes.copy(copyThread = copy, openFind = null, openBoard = null))
+    val other = threadActionsMenuItems(
+        chrome,
+        routes.copy(
+            copyThread = copy,
+            openFind = null,
+            openBoard = null,
+            openSideChat = resolvedSideChat,
+            openComputerUseHistory = resolvedComputerUseHistory,
+        ),
+    )
     val menu = actions.filter { it.id == "board" } + other.filter { it.id == "copy-thread" } +
         actions.filter { it.id == "find-in-thread" } + other.filter { it.id != "copy-thread" }
     ThreadHeaderBar(

@@ -11,6 +11,8 @@ import si.goat.mobile.core.OutboxMessageItem
 import si.goat.mobile.core.SuggestionTrigger
 import si.goat.mobile.core.ThreadDetailSnapshot
 import si.goat.mobile.core.ThreadFeedItem
+import si.goat.mobile.core.ThreadRunBoundary
+import si.goat.mobile.features.agentawareness.SubagentPillSegment
 import java.util.concurrent.atomic.AtomicLong
 import si.goat.mobile.features.richcontent.markdown.RichBlock
 import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
@@ -46,6 +48,10 @@ data class ThreadDraftEntry(
     val isSending: Boolean = false,
     val sendReservationToken: Long = 0L,
     val nextAttachmentSeq: Int = 1,
+    val expandedToolCallIds: Set<String> = emptySet(),
+    val expandedRunFoldIds: Set<String> = emptySet(),
+    val expandedWorkGroupIds: Set<String> = emptySet(),
+    val expandedSubagentGroupIds: Set<String> = emptySet(),
     val inFlightActionTokens: Map<String, Long> = emptyMap(),
     val actionErrors: Map<String, String> = emptyMap(),
 ) {
@@ -56,6 +62,10 @@ data class ThreadDraftEntry(
         get() = !isSending &&
             draftText.isEmpty() &&
             attachments.isEmpty() &&
+            expandedToolCallIds.isEmpty() &&
+            expandedRunFoldIds.isEmpty() &&
+            expandedWorkGroupIds.isEmpty() &&
+            expandedSubagentGroupIds.isEmpty() &&
             inFlightActionTokens.isEmpty() &&
             actionErrors.isEmpty()
 }
@@ -257,6 +267,14 @@ data class ThreadUiState(
     val availableModels: List<ComposerModelOption> = emptyList(),
     val activeTrigger: ActiveTriggerQuery? = null,
     val autocompleteSuggestions: List<ComposerSuggestion> = emptyList(),
+    val popoverState: ComposerPopoverState? = null,
+    val expandedToolCallIds: Set<String> = emptySet(),
+    val expandedRunFoldIds: Set<String> = emptySet(),
+    val expandedWorkGroupIds: Set<String> = emptySet(),
+    val expandedSubagentGroupIds: Set<String> = emptySet(),
+    val runBoundaries: List<ThreadRunBoundary> = emptyList(),
+    val presentationRows: List<ThreadFeedPresentationRow> = emptyList(),
+    val subagentPill: SubagentPillSegment? = null,
     val showModelPickerSheet: Boolean = false,
     val showAttachPickerSheet: Boolean = false,
     val feedbackMessage: String? = null,

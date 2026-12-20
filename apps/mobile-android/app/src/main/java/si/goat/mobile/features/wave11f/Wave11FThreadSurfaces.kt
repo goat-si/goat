@@ -1,5 +1,8 @@
 package si.goat.mobile.features.wave11f
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,18 +16,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -38,6 +44,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,6 +73,10 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.adaptive.threadChipClipHtml
+import si.goat.mobile.ui.adaptive.threadChipReference
+import si.goat.mobile.ui.components.GoatMenu
+import si.goat.mobile.ui.components.GoatMenuAction
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -160,20 +171,65 @@ fun rememberWave11FThreadSurfaces(
 }
 
 /**
- * Header trailing actions menu (RN ThreadHeader.tsx:55-76,105-120): 48dp ellipsis IconButton
- * labelled "Thread actions" opening "Find in thread" (always for an open thread) and "Board" with
- * RN's subtitle while the thread's board is available.
+ * Header trailing actions menu (RN ThreadHeader.tsx:55-120, Screenshot 8): 48dp ellipsis
+ * IconButton labelled "Thread actions" opening a titled [GoatMenu] ("Thread actions") with Board
+ * (when available), Copy thread, Find in thread, Open side chat, and Computer use history.
  */
 @Composable
-fun Wave11FThreadActionsButton(surfaces: Wave11FThreadSurfaces) {
+fun Wave11FThreadActionsButton(
+    surfaces: Wave11FThreadSurfaces,
+    threadTitle: String = "",
+    onCopyThreadFeedback: ((String) -> Unit)? = null,
+    onOpenSideChat: (() -> Unit)? = null,
+    computerUseHistoryEntries: List<String> = emptyList(),
+) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
     val boardBinding by surfaces.board.collectAsStateWithLifecycle()
     val boardSummary = boardBinding?.let { binding ->
         val summary by binding.summary.collectAsStateWithLifecycle()
         summary
     }
-    val actions = wave11fThreadActionItems(boardSummary)
+    val actions = wave11fThreadActionMenuItems(
+        boardSummary = boardSummary,
+        includeCopyThread = true,
+        includeSideChat = onOpenSideChat != null,
+        includeComputerUseHistory = true,
+    )
     var expanded by remember(surfaces) { mutableStateOf(false) }
+    var showComputerUseHistory by remember(surfaces) { mutableStateOf(false) }
+    val copiedLabel = stringResource(R.string.adaptive_copy_thread_success)
+    val menuTitle = stringResource(R.string.w11f_mount_thread_actions)
+
+    val menuItems = actions.map { action ->
+        val title = action.title.resolve()
+        val subtitle = if (action.subtitleParts.isEmpty()) {
+            null
+        } else {
+            action.subtitleParts.map { it.resolve() }.joinToString(" · ")
+        }
+        GoatMenuAction(
+            id = action.id.name,
+            title = title,
+            subtitle = subtitle,
+            onClick = {
+                when (action.id) {
+                    Wave11FThreadActionId.BOARD -> surfaces.openBoard()
+                    Wave11FThreadActionId.COPY_THREAD -> {
+                        val ref = surfaces.threadRef
+                        val chipText = threadChipReference(ref, threadTitle.ifBlank { surfaces.threadId })
+                        val chipHtml = threadChipClipHtml(ref, threadTitle.ifBlank { surfaces.threadId })
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newHtmlText("GOAT thread", chipText, chipHtml))
+                        onCopyThreadFeedback?.invoke(copiedLabel)
+                    }
+                    Wave11FThreadActionId.FIND_IN_THREAD -> surfaces.openFind()
+                    Wave11FThreadActionId.OPEN_SIDE_CHAT -> onOpenSideChat?.invoke()
+                    Wave11FThreadActionId.COMPUTER_USE_HISTORY -> showComputerUseHistory = true
+                }
+            },
+        )
+    }
 
     Box {
         IconButton(
@@ -182,54 +238,79 @@ fun Wave11FThreadActionsButton(surfaces: Wave11FThreadSurfaces) {
         ) {
             Icon(
                 imageVector = Icons.Rounded.MoreHoriz,
-                contentDescription = stringResource(R.string.w11f_mount_thread_actions),
+                contentDescription = menuTitle,
                 tint = colors.foreground,
             )
         }
-        DropdownMenu(
+        GoatMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = colors.card,
-        ) {
-            for (action in actions) {
-                val subtitle = if (action.subtitleParts.isEmpty()) {
-                    null
-                } else {
-                    action.subtitleParts.map { it.resolve() }.joinToString(" · ")
-                }
-                DropdownMenuItem(
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = action.title.resolve(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!subtitle.isNullOrEmpty()) {
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.foregroundMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    },
-                    onClick = {
-                        expanded = false
-                        when (action.id) {
-                            Wave11FThreadActionId.BOARD -> surfaces.openBoard()
-                            Wave11FThreadActionId.FIND_IN_THREAD -> surfaces.openFind()
-                        }
-                    },
-                )
-            }
-        }
+            items = menuItems,
+            title = menuTitle,
+        )
     }
+
+    if (showComputerUseHistory) {
+        Wave11FComputerUseHistoryDialog(
+            entries = computerUseHistoryEntries,
+            onDismiss = { showComputerUseHistory = false },
+        )
+    }
+}
+
+@Composable
+fun Wave11FComputerUseHistoryDialog(
+    entries: List<String>,
+    onDismiss: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        title = {
+            Text(
+                text = stringResource(R.string.w11f_mount_computer_use_history),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.foreground,
+            )
+        },
+        text = {
+            if (entries.isEmpty()) {
+                Text(
+                    text = "No computer use actions recorded in this thread yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    entries.forEachIndexed { idx, entry ->
+                        Text(
+                            text = entry,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foreground,
+                        )
+                        if (idx < entries.lastIndex) {
+                            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+            ) {
+                Text("Close", color = colors.foreground)
+            }
+        },
+    )
 }
 
 /**

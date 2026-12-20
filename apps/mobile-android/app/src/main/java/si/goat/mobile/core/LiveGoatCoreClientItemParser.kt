@@ -64,6 +64,7 @@ internal object LiveGoatCoreClientItemParser {
                         outputPreview = text,
                         status = if (item.optBoolean("streaming", false)) ToolCallStatus.RUNNING else ToolCallStatus.SUCCEEDED,
                         durationLabel = durationLabel,
+                        itemType = "reasoning",
                     ),
                     runId = runId,
                     createdAtEpochMs = tsMs,
@@ -73,8 +74,14 @@ internal object LiveGoatCoreClientItemParser {
             "command_execution" -> {
                 val cmd = item.optNonNullString("input")
                 val out = item.optNonNullString("output")
+                val exitCode = if (item.has("exitCode") && !item.isNull("exitCode")) {
+                    item.optInt("exitCode", 0)
+                } else {
+                    null
+                }
                 val failed = item.optBoolean("outputIndicatesFailure", false) ||
-                    (item.has("exitCode") && !item.isNull("exitCode") && item.optInt("exitCode", 0) != 0)
+                    (exitCode != null && exitCode != 0) ||
+                    item.optNonNullString("status").lowercase() in setOf("failed", "error")
                 ThreadFeedItem(
                     id = id,
                     kind = ThreadMessageKind.TOOL,
@@ -88,11 +95,15 @@ internal object LiveGoatCoreClientItemParser {
                         outputPreview = out,
                         status = if (failed) ToolCallStatus.FAILED else ToolCallStatus.SUCCEEDED,
                         durationLabel = durationLabel,
+                        exitCode = exitCode,
+                        itemType = "command_execution",
                     ),
                     runId = runId,
                     createdAtEpochMs = tsMs,
                 )
             }
+            "subagent" -> parseSubagentItem(item, id, timestampLabel, durationLabel, runId, tsMs)
+            "error" -> parseErrorItem(item, id, timestampLabel, durationLabel, runId, tsMs)
             "file_change" -> {
                 val fileName = item.optNonNullString("fileName").ifBlank { "file" }
                 val diff = item.optNonNullString("diffStr")
@@ -214,6 +225,114 @@ internal object LiveGoatCoreClientItemParser {
                 outputPreview = outputPreview,
                 status = status,
                 durationLabel = durationLabel,
+                itemType = bodyType,
+            ),
+            runId = runId,
+            createdAtEpochMs = tsMs,
+        )
+    }
+
+    private fun parseSubagentItem(
+        item: JSONObject,
+        id: String,
+        timestampLabel: String,
+        durationLabel: String,
+        runId: String?,
+        tsMs: Long?,
+    ): ThreadFeedItem {
+        val subagentId = item.optNonNullString("subagentId").ifBlank { id }
+        val title = item.optNonNullString("title").trim()
+            .ifEmpty { item.optNonNullString("prompt").trim().lineSequence().firstOrNull().orEmpty().take(80) }
+            .ifEmpty { "Subagent" }
+        val rawStatus = item.optNonNullString("status").lowercase()
+        val status = when (rawStatus) {
+            "pending" -> SubagentRunStatus.PENDING
+            "running", "in_progress", "working" -> SubagentRunStatus.RUNNING
+            "waiting" -> SubagentRunStatus.WAITING
+            "idle" -> SubagentRunStatus.IDLE
+            "failed", "error" -> SubagentRunStatus.FAILED
+            "cancelled", "canceled" -> SubagentRunStatus.CANCELLED
+            "interrupted" -> SubagentRunStatus.INTERRUPTED
+            else -> SubagentRunStatus.COMPLETED
+        }
+        val startedMs = LiveGoatCoreClientProjections.parseRfc3339Ms(item.optNonNullString("startedAt"))
+            ?: item.optLong("startedAtMs", 0L).takeIf { it > 0L }
+        val completedMs = LiveGoatCoreClientProjections.parseRfc3339Ms(item.optNonNullString("completedAt"))
+            ?: item.optLong("completedAtMs", 0L).takeIf { it > 0L }
+        val computedDuration = when {
+            startedMs != null && completedMs != null && completedMs > startedMs ->
+                LiveGoatCoreClientFeedParser.formatWorkLogDurationMs(completedMs - startedMs)
+            durationLabel.isNotEmpty() -> durationLabel
+            else -> ""
+        }
+        val provider = item.optNonNullString("driver").ifBlank {
+            item.optNonNullString("providerInstanceId").ifBlank { null }
+        }
+        val modelLabel = item.optNonNullString("model").ifBlank {
+            item.optJSONObject("modelSelection")?.optNonNullString("model").orEmpty().ifBlank { null }
+        }
+        val detail = item.optNonNullString("result").trim()
+            .ifEmpty { item.optNonNullString("progress").trim() }
+            .ifEmpty { null }
+        val childThreadId = item.optNonNullString("childThreadId").trim().ifEmpty { null }
+        return ThreadFeedItem(
+            id = id,
+            kind = ThreadMessageKind.SUBAGENT,
+            authorLabel = title,
+            body = "",
+            timestampLabel = timestampLabel,
+            subagent = SubagentCallPayload(
+                subagentId = subagentId,
+                title = title,
+                status = status,
+                providerId = provider,
+                modelLabel = modelLabel,
+                detail = detail,
+                durationLabel = computedDuration,
+                startedAtEpochMs = startedMs,
+                completedAtEpochMs = completedMs,
+                childThreadId = childThreadId,
+            ),
+            runId = runId,
+            createdAtEpochMs = tsMs,
+        )
+    }
+
+    private fun parseErrorItem(
+        item: JSONObject,
+        id: String,
+        timestampLabel: String,
+        durationLabel: String,
+        runId: String?,
+        tsMs: Long?,
+    ): ThreadFeedItem? {
+        val failure = item.optJSONObject("failure")
+        val failureClass = failure?.optNonNullString("class").orEmpty().lowercase()
+        val message = failure?.optNonNullString("message").orEmpty().trim()
+            .ifEmpty { item.optNonNullString("message").trim() }
+            .ifEmpty { item.optNonNullString("text").trim() }
+        val log = failure?.optNonNullString("log").orEmpty().trim().ifEmpty { null }
+        val isUsageLimit = failureClass == "usage_limit"
+        val isFailed = item.optNonNullString("status").lowercase() in setOf("", "failed", "error")
+        if (message.isEmpty() && log == null && !isUsageLimit) return null
+        val summary = if (isUsageLimit) "Usage limit reached." else message.lineSequence().firstOrNull().orEmpty().ifEmpty { "Error" }
+        return ThreadFeedItem(
+            id = id,
+            kind = ThreadMessageKind.TOOL,
+            authorLabel = "Error",
+            body = "",
+            timestampLabel = timestampLabel,
+            toolCall = ToolCallPayload(
+                toolName = "error",
+                commandOrPath = "",
+                summary = summary,
+                outputPreview = message,
+                status = ToolCallStatus.FAILED,
+                durationLabel = durationLabel,
+                itemType = "error",
+                isSevereError = isFailed,
+                isUsageLimit = isUsageLimit,
+                errorLog = log,
             ),
             runId = runId,
             createdAtEpochMs = tsMs,

@@ -42,30 +42,83 @@ object ThreadFeedSourceResolver {
                 )))
                 continue
             }
+            item.subagent?.let { sub ->
+                val subStatus = when (sub.status) {
+                    SubagentRunStatus.PENDING -> ThreadFeedSubagentStatus.PENDING
+                    SubagentRunStatus.RUNNING -> ThreadFeedSubagentStatus.RUNNING
+                    SubagentRunStatus.WAITING -> ThreadFeedSubagentStatus.WAITING
+                    SubagentRunStatus.IDLE -> ThreadFeedSubagentStatus.IDLE
+                    SubagentRunStatus.COMPLETED -> ThreadFeedSubagentStatus.COMPLETED
+                    SubagentRunStatus.FAILED -> ThreadFeedSubagentStatus.FAILED
+                    SubagentRunStatus.CANCELLED, SubagentRunStatus.INTERRUPTED -> ThreadFeedSubagentStatus.STOPPED
+                }
+                val lifecycle = when (sub.status) {
+                    SubagentRunStatus.PENDING, SubagentRunStatus.RUNNING, SubagentRunStatus.WAITING ->
+                        ThreadFeedLifecycle.IN_PROGRESS
+                    SubagentRunStatus.COMPLETED -> ThreadFeedLifecycle.COMPLETED
+                    SubagentRunStatus.FAILED -> ThreadFeedLifecycle.FAILED
+                    SubagentRunStatus.IDLE -> ThreadFeedLifecycle.IDLE
+                    SubagentRunStatus.CANCELLED, SubagentRunStatus.INTERRUPTED -> ThreadFeedLifecycle.STOPPED
+                }
+                val statusLabel = when (sub.status) {
+                    SubagentRunStatus.PENDING -> "Pending"
+                    SubagentRunStatus.RUNNING -> "Working"
+                    SubagentRunStatus.WAITING -> "Waiting"
+                    SubagentRunStatus.IDLE -> "Idle"
+                    SubagentRunStatus.COMPLETED -> "Done"
+                    SubagentRunStatus.FAILED -> "Failed"
+                    SubagentRunStatus.CANCELLED, SubagentRunStatus.INTERRUPTED -> "Stopped"
+                }
+                entries.add(ThreadFeedSourceEntry.Activity(ThreadFeedActivity(
+                    id = item.id + ":subagent", createdAt = at, runId = item.runId,
+                    kind = ThreadFeedItemKind.SUBAGENT, lifecycle = lifecycle,
+                    label = sub.title, detail = sub.detail,
+                    subagent = ThreadFeedSubagent(
+                        id = sub.subagentId, title = sub.title, status = subStatus,
+                        statusLabel = statusLabel, childThreadId = sub.childThreadId,
+                        providerId = sub.providerId, modelLabel = sub.modelLabel,
+                        detail = sub.detail, startedAt = sub.startedAtEpochMs,
+                        completedAt = sub.completedAtEpochMs,
+                    ),
+                )))
+            }
             item.toolCall?.let { call ->
-                val lifecycle = when (call.status) {
-                    ToolCallStatus.RUNNING -> ThreadFeedLifecycle.IN_PROGRESS
-                    ToolCallStatus.SUCCEEDED -> ThreadFeedLifecycle.COMPLETED
-                    ToolCallStatus.FAILED -> ThreadFeedLifecycle.FAILED
+                val lifecycle = when {
+                    call.itemType == "error" -> if (call.isSevereError) ThreadFeedLifecycle.FAILED else ThreadFeedLifecycle.COMPLETED
+                    call.status == ToolCallStatus.RUNNING -> ThreadFeedLifecycle.IN_PROGRESS
+                    call.status == ToolCallStatus.SUCCEEDED -> ThreadFeedLifecycle.COMPLETED
+                    else -> ThreadFeedLifecycle.FAILED
                 }
                 val kind = when {
-                    item.isReasoning -> ThreadFeedItemKind.REASONING
-                    call.toolName == "shell" -> ThreadFeedItemKind.COMMAND_EXECUTION
-                    call.toolName == "file_search" -> ThreadFeedItemKind.FILE_SEARCH
-                    call.toolName == "web_search" -> ThreadFeedItemKind.WEB_SEARCH
+                    call.itemType == "error" || call.isSevereError -> ThreadFeedItemKind.ERROR
+                    item.isReasoning || call.itemType == "reasoning" -> ThreadFeedItemKind.REASONING
+                    call.itemType == "command_execution" || call.toolName == "shell" -> ThreadFeedItemKind.COMMAND_EXECUTION
+                    call.itemType == "file_change" -> ThreadFeedItemKind.FILE_CHANGE
+                    call.itemType == "file_search" || call.toolName == "file_search" -> ThreadFeedItemKind.FILE_SEARCH
+                    call.itemType == "web_search" || call.toolName == "web_search" -> ThreadFeedItemKind.WEB_SEARCH
                     else -> ThreadFeedItemKind.DYNAMIC_TOOL
                 }
                 val action = when (kind) {
                     ThreadFeedItemKind.COMMAND_EXECUTION -> ThreadFeedToolAction.COMMAND
+                    ThreadFeedItemKind.FILE_CHANGE -> ThreadFeedToolAction.EDIT
                     ThreadFeedItemKind.FILE_SEARCH -> ThreadFeedToolAction.CODE_SEARCH
                     ThreadFeedItemKind.WEB_SEARCH -> ThreadFeedToolAction.SEARCH
                     else -> ThreadFeedToolAction.OTHER
                 }
+                val detail = listOfNotNull(
+                    call.outputPreview.takeIf(String::isNotBlank),
+                    call.errorLog?.takeIf(String::isNotBlank),
+                ).distinct().joinToString("\n").ifBlank { null }
+                val lineCounts = if (call.additions != null || call.deletions != null) {
+                    ThreadFeedLineCounts(call.additions ?: 0, call.deletions ?: 0)
+                } else null
                 entries.add(ThreadFeedSourceEntry.Activity(ThreadFeedActivity(
                     id = item.id + ":tool", createdAt = at, runId = item.runId, kind = kind,
                     lifecycle = lifecycle, action = action, label = call.summary.ifBlank { call.toolName },
-                    callText = call.commandOrPath, detail = call.outputPreview,
+                    callText = call.commandOrPath, detail = detail, exitCode = call.exitCode,
+                    lineCounts = lineCounts,
                     indicatesFailure = call.status == ToolCallStatus.FAILED,
+                    isUsageLimit = call.isUsageLimit,
                     inlineAppItemId = item.id.takeIf { item.hasInlineApp },
                     inlineAppRevision = item.revision,
                 )))
@@ -81,7 +134,7 @@ object ThreadFeedSourceResolver {
                     inlineDiff = diff?.hunkLines?.joinToString("\n") ?: item.body,
                 )))
             }
-            if (item.kind == ThreadMessageKind.TOOL || item.kind == ThreadMessageKind.DIFF) continue
+            if (item.kind == ThreadMessageKind.TOOL || item.kind == ThreadMessageKind.DIFF || item.kind == ThreadMessageKind.SUBAGENT) continue
             if (item.kind == ThreadMessageKind.USER) lastPrompt = item.createdAtEpochMs
             val targets = artifacts[item.runId]
             val message = if (item.kind == ThreadMessageKind.ASSISTANT && targets != null) {
