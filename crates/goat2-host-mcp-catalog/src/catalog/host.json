@@ -83,6 +83,27 @@
         },
         "placement": {
           "type": "object"
+        },
+        "notQueriedHosts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedMetrics": {
+          "type": "string"
+        },
+        "hostsCompact": {
+          "type": "string"
+        },
+        "notQueriedFrom": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedHosts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omittedHostsNote": {
+          "type": "string"
         }
       },
       "required": [

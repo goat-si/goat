@@ -375,7 +375,8 @@
         "scrubbedHistoryEntries": { "type": "integer" },
         "purgedOps": { "type": "integer" },
         "removedConflicts": { "type": "integer" },
-        "noop": { "type": "boolean" }
+        "noop": { "type": "boolean" },
+        "externalUntouched": { "type": "array", "items": { "type": "string" } }
       },
       "required": ["tombstoneId", "removedFiles", "updatedFiles", "scrubbedHistoryEntries", "purgedOps", "removedConflicts", "noop"],
       "additionalProperties": false

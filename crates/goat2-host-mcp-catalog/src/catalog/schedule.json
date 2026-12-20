@@ -696,6 +696,7 @@
       "type": "object",
       "properties": {
         "taskId": { "type": "string" },
+        "firingId": { "type": "string" },
         "threadId": { "type": ["string", "null"] },
         "link": { "type": ["string", "null"] },
         "lastRunStatus": {

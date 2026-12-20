@@ -679,7 +679,11 @@ pub(super) async fn execute_1(
                     .map_err(store_error)?,
             };
             if let Some(parent) = &parent_ref {
-                record_child_started(host, parent, &card.id, text.clone().unwrap_or_default())?;
+                let task = goat2_host_kit::media_turn::effective_turn_summary(
+                    text.as_deref().unwrap_or(""),
+                    &resolved_drafts,
+                );
+                record_child_started(host, parent, &card.id, task)?;
             }
             // A first message is its text, its attachments, its context records, or any combination.
             let text = match text {

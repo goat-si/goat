@@ -96,6 +96,14 @@ fn is_string_typed(schema: &serde_json::Map<String, Value>) -> bool {
     }
 }
 
+fn includes_object_type(schema: &serde_json::Map<String, Value>) -> bool {
+    match schema.get("type") {
+        Some(Value::String(t)) => t == "object",
+        Some(Value::Array(types)) => types.iter().any(|t| t.as_str() == Some("object")),
+        _ => false,
+    }
+}
+
 fn walk_schema_node(node: &Value, root: &Value, loc: &str, errors: &mut Vec<String>) {
     let Some(obj) = node.as_object() else {
         return;
@@ -210,7 +218,7 @@ fn walk_schema_node(node: &Value, root: &Value, loc: &str, errors: &mut Vec<Stri
             }
             walk_schema_node(prop_schema, root, &prop_loc, errors);
         }
-    } else if obj.get("type").and_then(Value::as_str) == Some("object")
+    } else if includes_object_type(obj)
         && obj.get("additionalProperties") == Some(&Value::Bool(false))
     {
         errors.push(format!(
@@ -325,6 +333,73 @@ fn output_schema_validator_catches_drift_broken_refs_untyped_fields_and_base64_l
             .any(|e| e.contains("`*bytes` field must be an integer")),
         "expected string bytes field error, got: {errs:?}"
     );
+
+    // 5. Property-less nullable object must not set additionalProperties: false.
+    let closed_nullable_empty = json!({
+        "type": "object",
+        "properties": {
+            "details": { "type": ["object", "null"], "additionalProperties": false }
+        },
+        "required": ["details"],
+        "additionalProperties": false
+    });
+    let errs = validate_output_schema("probe.closed_nullable_empty", &closed_nullable_empty);
+    assert!(
+        errs.iter().any(|e| e.contains("property-less object")),
+        "expected property-less nullable object error, got: {errs:?}"
+    );
+}
+
+#[test]
+fn closed_output_schemas_cover_serialized_contract_dto_keys() {
+    let entries = load(SOURCES).expect("embedded catalog loads");
+    let find_output_props = |tool_path: &str| -> serde_json::Map<String, Value> {
+        entries
+            .iter()
+            .find(|e| e.get("path").and_then(Value::as_str) == Some(tool_path))
+            .and_then(|e| e.get("outputSchema"))
+            .and_then(|s| s.get("properties"))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing outputSchema.properties for {tool_path}"))
+    };
+
+    let forget_dto = goat2_contracts::MemoryForgetResult {
+        tombstone_id: "tomb-1".into(),
+        removed_files: vec!["notes.md".into()],
+        updated_files: vec![],
+        scrubbed_history_entries: 1,
+        purged_ops: 2,
+        removed_conflicts: 0,
+        noop: false,
+        external_untouched: vec!["external/src/readme.md".into()],
+    };
+    let forget_val = serde_json::to_value(&forget_dto).expect("serialize MemoryForgetResult");
+    let forget_props = find_output_props("memory.forget");
+    for key in forget_val.as_object().expect("object").keys() {
+        assert!(
+            forget_props.contains_key(key),
+            "memory.forget outputSchema missing MemoryForgetResult key `{key}`"
+        );
+    }
+
+    let refs_dto = goat2_contracts::VcsListRefsResult {
+        is_at_repository_root: Some(true),
+        refs: vec![],
+        is_repo: true,
+        has_primary_remote: true,
+        primary_remote: Some(goat2_contracts::GitRefName::parse("origin").expect("valid ref name")),
+        next_cursor: None,
+        total_count: 0,
+    };
+    let refs_val = serde_json::to_value(&refs_dto).expect("serialize VcsListRefsResult");
+    let refs_props = find_output_props("worktree.list");
+    for key in refs_val.as_object().expect("object").keys() {
+        assert!(
+            refs_props.contains_key(key),
+            "worktree.list outputSchema missing VcsListRefsResult key `{key}`"
+        );
+    }
 }
 
 #[test]
