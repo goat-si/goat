@@ -26,6 +26,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
 
     private let defaults: UserDefaults
     private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "si.goat.native.bot-roster-cache", qos: .utility)
     private var scopesByKey: [String: CachedScopeEnvelope]?
     private let rustSessionStore = RustBotSessionStoreBridge()
 
@@ -36,11 +37,58 @@ public final class BotRosterDiskCache: @unchecked Sendable {
     public func save(bots: [BotRosterItem], scopeKey: String, now: Date = Date()) {
         guard !bots.isEmpty else { return }
         let normalizedKey = Self.normalizeScopeKey(scopeKey)
-        _ = rustSessionStore.hydrateHotShellBots(
-            scopeKey: normalizedKey,
-            bots: bots,
-            nowMs: Int64(now.timeIntervalSince1970 * 1_000)
-        )
+        let nowMs = Int64(now.timeIntervalSince1970 * 1_000)
+        // Never invoke Rust `BotSessionStoreHandle` FFI synchronously on MainActor (`P1-6`).
+        ioQueue.async { [rustSessionStore] in
+            _ = rustSessionStore.hydrateHotShellBots(
+                scopeKey: normalizedKey,
+                bots: bots,
+                nowMs: nowMs
+            )
+        }
+        persistToDefaults(bots: bots, normalizedKey: normalizedKey, now: now)
+    }
+
+    /// Persists the bot roster and hydrates Rust `BotSessionStoreHandle` strictly off MainActor (`P1-6`).
+    public func saveAsync(bots: [BotRosterItem], scopeKey: String, now: Date = Date()) {
+        guard !bots.isEmpty else { return }
+        let normalizedKey = Self.normalizeScopeKey(scopeKey)
+        let nowMs = Int64(now.timeIntervalSince1970 * 1_000)
+        ioQueue.async { [self] in
+            _ = self.rustSessionStore.hydrateHotShellBots(
+                scopeKey: normalizedKey,
+                bots: bots,
+                nowMs: nowMs
+            )
+            self.persistToDefaults(bots: bots, normalizedKey: normalizedKey, now: now)
+        }
+    }
+
+    /// Loads offline-sanitized cached bots strictly off MainActor (`P1-6`).
+    public func loadOfflineBotsAsync(
+        scopeKey: String,
+        machines: [MachineSummary],
+        now: Date = Date()
+    ) async -> [BotRosterItem] {
+        guard !machines.isEmpty else { return [] }
+        return await withCheckedContinuation { continuation in
+            ioQueue.async { [self] in
+                let loaded = self.loadOfflineBots(scopeKey: scopeKey, machines: machines, now: now)
+                continuation.resume(returning: loaded)
+            }
+        }
+    }
+
+    /// Awaits completion of all queued off-MainActor cache writes (deterministic test hook).
+    internal func waitForPendingIO() async {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func persistToDefaults(bots: [BotRosterItem], normalizedKey: String, now: Date) {
         let dtos = bots.map { bot in
             CachedBotDTO(
                 id: bot.id,
@@ -158,11 +206,15 @@ public final class BotsViewModel {
                 cachedPinnedIDs = nil
                 cachedProjection = nil
                 cachedOfflineFallback = nil
+                offlinePreloadKey = nil
+                preloadedOfflineBots = []
             }
         }
     }
     public private(set) var showAllUnpinned = false
     public private(set) var recoveryVisible = false
+    /// Offline-sanitized cached bots preloaded off MainActor for cold-start rendering (`P1-6`).
+    public private(set) var preloadedOfflineBots: [BotRosterItem] = []
     /// Bumped on every pin write. The store is not observable, so views read this to redraw after a pin change
     /// (RN notifies its subscribers on every write, mobileBotPinned.ts:57).
     public private(set) var pinRevision = 0
@@ -176,6 +228,8 @@ public final class BotsViewModel {
         projection: BotsRosterProjection
     )?
     @ObservationIgnored private var cachedOfflineFallback: (scopeKey: String, machineIDs: [String], bots: [BotRosterItem])?
+    @ObservationIgnored private var offlinePreloadKey: (scopeKey: String, machineIDs: [String])?
+    @ObservationIgnored private var offlinePreloadGeneration: UInt64 = 0
     @ObservationIgnored private var lastPersistedSignature: (scopeKey: String, bots: [BotRosterItem])?
     @ObservationIgnored internal var perfProjectionComputeCount: Int = 0
 
@@ -200,7 +254,43 @@ public final class BotsViewModel {
         }
         lastPersistedSignature = (scopeKey: scope, bots: bots)
         cachedOfflineFallback = nil
+        offlinePreloadKey = nil
         rosterCache.save(bots: bots, scopeKey: scope, now: now)
+    }
+
+    /// Persists the live bot roster (JSON + UserDefaults + Rust FFI) strictly off MainActor (`P1-6`).
+    public func recordLiveRosterAsync(_ bots: [BotRosterItem], now: Date = Date()) {
+        guard !bots.isEmpty else { return }
+        let scope = computerID
+        if let lastPersistedSignature,
+           lastPersistedSignature.scopeKey == scope,
+           lastPersistedSignature.bots == bots {
+            return
+        }
+        lastPersistedSignature = (scopeKey: scope, bots: bots)
+        cachedOfflineFallback = nil
+        offlinePreloadKey = nil
+        rosterCache.saveAsync(bots: bots, scopeKey: scope, now: now)
+    }
+
+    /// Preloads offline-sanitized cached bots off MainActor so `BotsTabView` never decodes `UserDefaults` on MainActor.
+    public func preloadOfflineBotsIfNeeded(for machines: [MachineSummary], now: Date = Date()) async {
+        let machineIDs = machines.map(\.id)
+        let scope = computerID
+        if let offlinePreloadKey,
+           offlinePreloadKey.scopeKey == scope,
+           offlinePreloadKey.machineIDs == machineIDs {
+            return
+        }
+        offlinePreloadGeneration &+= 1
+        let gen = offlinePreloadGeneration
+        let loaded = await rosterCache.loadOfflineBotsAsync(scopeKey: scope, machines: machines, now: now)
+        guard !Task.isCancelled, gen == offlinePreloadGeneration, computerID == scope else { return }
+        offlinePreloadKey = (scopeKey: scope, machineIDs: machineIDs)
+        cachedOfflineFallback = (scopeKey: scope, machineIDs: machineIDs, bots: loaded)
+        if preloadedOfflineBots != loaded {
+            preloadedOfflineBots = loaded
+        }
     }
 
     /// Returns persisted offline-sanitized bots when the live workspace has not yet hydrated (`0/21` cold start).
