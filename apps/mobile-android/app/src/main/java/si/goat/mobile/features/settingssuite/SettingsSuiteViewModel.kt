@@ -267,7 +267,10 @@ class SettingsSuiteViewModel(
     }
 
     fun apply(mutation: SettingsMutation) {
-        if (mutation is SettingsMutation.Toggle && mutation.id == SettingsControlIds.NOTIFICATIONS_LOCK_SCREEN_HIDE) {
+        if (mutation is SettingsMutation.Toggle && (
+                mutation.id == SettingsControlIds.NOTIFICATIONS_LOCK_SCREEN_HIDE ||
+                    mutation.id == "notifications.hideLockScreenContent"
+            )) {
             notificationPrivacy.handle(mutation)
             state.update { current ->
                 val nextLoadState = (current.loadState as? SettingsSuiteLoadState.Loaded)?.let { loaded ->
