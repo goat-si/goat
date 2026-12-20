@@ -63,7 +63,7 @@ enum class SettingsAgentAlertScope(
     val description: String,
 ) {
     ALL_AGENTS("all_agents", "All agents", "Your threads, your bots and agents others share with you."),
-    OWNED_AGENTS_ONLY("owned_agents_only", "Only my agents", "Only your own threads and your own bots."),
+    OWNED_AGENTS_ONLY("owned_agents_only", "Only my agents", "Only your own threads and your own bots.");
 
     companion object {
         // W2A's parity vocabulary aliases the existing Wave12F5 value without adding a third choice.
