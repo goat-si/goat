@@ -110,14 +110,14 @@ struct SettingsChoicePage: View {
             } header: {
                 if let sectionTitle {
                     Text(sectionTitle)
-                        .font(.footnote.weight(.medium))
+                        .goatFont(.caption, emphasized: true)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .textCase(nil)
                 }
             } footer: {
                 if let footer {
                     Text(footer)
-                        .font(.footnote)
+                        .goatFont(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
             }

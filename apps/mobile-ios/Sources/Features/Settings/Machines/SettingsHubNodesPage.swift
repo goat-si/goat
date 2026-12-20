@@ -31,9 +31,26 @@ public struct SettingsHubNodesPage: View {
                 } else if let snapshot = model.snapshot {
                     hubContent(snapshot)
                 } else if model.loading {
-                    Text("Loading devices…")
-                        .font(.subheadline)
+                    Text(GoatL10n.string(.commonLoading) + "…")
+                        .goatFont(.body)
                         .foregroundStyle(palette.foregroundMuted.color)
+                } else if let error = model.actionError {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(error)
+                            .goatFont(.body)
+                            .foregroundStyle(palette.danger.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button {
+                            Task { await model.refreshSelectedHub() }
+                        } label: {
+                            SettingsOutlinedPillLabel(title: GoatL10n.string(.actionRetry), compact: true)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.card.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
             }
             .padding(.horizontal, 20)
@@ -258,8 +275,8 @@ public struct SettingsHubNodesPage: View {
                 Button {
                     Task { await model.refreshSelectedHub() }
                 } label: {
-                    Text("Try again")
-                        .font(.subheadline.weight(.medium))
+                    Text(GoatL10n.string(.actionRetry))
+                        .goatFont(.body, emphasized: true)
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -281,7 +298,7 @@ public struct SettingsHubNodesPage: View {
                 Button {
                     Task { await model.dismissNotice(notice.id) }
                 } label: {
-                    SettingsOutlinedPillLabel(title: "Dismiss", compact: true)
+                    SettingsOutlinedPillLabel(title: GoatL10n.string(.actionDismiss), compact: true)
                 }
                 .buttonStyle(.plain)
             }
@@ -366,7 +383,7 @@ public struct SettingsHubNodesPage: View {
                     Button {
                         Task { await model.removeNode(node.id) }
                     } label: {
-                        SettingsOutlinedPillLabel(title: "Remove", compact: true)
+                        SettingsOutlinedPillLabel(title: GoatL10n.string(.actionRemove), compact: true)
                     }
                     .buttonStyle(.plain)
                     .disabled(busy)

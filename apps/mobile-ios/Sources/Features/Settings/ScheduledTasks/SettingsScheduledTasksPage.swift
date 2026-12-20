@@ -36,7 +36,7 @@ public struct SettingsScheduledTasksPage: View {
         #if os(iOS)
         .listStyle(.insetGrouped)
         #endif
-        .navigationTitle("Scheduled Tasks")
+        .navigationTitle(SettingsRouteName.settingsScheduledTasks.title)
         // Neutral ink for buttons and switches, as the other Settings pages (RN ThemedSwitch, mobileTheme.ts:447).
         .tint(palette.primary.color)
         .toolbar {
@@ -59,7 +59,7 @@ public struct SettingsScheduledTasksPage: View {
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
         ), presenting: confirmation) { pending in
             Button(pending.confirm) { Task { await model.runNow(target: pending.target, task: pending.task) } }
-            Button("Cancel", role: .cancel) { confirmation = nil }
+            Button(GoatL10n.string(.actionCancel), role: .cancel) { confirmation = nil }
         } message: { pending in Text(pending.message) }
         .alert(model.pendingDelete?.title ?? "", isPresented: Binding(
             get: { model.pendingDelete != nil }, set: { if !$0 { model.cancelDelete() } }
@@ -77,13 +77,15 @@ public struct SettingsScheduledTasksPage: View {
     @ViewBuilder private func contents(_ target: SettingsScheduledTasksTarget) -> some View {
         switch model.states[target.id] ?? .loading {
         case .loading:
-            Text("Loading routines…")
+            Text(GoatL10n.string(.commonLoading) + "…")
+                .goatFont(.body)
                 .foregroundStyle(palette.foregroundMuted.color)
         case let .failed(detail):
             VStack(alignment: .leading, spacing: 4) {
-                Text("Could not load routines.")
-                Text(detail).font(.footnote).foregroundStyle(palette.foregroundMuted.color)
-                Button("Try again") { Task { await model.refresh(target) } }
+                Text(GoatL10n.string(.fleetLoadTasksFailed))
+                    .goatFont(.body)
+                Text(detail).goatFont(.caption).foregroundStyle(palette.foregroundMuted.color)
+                Button(GoatL10n.string(.actionRetry)) { Task { await model.refresh(target) } }
             }.buttonStyle(.settingsRowAction)
         case let .loaded(result):
             let tasks = model.visibleTasks(target)
@@ -209,24 +211,24 @@ struct SettingsScheduledTaskCrudRow: View {
             .accessibilityLabel("Edit \(task.title)")
 
             Menu {
-                Button("Edit") {
+                Button(GoatL10n.string(.actionEdit)) {
                     model.startEditTask(target: target, task: task)
                 }
                 .disabled(!canEdit)
 
-                Button(task.enabled ? "Pause" : "Resume") {
+                Button(task.enabled ? GoatL10n.string(.fleetPause) : GoatL10n.string(.fleetResume)) {
                     Task { await model.setEnabled(!task.enabled, target: target, task: task) }
                 }
                 .disabled(!result.canToggle || model.isToggling(target, task))
 
                 if task.schedule != .webhook {
-                    Button("Run now") {
+                    Button(GoatL10n.string(.fleetRunNow)) {
                         Task { await model.runNow(target: target, task: task) }
                     }
                     .disabled(!result.canRunNow || model.isRunning(target, task))
                 }
 
-                Button("Delete", role: .destructive) {
+                Button(GoatL10n.string(.actionDelete), role: .destructive) {
                     model.requestDelete(target: target, task: task)
                 }
                 .disabled(!canDelete || model.isDeleting(target, task))

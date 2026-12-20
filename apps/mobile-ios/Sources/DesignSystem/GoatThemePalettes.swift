@@ -603,7 +603,7 @@ public enum GoatTypography {
     /// Promotes `.medium` emphasis to `.semibold` (`>= 600`) in Korean locales (`DESIGN.md` §8.1).
     public static func resolvedWeight(
         for role: GoatTypographyRole,
-        locale: Locale = .current,
+        locale: Locale = GoatL10n.activeLocale,
         isEmphasized: Bool = false
     ) -> Font.Weight {
         if isEmphasized {
@@ -615,22 +615,28 @@ public enum GoatTypography {
         return role.baseWeight
     }
 
-    /// Optical tracking (`letter-spacing: 0` on Korean prose per `DESIGN.md` §8.1).
+    /// Optical tracking (`letter-spacing: 0` on Korean copy per `DESIGN.md` §8.1).
     public static func tracking(
         for role: GoatTypographyRole,
-        locale: Locale = .current
+        locale: Locale = GoatL10n.activeLocale
     ) -> CGFloat {
-        if isKoreanLocale(locale) {
-            return 0
-        }
-        return 0
+        isKoreanLocale(locale) ? 0 : 0
+    }
+
+    /// Optical tracking helper enforcing `letter-spacing: 0` on Korean copy (`DESIGN.md` §8.1).
+    public static func tracking(
+        _ baseTracking: CGFloat,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> CGFloat {
+        guard baseTracking.isFinite else { return 0 }
+        return isKoreanLocale(locale) ? 0 : baseTracking
     }
 
     /// Builds a Dynamic Type-safe SwiftUI `Font` for a role at an explicit `DynamicTypeSize`.
     public static func font(
         for role: GoatTypographyRole,
         dynamicTypeSize: DynamicTypeSize,
-        locale: Locale = .current,
+        locale: Locale = GoatL10n.activeLocale,
         isEmphasized: Bool = false,
         maximumPointSize: CGFloat? = nil
     ) -> Font {
@@ -654,17 +660,20 @@ public struct GoatScaledTypographyModifier: ViewModifier {
     public let role: GoatTypographyRole
     public let isEmphasized: Bool
     public let tabularDigits: Bool
+    public let baseTracking: CGFloat
     public let maximumPointSize: CGFloat?
 
     public init(
         role: GoatTypographyRole,
         isEmphasized: Bool = false,
         tabularDigits: Bool = false,
+        tracking: CGFloat = 0,
         maximumPointSize: CGFloat? = nil
     ) {
         self.role = role
         self.isEmphasized = isEmphasized
         self.tabularDigits = tabularDigits
+        self.baseTracking = tracking
         self.maximumPointSize = maximumPointSize
         self._scaledSize = ScaledMetric(
             wrappedValue: role.basePointSize,
@@ -673,7 +682,7 @@ public struct GoatScaledTypographyModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        let effectiveLocale = GoatTypography.isKoreanLocale(locale) ? locale : GoatL10n.activeLocale
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let clamped = GoatTypography.clampedPointSize(
             scaledSize,
             minimum: GoatTypography.minimumPointSize,
@@ -684,17 +693,17 @@ public struct GoatScaledTypographyModifier: ViewModifier {
             locale: effectiveLocale,
             isEmphasized: isEmphasized
         )
-        let tracking = GoatTypography.tracking(for: role, locale: effectiveLocale)
+        let resolvedTracking = GoatTypography.tracking(baseTracking, locale: effectiveLocale)
         let font = Font.system(size: clamped, weight: weight, design: role.fontDesign)
         if tabularDigits {
             content
                 .font(font)
-                .tracking(tracking)
+                .tracking(resolvedTracking)
                 .monospacedDigit()
         } else {
             content
                 .font(font)
-                .tracking(tracking)
+                .tracking(resolvedTracking)
         }
     }
 }
@@ -706,6 +715,7 @@ public extension View {
         _ role: GoatTypographyRole,
         emphasized: Bool = false,
         tabularDigits: Bool = false,
+        tracking: CGFloat = 0,
         maximumPointSize: CGFloat? = nil
     ) -> some View {
         modifier(
@@ -713,6 +723,7 @@ public extension View {
                 role: role,
                 isEmphasized: emphasized,
                 tabularDigits: tabularDigits,
+                tracking: tracking,
                 maximumPointSize: maximumPointSize
             )
         )

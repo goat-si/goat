@@ -30,7 +30,7 @@ public struct SettingsHubView: View {
                 } header: {
                     if let title = section.title {
                         Text(title)
-                            .font(.footnote.weight(.medium))
+                            .goatFont(.caption, emphasized: true)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .textCase(nil)
                     }
@@ -69,12 +69,12 @@ public struct SettingsHubView: View {
                     Image(systemName: isSearchPresented ? "xmark" : "magnifyingglass")
                 }
                 .tint(palette.icon.color)
-                .accessibilityLabel(isSearchPresented ? "Close search" : "Search settings")
+                .accessibilityLabel(isSearchPresented ? closeSearchLabel : searchSettingsLabel)
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if isSearchPresented {
-                TextField("Search settings", text: $searchQuery)
+                TextField(searchSettingsLabel, text: $searchQuery)
                     .focused($searchFocused)
                     .onAppear { searchFocused = true }
                     .autocorrectionDisabled()
@@ -89,6 +89,14 @@ public struct SettingsHubView: View {
         .onDisappear { model.stopObservingHostChanges() }
     }
 
+    private var searchSettingsLabel: String {
+        GoatL10n.isKoreanLocale() ? "설정 검색" : "Search settings"
+    }
+
+    private var closeSearchLabel: String {
+        GoatL10n.isKoreanLocale() ? "검색 닫기" : "Close search"
+    }
+
     private var title: some View {
         SettingsHubLeadingTitle()
     }
@@ -96,11 +104,11 @@ public struct SettingsHubView: View {
 
 struct SettingsHubLeadingTitle: View {
     @Environment(\.goatPalette) private var palette
-    var text: String = SettingsRouteName.settings.title
+    var text: String? = nil
 
     var body: some View {
-        Text(text)
-            .font(.headline.bold())
+        Text(text ?? SettingsRouteName.settings.title)
+            .goatFont(.headerTitle, emphasized: true)
             .foregroundStyle(palette.foreground.color)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)

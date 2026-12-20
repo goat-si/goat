@@ -83,19 +83,23 @@ public struct SettingsAppearancePage: View {
 
     private func sectionHeader(_ text: String) -> some View {
         Text(text)
-            .font(.footnote.weight(.medium))
+            .goatFont(.caption, emphasized: true)
             .foregroundStyle(palette.foregroundMuted.color)
             .textCase(nil)
     }
 
     private func modeCard(_ mode: SettingsThemeMode) -> some View {
         let selected = model.themeMode == mode
-        let label = mode == .system ? "System" : (mode == .light ? "Light" : "Dark")
+        let label: String = switch mode {
+        case .system: GoatL10n.string(.settingsThemeSystem)
+        case .light: GoatL10n.string(.settingsThemeLight)
+        case .dark: GoatL10n.string(.settingsThemeDark)
+        }
         return Button { model.setThemeMode(mode) } label: {
             VStack(spacing: 8) {
                 SettingsSchemePreview(mode: mode, light: model.lightThemeID, dark: model.darkThemeID)
                 Text(label)
-                    .font(selected ? .body.weight(.semibold) : .body)
+                    .goatFont(.body, emphasized: selected)
                     .foregroundStyle(selected ? palette.foreground.color : palette.foregroundMuted.color)
             }
             .frame(maxWidth: .infinity)
