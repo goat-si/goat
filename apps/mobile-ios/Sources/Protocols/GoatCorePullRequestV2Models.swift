@@ -547,3 +547,22 @@ public struct PullRequestFilterOptionsResult: Sendable, Equatable {
         self.incomplete = incomplete
     }
 }
+
+/// Wire result of `ClientFrame::PullRequestCheckLog` (`crates/goat2-contracts/src/subscribe/command_types.rs:255-259`).
+public struct PullRequestCheckLogResult: Sendable, Equatable, Hashable, Codable {
+    public let log: String?
+    public let detail: String?
+
+    public init(log: String? = nil, detail: String? = nil) {
+        self.log = log
+        self.detail = detail
+    }
+}
+
+/// Optional capability protocol for clients that support fetching live CI check logs via `pull_request_check_log`.
+public protocol PullRequestCheckLogLoading: Sendable {
+    func loadPullRequestCheckLog(
+        target: GoatPullRequestTarget,
+        checkURL: String
+    ) async throws -> PullRequestCheckLogResult
+}

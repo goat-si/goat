@@ -562,9 +562,27 @@ public struct PullRequestDiscussionRouteScreenView: View {
         isBusy = true; errorMessage = nil; noticeMessage = nil; defer { isBusy = false }
         do {
             let updated = try await coordinator.client.setPullRequestThreadResolution(target: params.target, threadID: record.id, resolved: !record.thread.isResolved)
-            threadRecord = PullRequestActivityThread(id: record.id, thread: updated, starter: record.starter, createdAtMs: record.createdAtMs, nextCommentsCursor: nextCursor, commentMetadataByID: record.commentMetadataByID)
+            let merged = Self.mergeResolvedThread(existing: record.thread, updated: updated)
+            threadRecord = PullRequestActivityThread(id: record.id, thread: merged, starter: record.starter, createdAtMs: record.createdAtMs, nextCommentsCursor: nextCursor, commentMetadataByID: record.commentMetadataByID)
             coordinator.bumpRefresh(for: params.target)
         } catch { errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: ReviewDiscussionRules.actionFailureFallback) }
+    }
+
+    /// Merges a thread-resolution mutation response into the currently displayed `ReviewThread`
+    /// so sparse/empty host responses never wipe open comments or file location (`P1-21`).
+    static func mergeResolvedThread(existing: ReviewThread, updated: ReviewThread) -> ReviewThread {
+        let preservedComments = updated.comments.isEmpty && !existing.comments.isEmpty ? existing.comments : updated.comments
+        let preservedCount = max(updated.commentCount ?? 0, max(existing.commentCount ?? 0, preservedComments.count))
+        return ReviewThread(
+            id: updated.id.isEmpty ? existing.id : updated.id,
+            path: updated.path ?? existing.path,
+            line: updated.line ?? existing.line,
+            side: updated.path != nil ? updated.side : existing.side,
+            isResolved: updated.isResolved,
+            isOutdated: updated.isOutdated || existing.isOutdated,
+            comments: preservedComments,
+            commentCount: preservedCount
+        )
     }
 
     private func loadMoreReplies() async {
