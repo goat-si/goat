@@ -81,19 +81,23 @@ internal class LiveGoatCoreClientSurfaces :
 
     // LANE-RS-2: Rust ComposerOutboxHandle v2 drafts/sticky model & ConversationCache baseline LRU
     @Volatile private var rustComposerOverride: Any? = null
+    @Volatile private var rustComposerDraftKeyFactory: ((String, String) -> Any)? = null
     @Volatile private var rustComposerModelSelectionFactory: ((String, String, String?, String) -> Any)? = null
     @Volatile private var rustConversationCacheOverride: Any? = null
     @Volatile private var rustCacheReadClassFactory: ((Boolean) -> Any)? = null
     @Volatile private var rustCacheWriteClassFactory: ((Boolean) -> Any)? = null
     @Volatile private var hasRustDraftSnapshot = false
     private val _rustPendingDrafts = MutableStateFlow<List<PendingThreadDraft>>(emptyList())
+    private val rustPendingDrafts: StateFlow<List<PendingThreadDraft>> = _rustPendingDrafts.asStateFlow()
 
     internal fun attachRustComposerDraftsForTest(
         rawHandle: Any,
         modelSelectionFactory: ((provider: String, model: String, effort: String?, mode: String) -> Any)? = null,
+        draftKeyFactory: ((environmentId: String, scopeId: String) -> Any)? = null,
     ) {
         rustComposerOverride = rawHandle
         rustComposerModelSelectionFactory = modelSelectionFactory
+        rustComposerDraftKeyFactory = draftKeyFactory
     }
 
     internal fun attachRustConversationCacheForTest(
@@ -226,6 +230,7 @@ internal class LiveGoatCoreClientSurfaces :
         payload: ByteArray,
         essential: Boolean = false,
     ): Long? {
+        if (seq < 0L) return null
         val cache = resolveRustConversationCacheHandle() ?: return null
         val env = environmentId.trim()
         val tid = threadId.trim()
@@ -466,16 +471,37 @@ internal class LiveGoatCoreClientSurfaces :
     override suspend fun regenerateThreadTitle(threadId: String) = inboxAndThreads.regenerateThreadTitle(threadId)
     override suspend fun forkThread(threadId: String, newWorktree: Boolean) = inboxAndThreads.forkThread(threadId, newWorktree)
     override suspend fun discardPendingDraft(draftKey: String): CoreActionResult {
-        val result = if (::inboxAndThreads.isInitialized) {
+        val handle = resolveRustComposerOutboxHandle()
+        if (handle != null) {
+            val parsed = HostScopedThreadId.parse(draftKey)
+            if (parsed.environmentId.isNotBlank() && parsed.threadId.isNotBlank()) {
+                val cleared = runCatching {
+                    val ffiKey = rustComposerDraftKeyFactory?.invoke(parsed.environmentId, parsed.threadId)
+                        ?: UniFFIReflectionSupport.constructRecord(
+                            UniFFIReflectionSupport.requireClass(
+                                "${UniFFINativeClientBridge.PKG}.FfiComposerDraftKey",
+                            ),
+                            parsed.environmentId,
+                            parsed.threadId,
+                        )
+                    val nowMs = if (::notes.isInitialized) notes.runtime.clockMs() else System.currentTimeMillis()
+                    UniFFIReflectionSupport.invokeInstance(handle, "clearDraft", ffiKey, false, nowMs)
+                }
+                if (cleared.isFailure) {
+                    return CoreActionResult.Rejected(
+                        cleared.exceptionOrNull()?.message ?: "Failed to discard composer draft.",
+                    )
+                }
+            }
+            val flushed = flushComposerDrafts()
+            refreshComposerDrafts()
+            if (flushed !is CoreActionResult.Accepted) return flushed
+        }
+        return if (::inboxAndThreads.isInitialized) {
             inboxAndThreads.discardPendingDraft(draftKey)
         } else {
             CoreActionResult.Accepted
         }
-        if (resolveRustComposerOutboxHandle() != null) {
-            flushComposerDrafts()
-            refreshComposerDrafts()
-        }
-        return result
     }
     override suspend fun readSoftDeleteReceipts(environmentId: String) = inboxAndThreads.readSoftDeleteReceipts(environmentId)
 
@@ -486,10 +512,11 @@ internal class LiveGoatCoreClientSurfaces :
     // ThreadsListClient
     override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> get() = threadsAndFleet.threadsListMetadata
     override val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>>
-        get() = if (hasRustDraftSnapshot || !::threadsAndFleet.isInitialized) {
-            _rustPendingDrafts.asStateFlow()
-        } else {
-            threadsAndFleet.pendingThreadDrafts
+        get() {
+            if (!hasRustDraftSnapshot && resolveRustComposerOutboxHandle() != null) {
+                refreshComposerDrafts()
+            }
+            return rustPendingDrafts
         }
     override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = threadsAndFleet.loadThreadsIndexPage(request)
     override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = threadsAndFleet.markThreadsRead(threadIds, visitedAtEpochMs)

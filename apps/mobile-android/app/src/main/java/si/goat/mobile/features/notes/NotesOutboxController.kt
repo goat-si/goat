@@ -311,6 +311,8 @@ class NotesOutboxController(
         restore()
         writeMutex.withLock {
             val row = findLocked(environmentId, path) ?: return@withLock
+            if (row.state != NoteOutboxState.CONFLICT) return@withLock
+            if (choice == NoteConflictChoice.MINE && row.current == null) return@withLock
             val next = storage.resolveConflict(row, choice)
             applyRowUpdateLocked(row.environmentId, row.path, next)
             if (choice == NoteConflictChoice.MINE && environmentId in flushingEnvs) {

@@ -39,7 +39,35 @@ internal data class NativeThreadBaselineRecord(
     val deltas: List<Pair<Long, ByteArray>> = emptyList(),
     val cursorSeq: Long = baselineSeq,
     val generation: Long = 0L,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is NativeThreadBaselineRecord) return false
+        return scope == other.scope &&
+            baselineSeq == other.baselineSeq &&
+            baseline.contentEquals(other.baseline) &&
+            deltas.size == other.deltas.size &&
+            deltas.indices.all { i ->
+                deltas[i].first == other.deltas[i].first &&
+                    deltas[i].second.contentEquals(other.deltas[i].second)
+            } &&
+            cursorSeq == other.cursorSeq &&
+            generation == other.generation
+    }
+
+    override fun hashCode(): Int {
+        var result = scope.hashCode()
+        result = 31 * result + baselineSeq.hashCode()
+        result = 31 * result + baseline.contentHashCode()
+        for ((seq, payload) in deltas) {
+            result = 31 * result + seq.hashCode()
+            result = 31 * result + payload.contentHashCode()
+        }
+        result = 31 * result + cursorSeq.hashCode()
+        result = 31 * result + generation.hashCode()
+        return result
+    }
+}
 
 /**
  * Pure JSON & Rust-DTO projection helpers translating `M1-INT` shell cards, `ThreadSessionHandle`

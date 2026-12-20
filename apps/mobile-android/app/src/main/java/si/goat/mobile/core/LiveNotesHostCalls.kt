@@ -14,19 +14,26 @@ internal class LiveNotesHostCalls(
     internal val runtime: LiveGoatCoreClientRuntime,
 ) : NotesHostCalls {
 
+    private sealed interface RustHandleResolution {
+        data class Ready(val handle: Any) : RustHandleResolution
+        data object Unavailable : RustHandleResolution
+        data class OpenFailed(val message: String) : RustHandleResolution
+    }
+
     private val storeLock = Any()
     private var rustNotesHandle: Any? = null
     private var rustHandleResolved = false
     private var rustOpenedFromShellCache = false
     private var rustWriteFactory: ((String, String, String?, String, String?, List<String>, String?, Long) -> Any)? = null
     private var rustRevocationReasonFactory: ((NoteRevocationReason) -> Any)? = null
+    private var rustShellOpenHook: (() -> Any)? = null
     private var rustShellReopenHook: (() -> Any)? = null
     private val inFlightSnapshots = mutableMapOf<Pair<String, String>, NoteSentEdit>()
     private val fallbackEntries = LinkedHashMap<Pair<String, String>, NoteOutboxRow>()
     private val fallbackRevoked = LinkedHashMap<String, NoteRevokedEnvironmentTombstone>()
 
     internal fun attachRustNotesStoreForTest(
-        rawHandle: Any,
+        rawHandle: Any?,
         writeFactory: ((
             environmentId: String,
             path: String,
@@ -38,13 +45,15 @@ internal class LiveNotesHostCalls(
             nowMs: Long,
         ) -> Any)? = null,
         revocationReasonFactory: ((NoteRevocationReason) -> Any)? = null,
+        onShellOpen: (() -> Any)? = null,
         onShellReopen: (() -> Any)? = null,
     ) = synchronized(storeLock) {
         rustNotesHandle = rawHandle
-        rustHandleResolved = true
-        rustOpenedFromShellCache = onShellReopen != null
+        rustHandleResolved = rawHandle != null
+        rustOpenedFromShellCache = onShellOpen != null || onShellReopen != null
         rustWriteFactory = writeFactory
         rustRevocationReasonFactory = revocationReasonFactory
+        rustShellOpenHook = onShellOpen
         rustShellReopenHook = onShellReopen
         inFlightSnapshots.clear()
     }
@@ -299,25 +308,33 @@ internal class LiveNotesHostCalls(
         }
     }
 
+    private inline fun <T> withRustNotesHandleLocked(
+        fallbackMessage: String,
+        block: (Any) -> T,
+    ): CoreValueResult<T>? = when (val resolved = resolveRustNotesHandleLocked()) {
+        RustHandleResolution.Unavailable -> null
+        is RustHandleResolution.OpenFailed -> CoreValueResult.Failure(resolved.message, isUnavailable = false)
+        is RustHandleResolution.Ready -> runCatching {
+            CoreValueResult.Success(block(resolved.handle))
+        }.getOrElse { err ->
+            CoreValueResult.Failure(err.message ?: fallbackMessage, isUnavailable = false)
+        }
+    }
+
     override suspend fun loadNoteOutbox(): CoreValueResult<List<NoteOutboxRow>> =
         listNoteOutboxRows(environmentId = null)
 
     override suspend fun listNoteOutboxRows(environmentId: String?): CoreValueResult<List<NoteOutboxRow>> =
         synchronized(storeLock) {
-            val handle = resolveRustNotesHandleLocked()
-            if (handle != null) {
-                return@synchronized runCatching {
-                    val raw = UniFFIReflectionSupport.invokeInstance(handle, "listNoteOutbox", environmentId) as? List<*>
-                        ?: emptyList<Any>()
-                    CoreValueResult.Success(raw.mapNotNull { it?.let(::mapFfiOutboxEntryLocked) })
-                }.getOrElse { err ->
-                    CoreValueResult.Failure(err.message ?: "Failed to list Rust note outbox.", isUnavailable = false)
-                }
-            }
-            val filtered = fallbackEntries.values
-                .filter { environmentId == null || it.environmentId == environmentId }
-                .sortedWith(compareBy({ it.localUpdatedAt }, { it.environmentId }, { it.path }))
-            CoreValueResult.Success(filtered)
+            withRustNotesHandleLocked("Failed to list Rust note outbox.") { handle ->
+                val raw = UniFFIReflectionSupport.invokeInstance(handle, "listNoteOutbox", environmentId) as? List<*>
+                    ?: emptyList<Any>()
+                raw.mapNotNull { it?.let(::mapFfiOutboxEntryLocked) }
+            } ?: CoreValueResult.Success(
+                fallbackEntries.values
+                    .filter { environmentId == null || it.environmentId == environmentId }
+                    .sortedWith(compareBy({ it.localUpdatedAt }, { it.environmentId }, { it.path })),
+            )
         }
 
     override suspend fun enqueueNoteOutboxRow(
@@ -331,8 +348,7 @@ internal class LiveNotesHostCalls(
         tags: List<String>,
     ): CoreValueResult<NoteOutboxRow> {
         val rustResult = synchronized(storeLock) {
-            val handle = resolveRustNotesHandleLocked() ?: return@synchronized null
-            runCatching {
+            withRustNotesHandleLocked("Failed to enqueue note outbox.") { handle ->
                 val write = buildFfiOutboxWrite(
                     environmentId = environmentId,
                     path = path,
@@ -345,9 +361,7 @@ internal class LiveNotesHostCalls(
                 )
                 val entry = UniFFIReflectionSupport.invokeInstance(handle, "enqueueNoteOutbox", write)
                     ?: error("NotesStoreHandle.enqueueNoteOutbox returned null")
-                CoreValueResult.Success(mapFfiOutboxEntryLocked(entry))
-            }.getOrElse { err ->
-                CoreValueResult.Failure(err.message ?: "Failed to enqueue note outbox.", isUnavailable = false)
+                mapFfiOutboxEntryLocked(entry)
             }
         }
         return rustResult ?: super.enqueueNoteOutboxRow(environmentId, path, body, status, baseRevision, nowMs, title, tags)
@@ -358,16 +372,13 @@ internal class LiveNotesHostCalls(
         path: String,
     ): CoreValueResult<NoteOutboxRow> {
         val rustResult = synchronized(storeLock) {
-            val handle = resolveRustNotesHandleLocked() ?: return@synchronized null
-            runCatching {
+            withRustNotesHandleLocked("Failed to mark note outbox in-flight.") { handle ->
                 val entry = UniFFIReflectionSupport.invokeInstance(handle, "markNoteOutboxInFlight", environmentId, path)
                     ?: error("NotesStoreHandle.markNoteOutboxInFlight returned null")
                 val row = mapFfiOutboxEntryLocked(entry)
                 val snapshot = NoteSentEdit(row.body, row.status, row.baseRevision, row.localUpdatedAt)
                 inFlightSnapshots[environmentId to path] = snapshot
-                CoreValueResult.Success(row.copy(inFlight = snapshot))
-            }.getOrElse { err ->
-                CoreValueResult.Failure(err.message ?: "Failed to mark note outbox in-flight.", isUnavailable = false)
+                row.copy(inFlight = snapshot)
             }
         }
         return rustResult ?: super.markNoteOutboxInFlight(environmentId, path)
@@ -380,8 +391,7 @@ internal class LiveNotesHostCalls(
         newRevision: String,
     ): CoreValueResult<NoteOutboxRow?> {
         val rustResult = synchronized(storeLock) {
-            val handle = resolveRustNotesHandleLocked() ?: return@synchronized null
-            runCatching {
+            withRustNotesHandleLocked("Failed to acknowledge note outbox.") { handle ->
                 val raw = UniFFIReflectionSupport.invokeInstance(
                     handle,
                     "ackNoteOutbox",
@@ -394,9 +404,7 @@ internal class LiveNotesHostCalls(
                 if (mapped == null || mapped.inFlight == null) {
                     inFlightSnapshots.remove(environmentId to path)
                 }
-                CoreValueResult.Success(mapped)
-            }.getOrElse { err ->
-                CoreValueResult.Failure(err.message ?: "Failed to acknowledge note outbox.", isUnavailable = false)
+                mapped
             }
         }
         return rustResult ?: super.ackNoteOutboxRow(environmentId, path, sentUpdatedAtMs, newRevision)
@@ -408,8 +416,7 @@ internal class LiveNotesHostCalls(
         current: NoteDocumentItem,
     ): CoreValueResult<NoteOutboxRow> {
         val rustResult = synchronized(storeLock) {
-            val handle = resolveRustNotesHandleLocked() ?: return@synchronized null
-            runCatching {
+            withRustNotesHandleLocked("Failed to mark note conflict.") { handle ->
                 val remoteJson = serializeNoteDocument(current)
                 val raw = UniFFIReflectionSupport.invokeInstance(
                     handle,
@@ -419,9 +426,7 @@ internal class LiveNotesHostCalls(
                     remoteJson,
                 ) ?: error("NotesStoreHandle.markNoteOutboxConflict returned null")
                 inFlightSnapshots.remove(environmentId to path)
-                CoreValueResult.Success(mapFfiOutboxEntryLocked(raw).copy(current = current, inFlight = null))
-            }.getOrElse { err ->
-                CoreValueResult.Failure(err.message ?: "Failed to mark note conflict.", isUnavailable = false)
+                mapFfiOutboxEntryLocked(raw).copy(current = current, inFlight = null)
             }
         }
         return rustResult ?: super.markNoteOutboxConflict(environmentId, path, current)
@@ -434,8 +439,7 @@ internal class LiveNotesHostCalls(
         newBaseRevision: String?,
     ): CoreValueResult<NoteOutboxRow?> {
         val rustResult = synchronized(storeLock) {
-            val handle = resolveRustNotesHandleLocked() ?: return@synchronized null
-            runCatching {
+            withRustNotesHandleLocked("Failed to resolve note conflict.") { handle ->
                 val raw = UniFFIReflectionSupport.invokeInstance(
                     handle,
                     "resolveNoteOutboxConflict",
@@ -445,9 +449,7 @@ internal class LiveNotesHostCalls(
                     newBaseRevision,
                 )
                 inFlightSnapshots.remove(environmentId to path)
-                CoreValueResult.Success(raw?.let(::mapFfiOutboxEntryLocked))
-            }.getOrElse { err ->
-                CoreValueResult.Failure(err.message ?: "Failed to resolve note conflict.", isUnavailable = false)
+                raw?.let(::mapFfiOutboxEntryLocked)
             }
         }
         return rustResult ?: super.resolveNoteOutboxConflict(environmentId, path, keepMine, newBaseRevision)
@@ -458,120 +460,139 @@ internal class LiveNotesHostCalls(
         path: String,
     ): CoreValueResult<NoteOutboxRow?> {
         val rustResult = synchronized(storeLock) {
-            val handle = resolveRustNotesHandleLocked() ?: return@synchronized null
-            runCatching {
-                inFlightSnapshots.remove(environmentId to path)
-                val refreshedHandle = if (rustOpenedFromShellCache || rustShellReopenHook != null) {
-                    resolveRustNotesHandleLocked(forceReopen = true) ?: handle
-                } else if (UniFFIReflectionSupport.findMethod(handle.javaClass, "clearNoteOutboxInFlight", 2) != null) {
-                    UniFFIReflectionSupport.invokeInstance(handle, "clearNoteOutboxInFlight", environmentId, path)
-                    handle
-                } else {
-                    val existing = listRawOutboxEntryLocked(handle, environmentId, path)?.let(::mapFfiOutboxEntryLocked)
-                    if (existing != null && existing.inFlight != null) {
-                        UniFFIReflectionSupport.invokeInstance(handle, "removeNoteOutbox", environmentId, path)
-                        enqueueRowOnHandleLocked(handle, existing)
-                    }
-                    handle
-                }
-                val entry = listRawOutboxEntryLocked(refreshedHandle, environmentId, path)?.let(::mapFfiOutboxEntryLocked)
-                CoreValueResult.Success(entry)
-            }.getOrElse { err ->
-                CoreValueResult.Failure(err.message ?: "Failed to clear in-flight note outbox.", isUnavailable = false)
+            withRustNotesHandleLocked("Failed to clear in-flight note outbox.") { handle ->
+                val refreshedHandle = clearInFlightOnHandleLocked(handle, environmentId, path)
+                listRawOutboxEntryLocked(refreshedHandle, environmentId, path)?.let(::mapFfiOutboxEntryLocked)
             }
         }
         return rustResult ?: super.clearNoteOutboxInFlight(environmentId, path)
     }
 
     override suspend fun saveNoteOutboxRow(row: NoteOutboxRow): CoreValueResult<Unit> = synchronized(storeLock) {
-        val handle = resolveRustNotesHandleLocked()
-        if (handle != null) {
-            return@synchronized runCatching {
-                val existing = listRawOutboxEntryLocked(handle, row.environmentId, row.path)?.let(::mapFfiOutboxEntryLocked)
-                when {
-                    existing?.state == NoteOutboxState.CONFLICT && row.state == NoteOutboxState.PENDING -> {
+        withRustNotesHandleLocked("Failed to persist note outbox row.") { handle ->
+            val rawExisting = listRawOutboxEntryLocked(handle, row.environmentId, row.path)
+            val existing = rawExisting?.let(::mapFfiOutboxEntryLocked)
+            when {
+                existing?.state == NoteOutboxState.CONFLICT && row.state == NoteOutboxState.PENDING -> {
+                    UniFFIReflectionSupport.invokeInstance(
+                        handle,
+                        "resolveNoteOutboxConflict",
+                        row.environmentId,
+                        row.path,
+                        true,
+                        row.baseRevision,
+                    )
+                    if (existing.body != row.body || existing.status != row.status) {
+                        enqueueRowOnHandleLocked(handle, row, rawExisting)
+                    }
+                    inFlightSnapshots.remove(row.environmentId to row.path)
+                }
+                row.state == NoteOutboxState.CONFLICT -> {
+                    if (existing == null ||
+                        existing.body != row.body ||
+                        existing.status != row.status ||
+                        existing.localUpdatedAt != row.localUpdatedAt
+                    ) {
+                        enqueueRowOnHandleLocked(handle, row, rawExisting)
+                    }
+                    val remoteJson = row.current?.let(::serializeNoteDocument) ?: "{}"
+                    UniFFIReflectionSupport.invokeInstance(
+                        handle,
+                        "markNoteOutboxConflict",
+                        row.environmentId,
+                        row.path,
+                        remoteJson,
+                    )
+                    inFlightSnapshots.remove(row.environmentId to row.path)
+                }
+                row.inFlight != null -> {
+                    if (existing == null || existing.body != row.body || existing.status != row.status) {
+                        enqueueRowOnHandleLocked(handle, row, rawExisting)
+                    }
+                    if (existing?.inFlight == null) {
                         UniFFIReflectionSupport.invokeInstance(
                             handle,
-                            "resolveNoteOutboxConflict",
+                            "markNoteOutboxInFlight",
                             row.environmentId,
                             row.path,
-                            true,
+                        )
+                    }
+                    inFlightSnapshots[row.environmentId to row.path] = row.inFlight
+                }
+                existing?.inFlight != null -> {
+                    val sentTs = inFlightSnapshots[row.environmentId to row.path]?.localUpdatedAt
+                        ?: existing.inFlight.localUpdatedAt
+                    if (!row.baseRevision.isNullOrBlank() && row.baseRevision != existing.baseRevision) {
+                        UniFFIReflectionSupport.invokeInstance(
+                            handle,
+                            "ackNoteOutbox",
+                            row.environmentId,
+                            row.path,
+                            sentTs,
                             row.baseRevision,
                         )
-                        if (existing.body != row.body || existing.status != row.status) {
-                            enqueueRowOnHandleLocked(handle, row)
-                        }
                         inFlightSnapshots.remove(row.environmentId to row.path)
+                    } else {
+                        clearInFlightOnHandleLocked(handle, row.environmentId, row.path)
                     }
-                    row.state == NoteOutboxState.CONFLICT -> {
-                        if (existing == null) enqueueRowOnHandleLocked(handle, row)
-                        val remoteJson = row.current?.let(::serializeNoteDocument) ?: "{}"
-                        UniFFIReflectionSupport.invokeInstance(
-                            handle,
-                            "markNoteOutboxConflict",
-                            row.environmentId,
-                            row.path,
-                            remoteJson,
-                        )
-                        inFlightSnapshots.remove(row.environmentId to row.path)
-                    }
-                    row.inFlight != null -> {
-                        if (existing == null || existing.body != row.body || existing.status != row.status) {
-                            enqueueRowOnHandleLocked(handle, row)
-                        }
-                        if (existing?.inFlight == null) {
-                            UniFFIReflectionSupport.invokeInstance(
-                                handle,
-                                "markNoteOutboxInFlight",
-                                row.environmentId,
-                                row.path,
-                            )
-                        }
-                        inFlightSnapshots[row.environmentId to row.path] = row.inFlight
-                    }
-                    existing?.inFlight != null -> {
-                        val sentTs = inFlightSnapshots[row.environmentId to row.path]?.localUpdatedAt
-                            ?: existing.inFlight.localUpdatedAt
-                        if (!row.baseRevision.isNullOrBlank() && row.baseRevision != existing.baseRevision) {
-                            UniFFIReflectionSupport.invokeInstance(
-                                handle,
-                                "ackNoteOutbox",
-                                row.environmentId,
-                                row.path,
-                                sentTs,
-                                row.baseRevision,
-                            )
-                        } else if (rustOpenedFromShellCache || rustShellReopenHook != null) {
-                            resolveRustNotesHandleLocked(forceReopen = true)
-                        } else {
-                            UniFFIReflectionSupport.invokeInstance(handle, "removeNoteOutbox", row.environmentId, row.path)
-                            enqueueRowOnHandleLocked(handle, row)
-                        }
-                        inFlightSnapshots.remove(row.environmentId to row.path)
-                    }
-                    else -> enqueueRowOnHandleLocked(handle, row)
                 }
-                CoreValueResult.Success(Unit)
-            }.getOrElse { err ->
-                CoreValueResult.Failure(err.message ?: "Failed to persist note outbox row.", isUnavailable = false)
+                else -> enqueueRowOnHandleLocked(handle, row, rawExisting)
             }
+            Unit
+        } ?: run {
+            val tomb = fallbackRevoked[row.environmentId]
+            if (tomb != null && (tomb.active || row.localUpdatedAt <= tomb.revokedAtMs)) {
+                return@synchronized CoreValueResult.Failure("Environment ${row.environmentId} is revoked.", isUnavailable = false)
+            }
+            fallbackEntries[row.environmentId to row.path] = row
+            CoreValueResult.Success(Unit)
         }
-        val tomb = fallbackRevoked[row.environmentId]
-        if (tomb != null && (tomb.active || row.localUpdatedAt <= tomb.revokedAtMs)) {
-            return@synchronized CoreValueResult.Failure("Environment ${row.environmentId} is revoked.", isUnavailable = false)
-        }
-        fallbackEntries[row.environmentId to row.path] = row
-        CoreValueResult.Success(Unit)
     }
 
-    private fun enqueueRowOnHandleLocked(handle: Any, row: NoteOutboxRow) {
+    private fun clearInFlightOnHandleLocked(handle: Any, environmentId: String, path: String): Any {
+        inFlightSnapshots.remove(environmentId to path)
+        if (UniFFIReflectionSupport.findMethod(handle.javaClass, "clearNoteOutboxInFlight", 2) != null) {
+            UniFFIReflectionSupport.invokeInstance(handle, "clearNoteOutboxInFlight", environmentId, path)
+            return handle
+        }
+        // Only re-open from shell cache when no other environment/note is concurrently in-flight,
+        // because Rust `open_shell` clears `in_flight` & `in_flight_sent_ts` globally across all rows.
+        if (inFlightSnapshots.isEmpty() && (rustOpenedFromShellCache || rustShellReopenHook != null)) {
+            when (val reopened = resolveRustNotesHandleLocked(forceReopen = true)) {
+                is RustHandleResolution.Ready -> {
+                    if (reopened.handle !== handle) {
+                        runCatching { (handle as? AutoCloseable)?.close() }
+                    }
+                    return reopened.handle
+                }
+                is RustHandleResolution.OpenFailed -> throw IllegalStateException(reopened.message)
+                RustHandleResolution.Unavailable -> Unit
+            }
+        }
+        // Single-entry reset preserving title, tags, body, status, baseRevision, and timestamp
+        // without disturbing concurrently in-flight entries in other environments.
+        val rawExisting = listRawOutboxEntryLocked(handle, environmentId, path)
+        val existing = rawExisting?.let(::mapFfiOutboxEntryLocked)
+        if (existing != null && existing.inFlight != null) {
+            UniFFIReflectionSupport.invokeInstance(handle, "removeNoteOutbox", environmentId, path)
+            enqueueRowOnHandleLocked(handle, existing, rawExisting)
+        }
+        return handle
+    }
+
+    private fun enqueueRowOnHandleLocked(handle: Any, row: NoteOutboxRow, rawExisting: Any? = null) {
+        val preservedTitle = rawExisting?.let { UniFFIReflectionSupport.readNullableString(it, "title") }
+        val preservedTags = rawExisting?.let { raw ->
+            (UniFFIReflectionSupport.readProperty(raw, "tags") as? List<*>)
+                ?.mapNotNull { it?.toString() }
+        }.orEmpty()
         val write = buildFfiOutboxWrite(
             environmentId = row.environmentId,
             path = row.path,
-            title = null,
+            title = preservedTitle,
             body = row.body,
             status = row.status?.wireName,
-            tags = emptyList(),
+            tags = preservedTags,
             baseRevision = row.baseRevision,
             nowMs = row.localUpdatedAt,
         )
@@ -580,18 +601,14 @@ internal class LiveNotesHostCalls(
 
     override suspend fun removeNoteOutboxRow(environmentId: String, path: String): CoreValueResult<Unit> =
         synchronized(storeLock) {
-            val handle = resolveRustNotesHandleLocked()
-            if (handle != null) {
-                return@synchronized runCatching {
-                    inFlightSnapshots.remove(environmentId to path)
-                    UniFFIReflectionSupport.invokeInstance(handle, "removeNoteOutbox", environmentId, path)
-                    CoreValueResult.Success(Unit)
-                }.getOrElse { err ->
-                    CoreValueResult.Failure(err.message ?: "Failed to remove note outbox row.", isUnavailable = false)
-                }
+            withRustNotesHandleLocked("Failed to remove note outbox row.") { handle ->
+                inFlightSnapshots.remove(environmentId to path)
+                UniFFIReflectionSupport.invokeInstance(handle, "removeNoteOutbox", environmentId, path)
+                Unit
+            } ?: run {
+                fallbackEntries.remove(environmentId to path)
+                CoreValueResult.Success(Unit)
             }
-            fallbackEntries.remove(environmentId to path)
-            CoreValueResult.Success(Unit)
         }
 
     override suspend fun revokeNotesEnvironment(
@@ -599,104 +616,118 @@ internal class LiveNotesHostCalls(
         reason: NoteRevocationReason,
         nowMs: Long,
     ): CoreValueResult<NoteRevokedEnvironmentTombstone> = synchronized(storeLock) {
-        val handle = resolveRustNotesHandleLocked()
-        if (handle != null) {
-            return@synchronized runCatching {
-                val ffiReason = rustRevocationReasonFactory?.invoke(reason)
-                    ?: UniFFIReflectionSupport.enumConstant(
-                        "${UniFFINativeClientBridge.PKG}.FfiRevokedEnvReason",
-                        reason.ffiEnumName,
-                    )
-                val raw = UniFFIReflectionSupport.invokeInstance(
-                    handle,
-                    "revokeEnvironment",
-                    environmentId,
-                    ffiReason,
-                    nowMs,
-                ) ?: error("NotesStoreHandle.revokeEnvironment returned null")
-                inFlightSnapshots.keys.removeAll { it.first == environmentId }
-                CoreValueResult.Success(mapFfiRevokedTombstone(raw))
-            }.getOrElse { err ->
-                CoreValueResult.Failure(err.message ?: "Failed to revoke notes environment.", isUnavailable = false)
-            }
+        withRustNotesHandleLocked("Failed to revoke notes environment.") { handle ->
+            val ffiReason = rustRevocationReasonFactory?.invoke(reason)
+                ?: UniFFIReflectionSupport.enumConstant(
+                    "${UniFFINativeClientBridge.PKG}.FfiRevokedEnvReason",
+                    reason.ffiEnumName,
+                )
+            val raw = UniFFIReflectionSupport.invokeInstance(
+                handle,
+                "revokeEnvironment",
+                environmentId,
+                ffiReason,
+                nowMs,
+            ) ?: error("NotesStoreHandle.revokeEnvironment returned null")
+            inFlightSnapshots.keys.removeAll { it.first == environmentId }
+            mapFfiRevokedTombstone(raw)
+        } ?: run {
+            val prev = fallbackRevoked[environmentId]
+            val isActive = reason == NoteRevocationReason.WS_4401 ||
+                reason == NoteRevocationReason.ROOM_REVOKED ||
+                prev?.active == true
+            val tombstone = NoteRevokedEnvironmentTombstone(
+                environmentId = environmentId,
+                reason = reason,
+                revokedAtMs = if (prev == null) nowMs else maxOf(prev.revokedAtMs, nowMs),
+                active = isActive,
+                generation = (prev?.generation ?: 0L) + 1L,
+            )
+            fallbackRevoked[environmentId] = tombstone
+            fallbackEntries.keys.removeAll { it.first == environmentId }
+            CoreValueResult.Success(tombstone)
         }
-        val prev = fallbackRevoked[environmentId]
-        val isActive = reason == NoteRevocationReason.WS_4401 ||
-            reason == NoteRevocationReason.ROOM_REVOKED ||
-            prev?.active == true
-        val tombstone = NoteRevokedEnvironmentTombstone(
-            environmentId = environmentId,
-            reason = reason,
-            revokedAtMs = if (prev == null) nowMs else maxOf(prev.revokedAtMs, nowMs),
-            active = isActive,
-            generation = (prev?.generation ?: 0L) + 1L,
-        )
-        fallbackRevoked[environmentId] = tombstone
-        fallbackEntries.keys.removeAll { it.first == environmentId }
-        CoreValueResult.Success(tombstone)
     }
 
     override suspend fun reinstateNotesEnvironment(
         environmentId: String,
     ): CoreValueResult<NoteRevokedEnvironmentTombstone?> = synchronized(storeLock) {
-        val handle = resolveRustNotesHandleLocked()
-        if (handle != null) {
-            return@synchronized runCatching {
-                val raw = UniFFIReflectionSupport.invokeInstance(handle, "reinstateEnvironment", environmentId)
-                CoreValueResult.Success(raw?.let(::mapFfiRevokedTombstone))
-            }.getOrElse { err ->
-                CoreValueResult.Failure(err.message ?: "Failed to reinstate notes environment.", isUnavailable = false)
-            }
+        withRustNotesHandleLocked("Failed to reinstate notes environment.") { handle ->
+            val raw = UniFFIReflectionSupport.invokeInstance(handle, "reinstateEnvironment", environmentId)
+            raw?.let(::mapFfiRevokedTombstone)
+        } ?: run {
+            val prev = fallbackRevoked[environmentId] ?: return@synchronized CoreValueResult.Success(null)
+            val updated = prev.copy(active = false)
+            fallbackRevoked[environmentId] = updated
+            CoreValueResult.Success(updated)
         }
-        val prev = fallbackRevoked[environmentId] ?: return@synchronized CoreValueResult.Success(null)
-        val updated = prev.copy(active = false)
-        fallbackRevoked[environmentId] = updated
-        CoreValueResult.Success(updated)
     }
 
     override suspend fun isNotesEnvironmentRevoked(environmentId: String): CoreValueResult<Boolean> =
         synchronized(storeLock) {
-            val handle = resolveRustNotesHandleLocked()
-            if (handle != null) {
-                return@synchronized runCatching {
-                    val revoked = UniFFIReflectionSupport.invokeInstance(
-                        handle,
-                        "isEnvironmentRevoked",
-                        environmentId,
-                    ) as? Boolean ?: false
-                    CoreValueResult.Success(revoked)
-                }.getOrElse { err ->
-                    CoreValueResult.Failure(err.message ?: "Failed to query notes environment revocation.", isUnavailable = false)
-                }
-            }
-            CoreValueResult.Success(fallbackRevoked[environmentId]?.active == true)
+            withRustNotesHandleLocked("Failed to query notes environment revocation.") { handle ->
+                UniFFIReflectionSupport.invokeInstance(
+                    handle,
+                    "isEnvironmentRevoked",
+                    environmentId,
+                ) as? Boolean ?: false
+            } ?: CoreValueResult.Success(fallbackRevoked[environmentId]?.active == true)
         }
 
-    private fun resolveRustNotesHandleLocked(forceReopen: Boolean = false): Any? {
-        if (!forceReopen && rustHandleResolved) return rustNotesHandle
-        if (forceReopen && rustShellReopenHook != null) {
-            rustNotesHandle = rustShellReopenHook!!.invoke()
-            rustHandleResolved = true
-            return rustNotesHandle
+    private fun resolveRustNotesHandleLocked(forceReopen: Boolean = false): RustHandleResolution {
+        if (!forceReopen && rustHandleResolved) {
+            return rustNotesHandle?.let(RustHandleResolution::Ready) ?: RustHandleResolution.Unavailable
         }
-        val shellCache = LiveGoatCoreClientProjections.resolveRustSubHandle(runtime.bridge, "shellCache")
-        if (shellCache != null) {
-            val opened = runCatching {
-                val handleClass = UniFFIReflectionSupport.requireClass(
-                    "${UniFFINativeClientBridge.PKG}.NotesStoreHandle",
-                )
-                LiveGoatCoreClientProjections.invokeCompanionOrStatic(
-                    handleClass,
-                    "openWithShellCache",
-                    "default",
-                    shellCache,
-                )
-            }.getOrNull()
-            if (opened != null) {
+        if (forceReopen && rustShellReopenHook != null) {
+            return try {
+                val reopened = rustShellReopenHook!!.invoke()
+                rustNotesHandle = reopened
+                rustHandleResolved = true
+                RustHandleResolution.Ready(reopened)
+            } catch (err: Throwable) {
+                RustHandleResolution.OpenFailed(err.message ?: "Failed to reopen NotesStoreHandle from shell cache.")
+            }
+        }
+        if (!forceReopen && rustShellOpenHook != null) {
+            return try {
+                val opened = rustShellOpenHook!!.invoke()
                 rustNotesHandle = opened
                 rustOpenedFromShellCache = true
                 rustHandleResolved = true
-                return opened
+                RustHandleResolution.Ready(opened)
+            } catch (err: Throwable) {
+                // Never latch failure or downgrade to non-durable memory on transient openWithShellCache errors.
+                RustHandleResolution.OpenFailed(err.message ?: "Failed to open durable NotesStoreHandle.")
+            }
+        }
+        val shellCache = LiveGoatCoreClientProjections.resolveRustSubHandle(runtime.bridge, "shellCache")
+        if (shellCache != null) {
+            val handleClass = UniFFIReflectionSupport.loadClassOrNull(
+                "${UniFFINativeClientBridge.PKG}.NotesStoreHandle",
+            )
+            if (handleClass != null) {
+                try {
+                    val opened = LiveGoatCoreClientProjections.invokeCompanionOrStatic(
+                        handleClass,
+                        "openWithShellCache",
+                        "default",
+                        shellCache,
+                    )
+                    if (opened != null) {
+                        rustNotesHandle = opened
+                        rustOpenedFromShellCache = true
+                        rustHandleResolved = true
+                        return RustHandleResolution.Ready(opened)
+                    }
+                } catch (_: NoSuchMethodException) {
+                    // Older binding without RS-2 openWithShellCache: fall through to NativeClientHandle.notes().
+                } catch (err: Throwable) {
+                    // Transient SQLite/lifecycle failure (Suspended, Paused, Busy, StaleGeneration):
+                    // never latch or silently downgrade to non-durable in-memory notes().
+                    return RustHandleResolution.OpenFailed(
+                        err.message ?: "Failed to open durable NotesStoreHandle with shell cache.",
+                    )
+                }
             }
         }
         if (!forceReopen) {
@@ -705,11 +736,11 @@ internal class LiveNotesHostCalls(
                 rustNotesHandle = direct
                 rustOpenedFromShellCache = false
                 rustHandleResolved = true
-                return direct
+                return RustHandleResolution.Ready(direct)
             }
         }
         rustHandleResolved = true
-        return rustNotesHandle
+        return rustNotesHandle?.let(RustHandleResolution::Ready) ?: RustHandleResolution.Unavailable
     }
 
     private fun buildFfiOutboxWrite(

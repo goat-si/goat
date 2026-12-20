@@ -81,12 +81,17 @@ class WaveWireAndroid2Test {
         private var storedSticky: FakeModelSelection? = null
         var flushCalls = 0
         var setStickyCalls = 0
+        val clearedKeys = mutableListOf<FakeDraftKey>()
 
         fun listDrafts(): List<FakeDraftState> = drafts.toList()
         fun getStickyModelSelection(): FakeModelSelection? = storedSticky
         fun setStickyModelSelection(selection: FakeModelSelection?) {
             setStickyCalls += 1
             storedSticky = selection
+        }
+        fun clearDraft(key: FakeDraftKey, preserveModelSelection: Boolean, nowMs: Long) {
+            clearedKeys.add(key)
+            drafts.removeAll { it.key == key }
         }
         fun flushDrafts() {
             flushCalls += 1
@@ -383,6 +388,8 @@ class WaveWireAndroid2Test {
             ),
         )
         val surfaces = LiveGoatCoreClientSurfaces()
+        // P1-2: Early collector captures pendingThreadDrafts before attaching/refreshing
+        val earlyFlow = surfaces.pendingThreadDrafts
         surfaces.attachRustComposerDraftsForTest(
             rawHandle = fakeComposer,
             modelSelectionFactory = { provider, model, effort, mode ->
@@ -393,6 +400,7 @@ class WaveWireAndroid2Test {
                     interactionMode = FakeInteractionMode.valueOf(mode),
                 )
             },
+            draftKeyFactory = { env, scope -> FakeDraftKey(env, scope) },
         )
 
         val drafts = surfaces.listComposerDrafts()
@@ -430,7 +438,15 @@ class WaveWireAndroid2Test {
         assertEquals("MacBook Pro", projectedPending.single().environmentLabel)
 
         surfaces.refreshComposerDrafts(hostsById = hostsById)
-        assertEquals(1, surfaces.pendingThreadDrafts.value.size)
+        assertTrue("pendingThreadDrafts must remain same StateFlow instance", earlyFlow === surfaces.pendingThreadDrafts)
+        assertEquals(1, earlyFlow.value.size)
+
+        // P1-1: discardPendingDraft clears draft in Rust handle, flushes, and updates pendingThreadDrafts
+        assertEquals(CoreActionResult.Accepted, surfaces.discardPendingDraft("env-mac::thr-42"))
+        assertEquals(listOf(FakeDraftKey("env-mac", "thr-42")), fakeComposer.clearedKeys)
+        assertTrue("Rust drafts must be empty after discard", surfaces.listComposerDrafts().isEmpty())
+        assertTrue("pendingThreadDrafts must reflect discard", earlyFlow.value.isEmpty())
+        assertEquals(1, fakeComposer.flushCalls)
 
         // Sticky model selection round-trip + clear
         assertNull(surfaces.getStickyModelSelection())
@@ -458,7 +474,7 @@ class WaveWireAndroid2Test {
 
         // Flush drafts
         assertEquals(CoreActionResult.Accepted, surfaces.flushComposerDrafts())
-        assertEquals(1, fakeComposer.flushCalls)
+        assertEquals(2, fakeComposer.flushCalls)
     }
 
     @Test
@@ -503,6 +519,8 @@ class WaveWireAndroid2Test {
         )
         assertEquals(3L, savedGen)
         assertEquals(listOf("ESSENTIAL"), fakeCache.savedWriteClasses)
+        // P3-1: negative seq must be rejected cleanly
+        assertNull(surfaces.saveThreadBaseline("env-mac", "thr-1", -1L, byteArrayOf(1, 2)))
 
         val baseline = surfaces.loadThreadBaseline("env-mac", "thr-1", required = true)
         assertNotNull(baseline)
@@ -511,6 +529,9 @@ class WaveWireAndroid2Test {
         assertEquals(12L, baseline.cursorSeq)
         assertArrayEquals(pageJson.toByteArray(Charsets.UTF_8), baseline.baseline)
         assertEquals(listOf("REQUIRED"), fakeCache.loadedReadClasses)
+        val baseline2 = surfaces.loadThreadBaseline("env-mac", "thr-1", required = true)
+        assertEquals(baseline, baseline2)
+        assertEquals(baseline.hashCode(), baseline2.hashCode())
 
         val parsed = surfaces.loadThreadBaselinePage("env-mac", "thr-1", required = false)
         assertNotNull(parsed)
@@ -669,12 +690,33 @@ class WaveWireAndroid2Test {
         assertEquals(listOf("v1" to "rev-10", "v2" to "rev-11"), sentSeq)
         assertTrue(controller.getSnapshot().isEmpty())
 
-        // Resolve THEIRS deletes conflicted row in Rust
+        // Resolve THEIRS deletes conflicted row in Rust; double-tap resolve is idempotent (P2-1)
         controller.enqueue(NoteEdit("env-1", "conflict2.md", "mine", NoteStatus.IDEA, "rev-a", 900L))
         controller.flush("env-1", { NoteDelivery.Conflict(hubDoc.copy(path = "conflict2.md", revision = "rev-b")) }, { true })
         controller.resolve("env-1", "conflict2.md", NoteConflictChoice.THEIRS)
+        controller.resolve("env-1", "conflict2.md", NoteConflictChoice.THEIRS)
         assertTrue(fakeNotes.callLog.any { it == "resolveNoteOutboxConflict:env-1:conflict2.md:false" })
         assertTrue(controller.getSnapshot().isEmpty())
+
+        // P1-5: Editing a conflicted row via compatibility saveNoteOutboxRow persists new body/status
+        val conflictDoc = hubDoc.copy(path = "compat-conflict.md", revision = "rev-remote")
+        assertTrue(
+            client.saveNoteOutboxRow(
+                NoteOutboxRow("env-1", "compat-conflict.md", "v1", NoteStatus.IDEA, "rev-0", 920L, NoteOutboxState.CONFLICT, conflictDoc),
+            ) is CoreValueResult.Success,
+        )
+        assertTrue(
+            client.saveNoteOutboxRow(
+                NoteOutboxRow("env-1", "compat-conflict.md", "v2 edited in conflict", NoteStatus.DOING, "rev-0", 925L, NoteOutboxState.CONFLICT, conflictDoc),
+            ) is CoreValueResult.Success,
+        )
+        val editedConflict = (client.listNoteOutboxRows("env-1") as CoreValueResult.Success).value
+            .first { it.path == "compat-conflict.md" }
+        assertEquals(NoteOutboxState.CONFLICT, editedConflict.state)
+        assertEquals("v2 edited in conflict", editedConflict.body)
+        assertEquals(NoteStatus.DOING, editedConflict.status)
+        assertEquals("rev-remote", editedConflict.current?.revision)
+        assertTrue(client.removeNoteOutboxRow("env-1", "compat-conflict.md") is CoreValueResult.Success)
 
         // Compatibility saveNoteOutboxRow routes into Rust NotesStoreHandle too
         val compatRow = NoteOutboxRow("env-1", "compat.md", "Compat body", NoteStatus.DOING, "rev-c", 950L)
@@ -682,6 +724,74 @@ class WaveWireAndroid2Test {
         assertTrue(fakeNotes.callLog.any { it == "enqueueNoteOutbox:env-1:compat.md" })
         assertTrue(client.removeNoteOutboxRow("env-1", "compat.md") is CoreValueResult.Success)
         assertTrue(fakeNotes.callLog.any { it == "removeNoteOutbox:env-1:compat.md" })
+    }
+
+    @Test
+    fun clearInFlightPreservesConcurrentEnvironmentsAndTitleTagsAndTransientOpenRetries() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val fakeNotes = FakeRustNotesStoreHandle(openedFromShellCache = true)
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            ioDispatcher = dispatcher,
+            clockMs = { 1_766_200_000_000L },
+        )
+        val surfacesField = LiveGoatCoreClient::class.java.getDeclaredField("surfaces").apply { isAccessible = true }
+        val surfaces = surfacesField.get(client) as LiveGoatCoreClientSurfaces
+
+        // P1-4: Transient openWithShellCache failure must NOT latch or downgrade to in-memory
+        var openAttempts = 0
+        surfaces.notes.attachRustNotesStoreForTest(
+            rawHandle = null,
+            writeFactory = { env, path, title, body, status, tags, baseRev, nowMs ->
+                FakeFfiNoteOutboxWrite(env, path, title, body, status, tags, baseRev, nowMs)
+            },
+            revocationReasonFactory = { reason -> FakeRevokedEnvReason.valueOf(reason.ffiEnumName) },
+            onShellOpen = {
+                openAttempts += 1
+                if (openAttempts == 1) throw IllegalStateException("CacheShellError::Suspended")
+                fakeNotes
+            },
+            onShellReopen = {
+                fakeNotes.resetInFlightOnShellReopen()
+                fakeNotes
+            },
+        )
+        val firstAttempt = client.loadNoteOutbox()
+        assertTrue("Transient shell open failure must surface Failure", firstAttempt is CoreValueResult.Failure)
+        val secondAttempt = client.loadNoteOutbox()
+        assertTrue("Subsequent call after foreground resume must retry openWithShellCache", secondAttempt is CoreValueResult.Success)
+        assertEquals(2, openAttempts)
+
+        // P1-3 + P2-2: Concurrent in-flight in env-1 & env-2; clearing env-1 must NOT reopen globally
+        // or clobber env-2's in_flight_sent_ts, and must preserve env-1's title & tags!
+        assertTrue(
+            client.enqueueNoteOutboxRow("env-1", "a.md", "body1", NoteStatus.IDEA, "r1", 100L, title = "Alpha", tags = listOf("work")) is CoreValueResult.Success,
+        )
+        assertTrue(
+            client.enqueueNoteOutboxRow("env-2", "b.md", "body2", NoteStatus.DOING, "r2", 200L, title = "Beta", tags = listOf("sync")) is CoreValueResult.Success,
+        )
+        assertTrue(client.markNoteOutboxInFlight("env-1", "a.md") is CoreValueResult.Success)
+        assertTrue(client.markNoteOutboxInFlight("env-2", "b.md") is CoreValueResult.Success)
+
+        val reopensBefore = fakeNotes.callLog.count { it == "reopenWithShellCache" }
+        assertTrue(client.clearNoteOutboxInFlight("env-1", "a.md") is CoreValueResult.Success)
+        assertEquals(
+            "Must NOT reopen shell cache globally while env-2 is concurrently in-flight",
+            reopensBefore,
+            fakeNotes.callLog.count { it == "reopenWithShellCache" },
+        )
+        val env1Raw = fakeNotes.listNoteOutbox("env-1").single()
+        assertFalse(env1Raw.inFlight)
+        assertEquals("Alpha", env1Raw.title)
+        assertEquals(listOf("work"), env1Raw.tags)
+
+        // env-2's in-flight state & sent timestamp must remain intact so ackNoteOutbox deletes it!
+        val env2Ack = client.ackNoteOutboxRow("env-2", "b.md", 200L, "r2-saved")
+        assertTrue(env2Ack is CoreValueResult.Success)
+        assertNull("env-2 ack must succeed and remove entry", (env2Ack as CoreValueResult.Success).value)
+        assertTrue(fakeNotes.listNoteOutbox("env-2").isEmpty())
     }
 
     @Test
