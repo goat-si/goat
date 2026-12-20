@@ -1,4 +1,15 @@
 import Foundation
+#if canImport(SwiftUI)
+import SwiftUI
+#endif
+
+/// Platform-independent mirror of SwiftUI `ScenePhase` so `GoatAppBootstrap` routes `scenePhase`
+/// and `UIApplication` background/foreground transitions through one deduplicated lifecycle path.
+public enum AppSceneLifecyclePhase: String, Sendable, Equatable {
+    case active
+    case inactive
+    case background
+}
 
 /// Explicit cross-platform startup cutover state mirroring Android `GoatNativeApplication.kt`
 /// and M1-C `MigrationPhase`.
@@ -342,6 +353,43 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         (live as? any LivePresenceAndPushClient)?.updateClientPresence(state)
     }
 
+    /// Routes SwiftUI `scenePhase` / `UIApplication` background/foreground transitions exclusively
+    /// through the deduplicated `GoatSuspensionDriver` -> `SerialSuspensionCoordinator` -> Rust
+    /// `NativeClientHandle::{pauseWrites, quiesceAndClose, willEnterForeground, trimMemory}` path.
+    public func handleScenePhaseTransition(_ phase: AppSceneLifecyclePhase) {
+        switch phase {
+        case .active:
+            suspensionDriver.handleWillEnterForeground()
+            suspensionDriver.handleDidBecomeActive()
+        case .inactive:
+            suspensionDriver.handleWillResignActive()
+        case .background:
+            suspensionDriver.handleWillResignActive()
+            suspensionDriver.handleDidEnterBackground()
+        }
+    }
+
+    #if canImport(SwiftUI)
+    public func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            handleScenePhaseTransition(.active)
+        case .inactive:
+            handleScenePhaseTransition(.inactive)
+        case .background:
+            handleScenePhaseTransition(.background)
+        @unknown default:
+            break
+        }
+    }
+    #endif
+
+    /// Routes OS background task expiration directly to `SerialSuspensionCoordinator` -> Rust
+    /// `NativeClientHandle::background_time_expiring` (`deadlineMs = 0`).
+    public func handleBackgroundTimeExpiring() {
+        suspensionCoordinator.backgroundTimeExpiring()
+    }
+
     /// Responds to iOS `applicationDidReceiveMemoryWarning` (Cat 7 P0):
     /// - Calls `bridge.trimMemory()` + attachment preview eviction ONLY if `LiveGoatCoreClient` is
     ///   already initialized (never opens SQLite pre-cutover).
@@ -489,11 +537,23 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                 if let factory = bridgeFactory {
                     bridge = try factory(conversationsDB, shellStoreDB, identity.penChannel)
                 } else {
-                    bridge = try UniFFINativeClientBridge(
+                    let uniFFIBridge = try UniFFINativeClientBridge(
                         conversationsDBPath: conversationsDB,
                         shellStorePath: shellStoreDB,
                         penChannel: identity.penChannel
                     )
+                    let importDescriptor: SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor
+                    if let sqliteProvider = localCatalogMetadataProvider as? SQLiteHotShellCatalogMetadataProvider {
+                        importDescriptor = sqliteProvider.legacyImportDescriptor(
+                            conversationsDBPathOverride: conversationsDB
+                        )
+                    } else {
+                        importDescriptor = SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor(
+                            conversationsDBPath: conversationsDB
+                        )
+                    }
+                    uniFFIBridge.runLegacyShellImportIfNeeded(sources: importDescriptor)
+                    bridge = uniFFIBridge
                 }
                 let store = NativePairedMachineStore(
                     backend: keychainBackend,
