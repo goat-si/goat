@@ -149,16 +149,19 @@ public struct ComputerUseAppsSnapshot: Sendable, Equatable, Hashable {
     }
 }
 
-/// Decoded `ComputerUseControlState` returned by `resume_computer_use`.
+/// Decoded `ComputerUseControlState` returned by `resume_computer_use`
+/// (`crates/goat2-contracts/src/computer_use_permissions.rs:532-545`).
 public struct ComputerUseControlSnapshot: Sendable, Equatable, Hashable {
-    public let stopped: Bool
+    public let emergencyStopped: Bool
     public let reason: String?
-    public let updatedAt: String?
+    public let stoppedAtMs: UInt64?
 
-    public init(stopped: Bool, reason: String? = nil, updatedAt: String? = nil) {
-        self.stopped = stopped
+    public var stopped: Bool { emergencyStopped }
+
+    public init(emergencyStopped: Bool, reason: String? = nil, stoppedAtMs: UInt64? = nil) {
+        self.emergencyStopped = emergencyStopped
         self.reason = reason
-        self.updatedAt = updatedAt
+        self.stoppedAtMs = stoppedAtMs
     }
 }
 

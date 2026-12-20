@@ -241,7 +241,7 @@ public struct SettingsWebhookDeliveriesView: View {
         }
         .background(palette.screen.color.ignoresSafeArea())
         .navigationTitle("Webhook deliveries")
-        .task {
+        .task(id: model.scheduledTaskID) {
             await model.loadWebhookDeliveries()
         }
     }

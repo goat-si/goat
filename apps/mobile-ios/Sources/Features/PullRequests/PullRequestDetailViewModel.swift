@@ -553,10 +553,22 @@ public final class PullRequestDetailViewModel {
         guard let liveSubs = coordinator.underlyingClient as? any GoatLiveSubscriptionsClientProtocol else {
             return
         }
-        for await _ in liveSubs.subscribePullRequest(target: target) {
+        var lastDetailJSON: String?
+        for await event in liveSubs.subscribePullRequest(target: target) {
             if Task.isCancelled { break }
-            liveUpdateCount &+= 1
-            await loadAll()
+            if let previous = lastDetailJSON {
+                guard event.rawDetailJSON != previous else { continue }
+                lastDetailJSON = event.rawDetailJSON
+                liveUpdateCount &+= 1
+                await loadAll()
+            } else {
+                // Skip redundant reload on the initial snapshot when `detail` is already loaded.
+                lastDetailJSON = event.rawDetailJSON
+                if detail == nil {
+                    liveUpdateCount &+= 1
+                    await loadAll()
+                }
+            }
         }
     }
 

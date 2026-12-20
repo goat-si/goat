@@ -211,6 +211,8 @@ public struct PullRequestsView: View {
             if viewModel.loadState == .idle {
                 await viewModel.load()
             }
+        }
+        .task(id: viewModel.preferences.filtersDocument.environmentId) {
             await viewModel.observeLiveRefreshes()
         }
         .task(id: viewModel.searchQuery) {

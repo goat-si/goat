@@ -550,18 +550,21 @@ final class LiveWaveParityIOS3Tests: XCTestCase {
             }
         )
 
-        // 8. subscribe_project_clones
+        // 8. subscribe_project_clones (canonical ProjectCloneSnapshot: phase, remoteUrl, destinationPath, stage)
         try await verifySubscribeAndUnsubscribe(
             stream: client.subscribeProjectClones(environmentID: Self.hostEnvID),
             expectedSubscribeType: "subscribe_project_clones",
             expectedKeys: ["type", "subId"],
             inboundFrameForSubID: { subID in
-                #"{"type":"project_clones","subId":"\#(subID)","clones":[{"cloneId":"cl-1","status":"cloning","repoUrl":"https://github.com/goat-si/goat.git"}]}"#
+                #"{"type":"project_clones","subId":"\#(subID)","clones":[{"cloneId":"cl-1","phase":"completed","stage":"done","remoteUrl":"https://github.com/goat-si/goat.git","destinationPath":"/work/goat"}]}"#
             },
             assertEvent: { ev in
                 XCTAssertEqual(ev.clones.count, 1)
                 XCTAssertEqual(ev.clones.first?.id, "cl-1")
-                XCTAssertEqual(ev.clones.first?.status, "cloning")
+                XCTAssertEqual(ev.clones.first?.phase, "completed")
+                XCTAssertEqual(ev.clones.first?.stage, "done")
+                XCTAssertEqual(ev.clones.first?.remoteURL, "https://github.com/goat-si/goat.git")
+                XCTAssertEqual(ev.clones.first?.destinationPath, "/work/goat")
             }
         )
     }
@@ -578,7 +581,7 @@ final class LiveWaveParityIOS3Tests: XCTestCase {
         bridge.rpcResponder = { method, _ in
             switch method {
             case "rotate_webhook_token":
-                return (true, #"{"scheduledTaskWebhookRotation":{"task":\#(sampleTaskJSON),"webhookSecretOnce":"whsec_once_123","secretAlreadyRevealed":false}}"#, nil)
+                return (true, #"{"scheduledTask":\#(sampleTaskJSON)}"#, nil)
             case "list_webhook_deliveries":
                 return (true, #"{"webhookDeliveries":[{"id":"whdel-1","taskId":"sched_1","receivedAt":"2026-12-20T10:00:00Z","method":"POST","bodyBytes":42,"outcome":"accepted","signatureVerified":true,"missingFields":[]}]}"#, nil)
             case "replay_webhook_delivery", "test_webhook_task":
@@ -592,7 +595,7 @@ final class LiveWaveParityIOS3Tests: XCTestCase {
             case "list_computer_use_apps":
                 return (true, #"{"computerUseApps":{"threadId":"thr-1","apps":[{"app":"Notes"},{"app":"Safari"}]}}"#, nil)
             case "resume_computer_use":
-                return (true, #"{"computerUseState":{"stopped":false}}"#, nil)
+                return (true, #"{"computerUseState":{"emergencyStopped":true,"reason":"paused_by_user","stoppedAt":1700000123000}}"#, nil)
             case "revoke_computer_use_app":
                 return (true, #"{"computerUseApps":{"threadId":"thr-1","apps":[{"app":"Safari"}]}}"#, nil)
             case "rescan_global_skills":
@@ -607,7 +610,7 @@ final class LiveWaveParityIOS3Tests: XCTestCase {
         }
 
         let rotated = try await client.rotateWebhookToken(environmentID: Self.hostEnvID, scheduledTaskID: "sched_1")
-        XCTAssertEqual(rotated.webhookSecretOnce, "whsec_once_123")
+        XCTAssertEqual(rotated.task.id, "sched_1")
         XCTAssertEqual(try decodeJSON(try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "rotate_webhook_token" })).paramsJSON)["scheduledTaskId"] as? String, "sched_1")
 
         let deliveries = try await client.listWebhookDeliveries(environmentID: Self.hostEnvID, scheduledTaskID: "sched_1", deliveryID: "whdel-1")
@@ -635,7 +638,9 @@ final class LiveWaveParityIOS3Tests: XCTestCase {
         XCTAssertNil(try decodeJSON(try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "list_computer_use_apps" })).paramsJSON)["machine"])
 
         let resumedCUA = try await client.resumeComputerUse(environmentID: Self.hostEnvID)
-        XCTAssertFalse(resumedCUA.stopped)
+        XCTAssertTrue(resumedCUA.emergencyStopped)
+        XCTAssertEqual(resumedCUA.reason, "paused_by_user")
+        XCTAssertEqual(resumedCUA.stoppedAtMs, 1_700_000_123_000)
 
         let revokedCUA = try await client.revokeComputerUseApp(threadID: scopedThread, app: "Notes")
         XCTAssertEqual(revokedCUA.apps, ["Safari"])
@@ -688,7 +693,7 @@ final class LiveWaveParityIOS3Tests: XCTestCase {
             case "pull_request_diff_file_contents":
                 return (true, #"{"pullRequestDiffFileContents":{"oldContents":"old\n","newContents":"new\n"}}"#, nil)
             case "vcs_refresh_upstream":
-                return (true, #"{"gitStatus":{"isRepo":true,"refName":"feat/x","aheadCount":2,"behindCount":0,"hasUpstream":true,"hasPrimaryRemote":true,"isDefaultRef":false,"provider":"github","workingTree":{"hasChanges":true,"files":[{"path":"a.swift"}]}}}"#, nil)
+                return (true, #"{"gitStatus":{"isRepo":true,"refName":"feat/x","hasWorkingTreeChanges":true,"aheadCount":2,"behindCount":0,"hasUpstream":true,"hasPrimaryRemote":true,"isDefaultRef":false,"sourceControlProvider":{"kind":"gitlab","name":"GitLab"},"workingTree":{"files":[]}}}"#, nil)
             case "workspace_git_status":
                 return (true, #"{"workspaceGitStatus":{"entries":[{"path":"src/main.rs","status":"modified"}],"truncated":false}}"#, nil)
             case "workspace_search_contents":
@@ -758,7 +763,7 @@ final class LiveWaveParityIOS3Tests: XCTestCase {
         let prDiffParams = try decodeJSON(try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "pull_request_diff_file_contents" })).paramsJSON)
         XCTAssertEqual(Set(prDiffParams.keys), ["cwd", "pullRequest", "changeType", "oldPath", "newPath", "threadId"])
 
-        // 6. vcs_refresh_upstream
+        // 6. vcs_refresh_upstream (canonical GitStatusResult: top-level hasWorkingTreeChanges + sourceControlProvider.kind)
         let refreshedVcs = try await client.refreshVcsUpstream(
             environmentID: Self.hostEnvID,
             cwd: "/work/repo",
@@ -768,7 +773,9 @@ final class LiveWaveParityIOS3Tests: XCTestCase {
         )
         XCTAssertEqual(refreshedVcs.refName, "feat/x")
         XCTAssertEqual(refreshedVcs.aheadCount, 2)
-        XCTAssertEqual(refreshedVcs.changedFileCount, 1)
+        XCTAssertTrue(refreshedVcs.hasWorkingTreeChanges)
+        XCTAssertEqual(refreshedVcs.terminology, .mergeRequest)
+        XCTAssertTrue(refreshedVcs.canCreateChangeRequest)
         let refreshParams = try decodeJSON(try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "vcs_refresh_upstream" })).paramsJSON)
         XCTAssertEqual(Set(refreshParams.keys), ["cwd", "threadId", "includePr", "includeBranchChanges"])
 
@@ -777,11 +784,11 @@ final class LiveWaveParityIOS3Tests: XCTestCase {
         XCTAssertEqual(wsStatus.entries.first?.path, "src/main.rs")
         XCTAssertEqual(wsStatus.entries.first?.status, "modified")
 
-        // 8. workspace_search_contents
+        // 8. workspace_search_contents (preserves significant whitespace in query)
         let searchRes = try await client.searchWorkspaceContents(
             environmentID: Self.hostEnvID,
             cwd: "/work/repo",
-            query: "fn main",
+            query: " fn main ",
             limit: 100,
             caseSensitive: false,
             wholeWord: true,
@@ -793,6 +800,7 @@ final class LiveWaveParityIOS3Tests: XCTestCase {
         let searchParams = try decodeJSON(try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "workspace_search_contents" })).paramsJSON)
         let inputObj = try XCTUnwrap(searchParams["input"] as? [String: Any])
         XCTAssertEqual(Set(inputObj.keys), ["cwd", "query", "limit", "caseSensitive", "wholeWord", "useRegex"])
+        XCTAssertEqual(inputObj["query"] as? String, " fn main ")
     }
 
     // MARK: - ViewModel Live Integration & Wrapper Forwarding
@@ -933,5 +941,100 @@ final class LiveWaveParityIOS3Tests: XCTestCase {
         XCTAssertEqual(opsVM.globalSkills.map { $0.name }, ["dev"])
         await opsVM.checkFleetUpdates()
         XCTAssertEqual(opsVM.fleetUpdateCheck?.checkingMore, false)
+    }
+
+    // MARK: - Review R1 P1 Regression Tests
+
+    func testLiveSubscriptionHubDropsUnknownNonEmptySubIdWithoutLeaking() async throws {
+        let (client, bridge) = makeConnectedClient()
+        let stream = client.subscribeVcsBranch(environmentID: Self.hostEnvID, cwd: "/work/repo", threadID: "thr-1")
+        let subObj = try decodeJSON(try XCTUnwrap(bridge.rawFramesSent.last?.text))
+        let validSubID = try XCTUnwrap(subObj["subId"] as? String)
+
+        let delivered = ParityTestEventBox<LiveVcsBranchSubscriptionEvent>()
+        let exp = XCTestExpectation(description: "only valid subId delivered")
+        let task = Task {
+            for await ev in stream {
+                delivered.set(ev)
+                exp.fulfill()
+            }
+        }
+        await Task.yield()
+
+        // Emit frame with an unregistered/stale subId — must NOT leak to our active subscriber!
+        bridge.emitInboundFrame(
+            environmentID: Self.hostEnvID,
+            socketID: "sock-1",
+            rawJSON: #"{"type":"vcs_branch_changed","subId":"stale-other-sub","cwd":"/work/other","refName":"wrong-branch","isRepo":true}"#
+        )
+        await Task.yield()
+        XCTAssertNil(delivered.get(), "Frame with unregistered non-empty subId must be dropped")
+
+        // Now emit for our real subId and confirm delivery.
+        bridge.emitInboundFrame(
+            environmentID: Self.hostEnvID,
+            socketID: "sock-1",
+            rawJSON: #"{"type":"vcs_branch_changed","subId":"\#(validSubID)","cwd":"/work/repo","refName":"right-branch","isRepo":true}"#
+        )
+        await fulfillment(of: [exp], timeout: 2.0)
+        XCTAssertEqual(delivered.get()?.refName, "right-branch")
+
+        task.cancel()
+        await task.value
+    }
+
+    @MainActor
+    func testPullRequestsViewModelLiveRefreshBypasses20sCache() async throws {
+        let (client, bridge) = makeConnectedClient()
+        bridge.rpcResponder = { method, _ in
+            if method == "pull_request_list" {
+                return (true, #"{"pullRequestList":{"items":[],"totalCount":0,"hasMore":false}}"#, nil)
+            }
+            return (true, "{}", nil)
+        }
+
+        let coordinator = PullRequestCoordinatorStore(client: client)
+        let vm = PullRequestsViewModel(coordinator: coordinator)
+        await vm.load(refresh: false)
+        let countAfterInitialLoad = bridge.recordedRPCs.filter { $0.method == "pull_request_list" }.count
+        XCTAssertEqual(countAfterInitialLoad, 1)
+
+        let subTask = Task { await vm.observeLiveRefreshes() }
+        await Task.yield()
+        let subObj = bridge.rawFramesSent
+            .compactMap { LiveGoatCoreClientProjections.parseJSONObject($0.text) }
+            .last(where: { ($0["type"] as? String) == "subscribe_pull_request_refreshes" })
+        let subID = try XCTUnwrap(subObj?["subId"] as? String)
+
+        // First epoch establishes baseline without redundant reload.
+        bridge.emitInboundFrame(
+            environmentID: Self.hostEnvID,
+            socketID: "sock-1",
+            rawJSON: #"{"type":"pull_request_refreshes","subId":"\#(subID)","epoch":1}"#
+        )
+        for _ in 0..<20 {
+            if vm.lastRefreshEpoch == 1 { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(vm.lastRefreshEpoch, 1)
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "pull_request_list" }.count, 1)
+
+        // Subsequent epoch bump MUST bypass 20s cache with `refresh: true`!
+        bridge.emitInboundFrame(
+            environmentID: Self.hostEnvID,
+            socketID: "sock-1",
+            rawJSON: #"{"type":"pull_request_refreshes","subId":"\#(subID)","epoch":2}"#
+        )
+        for _ in 0..<40 {
+            if bridge.recordedRPCs.filter({ $0.method == "pull_request_list" }).count >= 2 { break }
+            await Task.yield()
+        }
+        let listRPCs = bridge.recordedRPCs.filter { $0.method == "pull_request_list" }
+        XCTAssertEqual(listRPCs.count, 2, "Live epoch bump must bypass 20s cache and query host")
+        let lastParams = try decodeJSON(try XCTUnwrap(listRPCs.last?.paramsJSON))
+        XCTAssertEqual(lastParams["refresh"] as? Bool, true)
+
+        subTask.cancel()
+        await subTask.value
     }
 }

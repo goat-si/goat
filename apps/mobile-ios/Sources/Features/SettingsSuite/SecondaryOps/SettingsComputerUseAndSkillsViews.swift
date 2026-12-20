@@ -208,7 +208,7 @@ public struct SettingsComputerUseAndSkillsView: View {
         }
         .background(palette.screen.color.ignoresSafeArea())
         .navigationTitle("Apps & skills")
-        .task {
+        .task(id: viewModel.threadID) {
             await viewModel.loadComputerUseApps()
         }
     }

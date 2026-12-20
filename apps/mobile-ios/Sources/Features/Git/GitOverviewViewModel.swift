@@ -481,6 +481,7 @@ public final class GitOverviewViewModel {
             environmentID: thread.environmentId,
             threadID: thread.threadId
         )
+        var seenInitial = false
         for await event in liveSubs.subscribeVcsStatus(
             environmentID: thread.environmentId,
             cwd: cwd,
@@ -489,7 +490,13 @@ public final class GitOverviewViewModel {
             includeBranchChanges: includeBranchChanges
         ) {
             if Task.isCancelled { break }
-            guard event.revision != lastVcsStatusRevision else { continue }
+            if !seenInitial {
+                seenInitial = true
+                lastVcsStatusRevision = event.revision
+                if status != nil { continue }
+            } else if event.revision == lastVcsStatusRevision {
+                continue
+            }
             lastVcsStatusRevision = event.revision
             await refresh()
         }

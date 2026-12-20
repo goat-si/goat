@@ -115,25 +115,33 @@ public enum LiveFleetUsageSubscriptionEvent: Sendable, Equatable {
     case delta(environmentID: String, subID: String, seq: UInt64, rawUpdatedJSON: String, removed: [String])
 }
 
-/// Summary of one active/recent project clone reported by `HostFrame::ProjectClones`.
+/// Summary of one active/recent project clone reported by `HostFrame::ProjectClones`
+/// (`crates/goat2-contracts/src/project_clone.rs` `ProjectCloneSnapshot`).
 public struct LiveProjectCloneRecord: Identifiable, Sendable, Equatable {
     public let id: String
-    public let status: String
-    public let repoURL: String?
-    public let targetPath: String?
+    public let phase: String
+    public let stage: String?
+    public let remoteURL: String?
+    public let destinationPath: String?
     public let error: String?
+
+    public var status: String { phase }
+    public var repoURL: String? { remoteURL }
+    public var targetPath: String? { destinationPath }
 
     public init(
         id: String,
-        status: String,
-        repoURL: String? = nil,
-        targetPath: String? = nil,
+        phase: String,
+        stage: String? = nil,
+        remoteURL: String? = nil,
+        destinationPath: String? = nil,
         error: String? = nil
     ) {
         self.id = id
-        self.status = status
-        self.repoURL = repoURL
-        self.targetPath = targetPath
+        self.phase = phase
+        self.stage = stage
+        self.remoteURL = remoteURL
+        self.destinationPath = destinationPath
         self.error = error
     }
 }

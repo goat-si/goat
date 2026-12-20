@@ -1536,9 +1536,7 @@ extension LiveGoatCoreClient: GoatThreadOpsControlClientProtocol {
         targetThreadID: String,
         runID: String? = nil
     ) async throws -> ThreadMergeBackResult {
-        let trimmedTarget = HostScopedThreadID.rawThreadID(
-            from: targetThreadID.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
+        let trimmedTarget = Self.unwrapWireThreadID(targetThreadID)
         guard !trimmedTarget.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Target thread ID cannot be empty for merge_back.")
         }
@@ -2119,24 +2117,29 @@ final class LiveSubscriptionHub: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let installLock = NSLock()
     private var hookedClients: [ObjectIdentifier: WeakClientRef] = [:]
     private var entriesBySubID: [String: Entry] = [:]
     private var artifactEpochsByClientAndEnv: [ObjectIdentifier: [String: UInt64]] = [:]
 
     func ensureHookInstalled(for client: LiveGoatCoreClient) {
         let clientID = ObjectIdentifier(client)
+        installLock.lock()
+        defer { installLock.unlock() }
         let shouldInstall: Bool = lock.withLock {
-            // Prune any deallocated clients to prevent ObjectIdentifier reuse collisions.
+            // Prune any deallocated clients (and their stale subscriptions/epochs) to prevent ObjectIdentifier reuse collisions.
             for (id, ref) in hookedClients where ref.client == nil {
                 hookedClients.removeValue(forKey: id)
                 artifactEpochsByClientAndEnv.removeValue(forKey: id)
+                entriesBySubID = entriesBySubID.filter { $0.value.clientID != id }
             }
             if let existingRef = hookedClients[clientID] {
                 if let existing = existingRef.client, existing === client {
                     return false
                 }
-                // Pointer reused after previous client deallocated: clear stale epochs for the old instance.
+                // Pointer reused after previous client deallocated: clear stale entries/epochs for the old instance.
                 artifactEpochsByClientAndEnv.removeValue(forKey: clientID)
+                entriesBySubID = entriesBySubID.filter { $0.value.clientID != clientID }
             }
             hookedClients[clientID] = WeakClientRef(client)
             return true
@@ -2267,13 +2270,14 @@ final class LiveSubscriptionHub: @unchecked Sendable {
         }
         let subID = (root["subId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let matching: [Entry] = lock.withLock {
-            if !subID.isEmpty, let exact = entriesBySubID[subID] {
-                if exact.clientID == clientID,
-                   exact.environmentID == environmentID,
-                   exact.acceptedFrameTypes.contains(frameType) {
-                    return [exact]
+            if !subID.isEmpty {
+                guard let exact = entriesBySubID[subID],
+                      exact.clientID == clientID,
+                      exact.environmentID == environmentID,
+                      exact.acceptedFrameTypes.contains(frameType) else {
+                    return []
                 }
-                return []
+                return [exact]
             }
             return entriesBySubID.values.filter {
                 $0.clientID == clientID &&
@@ -2329,13 +2333,16 @@ extension LiveGoatCoreClient {
             }
             continuation.onTermination = { [weak self] _ in
                 guard LiveSubscriptionHub.shared.unregister(subID: subID), let self else { return }
-                let activeSocket = self.lock.withLock { self.socketIDByEnv[environmentID] } ?? socketID
+                // Only emit `unsubscribe` if the same socket is still active; a closed/replaced socket
+                // already dropped server-side subscriptions.
+                let currentSocket = self.lock.withLock { self.socketIDByEnv[environmentID] }
+                guard currentSocket == socketID else { return }
                 let unsub: [String: Any] = [
                     "type": "unsubscribe",
                     "subId": subID,
                 ]
                 try? self.bridge.sendRawText(
-                    socketID: activeSocket,
+                    socketID: socketID,
                     text: LiveGoatCoreClientProjections.encodeJSON(unsub)
                 )
             }
@@ -2359,7 +2366,7 @@ extension LiveGoatCoreClient: GoatLiveSubscriptionsClientProtocol {
             "pullRequest": pullRequestWireTarget(target),
         ]
         if let tid = target.threadId?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty {
-            extra["threadId"] = HostScopedThreadID.rawThreadID(from: tid)
+            extra["threadId"] = Self.unwrapWireThreadID(tid)
         }
         if let remote = panel.remoteMachine {
             extra["machine"] = remote.wireObject
@@ -2572,11 +2579,17 @@ extension LiveGoatCoreClient: GoatLiveSubscriptionsClientProtocol {
                 guard let id = (item["cloneId"] as? String) ?? (item["id"] as? String), !id.isEmpty else {
                     return nil
                 }
+                let phase = (item["phase"] as? String) ?? (item["status"] as? String) ?? "running"
+                let remoteURL = (item["remoteUrl"] as? String) ?? (item["repoUrl"] as? String)
+                let destinationPath = (item["destinationPath"] as? String)
+                    ?? (item["targetPath"] as? String)
+                    ?? (item["path"] as? String)
                 return LiveProjectCloneRecord(
                     id: id,
-                    status: (item["status"] as? String) ?? "running",
-                    repoURL: item["repoUrl"] as? String,
-                    targetPath: (item["targetPath"] as? String) ?? (item["path"] as? String),
+                    phase: phase,
+                    stage: item["stage"] as? String,
+                    remoteURL: remoteURL,
+                    destinationPath: destinationPath,
                     error: item["error"] as? String
                 )
             }
@@ -2857,16 +2870,16 @@ extension LiveGoatCoreClient: GoatSecondarySettingsClientProtocol {
     }
 
     public func listComputerUseApps(threadID: String) async throws -> ComputerUseAppsSnapshot {
-        // 1-hop strictly (`phone_policy.rs:84`): never send `machine`.
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        // 1-hop strictly (`phone_policy.rs:84`): route directly if paired peer, else fail closed; never send `machine`.
+        let (envID, wireThreadID) = try resolveDirectOneHopThreadTarget(threadID: threadID, operation: "list_computer_use_apps")
         let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: "list_computer_use_apps",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID]),
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["threadId": wireThreadID]),
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        return Self.parseComputerUseApps(from: (root["computerUseApps"] as? [String: Any]) ?? root, fallbackThreadID: rawThreadID)
+        return Self.parseComputerUseApps(from: (root["computerUseApps"] as? [String: Any]) ?? root, fallbackThreadID: wireThreadID)
     }
 
     public func resumeComputerUse(environmentID: String) async throws -> ComputerUseControlSnapshot {
@@ -2879,10 +2892,13 @@ extension LiveGoatCoreClient: GoatSecondarySettingsClientProtocol {
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let stateObj = (root["computerUseState"] as? [String: Any]) ?? root
+        let emergencyStopped = (stateObj["emergencyStopped"] as? Bool)
+            ?? (stateObj["stopped"] as? Bool)
+            ?? false
         return ComputerUseControlSnapshot(
-            stopped: (stateObj["stopped"] as? Bool) ?? false,
+            emergencyStopped: emergencyStopped,
             reason: stateObj["reason"] as? String,
-            updatedAt: stateObj["updatedAt"] as? String
+            stoppedAtMs: LiveGoatCoreClientProjections.uint64Value(stateObj["stoppedAt"])
         )
     }
 
@@ -2891,19 +2907,19 @@ extension LiveGoatCoreClient: GoatSecondarySettingsClientProtocol {
         guard !trimmedApp.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "App name cannot be empty for revoke_computer_use_app.")
         }
-        // 1-hop strictly (`phone_policy.rs:87`): never send `machine`.
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        // 1-hop strictly (`phone_policy.rs:87`): route directly if paired peer, else fail closed; never send `machine`.
+        let (envID, wireThreadID) = try resolveDirectOneHopThreadTarget(threadID: threadID, operation: "revoke_computer_use_app")
         let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: "revoke_computer_use_app",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
-                "threadId": rawThreadID,
+                "threadId": wireThreadID,
                 "app": trimmedApp,
             ]),
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        return Self.parseComputerUseApps(from: (root["computerUseApps"] as? [String: Any]) ?? root, fallbackThreadID: rawThreadID)
+        return Self.parseComputerUseApps(from: (root["computerUseApps"] as? [String: Any]) ?? root, fallbackThreadID: wireThreadID)
     }
 
     public func rescanGlobalSkills(
@@ -2915,7 +2931,7 @@ extension LiveGoatCoreClient: GoatSecondarySettingsClientProtocol {
         let envID = try resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
         var payload: [String: Any] = [:]
         if let tid = threadID?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty {
-            payload["threadId"] = HostScopedThreadID.rawThreadID(from: tid)
+            payload["threadId"] = Self.unwrapWireThreadID(tid)
         }
         if let cwd = cwd?.trimmingCharacters(in: .whitespacesAndNewlines), !cwd.isEmpty {
             payload["cwd"] = cwd
@@ -3540,16 +3556,20 @@ extension LiveGoatCoreClient {
             }
             return ThreadOpenChangeRequest(number: number, url: url)
         }()
-        let provider = (statusObj["provider"] as? String)?.lowercased() ?? ""
+        let providerObj = statusObj["sourceControlProvider"] as? [String: Any]
+        let provider = ((providerObj?["kind"] as? String) ?? (statusObj["provider"] as? String) ?? "").lowercased()
         let terminology: ChangeRequestTerminology = switch provider {
         case "gitlab": .mergeRequest
         case "unknown", "": .changeRequest
         default: .pullRequest
         }
+        let hasWorkingTreeChanges = (statusObj["hasWorkingTreeChanges"] as? Bool)
+            ?? (workingTree?["hasChanges"] as? Bool)
+            ?? !files.isEmpty
         return ThreadGitStatusSummary(
             isRepo: (statusObj["isRepo"] as? Bool) ?? true,
             refName: statusObj["refName"] as? String ?? statusObj["branch"] as? String,
-            hasWorkingTreeChanges: (workingTree?["hasChanges"] as? Bool) ?? !files.isEmpty,
+            hasWorkingTreeChanges: hasWorkingTreeChanges,
             changedFileCount: files.count,
             aheadCount: LiveGoatCoreClientProjections.uint64Value(statusObj["aheadCount"]).map(Int.init) ?? 0,
             behindCount: LiveGoatCoreClientProjections.uint64Value(statusObj["behindCount"]).map(Int.init) ?? 0,
@@ -3559,7 +3579,7 @@ extension LiveGoatCoreClient {
             isDefaultRef: (statusObj["isDefaultRef"] as? Bool) ?? false,
             openChangeRequest: openPR,
             terminology: terminology,
-            canCreateChangeRequest: provider != "unknown"
+            canCreateChangeRequest: !provider.isEmpty && provider != "unknown"
         )
     }
 
@@ -3610,16 +3630,16 @@ extension LiveGoatCoreClient {
         threadID: String? = nil
     ) async throws -> WorkspaceSearchContentsSnapshot {
         let trimmedCwd = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedCwd.isEmpty, !trimmedQuery.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "workspace_search_contents requires non-empty cwd and query.")
+        // `ProjectSearchContentsInput` preserves significant whitespace; only reject empty or >256 UTF-16 units.
+        guard !trimmedCwd.isEmpty, !query.isEmpty, query.utf16.count <= 256 else {
+            throw GoatCoreError.rpcFailure(message: "workspace_search_contents requires non-empty cwd and query (1..=256 UTF-16 units).")
         }
         let clampedLimit = max(1, min(500, limit))
         let panel = try resolvePanelTransport(for: environmentID?.isEmpty == false ? environmentID : nil)
         var payload: [String: Any] = [
             "input": [
                 "cwd": trimmedCwd,
-                "query": trimmedQuery,
+                "query": query,
                 "limit": clampedLimit,
                 "caseSensitive": caseSensitive,
                 "wholeWord": wholeWord,
@@ -3664,5 +3684,47 @@ extension LiveGoatCoreClient {
             truncated: (searchObj["truncated"] as? Bool) ?? false,
             regexFallbackError: searchObj["regexFallbackError"] as? String
         )
+    }
+
+    /// Strips both `<env>::` and `goat2-remote:<nodeId>:` prefixes to obtain the bare host wire `threadId`.
+    static func unwrapWireThreadID(_ raw: String) -> String {
+        let stripped = HostScopedThreadID.rawThreadID(from: raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        if stripped.hasPrefix("goat2-remote:") {
+            let parts = stripped.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            if parts.count == 3 {
+                return String(parts[2]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return stripped
+    }
+
+    /// Resolves a 1-hop-only thread target (`list_computer_use_apps`, `revoke_computer_use_app`):
+    /// routes directly when the remote node is paired & connected, else fails closed without pivoting.
+    func resolveDirectOneHopThreadTarget(
+        threadID: String,
+        operation: String
+    ) throws -> (environmentID: String, wireThreadID: String) {
+        let resolved = try resolveReadPageTarget(
+            threadID: threadID,
+            machineID: HostScopedThreadID.environmentID(from: threadID)
+        )
+        if let remoteNode = resolved.remoteMachineWire?["nodeId"] as? String, !remoteNode.isEmpty {
+            let directEnvID: String? = lock.withLock {
+                if pairedMachines[remoteNode] != nil, socketIDByEnv[remoteNode] != nil, !revokedEnvIDs.contains(remoteNode) {
+                    return remoteNode
+                }
+                if let match = pairedMachines.values.first(where: { $0.nodeID == remoteNode }),
+                   socketIDByEnv[match.environmentID] != nil,
+                   !revokedEnvIDs.contains(match.environmentID) {
+                    return match.environmentID
+                }
+                return nil
+            }
+            guard let directEnvID else {
+                throw GoatCoreError.rpcFailure(message: "\(operation) requires direct pairing with that host.")
+            }
+            return (directEnvID, resolved.wireThreadID)
+        }
+        return (resolved.transportEnvironmentID, resolved.wireThreadID)
     }
 }

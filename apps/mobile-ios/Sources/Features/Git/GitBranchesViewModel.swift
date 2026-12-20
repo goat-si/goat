@@ -245,13 +245,19 @@ public final class GitBranchesViewModel {
             environmentID: thread.environmentId,
             threadID: thread.threadId
         )
+        var seenInitial = false
         for await event in liveSubs.subscribeVcsBranch(
             environmentID: thread.environmentId,
             cwd: cwd,
             threadID: scopedThread
         ) {
             if Task.isCancelled { break }
+            let previous = liveBranchName ?? status?.refName
             liveBranchName = event.refName
+            if !seenInitial {
+                seenInitial = true
+                if event.refName == previous { continue }
+            }
             await load()
         }
     }
