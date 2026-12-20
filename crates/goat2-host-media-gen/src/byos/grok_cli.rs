@@ -5,15 +5,16 @@
 //!   turn, never reads token contents or logs account emails). Every call runs with the program,
 //!   `GROK_HOME` and environment [GrokCliLaunch] resolves from GOAT's Grok provider slot.
 //! - Scrubs `OCX_*`, `OPENCODEX_*`, and proxy base-URL override environment variables before
-//!   spawning so shell proxy vars cannot hijack execution, while passing `-m auto` so native
-//!   Grok Build `GenerateImage` stays reachable even when `~/.grok/config.toml` has custom models.
+//!   spawning so shell proxy vars cannot hijack execution, and discovers the CLI model via
+//!   `grok models` (never hardcoding `-m auto`, which `grok 1.0.116+` rejects).
 //! - Enforces OS-backed `--sandbox enabled` plus `--disable-web-search --no-subagents --no-memory
 //!   --no-plan --max-turns 4 --deny "Shell(*)" --disallowed-tools "Shell,Execute,Delete,Task"`
 //!   inside an isolated `tempfile::TempDir` (`--cwd <workdir>`), with `stdin(Stdio::null())`,
 //!   `kill_on_drop(true)`, and hard timeout.
-//! - Reads generated images strictly under `<workdir>` via anchored `openat`/`O_NOFOLLOW`/`fstat`
-//!   (`read_confined_file_under_root` / `find_and_read_generated_image`), bounded by
-//!   `MEDIA_GENERATED_IMAGE_MAX_BYTES` and verified with `sniff_image_mime`.
+//! - Reads generated images strictly under `<workdir>` or non-symlink `<grok_home>/sessions` via
+//!   anchored `openat`/`O_NOFOLLOW`/`fstat` (`read_confined_file_under_root` /
+//!   `find_and_read_generated_image`), bounded by `MEDIA_GENERATED_IMAGE_MAX_BYTES` and verified
+//!   with `sniff_image_mime`.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -332,6 +333,11 @@ fn read_reported_image_under_root(
     root: &Path,
     reported_path: &str,
 ) -> Option<(Vec<u8>, &'static str)> {
+    if !std::fs::symlink_metadata(root)
+        .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
+    {
+        return None;
+    }
     let candidate = Path::new(reported_path);
     let rel = if candidate.is_absolute() {
         let canon_root = std::fs::canonicalize(root).ok()?;

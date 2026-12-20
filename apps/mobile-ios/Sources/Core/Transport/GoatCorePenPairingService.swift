@@ -11,9 +11,12 @@ public protocol PenPairingLiveClient: Sendable {
     ) async throws -> MachineSummary
 
     func cancelActivePenPairing()
+    func waitForPendingPairingCancels() async
 }
 
 public extension PenPairingLiveClient {
+    func waitForPendingPairingCancels() async {}
+
     func pairPenLink(
         _ link: String,
         onVerificationCode: @escaping @Sendable (String) -> Void
@@ -48,6 +51,14 @@ extension DeferredLiveGoatCoreClient: PenPairingLiveClient {
         }
         live.cancelActivePenPairing()
     }
+
+    func waitForPendingPairingCancels() async {
+        guard let ready = resolvedClientIfReady(),
+              let live = ready as? any PenPairingLiveClient else {
+            return
+        }
+        await live.waitForPendingPairingCancels()
+    }
 }
 
 extension CutoverGatedGoatCoreClient: PenPairingLiveClient {
@@ -73,6 +84,11 @@ extension CutoverGatedGoatCoreClient: PenPairingLiveClient {
     public func cancelActivePenPairing() {
         guard cutoverGate.allowsClientStartupSync else { return }
         (underlying as? any PenPairingLiveClient)?.cancelActivePenPairing()
+    }
+
+    public func waitForPendingPairingCancels() async {
+        guard cutoverGate.allowsClientStartupSync else { return }
+        await (underlying as? any PenPairingLiveClient)?.waitForPendingPairingCancels()
     }
 }
 
@@ -223,6 +239,7 @@ public final class GoatCorePenPairingService: PenPairingService {
 
     public func cancelActivePairing(discardPending: Bool) async {
         _ = invalidateCurrentAttemptSynchronously(forceLiveCancel: true)
+        await live?.waitForPendingPairingCancels()
     }
 
     public func discardPending(nodeId: String?) async {}

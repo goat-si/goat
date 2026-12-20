@@ -296,15 +296,22 @@ struct LiveInvite {
     starts: usize,
 }
 
+struct AcceptedPairing {
+    pairing_id: String,
+    noise_pub: String,
+    device_id: String,
+    replaced: Vec<StoredPhone>,
+}
+
 #[derive(Default)]
 struct PairingState {
     invite: Option<LiveInvite>,
     pending: BTreeMap<String, Pending>,
     /// The last pairings that ended (bounded): a second answer for one gets already_answered, not not_found.
     ended: std::collections::VecDeque<String>,
-    /// Recent accepted pairings `(pairing_id, noise_pub, device_id)` (bounded to [ENDED_KEPT]) so a
-    /// phone-side cancel that races with desktop approval revokes the losing approval cleanly (#6752).
-    accepted_by_pairing: std::collections::VecDeque<(String, String, String)>,
+    /// Recent accepted pairings (bounded to [ENDED_KEPT]) so a phone-side cancel that races with
+    /// desktop approval revokes the losing approval cleanly and restores any replaced phone (#6752).
+    accepted_by_pairing: std::collections::VecDeque<AcceptedPairing>,
     /// Pairing ids whose phone cancelled while an approval was starting or in flight (#6752).
     cancelled_by_phone: std::collections::VecDeque<String>,
     /// `(pairing_id, noise_pub)` currently being processed by [Phones::answer] before commit.
@@ -1692,8 +1699,8 @@ impl Phones {
         }
         let _change = self.change.lock().await;
         enum CancelAction {
-            Pending(Pending),
-            RevokeAccepted(String),
+            Pending(Box<Pending>),
+            RevokeAccepted(Box<AcceptedPairing>),
             None,
         }
         let action = {
@@ -1704,16 +1711,16 @@ impl Phones {
                 .is_some_and(|p| p.noise_pub == noise_pub)
             {
                 match state.pending.remove(pairing_id) {
-                    Some(pending) => CancelAction::Pending(pending),
+                    Some(pending) => CancelAction::Pending(Box::new(pending)),
                     None => CancelAction::None,
                 }
             } else if let Some(pos) = state
                 .accepted_by_pairing
                 .iter()
-                .position(|(id, np, _)| id == pairing_id && np == noise_pub)
+                .position(|a| a.pairing_id == pairing_id && a.noise_pub == noise_pub)
             {
                 match state.accepted_by_pairing.remove(pos) {
-                    Some((_, _, device_id)) => CancelAction::RevokeAccepted(device_id),
+                    Some(accepted) => CancelAction::RevokeAccepted(Box::new(accepted)),
                     None => CancelAction::None,
                 }
             } else {
@@ -1724,37 +1731,70 @@ impl Phones {
             CancelAction::Pending(pending) => {
                 self.finish(
                     pairing_id,
-                    pending,
+                    *pending,
                     Decision::Refused("cancelled"),
                     PhonePairingOutcome::Expired,
                 );
                 true
             }
-            CancelAction::RevokeAccepted(device_id) => {
-                let previous = self.list.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                let next: Vec<StoredPhone> = previous
-                    .iter()
-                    .filter(|p| !(p.id == device_id && p.noise_pub == noise_pub))
-                    .cloned()
-                    .collect();
-                if next.len() == previous.len() {
+            CancelAction::RevokeAccepted(accepted) => {
+                let removed_at = now_ms();
+                let (removed, revoke_noise_pub) = {
+                    let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+                    let before = list.len();
+                    list.retain(|p| {
+                        !(p.id == accepted.device_id && p.noise_pub == accepted.noise_pub)
+                    });
+                    let removed = list.len() != before;
+                    if removed {
+                        for prior in &accepted.replaced {
+                            if list.len() < MAX_PHONES
+                                && !list
+                                    .iter()
+                                    .any(|p| p.id == prior.id || p.noise_pub == prior.noise_pub)
+                            {
+                                list.push(prior.clone());
+                            }
+                        }
+                    }
+                    let still_listed_pub = list.iter().any(|p| p.noise_pub == accepted.noise_pub);
+                    (removed, removed && !still_listed_pub)
+                };
+                if !removed {
                     return false;
                 }
-                *self.list.lock().unwrap_or_else(|p| p.into_inner()) = next;
-                if let Err(e) = self.save() {
-                    *self.list.lock().unwrap_or_else(|p| p.into_inner()) = previous;
-                    let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
-                    PairingState::push_bounded(
-                        &mut state.accepted_by_pairing,
-                        (pairing_id.to_owned(), noise_pub.to_owned(), device_id),
-                    );
-                    tracing::warn!(%e, "cancelled pairing's raced approval could not be rolled back on disk");
-                    return false;
+                if revoke_noise_pub {
+                    let revoked: room_revocations::RoomRevocations =
+                        [(accepted.noise_pub.clone(), removed_at)]
+                            .into_iter()
+                            .collect();
+                    if let Err(e) = self.journal_room_revocations(&revoked) {
+                        tracing::warn!(%e, "cancelled pairing's raced revocation could not be journaled");
+                    }
                 }
+                let _ = self.tombstone_offline_trust_with_retry(
+                    vec![accepted.device_id.clone()],
+                    removed_at,
+                );
+                {
+                    let mut binds = self
+                        .sign_key_binds
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    binds.retain(|_, b| b.phone_id != accepted.device_id);
+                }
+                if revoke_noise_pub {
+                    self.flush_room_revocations_later();
+                }
+                // Fail toward revoking (matching Phones::remove): keep memory & Pen revoked even
+                // if persisting phones.json fails.
                 self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
                 self.feed.send_replace(self.rows());
                 if !self.send().await {
                     self.resend_later();
+                }
+                if let Err(e) = self.save() {
+                    tracing::warn!(%e, "cancelled pairing's raced revocation could not be saved; it stays revoked in memory and at Pen");
                 }
                 true
             }
@@ -1830,11 +1870,15 @@ impl Phones {
             return Err(AnswerError::AlreadyAnswered);
         }
         let previous = self.list.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        let mut next: Vec<StoredPhone> = previous
-            .iter()
-            .filter(|p| replaces.as_deref() != Some(p.id.as_str()) && p.noise_pub != noise_pub)
-            .cloned()
-            .collect();
+        let mut next = Vec::with_capacity(previous.len() + 1);
+        let mut replaced = Vec::new();
+        for p in &previous {
+            if replaces.as_deref() == Some(p.id.as_str()) || p.noise_pub == noise_pub {
+                replaced.push(p.clone());
+            } else {
+                next.push(p.clone());
+            }
+        }
         if next.len() >= MAX_PHONES {
             self.finish(
                 pairing_id,
@@ -1890,7 +1934,12 @@ impl Phones {
             let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
             PairingState::push_bounded(
                 &mut state.accepted_by_pairing,
-                (pairing_id.to_owned(), noise_pub, id.clone()),
+                AcceptedPairing {
+                    pairing_id: pairing_id.to_owned(),
+                    noise_pub,
+                    device_id: id.clone(),
+                    replaced,
+                },
             );
         }
         // Single-use invite burn-on-accept: invalidate the live invite and expire any remaining

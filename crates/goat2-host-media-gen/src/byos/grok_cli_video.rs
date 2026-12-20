@@ -5,15 +5,16 @@
 //! - Shares Media Studio's Grok sign-in probe (`grok_launch::probe`, `grok models`) and runs with
 //!   the program, `GROK_HOME` and environment [GrokCliLaunch] resolves from GOAT's Grok slot.
 //! - Scrubs `OCX_*`, `OPENCODEX_*`, and proxy base-URL override environment variables before
-//!   spawning and passes `-m auto` so native Grok Build `GenerateVideo` stays reachable even when
-//!   `~/.grok/config.toml` sets a custom default model.
+//!   spawning and discovers the CLI model via `grok models` (never hardcoding `-m auto`, which
+//!   `grok 1.0.116+` rejects).
 //! - Enforces OS-backed `--sandbox enabled` plus `--disable-web-search --no-subagents --no-memory
 //!   --no-plan --max-turns 4 --deny "Shell(*)" --disallowed-tools "Shell,Execute,Delete,Task"`
 //!   inside an isolated `tempfile::TempDir` (`--cwd <workdir>`), with `stdin(Stdio::null())`,
 //!   `kill_on_drop(true)`, and hard timeout.
-//! - Reads generated videos strictly under `<workdir>` via anchored `openat`/`O_NOFOLLOW`/`fstat`
-//!   (`read_confined_file_under_root` / `find_and_read_generated_video`), bounded by
-//!   `MEDIA_GENERATED_VIDEO_MAX_BYTES` and verified with `sniff_video_mime`.
+//! - Reads generated videos strictly under `<workdir>` or non-symlink `<grok_home>/sessions` via
+//!   anchored `openat`/`O_NOFOLLOW`/`fstat` (`read_confined_file_under_root` /
+//!   `find_and_read_generated_video`), bounded by `MEDIA_GENERATED_VIDEO_MAX_BYTES` and verified
+//!   with `sniff_video_mime`.
 //! - If `GenerateVideo` returns a signed remote video URL without saving locally, downloads it via
 //!   `download_media_url` with `DownloadPolicy::strict()` (SSRF + DNS-pinning + zero credential
 //!   headers + `MEDIA_GENERATED_VIDEO_MAX_BYTES` cap) and verifies `sniff_video_mime`.
@@ -570,10 +571,18 @@ fn is_safe_output_segment(seg: &str) -> bool {
         && !seg.bytes().any(|b| b == 0 || b < 0x20)
 }
 
+fn is_non_symlink_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
+}
+
 fn read_reported_video_under_root(
     root: &Path,
     reported_path: &str,
 ) -> Option<(Vec<u8>, &'static str)> {
+    if !is_non_symlink_dir(root) {
+        return None;
+    }
     let candidate = Path::new(reported_path);
     let rel = if candidate.is_absolute() {
         let canon_root = std::fs::canonicalize(root).ok()?;
@@ -612,18 +621,14 @@ fn find_and_read_video_under_sessions(
     session_id: Option<&str>,
     started_at: Option<SystemTime>,
 ) -> Result<Option<(Vec<u8>, &'static str)>, MediaGenError> {
-    if !std::fs::symlink_metadata(sessions_root)
-        .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
-    {
+    if !is_non_symlink_dir(sessions_root) {
         return Ok(None);
     }
     if let Some(sid) = session_id
         && is_safe_single_segment(sid)
     {
         let prefix = vec![sid.to_owned()];
-        if let Some(found) = find_newest_video_confined(sessions_root, &prefix, started_at, 2)? {
-            return Ok(Some(found));
-        }
+        return find_newest_video_confined(sessions_root, &prefix, started_at, 2);
     }
     find_newest_video_confined(sessions_root, &[], started_at, 2)
 }
@@ -656,6 +661,9 @@ fn collect_newest_video_segments(
     let mut dir = root.to_path_buf();
     for seg in rel {
         dir.push(seg);
+        if !is_non_symlink_dir(&dir) {
+            return;
+        }
     }
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;

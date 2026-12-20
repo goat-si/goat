@@ -462,7 +462,7 @@ it("shows strict input guards read-only with live host value and desktop-app not
   expect(mocks.updateSettings).not.toHaveBeenCalled();
 
   // Mixed host values across multiple environments show Mixed read-only.
-  const second = environment("remote");
+  const second = environment("remote", "Remote");
   second.serverConfig.settings.cuaStrictInputGuards = false;
   mocks.targets = [mocks.targets[0]!, second];
   act(() => {

@@ -274,10 +274,16 @@ export function createPenPairing(options: PenPairingOptions) {
   let activePairSubmitted = false;
   let activePairPromise: Promise<PairingView | undefined> | null = null;
   const closePromiseById = new Map<string, Promise<void>>();
-  const cancelRemotePairing = async (pairingId: string): Promise<void> => {
-    await options.native
+  const cancelPromiseById = new Map<string, Promise<void>>();
+  const cancelRemotePairing = (pairingId: string): Promise<void> => {
+    const existing = cancelPromiseById.get(pairingId);
+    if (existing) return existing;
+    const p = options.native
       .pairRequest(pairingId, "POST", "/api/pen/pair/cancel", "", PAIR_CANCEL_TIMEOUT_MS)
+      .then(() => undefined)
       .catch(() => undefined);
+    cancelPromiseById.set(pairingId, p);
+    return p;
   };
   const closePairingStream = (pairingId: string, sendCancel: boolean): Promise<void> => {
     const existing = closePromiseById.get(pairingId);
@@ -291,7 +297,10 @@ export function createPenPairing(options: PenPairingOptions) {
       await options.native.closePairing(pairingId).catch(() => {
         if (!cancelled) closeFailed = true;
       });
-    })();
+    })().finally(() => {
+      closePromiseById.delete(pairingId);
+      cancelPromiseById.delete(pairingId);
+    });
     closePromiseById.set(pairingId, p);
     closing = p;
     return p;

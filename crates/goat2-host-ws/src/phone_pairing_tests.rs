@@ -419,4 +419,38 @@ async fn phone_cancel_racing_with_approval_leaves_no_stored_phone() {
         vec![phone_b_id.as_str()],
         "racing approval + cancel must never leave phone C stored"
     );
+
+    // Replacement pairing whose raced approval is cancelled must restore the previously paired phone.
+    let invite4 = "3Fh_z1uKAGoODu_-";
+    phones.live_invite_for_test(invite4);
+    let mut replacement =
+        open_with_key(&tx, invite4, "phone-b-noise-pub-bbbbbbbbbbbbbbbbbbbbbbbbb").await;
+    let replace_body = format!(
+        r#"{{"name":"Pixel","platform":"android","appVersion":"1.0","replacesDeviceId":"{phone_b_id}"}}"#
+    );
+    assert_eq!(
+        request(&mut replacement, "POST", PAIR_PATH, &replace_body)
+            .await
+            .0,
+        202
+    );
+    let pairing_rep = phones.waiting()[0].pairing_id.clone();
+    phones.answer(&pairing_rep, true).await.unwrap();
+    assert_eq!(phones.rows().len(), 1);
+    assert_ne!(phones.rows()[0].id, phone_b_id);
+    assert_eq!(
+        request(&mut replacement, "POST", PAIR_CANCEL_PATH, "")
+            .await
+            .0,
+        204
+    );
+    assert_eq!(
+        phones
+            .rows()
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![phone_b_id.as_str()],
+        "cancelling a raced replacement approval must restore the previously paired phone"
+    );
 }

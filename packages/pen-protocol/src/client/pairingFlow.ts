@@ -390,11 +390,16 @@ export async function runPairing(deps: PairingDeps, qr: PairQr): Promise<Pairing
       channel.close();
       return SUPERSEDED;
     }
-    channel.close();
     if (result.status === 200) {
-      if (!(await promoteAttempt(deps, qr.nodeId, attempt, result.deviceId))) return SUPERSEDED;
+      if (!(await promoteAttempt(deps, qr.nodeId, attempt, result.deviceId))) {
+        await channel.cancel?.().catch(() => undefined);
+        channel.close();
+        return SUPERSEDED;
+      }
+      channel.close();
       return finish(deps, { tag: "paired", deviceId: result.deviceId });
     }
+    channel.close();
     if (result.status === 409) {
       if ((await dropPending(deps, qr.nodeId, attempt)) === "superseded") return SUPERSEDED;
       return finish(deps, { tag: "refused", reason: result.reason });

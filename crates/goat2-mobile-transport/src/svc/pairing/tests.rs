@@ -878,3 +878,40 @@ async fn run_pair_exchange_sends_cancel_before_close_when_superseded_and_bounds_
         "superseded exchange must send POST /api/pen/pair/cancel before close"
     );
 }
+
+#[tokio::test]
+async fn request_timeout_bounds_waiting_for_busy_connection_lock() {
+    let (pair, _seen) = scripted(vec![Reply::Hang]).await;
+    let pair = Arc::new(pair);
+    let poll_pair = Arc::clone(&pair);
+    let poll_task = tokio::spawn(async move {
+        let _ = poll_pair
+            .request(
+                PairMethod::Get,
+                PAIR_RESULT_PATH,
+                "",
+                Duration::from_secs(5),
+            )
+            .await;
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let started = tokio::time::Instant::now();
+    let cancel_res = pair
+        .request(
+            PairMethod::Post,
+            PAIR_CANCEL_PATH,
+            "",
+            Duration::from_millis(60),
+        )
+        .await;
+    assert!(
+        matches!(cancel_res, Err(PairingError::Timeout)),
+        "expected timeout while poll holds conn lock, got {cancel_res:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "cancel must not stall for the full poll duration"
+    );
+    pair.close();
+    let _ = poll_task.await;
+}

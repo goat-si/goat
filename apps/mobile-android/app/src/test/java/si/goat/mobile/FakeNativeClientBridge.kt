@@ -313,8 +313,11 @@ internal class FakeNativeClientBridge : NativeClientBridge {
             ?: pairPollResponses.removeFirstOrNull()
             ?: PenPairingHttpResponse(500, "{}")
 
+    var pairCloseListener: ((String) -> Unit)? = null
+
     override fun pairClose(pairingId: String) {
         closedPairingIds.add(pairingId)
+        pairCloseListener?.invoke(pairingId)
     }
 
     override fun startDeviceLogin(

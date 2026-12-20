@@ -329,7 +329,7 @@ internal class LiveGoatCoreClientPairing(
         }
     }
 
-    private func cancelAndClosePairing(pairingId: String) {
+    private fun cancelAndClosePairing(pairingId: String) {
         runCatching {
             bridge.pairRequest(
                 pairingId = pairingId,
@@ -342,7 +342,7 @@ internal class LiveGoatCoreClientPairing(
         runCatching { bridge.pairClose(pairingId) }
     }
 
-    fun cancelActivePenPairing() {
+    suspend fun cancelActivePenPairing() {
         val idToClose = synchronized(lock) {
             activePairingGeneration.incrementAndGet()
             val prev = activePairingIdLocked
@@ -350,7 +350,11 @@ internal class LiveGoatCoreClientPairing(
             activePairingIdGenerationLocked = 0L
             prev
         }
-        idToClose?.let { id -> cancelAndClosePairing(id) }
+        idToClose?.let { id ->
+            withContext(ioDispatcher) {
+                cancelAndClosePairing(id)
+            }
+        }
     }
 
     private fun isAttemptCurrent(generation: Long): Boolean =
@@ -575,6 +579,9 @@ internal class LiveGoatCoreClientPairing(
                         return PenPairingOutcome.Failed(msg)
                     }
 
+                    // Atomic security gate: never persist or connect a superseded/cancelled pairing,
+                    // and detach `activePairingIdLocked` inside the same lock so a post-commit cancel
+                    // can never send `/api/pen/pair/cancel` for an already-committed pairing (#6752).
                     val committedHost = synchronized(lock) {
                         if (!isAttemptCurrent(generation)) {
                             null
@@ -599,6 +606,12 @@ internal class LiveGoatCoreClientPairing(
                             }
                             nextMap[environmentId] = host
                             persistHostsLocked(nextMap.values)
+                            if (activePairingIdLocked == opened.pairingId &&
+                                activePairingIdGenerationLocked == generation
+                            ) {
+                                activePairingIdLocked = null
+                                activePairingIdGenerationLocked = 0L
+                            }
                             hostsByEnvId.clear()
                             hostsByEnvId.putAll(nextMap)
                             pairedInviteByNode[qr.nodeId] = qr.inviteSecretB64
@@ -646,12 +659,17 @@ internal class LiveGoatCoreClientPairing(
             onPairingState(PairingState.Failed(msg))
             PenPairingOutcome.Failed(msg)
         } finally {
-            val shouldClose = clearOpenedPairingId(generation, opened.pairingId)
-            if (shouldClose) {
-                if (pairSubmitted && !pairCommitted && !hostEnded) {
-                    cancelAndClosePairing(opened.pairingId)
-                } else {
-                    runCatching { bridge.pairClose(opened.pairingId) }
+            if (pairCommitted) {
+                // Handle was detached atomically on commit; close the stream without cancelling.
+                runCatching { bridge.pairClose(opened.pairingId) }
+            } else {
+                val shouldClose = clearOpenedPairingId(generation, opened.pairingId)
+                if (shouldClose) {
+                    if (pairSubmitted && !hostEnded) {
+                        cancelAndClosePairing(opened.pairingId)
+                    } else {
+                        runCatching { bridge.pairClose(opened.pairingId) }
+                    }
                 }
             }
         }

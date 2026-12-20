@@ -543,9 +543,14 @@ impl ServicePair {
         if self.is_closed() {
             return Err(PairingError::Closed);
         }
+        let deadline = tokio::time::Instant::now() + timeout;
         let mut guard = tokio::select! {
-            g = self.conn.lock() => g,
+            biased;
             () = &mut closed => return Err(PairingError::Closed),
+            g = tokio::time::timeout_at(deadline, self.conn.lock()) => match g {
+                Ok(guard) => guard,
+                Err(_) => return Err(PairingError::Timeout),
+            },
         };
         if self.is_closed() {
             guard.take();
@@ -596,7 +601,7 @@ impl ServicePair {
         let result = tokio::select! {
             biased;
             () = &mut closed => Err(PairingError::Closed),
-            r = tokio::time::timeout(timeout, exchange) => r.unwrap_or(Err(PairingError::Timeout)),
+            r = tokio::time::timeout_at(deadline, exchange) => r.unwrap_or(Err(PairingError::Timeout)),
         };
         // A close that came while the answer was being read wins over that answer.
         let result = match result {

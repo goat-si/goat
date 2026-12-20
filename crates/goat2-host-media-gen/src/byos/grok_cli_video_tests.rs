@@ -920,4 +920,56 @@ async fn grok_cli_video_collects_output_from_grok_session_folder_and_refuses_esc
         .await
         .unwrap_err();
     assert_eq!(err.code(), "provider_error");
+
+    // 4. Symlinked `<grok_home>/sessions` root is refused even for reported paths.
+    #[cfg(unix)]
+    {
+        let external = tempfile::tempdir().unwrap();
+        let external_vid = external.path().join("secret.mp4");
+        std::fs::write(&external_vid, SAMPLE_MP4).unwrap();
+        let sessions_link = grok_home.join("sessions");
+        std::os::unix::fs::symlink(external.path(), &sessions_link).unwrap();
+        {
+            let mut st = runner.state.lock().await;
+            st.write_abs_file = None;
+            st.exec_output = Some(CliCommandOutput {
+                exit_code: Some(0),
+                stdout: json!({
+                    "type": "tool_call",
+                    "subtype": "completed",
+                    "tool_call": {
+                        "function": {
+                            "name": "GenerateVideo",
+                            "result": {"success": {"path": sessions_link.join("secret.mp4").display().to_string()}}
+                        }
+                    }
+                })
+                .to_string(),
+                stderr: String::new(),
+            });
+        }
+        let symlink_err = svc
+            .generate_video(
+                &thread_ctx(&workspace),
+                &MediaGenerateVideoArgs {
+                    prompt: "Symlinked sessions root test".into(),
+                    provider: Some(MediaProviderChoice::GrokCli),
+                    model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
+                    image_path: None,
+                    last_frame_path: None,
+                    keyframes: Vec::new(),
+                    reference_images: Vec::new(),
+                    duration_seconds: Some(6),
+                    aspect_ratio: Some("1:1".into()),
+                    resolution: Some("720p".into()),
+                    audio: None,
+                    source_video_path: None,
+                    output_path: None,
+                    client_request_id: Some("grok-vid-symlink-sessions-root".into()),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(symlink_err.code(), "provider_error");
+    }
 }

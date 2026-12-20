@@ -74,12 +74,12 @@ enum LiveGoatCoreClientPairing {
         onSasCode: (@Sendable (String) -> Void)? = nil,
         isCurrent: (@Sendable () -> Bool)? = nil,
         onHandleOpened: (@Sendable (String) -> Bool)? = nil,
-        onHandleClosed: (@Sendable (String) -> Bool)? = nil
+        onHandleClosed: (@Sendable (String) -> Bool)? = nil,
+        onCommitRecord: (@Sendable (PersistedPairedMachineRecord) -> Bool)? = nil
     ) throws -> PersistedPairedMachineRecord {
         if let isCurrent, !isCurrent() {
             throw CancellationError()
         }
-        pairSucceeded = true
         let phoneIdentity = try loadOrCreatePhoneIdentity(bridge: bridge, store: store)
         let dialRelays = Self.resolvedRelays(
             relays: qr.relays,
@@ -100,7 +100,6 @@ enum LiveGoatCoreClientPairing {
         if let isCurrent, !isCurrent() {
             throw CancellationError()
         }
-        pairSucceeded = true
         let opened: PenPairingOpenedRecord
         do {
             opened = try bridge.pairOpen(request: dial)
@@ -118,24 +117,29 @@ enum LiveGoatCoreClientPairing {
         var pairSucceeded = false
         var hostEnded = false
         defer {
-            let shouldClose = onHandleClosed?(opened.handleID) ?? true
-            if shouldClose {
-                if pairSubmitted && !pairSucceeded && !hostEnded {
-                    _ = try? bridge.pairHttp(
-                        handleID: opened.handleID,
-                        method: "POST",
-                        path: "/api/pen/pair/cancel",
-                        bodyText: nil,
-                        timeoutMs: pairCancelTimeoutMs
-                    )
-                }
+            if pairSucceeded {
+                // `onCommitRecord` already cleared the active handle under lock so no concurrent cancel can race.
+                _ = onHandleClosed?(opened.handleID)
                 bridge.pairClose(handleID: opened.handleID)
+            } else {
+                let shouldClose = onHandleClosed?(opened.handleID) ?? true
+                if shouldClose {
+                    if pairSubmitted && !hostEnded {
+                        _ = try? bridge.pairHttp(
+                            handleID: opened.handleID,
+                            method: "POST",
+                            path: "/api/pen/pair/cancel",
+                            bodyText: nil,
+                            timeoutMs: pairCancelTimeoutMs
+                        )
+                    }
+                    bridge.pairClose(handleID: opened.handleID)
+                }
             }
         }
         if let isCurrent, !isCurrent() {
             throw CancellationError()
         }
-        pairSucceeded = true
         onSasCode?(opened.sasCode)
         GoatCoreLog.info("Pen pairing opened nodeId=\(qr.nodeID) awaiting host confirmation")
 
@@ -151,7 +155,6 @@ enum LiveGoatCoreClientPairing {
         if let isCurrent, !isCurrent() {
             throw CancellationError()
         }
-        pairSucceeded = true
         let postResp: PenPairingHttpResponse
         do {
             pairSubmitted = true
@@ -171,7 +174,6 @@ enum LiveGoatCoreClientPairing {
         if let isCurrent, !isCurrent() {
             throw CancellationError()
         }
-        pairSucceeded = true
         guard (200..<300).contains(postResp.status) else {
             hostEnded = true
             throw GoatCoreError.rpcFailure(
@@ -242,7 +244,6 @@ enum LiveGoatCoreClientPairing {
         if let isCurrent, !isCurrent() {
             throw CancellationError()
         }
-        pairSucceeded = true
 
         let envID = (finalObj?["environmentId"] as? String)
             ?? (finalObj?["machineId"] as? String)
@@ -255,7 +256,7 @@ enum LiveGoatCoreClientPairing {
         let direct = (finalObj?["direct"] as? [String]).flatMap { $0.isEmpty ? nil : $0 } ?? qr.direct
         let hostAddress = direct.first ?? relays.first ?? qr.nodeID
 
-        return PersistedPairedMachineRecord(
+        let record = PersistedPairedMachineRecord(
             environmentID: envID,
             nodeID: qr.nodeID,
             displayName: displayName,
@@ -265,6 +266,13 @@ enum LiveGoatCoreClientPairing {
             hostAddress: hostAddress,
             routeKindRaw: qr.inferredRouteKind.rawValue
         )
+        if let onCommitRecord {
+            guard onCommitRecord(record) else {
+                throw CancellationError()
+            }
+        }
+        pairSucceeded = true
+        return record
     }
 
     static func resolvedRelays(
