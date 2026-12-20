@@ -15,6 +15,16 @@ const MIN_INTERVAL_MS: i64 = 60_000;
 const MIN_GATE_TIMEOUT_MS: i32 = 100;
 const MAX_GATE_TIMEOUT_MS: i32 = 120_000;
 
+/// Deserializer distinguishing an omitted key (`None`) from an explicit JSON `null` (`Some(None)`),
+/// matching `goat2_contracts::serde_util::present_nullable`.
+fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// Request to build a closed-schema `list_scheduled_tasks` `ClientFrame`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,13 +109,13 @@ pub struct UpdateScheduledTaskFrameRequest {
     #[serde(default)]
     pub enabled: Option<bool>,
     /// `None` = omit field; `Some(None)` = explicit JSON `null`; `Some(Some(id))` = bind thread.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_nullable")]
     pub bound_thread_id: Option<Option<String>>,
     #[serde(default)]
     pub fresh_session: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_nullable")]
     pub gate_script: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_nullable")]
     pub gate_timeout_ms: Option<Option<i32>>,
 }
 

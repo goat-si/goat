@@ -197,9 +197,16 @@ fn bot_changed_supports_bot_id_and_id_fallback_and_cards_caught_up_seals_snapsho
     assert_eq!(during_reset.entries[0].bot_id, "bot-fallback-id");
     assert!(during_reset.entries[0].from_cache);
 
-    // Authoritative empty snapshot after cards_caught_up never resurrects stale cached bots.
+    // Stale sub-1 cards_caught_up after sub-2 cards_reset is ignored; sub-2 seals authoritative empty.
+    let stale_caught_up = store
+        .ingest_host_frame_json("env-a", &caught_up, now + 35)
+        .expect("stale sub-1 ignored");
+    assert!(!stale_caught_up.handled);
+    assert!(!stale_caught_up.bots_snapshot_ready);
+
+    let caught_up_sub2 = json!({ "type": "cards_caught_up", "subId": "sub-2" }).to_string();
     let o4 = store
-        .ingest_host_frame_json("env-a", &caught_up, now + 40)
+        .ingest_host_frame_json("env-a", &caught_up_sub2, now + 40)
         .expect("authoritative empty caught_up");
     assert!(o4.bots_snapshot_ready);
     assert!(!o4.is_bots_syncing);
@@ -489,4 +496,215 @@ fn multi_host_syncing_ttl_expiration_and_live_approval_events() {
     assert!(!store.is_bots_syncing(ALL_ENVIRONMENTS_SCOPE));
     let expired = store.project_roster("env-b", t0 + BOT_ROSTER_CACHE_TTL_MS + 1);
     assert!(expired.entries.is_empty());
+}
+
+#[test]
+fn p1_unscoped_error_canonical_thread_card_and_thread_event_approvals() {
+    let mut store = BotSessionStore::new();
+    let t0 = 1_700_000_000_000i64;
+    store.set_host_connection_state(sample_host("env-a", "Studio", true));
+    store
+        .hydrate_hot_shell_bots(
+            ALL_ENVIRONMENTS_SCOPE,
+            vec![sample_cached_bot("env-a", "goat", "GOAT", true)],
+            t0,
+        )
+        .expect("hydrate");
+
+    // Start cards subscription `sub-cards-1`.
+    store
+        .ingest_host_frame_json(
+            "env-a",
+            r#"{"type":"cards_reset","subId":"sub-cards-1"}"#,
+            t0 + 1,
+        )
+        .expect("reset");
+
+    // P1-2: Unrelated error frame (different subId or no subId) MUST NOT wipe cache or stop syncing.
+    let unrelated = store
+        .ingest_host_frame_json(
+            "env-a",
+            r#"{"type":"error","subId":"sub-other","message":"transient"}"#,
+            t0 + 2,
+        )
+        .expect("unrelated error");
+    assert!(!unrelated.handled);
+    assert!(unrelated.is_bots_syncing);
+    assert_eq!(store.project_roster("env-a", t0 + 2).entries.len(), 1);
+
+    // Matching cards subscription error still preserves cached hot-shell fallback (no blank IMG_3526).
+    let cards_err = store
+        .ingest_host_frame_json(
+            "env-a",
+            r#"{"type":"error","subId":"sub-cards-1","message":"cards err"}"#,
+            t0 + 3,
+        )
+        .expect("matching error");
+    assert!(cards_err.handled);
+    let after_err = store.project_roster("env-a", t0 + 3);
+    assert!(!after_err.is_bots_syncing);
+    assert_eq!(after_err.entries.len(), 1);
+    assert!(after_err.entries[0].from_cache);
+
+    // P1-3: Canonical goat2_contracts::ThreadCard fields (status=needs_you, needsYou, activeRunId,
+    // activeRunStartedAt RFC3339, usage_limit excluded from owned_asks, relayed machine ignored).
+    store
+        .ingest_host_frame_json(
+            "env-a",
+            &json!({
+                "type": "bot_changed",
+                "subId": "sub-cards-1",
+                "bot": { "botId": "goat", "name": "GOAT", "role": "main", "sessionThreadId": "thr-goat" }
+            })
+            .to_string(),
+            t0 + 4,
+        )
+        .expect("bot_changed");
+    store
+        .ingest_host_frame_json(
+            "env-a",
+            &json!({
+                "type": "cards_changed",
+                "subId": "sub-cards-1",
+                "cards": [
+                    {
+                        "id": "thr-goat",
+                        "botId": "goat",
+                        "status": "running",
+                        "activeRunId": "run-1",
+                        "activeRunStartedAt": "2026-12-20T10:00:00Z"
+                    },
+                    {
+                        "id": "thr-child-ask",
+                        "botId": "goat",
+                        "status": "needs_you",
+                        "needsYou": { "kind": "approval", "summary": "Approve deploy" }
+                    },
+                    {
+                        "id": "thr-child-limit",
+                        "botId": "goat",
+                        "status": "needs_you",
+                        "needsYou": { "kind": "usage_limit", "summary": "Quota" }
+                    },
+                    {
+                        "id": "thr-remote-relayed",
+                        "botId": "goat",
+                        "status": "needs_you",
+                        "needsYou": { "kind": "approval", "summary": "Remote" },
+                        "machine": { "nodeId": "remote-node", "name": "Remote" }
+                    }
+                ]
+            })
+            .to_string(),
+            t0 + 5,
+        )
+        .expect("cards_changed");
+
+    // Matching cards_caught_up recovers cleanly from prior error!
+    let recovered = store
+        .ingest_host_frame_json(
+            "env-a",
+            r#"{"type":"cards_caught_up","subId":"sub-cards-1"}"#,
+            t0 + 6,
+        )
+        .expect("cards_caught_up");
+    assert!(recovered.bots_snapshot_ready);
+    assert!(!recovered.is_bots_syncing);
+    let roster = store.project_roster("env-a", t0 + 6);
+    assert_eq!(roster.entries.len(), 1);
+    assert_eq!(roster.entries[0].owned_asks, 1);
+    assert!(roster.entries[0].waiting);
+    assert!(roster.entries[0].started_at_ms.is_some());
+
+    // P1-4: Canonical thread_event_batch / thread_event / thread_reset with RequestOpened.{summary,item}
+    // and exclusion of secret/handoff/resend/signin.
+    store
+        .ingest_host_frame_json(
+            "env-a",
+            &json!({
+                "type": "thread_event_batch",
+                "subId": "sub-thr-1",
+                "threadId": "thr-goat",
+                "lines": [
+                    {
+                        "seq": 1,
+                        "type": "request.opened",
+                        "requestId": "req-secret",
+                        "kind": "secret",
+                        "summary": "Enter API key"
+                    },
+                    {
+                        "seq": 2,
+                        "type": "request.opened",
+                        "requestId": "req-handoff",
+                        "kind": "handoff",
+                        "summary": "Complete login"
+                    },
+                    {
+                        "seq": 3,
+                        "type": "request.opened",
+                        "requestId": "req-resend",
+                        "kind": "resend",
+                        "summary": "Retry unknown run"
+                    },
+                    {
+                        "seq": 4,
+                        "type": "request.opened",
+                        "requestId": "req-real",
+                        "kind": "approval",
+                        "summary": "Approve shell command",
+                        "computerUseApp": "Terminal",
+                        "item": { "kind": "command", "command": "cargo fmt --check" }
+                    }
+                ]
+            })
+            .to_string(),
+            t0 + 7,
+        )
+        .expect("thread_event_batch");
+    let approvals = store.project_approvals("env-a", "thr-goat");
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].request_id, "req-real");
+    assert_eq!(approvals[0].thread_title, "Approve shell command");
+    assert_eq!(approvals[0].detail.as_deref(), Some("cargo fmt --check"));
+    assert_eq!(approvals[0].app_name.as_deref(), Some("Terminal"));
+
+    // thread_event resolves the approval; thread_reset clears thread approvals.
+    store
+        .ingest_host_frame_json(
+            "env-a",
+            &json!({
+                "type": "thread_event",
+                "subId": "sub-thr-1",
+                "threadId": "thr-goat",
+                "line": { "seq": 5, "type": "request.resolved", "requestId": "req-real", "outcome": "accept" }
+            })
+            .to_string(),
+            t0 + 8,
+        )
+        .expect("thread_event resolve");
+    assert!(store.project_approvals("env-a", "thr-goat").is_empty());
+
+    store
+        .ingest_host_frame_json(
+            "env-a",
+            &json!({
+                "type": "thread_event",
+                "subId": "sub-thr-1",
+                "threadId": "thr-goat",
+                "line": { "seq": 6, "type": "request.opened", "requestId": "req-reset-me", "kind": "approval", "summary": "Test" }
+            })
+            .to_string(),
+            t0 + 9,
+        )
+        .expect("reopen");
+    assert_eq!(store.project_approvals("env-a", "thr-goat").len(), 1);
+    store
+        .ingest_host_frame_json(
+            "env-a",
+            r#"{"type":"thread_reset","subId":"sub-thr-1","threadId":"thr-goat","reason":"compacted","epoch":"ep-2"}"#,
+            t0 + 10,
+        )
+        .expect("thread_reset");
+    assert!(store.project_approvals("env-a", "thr-goat").is_empty());
 }

@@ -27,6 +27,7 @@ pub(super) struct EnvironmentRosterState {
     pub(super) live_bots: BTreeMap<String, BotProfileRecord>,
     pub(super) cards: BTreeMap<String, ThreadCardSummary>,
     pub(super) bots_snapshot_ready: bool,
+    pub(super) cards_sub_id: Option<String>,
     pub(super) error: Option<String>,
 }
 
@@ -115,6 +116,7 @@ impl BotSessionStore {
         if went_unavailable {
             env.live_bots.clear();
             env.bots_snapshot_ready = false;
+            env.cards_sub_id = None;
             env.error = None;
         }
     }
@@ -171,6 +173,14 @@ impl BotSessionStore {
                                 &mut entries,
                             );
                         }
+                    }
+                } else {
+                    // Sync error before authoritative ready: preserve unexpired cached hot-shell
+                    // fallback instead of blanking the roster (`IMG_3526`).
+                    let cached = self.cached_bots_for_env(&normalized, &env_id, now_ms);
+                    if !cached.is_empty() {
+                        cached_fallback_environments.push(env_id.clone());
+                        self.push_cached_entries(host, true, &cached, &mut seen_keys, &mut entries);
                     }
                 }
             } else {
@@ -402,6 +412,7 @@ impl BotSessionStore {
                 .filter(|c| {
                     !c.is_archived
                         && c.needs_attention
+                        && !c.is_usage_limit
                         && c.bot_id.as_deref() == Some(profile.bot_id.as_str())
                         && c.thread_id != profile.session_thread_id
                 })

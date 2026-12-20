@@ -1,20 +1,46 @@
 //! Ingestion methods for `BotSessionStore` (host frames, `bot_chat_tab` responses, routines,
 //! thread approval pages, and tab selection).
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::domains::bot_session::approvals::{
-    decode_approval_card, parse_approvals_from_page_json,
+    apply_approval_log_line, decode_approval_card, parse_approvals_from_page_json,
 };
 use crate::domains::bot_session::projections::{
     normalize_raw_thread_id, parse_routines_from_json, project_bot_chat_tabs,
 };
 use crate::domains::bot_session::roster::{parse_bot_profile_value, parse_thread_card_summary};
-use crate::domains::bot_session::store::BotSessionStore;
+use crate::domains::bot_session::store::{BotSessionStore, EnvironmentRosterState};
 use crate::domains::bot_session::types::{
     BOT_SESSION_SCHEMA_VERSION, BotApprovalCard, BotChatTabsProjection, BotFrameIngestOutcome,
     BotRoutineProjection, BotSessionDomainError, HostRosterConnectionState,
 };
+
+fn frame_sub_id(obj: &Map<String, Value>) -> Option<String> {
+    obj.get("subId")
+        .or_else(|| obj.get("sub_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn has_non_null_machine(obj: &Map<String, Value>) -> bool {
+    obj.get("machine").is_some_and(|v| !v.is_null())
+}
+
+/// Checks whether a cards-subscription frame matches `env.cards_sub_id` (binding it on first
+/// observation when `cards_sub_id` is unset).
+fn accept_cards_subscription(env: &mut EnvironmentRosterState, sub_id: Option<&str>) -> bool {
+    match (env.cards_sub_id.as_deref(), sub_id) {
+        (Some(active), Some(incoming)) => active == incoming,
+        (None, Some(incoming)) => {
+            env.cards_sub_id = Some(incoming.to_owned());
+            true
+        }
+        _ => true,
+    }
+}
 
 impl BotSessionStore {
     /// Ingests one raw host WebSocket JSON frame for `environment_id`.
@@ -25,8 +51,11 @@ impl BotSessionStore {
     /// - `cards_reset` clears live bots and sets `bots_snapshot_ready = false` while keeping
     ///   cached hot-shell bots intact until `cards_caught_up` seals the new snapshot.
     /// - `bot_changed` supports both `botId` and `id` fallback and removes archived bots.
-    /// - `cards_caught_up` seals `bots_snapshot_ready = true` and updates/prunes cached hot-shell
-    ///   bots for that host without disturbing other hosts in `"__all__"`.
+    /// - `"error"` frames only affect roster sync when their `subId` matches the active cards
+    ///   subscription; unrelated topic/RPC errors are ignored.
+    /// - `cards_caught_up` recovers cleanly and seals `bots_snapshot_ready = true`.
+    /// - Canonical `thread_reset`, `thread_event`, and `thread_event_batch` frames project live
+    ///   pending approval cards.
     pub fn ingest_host_frame_json(
         &mut self,
         environment_id: &str,
@@ -58,7 +87,8 @@ impl BotSessionStore {
             .to_owned();
 
         let host_is_remote = self.hosts.get(env_id).is_some_and(|h| h.is_remote_hub);
-        let has_machine_field = obj.get("machine").is_some_and(|v| !v.is_null());
+        let has_machine_field = has_non_null_machine(obj);
+        let sub_id = frame_sub_id(obj);
 
         let handled = match frame_type.as_str() {
             "phone_hello" => {
@@ -90,42 +120,49 @@ impl BotSessionStore {
             }
             "cards_reset" if !has_machine_field || host_is_remote => {
                 let env = self.env_states.entry(env_id.to_owned()).or_default();
+                env.cards_sub_id = sub_id;
                 env.live_bots.clear();
                 env.cards.clear();
                 env.bots_snapshot_ready = false;
                 env.error = None;
                 true
             }
-            "card_changed" => {
-                if let Some(card_obj) = obj.get("card").and_then(Value::as_object)
+            "card_changed" if !has_machine_field || host_is_remote => {
+                let env = self.env_states.entry(env_id.to_owned()).or_default();
+                if accept_cards_subscription(env, sub_id.as_deref())
+                    && let Some(card_obj) = obj.get("card").and_then(Value::as_object)
+                    && (host_is_remote || !has_non_null_machine(card_obj))
                     && let Some(summary) = parse_thread_card_summary(card_obj)
                 {
-                    let env = self.env_states.entry(env_id.to_owned()).or_default();
                     env.cards.insert(summary.thread_id.clone(), summary);
                 }
                 true
             }
-            "cards_changed" => {
-                if let Some(arr) = obj.get("cards").and_then(Value::as_array) {
-                    let env = self.env_states.entry(env_id.to_owned()).or_default();
+            "cards_changed" if !has_machine_field || host_is_remote => {
+                let env = self.env_states.entry(env_id.to_owned()).or_default();
+                if accept_cards_subscription(env, sub_id.as_deref())
+                    && let Some(arr) = obj.get("cards").and_then(Value::as_array)
+                {
                     for card_obj in arr.iter().filter_map(Value::as_object) {
-                        if let Some(summary) = parse_thread_card_summary(card_obj) {
+                        if (host_is_remote || !has_non_null_machine(card_obj))
+                            && let Some(summary) = parse_thread_card_summary(card_obj)
+                        {
                             env.cards.insert(summary.thread_id.clone(), summary);
                         }
                     }
                 }
                 true
             }
-            "card_removed" => {
-                if let Some(raw_tid) = obj
-                    .get("threadId")
-                    .or_else(|| obj.get("id"))
-                    .and_then(Value::as_str)
+            "card_removed" if !has_machine_field || host_is_remote => {
+                let env = self.env_states.entry(env_id.to_owned()).or_default();
+                if accept_cards_subscription(env, sub_id.as_deref())
+                    && let Some(raw_tid) = obj
+                        .get("threadId")
+                        .or_else(|| obj.get("id"))
+                        .and_then(Value::as_str)
                 {
                     let tid = normalize_raw_thread_id(raw_tid);
-                    if let Some(env) = self.env_states.get_mut(env_id) {
-                        env.cards.remove(&tid);
-                    }
+                    env.cards.remove(&tid);
                 }
                 true
             }
@@ -134,20 +171,24 @@ impl BotSessionStore {
                 if let Some(profile) =
                     parse_bot_profile_value(env_id, bot_val, host_is_remote, None)
                 {
-                    let is_ready = {
+                    let (accepted, is_ready) = {
                         let env = self.env_states.entry(env_id.to_owned()).or_default();
-                        env.error = None;
-                        if profile.is_archived {
-                            env.live_bots.remove(&profile.bot_id);
+                        if !accept_cards_subscription(env, sub_id.as_deref()) {
+                            (false, false)
                         } else {
-                            env.live_bots.insert(profile.bot_id.clone(), profile);
+                            env.error = None;
+                            if profile.is_archived {
+                                env.live_bots.remove(&profile.bot_id);
+                            } else {
+                                env.live_bots.insert(profile.bot_id.clone(), profile);
+                            }
+                            (true, env.bots_snapshot_ready)
                         }
-                        env.bots_snapshot_ready
                     };
-                    if is_ready {
+                    if accepted && is_ready {
                         self.sync_cache_after_authoritative_snapshot(env_id, now_ms);
                     }
-                    true
+                    accepted
                 } else {
                     false
                 }
@@ -161,15 +202,19 @@ impl BotSessionStore {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    let is_ready = {
+                    let (accepted, is_ready) = {
                         let env = self.env_states.entry(env_id.to_owned()).or_default();
-                        env.live_bots.remove(bot_id);
-                        env.bots_snapshot_ready
+                        if !accept_cards_subscription(env, sub_id.as_deref()) {
+                            (false, false)
+                        } else {
+                            env.live_bots.remove(bot_id);
+                            (true, env.bots_snapshot_ready)
+                        }
                     };
-                    if is_ready {
+                    if accepted && is_ready {
                         self.sync_cache_after_authoritative_snapshot(env_id, now_ms);
                     }
-                    true
+                    accepted
                 } else {
                     false
                 }
@@ -201,19 +246,86 @@ impl BotSessionStore {
                 }
             }
             "cards_caught_up" if !has_machine_field || host_is_remote => {
-                let should_sync = {
+                let accepted = {
                     let env = self.env_states.entry(env_id.to_owned()).or_default();
-                    if env.error.is_none() {
+                    if accept_cards_subscription(env, sub_id.as_deref()) {
+                        env.error = None;
                         env.bots_snapshot_ready = true;
                         true
                     } else {
                         false
                     }
                 };
-                if should_sync {
+                if accepted {
                     self.sync_cache_after_authoritative_snapshot(env_id, now_ms);
                 }
-                true
+                accepted
+            }
+            "thread_reset" if !has_machine_field || host_is_remote => {
+                if let Some(raw_tid) = obj
+                    .get("threadId")
+                    .or_else(|| obj.get("thread_id"))
+                    .and_then(Value::as_str)
+                {
+                    let tid = normalize_raw_thread_id(raw_tid);
+                    self.approvals_by_env_thread
+                        .remove(&(env_id.to_owned(), tid));
+                    true
+                } else {
+                    false
+                }
+            }
+            "thread_event" if !has_machine_field || host_is_remote => {
+                if let Some(raw_tid) = obj
+                    .get("threadId")
+                    .or_else(|| obj.get("thread_id"))
+                    .and_then(Value::as_str)
+                    && let Some(line_obj) = obj.get("line").and_then(Value::as_object)
+                {
+                    let tid = normalize_raw_thread_id(raw_tid);
+                    let can_operate = self.hosts.get(env_id).is_some_and(|h| h.can_operate);
+                    let list = self
+                        .approvals_by_env_thread
+                        .entry((env_id.to_owned(), tid.clone()))
+                        .or_default();
+                    apply_approval_log_line(list, &tid, line_obj, can_operate);
+                    true
+                } else {
+                    false
+                }
+            }
+            "thread_event_batch" if !has_machine_field || host_is_remote => {
+                if let Some(raw_tid) = obj
+                    .get("threadId")
+                    .or_else(|| obj.get("thread_id"))
+                    .and_then(Value::as_str)
+                    && let Some(lines) = obj.get("lines").and_then(Value::as_array)
+                {
+                    let tid = normalize_raw_thread_id(raw_tid);
+                    let can_operate = self.hosts.get(env_id).is_some_and(|h| h.can_operate);
+                    let mut indexed: Vec<(usize, Option<i64>, &Map<String, Value>)> = lines
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, v)| {
+                            let line_obj = v.as_object()?;
+                            Some((i, line_obj.get("seq").and_then(Value::as_i64), line_obj))
+                        })
+                        .collect();
+                    indexed.sort_by(|a, b| match (a.1, b.1) {
+                        (Some(sa), Some(sb)) if sa != sb => sa.cmp(&sb),
+                        _ => a.0.cmp(&b.0),
+                    });
+                    let list = self
+                        .approvals_by_env_thread
+                        .entry((env_id.to_owned(), tid.clone()))
+                        .or_default();
+                    for (_, _, line_obj) in indexed {
+                        apply_approval_log_line(list, &tid, line_obj, can_operate);
+                    }
+                    true
+                } else {
+                    false
+                }
             }
             "request.opened" | "request_opened" => {
                 if let Some(raw_tid) = obj
@@ -275,16 +387,24 @@ impl BotSessionStore {
                 }
             }
             "error" => {
+                // Only record a roster sync error when `subId` explicitly matches the active
+                // cards subscription; unrelated RPC/topic errors must never disrupt bot sync.
                 let env = self.env_states.entry(env_id.to_owned()).or_default();
-                if !env.bots_snapshot_ready {
+                let matches_cards_sub = match (env.cards_sub_id.as_deref(), sub_id.as_deref()) {
+                    (Some(active), Some(incoming)) => active == incoming,
+                    _ => false,
+                };
+                if matches_cards_sub && !env.bots_snapshot_ready {
                     let msg = obj
                         .get("message")
                         .or_else(|| obj.get("error"))
                         .and_then(Value::as_str)
                         .unwrap_or("Could not sync bots.");
                     env.error = Some(msg.to_owned());
+                    true
+                } else {
+                    false
                 }
-                true
             }
             _ => false,
         };

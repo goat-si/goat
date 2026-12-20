@@ -325,4 +325,56 @@ fn closed_schema_client_frames_validate_against_goat2_contracts() {
         assert_valid_client_frame(&app_event_st),
         ClientFrame::CreateScheduledTask { .. }
     ));
+
+    // P1-1: JSON deserialization of UpdateScheduledTaskFrameRequest preserves explicit `null`
+    // vs omitted keys for boundThreadId, gateScript, and gateTimeoutMs.
+    let explicit_null_req: BotClientFrameRequest = serde_json::from_value(json!({
+        "kind": "update_scheduled_task",
+        "reqId": "r18",
+        "clientRequestId": "c18",
+        "scheduledTaskId": "st-1",
+        "boundThreadId": null,
+        "gateScript": null,
+        "gateTimeoutMs": null
+    }))
+    .expect("deserialize explicit null");
+    let explicit_null_spec = build_bot_client_frame(&explicit_null_req).expect("build null patch");
+    let explicit_val: serde_json::Value =
+        serde_json::from_str(&explicit_null_spec.frame_json).expect("parse frame");
+    assert_eq!(
+        explicit_val.get("boundThreadId"),
+        Some(&serde_json::Value::Null)
+    );
+    assert_eq!(
+        explicit_val.get("gateScript"),
+        Some(&serde_json::Value::Null)
+    );
+    assert_eq!(
+        explicit_val.get("gateTimeoutMs"),
+        Some(&serde_json::Value::Null)
+    );
+    assert!(matches!(
+        assert_valid_client_frame(&explicit_null_spec),
+        ClientFrame::UpdateScheduledTask {
+            bound_thread_id: Some(None),
+            gate_script: Some(None),
+            gate_timeout_ms: Some(None),
+            ..
+        }
+    ));
+
+    let omitted_req: BotClientFrameRequest = serde_json::from_value(json!({
+        "kind": "update_scheduled_task",
+        "reqId": "r19",
+        "clientRequestId": "c19",
+        "scheduledTaskId": "st-1",
+        "enabled": true
+    }))
+    .expect("deserialize omitted");
+    let omitted_spec = build_bot_client_frame(&omitted_req).expect("build omitted patch");
+    let omitted_val: serde_json::Value =
+        serde_json::from_str(&omitted_spec.frame_json).expect("parse frame");
+    assert!(omitted_val.get("boundThreadId").is_none());
+    assert!(omitted_val.get("gateScript").is_none());
+    assert!(omitted_val.get("gateTimeoutMs").is_none());
 }

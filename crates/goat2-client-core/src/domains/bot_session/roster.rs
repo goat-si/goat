@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::domains::bot_session::projections::normalize_raw_thread_id;
+use crate::domains::bot_session::projections::{normalize_raw_thread_id, parse_rfc3339_utc};
 use crate::domains::bot_session::types::{
     BotChatTabRecord, BotFaceSummary, BotModelSelection, BotProfileRecord, CachedHotShellBot,
     ThreadCardSummary,
@@ -218,7 +218,8 @@ pub(crate) fn profile_to_cached(profile: &BotProfileRecord) -> CachedHotShellBot
     }
 }
 
-/// Extracts a lightweight `ThreadCardSummary` from a `card_changed` / `cards_changed` card object.
+/// Extracts a lightweight `ThreadCardSummary` from a canonical `goat2_contracts::ThreadCard`
+/// (`card_changed` / `cards_changed`) or legacy mobile card object.
 pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<ThreadCardSummary> {
     let raw_id = non_empty_str(obj.get("threadId")).or_else(|| non_empty_str(obj.get("id")))?;
     let thread_id = normalize_raw_thread_id(&raw_id);
@@ -227,30 +228,58 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
     }
     let bot_id = non_empty_str(obj.get("botId")).or_else(|| non_empty_str(obj.get("bot_id")));
     let is_archived = non_empty_str(obj.get("archivedAt")).is_some()
+        || non_empty_str(obj.get("deletedAt")).is_some()
         || obj
             .get("isArchived")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || obj
+            .get("isDeleted")
             .and_then(Value::as_bool)
             .unwrap_or(false);
     let status = obj
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("")
+        .trim()
         .to_ascii_lowercase();
-    let is_running = obj
-        .get("isRunning")
-        .or_else(|| obj.get("running"))
-        .and_then(Value::as_bool)
-        .unwrap_or(status == "running" || status == "working");
-    let needs_attention = obj
-        .get("needsAttention")
-        .or_else(|| obj.get("hasPendingApprovals"))
-        .or_else(|| obj.get("hasPendingUserInput"))
-        .and_then(Value::as_bool)
-        .unwrap_or(status == "waiting");
-    let active_run_started_at_ms = obj
-        .get("activeRunStartedAtMs")
-        .or_else(|| obj.get("active_run_started_at_ms"))
-        .and_then(Value::as_i64);
+    let has_active_run =
+        non_empty_str(obj.get("activeRunId").or_else(|| obj.get("active_run_id"))).is_some();
+    let is_running = has_active_run
+        || obj
+            .get("isRunning")
+            .or_else(|| obj.get("running"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || status == "running"
+        || status == "working";
+
+    let needs_you_obj = obj
+        .get("needsYou")
+        .or_else(|| obj.get("needs_you"))
+        .and_then(Value::as_object);
+    let needs_you_kind = needs_you_obj
+        .and_then(|ny| ny.get("kind"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    let is_usage_limit = needs_you_kind.as_deref() == Some("usage_limit");
+    let needs_attention = status == "needs_you"
+        || status == "waiting"
+        || needs_you_obj.is_some()
+        || obj
+            .get("needsAttention")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || obj
+            .get("hasPendingApprovals")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || obj
+            .get("hasPendingUserInput")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+    let active_run_started_at_ms = parse_started_at_ms(obj);
     let latest_answer = non_empty_str(
         obj.get("latestAnswerExcerpt")
             .or_else(|| obj.get("lastMessagePreview")),
@@ -263,7 +292,33 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
         is_archived,
         is_running,
         needs_attention,
+        is_usage_limit,
         active_run_started_at_ms,
         latest_answer,
     })
+}
+
+fn parse_started_at_ms(obj: &Map<String, Value>) -> Option<i64> {
+    if let Some(val) = obj
+        .get("activeRunStartedAt")
+        .or_else(|| obj.get("active_run_started_at"))
+    {
+        if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty())
+            && let Some((secs, nanos)) = parse_rfc3339_utc(s)
+        {
+            return Some(
+                secs.saturating_mul(1_000)
+                    .saturating_add(i64::from(nanos / 1_000_000)),
+            );
+        }
+        if let Some(ms) = val.get("epochMillis").and_then(Value::as_i64) {
+            return Some(ms);
+        }
+        if let Some(ms) = val.as_i64() {
+            return Some(ms);
+        }
+    }
+    obj.get("activeRunStartedAtMs")
+        .or_else(|| obj.get("active_run_started_at_ms"))
+        .and_then(Value::as_i64)
 }

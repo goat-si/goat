@@ -147,6 +147,9 @@ pub struct ThreadCardSummary {
     pub is_running: bool,
     #[serde(default)]
     pub needs_attention: bool,
+    /// True when `needsYou.kind == "usage_limit"` (excluded from `owned_asks` per `card.rs:265-272`).
+    #[serde(default)]
+    pub is_usage_limit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_run_started_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

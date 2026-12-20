@@ -680,5 +680,35 @@ mod tests {
                 serde_json::from_str(&spec.frame_json).expect("valid ClientFrame");
             let _ = parsed;
         }
+
+        // P1-1: Verify explicit JSON null survives the FFI JSON envelope for update_scheduled_task.
+        let clear_bound = handle
+            .build_client_frame_json(
+                json!({
+                    "schemaVersion": 1,
+                    "kind": "update_scheduled_task",
+                    "reqId": "r8",
+                    "clientRequestId": "c8",
+                    "scheduledTaskId": "st-1",
+                    "boundThreadId": null,
+                    "gateScript": null,
+                    "gateTimeoutMs": null
+                })
+                .to_string(),
+            )
+            .expect("explicit null update");
+        let spec: BotClientFrameSpec =
+            serde_json::from_str(&clear_bound.payload_json).expect("decode");
+        let frame_val: serde_json::Value =
+            serde_json::from_str(&spec.frame_json).expect("parse frame");
+        assert_eq!(
+            frame_val.get("boundThreadId"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(frame_val.get("gateScript"), Some(&serde_json::Value::Null));
+        assert_eq!(
+            frame_val.get("gateTimeoutMs"),
+            Some(&serde_json::Value::Null)
+        );
     }
 }
