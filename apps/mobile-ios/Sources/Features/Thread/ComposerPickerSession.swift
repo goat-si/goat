@@ -50,8 +50,15 @@ public struct ComposerPickerSession: Sendable, Equatable {
     ) {
         var favorites = state.extras.favoriteModelIDs
         favorites.formUnion(extras.favoriteModelIDs)
+        var hidden = state.extras.hiddenModelIDs
+        hidden.formUnion(extras.hiddenModelIDs)
+        var unhidden = state.extras.unhiddenModelIDs
+        unhidden.formUnion(extras.unhiddenModelIDs)
+        unhidden.subtract(hidden)
         var merged = extras
         merged.favoriteModelIDs = favorites
+        merged.hiddenModelIDs = hidden
+        merged.unhiddenModelIDs = unhidden
         var next = ComposerPickerState(
             models: models,
             config: config,
@@ -59,7 +66,9 @@ public struct ComposerPickerSession: Sendable, Equatable {
             extras: merged,
             stage: state.stage,
             canUpdateRuntime: canUpdateRuntime ?? state.canUpdateRuntime,
-            planModeEnabled: state.planModeEnabled
+            planModeEnabled: state.planModeEnabled,
+            showLegacy: state.showLegacy,
+            manageHidden: state.manageHidden
         )
         next.searchQuery = state.searchQuery
         if case .provider(let provider) = state.chosenTab, !next.providers.contains(provider) {

@@ -389,11 +389,9 @@ fn phone_use_skill_is_registered_loadable_and_covers_safety_and_recipes() {
         disabled_built_in_skills: &["phone-use".to_owned()],
         ..Default::default()
     };
-    assert!(
-        skills
-            .read_for_turn_with_roots(&["phone-use".into()], &disabled_ctx, |_| true)
-            .is_empty()
-    );
+    assert!(skills
+        .read_for_turn_with_roots(&["phone-use".into()], &disabled_ctx, |_| true)
+        .is_empty());
 
     let caps = BuiltInSkillCapabilities {
         screen_capable: true,
@@ -418,12 +416,10 @@ fn phone_use_skill_is_registered_loadable_and_covers_safety_and_recipes() {
         build_session_skills(tmp.path(), &caps, &["phone-use".into()], Vec::new(), |_| {
             true
         });
-    assert!(
-        !disabled_session
-            .built_in_skills
-            .iter()
-            .any(|s| s == "phone-use")
-    );
+    assert!(!disabled_session
+        .built_in_skills
+        .iter()
+        .any(|s| s == "phone-use"));
     assert!(!disabled_session.skill_dirs.contains(&phone_dir));
     assert!(disabled_session.phone_use_skill_path.is_none());
 
@@ -755,10 +751,8 @@ fn single_source_of_truth_runtime_parity_across_skills_and_references() {
 
     // Unified 4-surface routing ladder in <screen_code> L0.
     assert!(SCREEN_CODE_SKILL_CORE.contains("shell/API (data, plumbing) > `screen.tab()`"));
-    assert!(
-        SCREEN_CODE_SKILL_CORE
-            .contains("UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback")
-    );
+    assert!(SCREEN_CODE_SKILL_CORE
+        .contains("UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback"));
     assert!(SCREEN_CODE_SKILL_CORE.contains("`screen.app()`"));
     assert!(SCREEN_CODE_SKILL_CORE.contains("`screen.phone()`"));
 
@@ -846,15 +840,13 @@ fn the_artifacts_skill_materializes_only_with_the_store_listed_and_enabled() {
     assert!(on.built_in_skills.iter().any(|s| s == "artifacts"));
     let path = on.artifacts_skill_path.clone().expect("materialized");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), ARTIFACTS_SKILL_MD);
-    assert!(
-        on.skill_dirs
-            .contains(&path.parent().unwrap().to_path_buf())
-    );
-    assert!(
-        on.safe_env()
-            .iter()
-            .any(|(k, _)| k == "GOAT_ARTIFACTS_SKILL_PATH")
-    );
+    assert!(on
+        .skill_dirs
+        .contains(&path.parent().unwrap().to_path_buf()));
+    assert!(on
+        .safe_env()
+        .iter()
+        .any(|(k, _)| k == "GOAT_ARTIFACTS_SKILL_PATH"));
     for (caps, listed, disabled) in [
         (BuiltInSkillCapabilities::default(), true, false),
         (caps, false, false),
@@ -899,4 +891,131 @@ fn b7_browser_and_screen_code_skills_match_live_b5_b7_capabilities() {
         SCREEN_CODE_SKILL_MD.contains("setTimeout"),
         "screen-code SKILL.md missing bounded setTimeout documentation"
     );
+}
+
+#[test]
+fn computer_use_skills_and_references_cover_denylist_killswitch_umbriel_hyprland_and_inter_field() {
+    // Hard denylist (`computer_denylist_refused`) across all OS computer-use SKILL.md, apps.md, and errors.md.
+    for profile in HostOsProfile::ALL {
+        let skill_md = computer_use_skill_md_for_os(profile);
+        let apps_md = computer_use_apps_reference_for_os(profile);
+        assert!(
+            skill_md.contains("computer_denylist_refused"),
+            "{profile:?} computer-use SKILL.md missing `computer_denylist_refused`"
+        );
+        assert!(
+            apps_md.contains("computer_denylist_refused"),
+            "{profile:?} references/apps.md missing `computer_denylist_refused`"
+        );
+    }
+    assert!(
+        SCREEN_ERRORS_REFERENCE_MD.contains("computer_denylist_refused"),
+        "references/errors.md missing `computer_denylist_refused`"
+    );
+
+    // macOS Escape killswitch (`input_cancelled`) and Electron SIGUSR1 safety stay in macOS surfaces only.
+    let mac_md = computer_use_skill_md_for_os(HostOsProfile::MacOs);
+    let mac_apps = computer_use_apps_reference_for_os(HostOsProfile::MacOs);
+    for token in ["input_cancelled", "SIGUSR1"] {
+        assert!(
+            mac_md.contains(token),
+            "macOS computer-use SKILL.md missing `{token}`"
+        );
+        assert!(
+            mac_apps.contains(token),
+            "macOS references/apps.md missing `{token}`"
+        );
+    }
+    for profile in [
+        HostOsProfile::Windows,
+        HostOsProfile::LinuxX11,
+        HostOsProfile::LinuxWayland,
+    ] {
+        let apps_md = computer_use_apps_reference_for_os(profile);
+        assert!(
+            !apps_md.contains("AXWebArea"),
+            "{profile:?} apps.md leaked macOS `AXWebArea`"
+        );
+    }
+
+    // Linux Wayland Umbriel (`UMBRIEL_SOCKET`) and Hyprland >= 0.57 plugin ABI (`linux_hyprland_plugin_abi`).
+    let wayland_md = computer_use_skill_md_for_os(HostOsProfile::LinuxWayland);
+    let linux_apps = computer_use_apps_reference_for_os(HostOsProfile::LinuxWayland);
+    for token in [
+        "UMBRIEL_SOCKET",
+        "linux_hyprland_plugin_abi",
+        "window->backend().pid()",
+    ] {
+        assert!(
+            wayland_md.contains(token),
+            "Linux Wayland computer-use SKILL.md missing `{token}`"
+        );
+        assert!(
+            linux_apps.contains(token),
+            "Linux references/apps.md missing `{token}`"
+        );
+    }
+    assert!(
+        SCREEN_ERRORS_REFERENCE_MD.contains("linux_hyprland_plugin_abi"),
+        "references/errors.md missing `linux_hyprland_plugin_abi`"
+    );
+    assert!(
+        SCREEN_ERRORS_REFERENCE_MD.contains("inter_field_fresh_view_blocked"),
+        "references/errors.md missing `inter_field_fresh_view_blocked`"
+    );
+}
+
+#[test]
+fn phone_use_skills_and_references_cover_alpha20_flag_secure_key_chords_and_driver_refusals() {
+    assert!(!PHONE_USE_SKILL_CORE.contains('$'));
+    assert!(!PHONE_USE_SKILL_MD.contains('$'));
+    assert!(!PHONE_USE_REFERENCE_MD.contains('$'));
+
+    for (label, text) in [
+        ("PHONE_USE_SKILL_MD", PHONE_USE_SKILL_MD),
+        ("references/phone.md", PHONE_USE_REFERENCE_MD),
+    ] {
+        for required in [
+            "Samsung One UI",
+            "bare-hex",
+            "allow-flag-secure",
+            "flagSecureAllowedByHost",
+            "keyChords",
+            "unsupported_key_chord",
+            "input_injector_busy",
+            "input_injector_unavailable",
+            "driver_not_sent",
+            "driverDiagnostics",
+            "operator_only",
+            "ax_timeout",
+            "secure_screen_active",
+            "active_call_in_progress",
+            "target_obscured_by_ime",
+            "unknown_action_effect",
+        ] {
+            assert!(
+                text.contains(required),
+                "{label} missing required phone guidance token `{required}`"
+            );
+        }
+    }
+
+    for required in [
+        "input_injector_busy",
+        "input_injector_unavailable",
+        "driver_not_sent",
+        "driverDiagnostics",
+        "operator_only",
+        "ax_timeout",
+        "secure_screen_active",
+        "active_call_in_progress",
+        "target_obscured_by_ime",
+        "unsupported_key_chord",
+        "unknown_action_effect",
+    ] {
+        assert!(
+            SCREEN_ERRORS_REFERENCE_MD.contains(required),
+            "references/errors.md missing phone refusal/diagnostics token `{required}`"
+        );
+    }
 }

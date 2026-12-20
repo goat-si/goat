@@ -272,4 +272,104 @@ extension SettingsRowButtonIsolationTests {
         }
         #endif
     }
+
+    func testATapOnAScheduledTaskCrudRowBackgroundRunsNoAction() throws {
+        #if !canImport(UIKit)
+        throw XCTSkip("List row taps need UIKit")
+        #else
+        let log = Log()
+        let target = SettingsScheduledTasksTarget(id: "studio", label: "Studio")
+        let task = GoatScheduledTask(
+            id: "t1",
+            projectID: "p1",
+            title: "Daily check",
+            prompt: "Check CI",
+            enabled: true,
+            schedule: .fixedTime(timeOfDay: "09:00", weekdays: [1, 2, 3, 4, 5])
+        )
+        let result = GoatScheduledTasksResult(
+            tasks: [task],
+            timeZone: "UTC",
+            canToggle: true,
+            canRunNow: true,
+            mobileRoutineCrud: true,
+            canWrite: true
+        )
+        let model = SettingsScheduledTasksModel(
+            targets: [target],
+            hasAvailableTargets: true,
+            load: { _ in result },
+            setEnabled: { _, _, _ in log.entries.append("toggle") },
+            runNow: { _, _ in log.entries.append("runNow") },
+            deleteTask: { _, _ in log.entries.append("delete") },
+            onOpen: { req in log.entries.append("open:\(req.name.rawValue)") }
+        )
+        let (window, collection) = host(log) {
+            Section { SettingsScheduledTaskCrudRow(model: model, task: task, target: target, result: result, now: Date()) }
+        }
+        defer { window.isHidden = true }
+        let ran = actionsAfterTapping(IndexPath(item: 0, section: 0), in: collection, log: log)
+        XCTAssertTrue(ran.isEmpty, "a cell-background tap on the CRUD row must not trigger actions: \(ran)")
+        #endif
+    }
+
+    // Device finding (cutover rerun on 436a59e9fe8b): on Machine detail a tap on the Remove row beside its label did
+    // nothing; only the label took taps. A row that is one button takes the tap on its whole cell, as RN's
+    // full-width pressable (SettingsActionRow).
+    private func assertRowTapRuns<Row: View>(_ name: String, @ViewBuilder row: (@escaping (String) -> Void) -> Row) {
+        #if canImport(UIKit)
+        let log = Log()
+        let (window, collection) = host(log) { row { log.entries.append($0) } }
+        defer { window.isHidden = true }
+        let ran = actionsAfterTapping(IndexPath(item: 0, section: 0), in: collection, log: log)
+        XCTAssertEqual(ran, [name], "a tap on the \(name) row ran \(ran)")
+        #endif
+    }
+
+    func testATapAnywhereOnASingleButtonMachineRowRunsIt() throws {
+        #if !canImport(UIKit)
+        throw XCTSkip("List row taps need UIKit")
+        #else
+        assertRowTapRuns("remove") { run in
+            Section { SettingsMachineActionRow(title: "Remove", systemImage: "trash", destructive: true,
+                                               accessibilityLabel: "Remove environment") { run("remove") } }
+        }
+        assertRowTapRuns("select:full") { run in
+            SettingsHostExecutionSection(
+                execution: SettingsHostExecutionPresentation(title: "Execution", updateMessage: nil, selectedID: nil,
+                    choices: [SettingsHostExecutionChoice(id: "full", label: "Full access")], showsReset: false,
+                    resetTitle: "Reset", failureMessage: nil, disabled: false),
+                select: { run("select:\($0)") }, reset: { run("reset") })
+        }
+        assertRowTapRuns("toggle:pr") { run in
+            SettingsPullRequestRoutingSection(
+                routing: SettingsPullRequestRoutingPresentation(title: "Pull requests", rows: [
+                    SettingsPullRequestRoutingRow(id: "pr", label: "GitHub", subtitle: "Off", valueLabel: "Off", expanded: false,
+                                                  accessibilityLabel: "GitHub", options: []),
+                ], footer: ""),
+                toggle: { run("toggle:\($0)") }, select: { _, _ in run("select") })
+        }
+        #endif
+    }
+}
+
+extension SettingsRowButtonIsolationTests {
+    // P19K-01: the Channels platform pills share one row; a tap on the row background selects no platform.
+    func testATapOnTheChannelsPlatformPillRowSelectsNoPlatform() throws {
+        #if canImport(UIKit)
+        let log = Log()
+        let (window, collection) = host(log) {
+            Section {
+                SettingsChannelPlatformPills(platforms: SettingsBotChannelPlatform.allCases, selection: nil) {
+                    log.entries.append("select:\($0?.rawValue ?? "all")")
+                }
+            }
+        }
+        defer { window.isHidden = true }
+        let ran = actionsAfterTapping(IndexPath(item: 0, section: 0), in: collection, log: log)
+        XCTAssertTrue(ran.isEmpty, "a tap on the pill row ran \(ran)")
+        #else
+        throw XCTSkip("List row taps need UIKit")
+        #endif
+    }
 }

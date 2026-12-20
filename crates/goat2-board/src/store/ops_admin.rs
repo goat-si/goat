@@ -741,4 +741,117 @@ impl BoardHandle {
             }
         });
     }
+
+    /// Settled-work quiescence on a `board_only` board: when a non-owner member posts `done` and
+    /// every active non-owner member is now in `done_members`, wake the owner once as a follow-up.
+    pub(super) fn settled_owner_wake(&self, event: &BoardEvent, owner: &BoardMemberId) -> bool {
+        if event.kind != BoardEventKind::Done
+            || !matches!(event.author, BoardPrincipal::Member { .. })
+        {
+            return false;
+        }
+        let mut has_non_owner = false;
+        for id in &self.state.active_members {
+            if id == owner {
+                continue;
+            }
+            has_non_owner = true;
+            if !self.state.done_members.contains(id) {
+                return false;
+            }
+        }
+        has_non_owner
+    }
+
+    /// Builds a self-contained snapshot for the 0-token stall monitor and `board status`.
+    /// Callers enrich `working` and `held` from live host thread state before calling
+    /// [crate::monitor::diagnose_stall].
+    pub(super) fn stall_snapshot(&self) -> (goat2_contracts::BoardSummary, crate::StallSnapshot) {
+        let mut members: Vec<crate::StallMemberInfo> = self
+            .state
+            .active_members
+            .iter()
+            .filter_map(|id| self.state.members.get(id))
+            .map(|m| {
+                let id = &m.member_id;
+                let last_read_seq = m
+                    .last_read_seq
+                    .max(self.state.read_cursors.get(id).copied().unwrap_or_default());
+                let has_parked_waiter = self
+                    .state
+                    .waiters_by_member
+                    .get(id)
+                    .is_some_and(|w| !w.is_empty());
+                crate::StallMemberInfo {
+                    member_id: id.clone(),
+                    thread_key: m.thread_key.clone(),
+                    alias: m.alias.clone(),
+                    is_owner: Some(id) == self.owner_member.as_ref(),
+                    active: m.active,
+                    working: false,
+                    done: self.state.done_members.contains(id),
+                    muted: self.state.muted_members.contains(id),
+                    held: false,
+                    remote: false,
+                    joined_at_seq: m.joined_at_seq,
+                    last_read_seq,
+                    last_post_seq: self.state.last_post_seq_by_member.get(id).copied(),
+                    has_parked_waiter,
+                }
+            })
+            .collect();
+        members.sort_by(|a, b| (!a.is_owner, &a.member_id).cmp(&(!b.is_owner, &b.member_id)));
+        let snapshot = crate::StallSnapshot {
+            board_id: self.board_id.clone(),
+            high_water: self.state.high_water,
+            tombstoned: self.state.tombstoned,
+            owner_member_id: self.owner_member.clone(),
+            members,
+            recent_events: self.state.recent_events.iter().cloned().collect(),
+            plan_outcome_ids: self.plan.outcomes.iter().map(|o| o.id.clone()).collect(),
+        };
+        (self.summary(), snapshot)
+    }
+
+    /// Resolves an optional operator wake target (`None` -> owner, or `bmb_*`, `@owner`, `@alias`,
+    /// or `thr_*` thread key) to an active `(member_id, thread_key, high_water)`.
+    pub(super) fn resolve_wake_target(
+        &self,
+        member_ref: Option<&str>,
+    ) -> BoardResult<(BoardMemberId, ThreadId, u64)> {
+        if self.state.tombstoned {
+            return Err(BoardError::Tombstoned);
+        }
+        let member_id = match member_ref.map(str::trim).filter(|s| !s.is_empty()) {
+            None => self
+                .owner_member
+                .clone()
+                .filter(|id| self.state.active_members.contains(id))
+                .ok_or_else(|| BoardError::InvalidInput("board has no active owner".into()))?,
+            Some(raw) => {
+                if raw.starts_with("bmb_") || raw.starts_with('@') {
+                    self.recipient(raw)?
+                } else if let Some(id) = self.state.thread_members.get(&ThreadId::new(raw))
+                    && self.state.active_members.contains(id)
+                {
+                    id.clone()
+                } else if let Some(id) = self.state.aliases.get(&raw.to_lowercase())
+                    && self.state.active_members.contains(id)
+                {
+                    id.clone()
+                } else {
+                    return Err(BoardError::InvalidInput(
+                        "unknown or inactive wake target member".into(),
+                    ));
+                }
+            }
+        };
+        let member = self
+            .state
+            .members
+            .get(&member_id)
+            .filter(|m| m.active)
+            .ok_or(BoardError::NotMember)?;
+        Ok((member_id, member.thread_key.clone(), self.state.high_water))
+    }
 }

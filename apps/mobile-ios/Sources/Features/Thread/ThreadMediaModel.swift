@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// The kind of media a path names, by extension (RN `resolveMarkdownMediaPreview`, `lib/markdownMedia.ts:38-86`, with the
 /// extension lists of `packages/goat2-client/src/shared/mediaPreview.ts:27-70` and `video.ts:3-11`). Images, video, PDF and
@@ -322,6 +323,38 @@ struct ThreadMediaItem: Identifiable, Equatable {
 /// (`lib/attachmentDownload` `downloadAndShareAttachment`), so a web image is shared as an image and not as its link.
 enum ThreadMediaShare {
     private static let folderPrefix = "goat-share-"
+
+    @MainActor static func generatedFile(data: Data, name: String, mimeType: String? = nil) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(folderPrefix + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let cleaned = ThreadMcpAppHost.downloadName(uri: nil, name: name)
+        // "." and ".." name directories, not files (RN `downloadFileName`, `attachmentDownload.ts:33`).
+        let baseName = cleaned.trimmingCharacters(in: .whitespaces).allSatisfy { $0 == "." } ? "attachment" : cleaned
+        let safeName = appendPreferredExtensionIfNeeded(to: baseName, mimeType: mimeType)
+        let destination = folder.appendingPathComponent(safeName)
+        do {
+            try data.write(to: destination, options: .atomic)
+            return destination
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    /// Appends the UTType preferred filename extension when the sanitized name has none and `mimeType` resolves to one
+    /// (P17C-12; RN `McpAppWebView.tsx:611-634`, `attachmentDownload.ts:138-140`).
+    private static func appendPreferredExtensionIfNeeded(to name: String, mimeType: String?) -> String {
+        guard (name as NSString).pathExtension.isEmpty,
+              let rawMime = mimeType?.split(separator: ";", maxSplits: 1).first?
+                  .trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawMime.isEmpty,
+              let utType = UTType(mimeType: rawMime),
+              let ext = utType.preferredFilenameExtension,
+              !ext.isEmpty else {
+            return name
+        }
+        return name.hasSuffix(".") ? "\(name)\(ext)" : "\(name).\(ext)"
+    }
 
     static func shareableFile(for item: ThreadMediaItem, loadedURL: URL) async throws -> URL {
         if case .localExport = item.source { return loadedURL }

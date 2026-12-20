@@ -92,7 +92,7 @@ final class M3IntRealHostIntegrationTests: XCTestCase {
             penChannel: .dev
         )
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
 
         let machine = try await client.pairMachine(input: .pairingURI(cfg.pairUrl))
         XCTAssertEqual(machine.id, cfg.environmentId)

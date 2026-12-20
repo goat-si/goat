@@ -64,10 +64,11 @@ public struct NewTaskEnvironmentPickerRow: Identifiable, Sendable, Equatable {
         self.kind = kind
         self.symbolName = symbolName
         self.status = status
+        let baseStatusLabel = (!isFleet && status == .online) ? "Connected" : status.label
         if let viaLabel, !viaLabel.isEmpty {
-            self.statusLabel = "\(status.label) · via \(viaLabel)"
+            self.statusLabel = "\(baseStatusLabel) · via \(viaLabel)"
         } else {
-            self.statusLabel = status.label
+            self.statusLabel = baseStatusLabel
         }
         self.isSelected = isSelected
         self.isSwitching = isSwitching

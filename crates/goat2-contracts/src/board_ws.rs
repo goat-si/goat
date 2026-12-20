@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    BoardAckInput, BoardAckResult, BoardDeliveryReceipt, BoardErrorBody, BoardEvent, BoardId,
-    BoardJoinInput, BoardJoinResult, BoardLeaveInput, BoardLeaveResult, BoardMemberId,
+    BoardAckInput, BoardAckResult, BoardDeliveryReceipt, BoardErrorBody, BoardEvent, BoardEventId,
+    BoardId, BoardJoinInput, BoardJoinResult, BoardLeaveInput, BoardLeaveResult, BoardMemberId,
     BoardMembersInput, BoardMembersResult, BoardMembership, BoardPlan, BoardPlanReadInput,
     BoardPlanReadResult, BoardPlanUpdateInput, BoardPlanUpdateResult, BoardPostInput,
     BoardPostResult, BoardReadInput, BoardReadResult, BoardSummary,
@@ -74,6 +74,14 @@ pub enum BoardWsAction {
         alias: Option<String>,
         thread_id: ThreadId,
     },
+    /// Board roster status, unread counts, and deterministic 0-token stall diagnosis.
+    Status {
+        board_id: BoardId,
+    },
+    /// Explicit operator/CLI wake doorbell for the board owner or a named member.
+    Wake {
+        input: BoardWakeInput,
+    },
 }
 
 impl BoardWsAction {
@@ -89,7 +97,10 @@ impl BoardWsAction {
             Self::Read { input } => Some(&input.board_id),
             Self::Members { input } => Some(&input.board_id),
             Self::PlanRead { input } => Some(&input.board_id),
-            Self::Summary { board_id } | Self::JoinThread { board_id, .. } => Some(board_id),
+            Self::Summary { board_id }
+            | Self::JoinThread { board_id, .. }
+            | Self::Status { board_id } => Some(board_id),
+            Self::Wake { input } => Some(&input.board_id),
             Self::ListForThread { .. } => None,
         }
     }
@@ -107,6 +118,7 @@ impl BoardWsAction {
                 | Self::Leave { .. }
                 | Self::PlanUpdate { .. }
                 | Self::JoinThread { .. }
+                | Self::Wake { .. }
         )
     }
 }
@@ -178,6 +190,12 @@ pub enum BoardWsActionResult {
     },
     JoinThread {
         result: Box<BoardJoinResult>,
+    },
+    Status {
+        result: Box<BoardStatusResult>,
+    },
+    Wake {
+        result: Box<BoardWakeResult>,
     },
 }
 
@@ -341,4 +359,124 @@ pub struct BoardRosterEntry {
     #[schemars(with = "Option<u64>")]
     pub last_post_seq: Option<u64>,
     pub active: bool,
+}
+
+/// Deterministic stall class detected by the host-native 0-token board watchdog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardStallClass {
+    /// Unaddressed result (`done`/`blocked`/`ask`) posted after the owner's `lastReadSeq`.
+    UnaddressedResult,
+    /// Owner went idle with unread actionable posts (`emergency`/`blocked`/`urgent`/addressed).
+    OwnerUnreadActionable,
+    /// Addressed `@member` `instruction` or `ask` where the idle member's `lastPostSeq < event.seq`.
+    UnansweredAddressed,
+    /// All active members are idle/waiting with parked waiters or unfinished plan outcomes.
+    MutualWaitDeadlock,
+}
+
+/// Deterministic stall diagnosis reported by `board status` and the 0-token host stall monitor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardStallStatus {
+    pub stalled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub class: Option<BoardStallClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target_member_id: Option<BoardMemberId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target_alias: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub event_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub event_id: Option<BoardEventId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    pub alerts_sent: u32,
+    pub dormant: bool,
+}
+
+/// One roster row in `BoardStatusResult`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardStatusMember {
+    pub member_id: BoardMemberId,
+    pub thread_key: ThreadId,
+    pub is_owner: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host_name: Option<String>,
+    pub state: BoardMemberStatus,
+    pub muted: bool,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub read_seq: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub last_post_seq: Option<u64>,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub unread_count: u64,
+    pub active: bool,
+}
+
+/// Answer to `BoardWsAction::Status` (`goat2 board status <board-id>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardStatusResult {
+    pub board_id: BoardId,
+    pub summary: BoardSummary,
+    pub roster: Vec<BoardStatusMember>,
+    pub stall: BoardStallStatus,
+}
+
+/// Input to `BoardWsAction::Wake` (`goat2 board wake <board-id>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoardWakeInput {
+    pub board_id: BoardId,
+    /// Optional member id, `@alias`, `@owner`, or thread id; defaults to the board owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub member: Option<String>,
+    /// When true, delivers the wake with urgent/steer priority.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub urgent: bool,
+}
+
+/// Answer to `BoardWsAction::Wake`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardWakeResult {
+    pub board_id: BoardId,
+    pub member_id: BoardMemberId,
+    pub thread_key: ThreadId,
+    pub urgent: bool,
+    pub delivered: bool,
+    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub input_id: Option<String>,
 }

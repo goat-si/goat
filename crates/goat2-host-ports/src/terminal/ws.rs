@@ -496,7 +496,7 @@ pub async fn restart_in_cwd(
         .map_err(command_err)?;
     Ok(CommandValue {
         thread_id: Some(ThreadId::from(info.thread_id.clone())),
-        terminal: Some(summary(info)),
+        terminal: Some(Box::new(summary(info))),
         deduped: deduped.then_some(true),
         ..Default::default()
     })
@@ -601,7 +601,7 @@ pub async fn open(
         .map_err(command_err)?;
     Ok(CommandValue {
         thread_id: Some(thread_id.clone()),
-        terminal: Some(summary(info)),
+        terminal: Some(Box::new(summary(info))),
         deduped: deduped.then_some(true),
         ..Default::default()
     })

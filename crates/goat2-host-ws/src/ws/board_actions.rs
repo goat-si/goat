@@ -134,6 +134,12 @@ pub(super) async fn act(
                 result: Box::new(result),
             }
         }
+        BoardWsAction::Status { board_id } => BoardWsActionResult::Status {
+            result: Box::new(host.board_status(&board_id).await?),
+        },
+        BoardWsAction::Wake { input } => BoardWsActionResult::Wake {
+            result: Box::new(host.board_wake(input).await?),
+        },
     })
 }
 

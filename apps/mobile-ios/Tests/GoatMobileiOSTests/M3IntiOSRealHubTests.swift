@@ -64,7 +64,7 @@ final class M3IntiOSRealHubTests: XCTestCase {
         let bridge = FakeNativeClientBridge()
         let keychain = InMemoryKeychainForRealHub()
         let store = NativePairedMachineStore(backend: keychain)
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
 
         bridge.rpcResponder = { method, _ in
             switch method {
@@ -206,7 +206,7 @@ final class M3IntiOSRealHubTests: XCTestCase {
     func testOfflineApprovalEnqueuesOfflineApprovalKindAndDisconnectResubscribes() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
         bridge.rpcResponder = { _, _ in (true, "{\"lines\":[]}", nil) }
 
         _ = try await client.pairMachine(input: .qrPayload("goat2://pair?pen=\(buildSamplePenQrV2Base64URL())"))
@@ -361,7 +361,7 @@ final class M3IntiOSRealHubTests: XCTestCase {
     func testStrictHostIsolationNeverFallsBackToAnotherConnectedMachine() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
         bridge.rpcResponder = { _, _ in (true, "{\"ok\":true}", nil) }
 
         _ = try await client.pairMachine(input: .qrPayload("goat2://pair?pen=\(buildSamplePenQrV2Base64URL())"))

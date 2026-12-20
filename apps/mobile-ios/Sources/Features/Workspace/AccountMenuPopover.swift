@@ -71,7 +71,12 @@ public struct AccountMenuPopover: View {
                 }
             }
         }
-        .workspaceFloatingGlass(palette, in: shape)
+        .workspaceFloatingGlass(
+            palette,
+            in: shape,
+            tint: WorkspaceGlassChrome.popoverTint(for: palette),
+            hairline: true
+        )
     }
 
     private func group(_ items: [AccountMenuItem]) -> some View {
@@ -96,11 +101,11 @@ public struct AccountMenuPopover: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(workspace.accountMenuTitle)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
                 Text(workspace.accountMenuSubtitle)
-                    .font(.caption)
+                    .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
                     .lineLimit(1)
@@ -122,12 +127,12 @@ public struct AccountMenuPopover: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: symbol)
-                    .font(.system(size: 17, weight: .regular))
+                    .font(.system(size: 19, weight: .regular))
                     .foregroundStyle(palette.icon.color)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 24, height: 24)
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(.subheadline.weight(.medium))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
                 Spacer(minLength: 8)

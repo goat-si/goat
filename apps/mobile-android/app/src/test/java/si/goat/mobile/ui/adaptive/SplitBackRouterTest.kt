@@ -28,6 +28,21 @@ class SplitBackRouterTest {
     }
 
     @Test
+    fun aGuardedCardSurvivesBackUntilItsOwnerAllowsRemoval() {
+        val registry = GoatDestinationRegistry().apply { register(GoatRouteName.Settings) {} }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        navigator.navigate(GoatRoute.Settings)
+        val router = router(navigator)
+        val key = navigator.stack.single().key
+        navigator.beforeRemoveGuards[key] = { true }
+        router.handleOnBackPressed()
+        assertEquals(key, navigator.stack.single().key)
+        navigator.beforeRemoveGuards.remove(key)
+        router.handleOnBackPressed()
+        assertTrue(navigator.stack.isEmpty())
+    }
+
+    @Test
     fun predictiveBackTracksAFormSheetOnTop() {
         val registry = GoatDestinationRegistry().apply { GoatRouteName.entries.forEach { register(it) {} } }
         val navigator = GoatNavigator(GoatNavigationState(), registry)

@@ -15,7 +15,7 @@ pub(super) async fn execute_2(
         Command::RunStorageCleanup { background, .. } => {
             match Box::pin(crate::worktree::cleanup_run::run_command(host, background)).await {
                 Ok((report, run)) => Ok(CommandValue {
-                    storage_cleanup_report: report,
+                    storage_cleanup_report: report.map(Box::new),
                     storage_cleanup_run: run.map(Box::new),
                     ..CommandValue::default()
                 }),
@@ -39,7 +39,7 @@ pub(super) async fn execute_2(
             .await
             {
                 Ok((report, run)) => Ok(CommandValue {
-                    storage_cleanup_report: report,
+                    storage_cleanup_report: report.map(Box::new),
                     storage_cleanup_run: run.map(Box::new),
                     ..CommandValue::default()
                 }),
@@ -66,7 +66,7 @@ pub(super) async fn execute_2(
             use goat2_contracts::AgentSurfaceErrorCode as Code;
             match Box::pin(restore_thread_workspace(host, &thread_id, mode)).await {
                 Ok(restored) => Ok(CommandValue {
-                    thread_workspace_restore: Some(restored),
+                    thread_workspace_restore: Some(Box::new(restored)),
                     ..CommandValue::default()
                 }),
                 Err(err) => {
@@ -268,13 +268,13 @@ pub(super) async fn execute_2(
                     ));
                 }
                 return Ok(CommandValue {
-                    checkpoint_revert: Some(CheckpointRevertResult {
+                    checkpoint_revert: Some(Box::new(CheckpointRevertResult {
                         thread_id,
                         reverted_to_turn: turn,
                         restored_files: false,
                         restored_commit: None,
                         undo_available: false,
-                    }),
+                    })),
                     ..CommandValue::default()
                 });
             }
@@ -313,13 +313,13 @@ pub(super) async fn execute_2(
             };
             match restored {
                 Ok(restored) => Ok(CommandValue {
-                    checkpoint_revert: Some(CheckpointRevertResult {
+                    checkpoint_revert: Some(Box::new(CheckpointRevertResult {
                         thread_id,
                         reverted_to_turn: turn,
                         restored_files: true,
                         restored_commit: Some(restored.commit),
                         undo_available: restored.undo_available,
-                    }),
+                    })),
                     ..CommandValue::default()
                 }),
                 Err(RestoreCheckpointError::Busy(message)) => {
@@ -446,7 +446,7 @@ pub(super) async fn execute_2(
             let _ = host.emergency_stop_computer_use(reason_str).await;
             let state = host.inner.screen.computer_use_state().borrow().clone();
             Ok(CommandValue {
-                computer_use_state: Some(state),
+                computer_use_state: Some(Box::new(state)),
                 ..CommandValue::default()
             })
         }
@@ -454,7 +454,7 @@ pub(super) async fn execute_2(
             let _ = host.resume_computer_use_emergency_stop().await;
             let state = host.inner.screen.computer_use_state().borrow().clone();
             Ok(CommandValue {
-                computer_use_state: Some(state),
+                computer_use_state: Some(Box::new(state)),
                 ..CommandValue::default()
             })
         }
@@ -559,7 +559,7 @@ pub(super) async fn execute_2(
             let info = ask(host, &thread_id, |reply| Msg::OpenTui((cols, rows), reply)).await?;
             Ok(CommandValue {
                 thread_id: Some(thread_id),
-                terminal: Some(crate::terminal::ws::summary(info)),
+                terminal: Some(Box::new(crate::terminal::ws::summary(info))),
                 ..Default::default()
             })
         }

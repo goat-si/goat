@@ -1,7 +1,9 @@
 package si.goat.mobile.features.settingssuite
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -10,6 +12,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,14 +23,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.ui.theme.GoatLayout
+import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 @Composable
-internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteViewModel, actions: SettingsActions) {
+internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteViewModel, actions: SettingsActions, onLocalAlerts: LocalNotifications? = null) {
     if (page.route == SettingsRoute.ACCOUNT) {
         SettingsAccountScreen(viewModel = viewModel, actions = actions)
         return
@@ -35,8 +45,16 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
         SettingsMachinesScreen(viewModel = viewModel, actions = actions)
         return
     }
+    if (page.route == SettingsRoute.HUB_DEVICES) {
+        SettingsHubNodesScreen(viewModel = viewModel, actions = actions)
+        return
+    }
+    if (page.route == SettingsRoute.APPEARANCE) {
+        SettingsAppearanceScreen(viewModel = viewModel)
+        return
+    }
     val colors = GoatTheme.colors
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         if (shouldShowEmptyState(page)) item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 page.emptyTitle?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = colors.foreground) }
@@ -46,12 +64,20 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
         renderedSections(page, actions).forEach { (section, controls) ->
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    section.title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted) }
+                    section.title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 8.dp)) }
+                    section.error?.let {
+                        Text(
+                            it,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.danger,
+                        )
+                    }
                     if (controls.isNotEmpty()) {
-                        Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
+                        Surface(color = colors.card, shape = RoundedCornerShape(GoatRadius.InsetSection)) {
                             Column { controls.forEachIndexed { index, control ->
-                                if (index > 0) HorizontalDivider(color = colors.divider)
-                                SettingsControlRow(control, viewModel, actions)
+                                if (index > 0) HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
+                                SettingsControlRow(control, section.title, viewModel, actions, onLocalAlerts)
                             } }
                         }
                     }
@@ -123,23 +149,40 @@ internal fun visibleControls(section: SettingsPageSection, actions: SettingsActi
 internal const val ENVIRONMENT_DETAIL_EXTERNAL_PREFIX = "environment:"
 
 @Composable
-private fun SettingsControlRow(control: SettingsControl, vm: SettingsSuiteViewModel, actions: SettingsActions) {
+private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, vm: SettingsSuiteViewModel, actions: SettingsActions, onLocalAlerts: LocalNotifications?) {
     val colors = GoatTheme.colors
-    val row = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget)
+    val row = Modifier.fillMaxWidth().heightIn(min = 54.dp)
     when (control) {
-        is SettingsControl.Toggle -> Row(row.toggleable(control.checked, enabled = control.enabled, role = Role.Switch) { vm.apply(SettingsMutation.Toggle(control.id, it)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        is SettingsControl.Toggle -> Row(row.toggleable(control.checked, enabled = control.enabled, role = Role.Switch) { if (control.id == SettingsControlIds.NOTIFICATIONS_BOT_ALERTS && onLocalAlerts != null) onLocalAlerts.toggle(it) else vm.apply(SettingsMutation.Toggle(control.id, it)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             ControlLabel(control.label, control.subtitle, Modifier.weight(1f)); Switch(checked = control.checked, onCheckedChange = null, enabled = control.enabled)
         }
-        is SettingsControl.Choice -> Column {
-            ControlLabel(control.label, control.subtitle, Modifier.padding(16.dp))
+        is SettingsControl.Choice -> Column(Modifier.selectableGroup()) {
+            val suppressDuplicateHeader = control.label == sectionTitle || control.id == SettingsControlIds.NOTIFICATIONS_QUIET_PRESET
+            if (control.label.isNotBlank() && !suppressDuplicateHeader) {
+                ControlLabel(control.label, control.subtitle, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            }
             control.options.forEachIndexed { index, option ->
+                if (index > 0) HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                 val description = control.optionDescriptions.getOrNull(index)
-                Row(row.selectable(index == control.selectedIndex, role = Role.RadioButton) { vm.apply(SettingsMutation.Choose(control.id, index)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = index == control.selectedIndex, onClick = null)
-                    Column(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp)) {
-                        Text(option, color = colors.foreground)
+                val isSelected = index == control.selectedIndex
+                Row(
+                    modifier = row.alpha(if (control.enabled) 1f else 0.45f)
+                        .background(if (isSelected) colors.secondarySurface.copy(alpha = 0.55f) else Color.Transparent)
+                        .selectable(isSelected, enabled = control.enabled, role = Role.RadioButton) { vm.apply(SettingsMutation.Choose(control.id, index)) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(option, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
                         description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
                     }
+                    Icon(
+                        imageVector = if (isSelected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = if (isSelected) colors.primary else colors.foregroundTertiary,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         }
@@ -155,7 +198,9 @@ private fun SettingsControlRow(control: SettingsControl, vm: SettingsSuiteViewMo
             if (!leaves || (target != null && actions.canOpen(target))) {
                 Row(row.alpha(if (control.enabled) 1f else 0.45f).clickable(enabled = control.enabled) {
                     when (val effect = control.effect) {
-                        SettingsActionEffect.Mutate -> vm.apply(SettingsMutation.Act(control.id))
+                        SettingsActionEffect.Mutate -> if (control.id == SettingsControlIds.NOTIFICATIONS_SEND_TEST && onLocalAlerts != null) {
+                            onLocalAlerts.sendTest()
+                        } else vm.apply(SettingsMutation.Act(control.id))
                         is SettingsActionEffect.Confirm -> vm.request(effect.confirmation)
                         is SettingsActionEffect.Navigate, is SettingsActionEffect.External -> target?.let(actions.open)
                         SettingsActionEffect.OpenSystemNotificationSettings ->

@@ -37,7 +37,12 @@ final class M3IntiOSPass9AndRound3Tests: XCTestCase {
     ) async throws -> (LiveGoatCoreClient, FakeNativeClientBridge, String) {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store)
+        let client = LiveGoatCoreClient(
+            bridge: bridge,
+            identity: .dev,
+            machineStore: store,
+            enableNetworkMonitor: false
+        )
         bridge.pairHttpResponder = { _, _, _ in
             PenPairingHttpResponse(
                 status: 200,
@@ -240,7 +245,12 @@ final class M3IntiOSPass9AndRound3Tests: XCTestCase {
                 NativeShellMachineCountRecord(machineID: "env-offline", totalCards: 7, archivedCards: 1, runningCards: 1, needsYouCards: 3),
             ]
         )
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store)
+        let client = LiveGoatCoreClient(
+            bridge: bridge,
+            identity: .dev,
+            machineStore: store,
+            enableNetworkMonitor: false
+        )
         // Promote only `env-live` to online via phone_hello; keep `env-offline` non-live.
         bridge.emitInboundFrame(
             environmentID: "env-live",
@@ -437,7 +447,8 @@ final class M3IntiOSPass9AndRound3Tests: XCTestCase {
         // First snapshot fetches `list_bots` BEFORE cards/inbox arrive.
         let initialWS = try await client.loadWorkspaceSnapshot()
         XCTAssertEqual(initialWS.bots.count, 1)
-        XCTAssertNil(initialWS.bots[0].latestAnswerExcerpt)
+        let firstInitialBot = try XCTUnwrap(initialWS.bots.first)
+        XCTAssertNil(firstInitialBot.latestAnswerExcerpt)
 
         // Now live cards (bot session + delegated child) and live inbox (direct ask + child ask + parent-routed ask) arrive.
         let cardsJSON = """
@@ -488,5 +499,63 @@ final class M3IntiOSPass9AndRound3Tests: XCTestCase {
         let fromOpenedItem = try XCTUnwrap(asks.first(where: { $0.decisionID == "req-item-q" }))
         XCTAssertEqual(fromOpenedItem.questions.first?.id, "env")
         XCTAssertEqual(fromOpenedItem.questions.first?.options.map(\.label), ["Dev"])
+    }
+
+    /// Regression for `-j 4` flaky bot-roster race: an earlier connect-triggered `refreshBotsAsync`
+    /// returning an empty payload after a newer `loadWorkspaceSnapshot` `list_bots` must never
+    /// overwrite the newer cached roster.
+    func testStaleConnectRefreshBotsCannotClobberNewerWorkspaceBotList() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(
+            bridge: bridge,
+            identity: .dev,
+            machineStore: store,
+            enableNetworkMonitor: false
+        )
+        bridge.pairHttpResponder = { _, _, _ in
+            PenPairingHttpResponse(
+                status: 200,
+                bodyText: #"{"deviceId":"dev-ios","environmentId":"env-race","label":"Race Mac"}"#
+            )
+        }
+        // Leave `rpcResponder` nil so connect-triggered `refreshBotsAsync` sends `list_bots` (req-1) and stays pending.
+        bridge.rpcResponder = nil
+        _ = try await client.pairMachine(input: .pairingURI("goat2-native-dev://pair?pen=\(Self.buildSamplePenQrV2Base64URL())"))
+        await client.waitForDrainIdle()
+        for _ in 0..<500 where !bridge.recordedRPCs.contains(where: { $0.method == "list_bots" }) {
+            await Task.yield()
+        }
+        let staleReqIndex = try XCTUnwrap(bridge.recordedRPCs.firstIndex(where: { $0.method == "list_bots" }))
+        let staleReqID = "req-\(staleReqIndex + 1)"
+
+        // Now `loadWorkspaceSnapshot` sends a newer `list_bots` that succeeds with a real bot.
+        bridge.rpcResponder = { method, _ in
+            if method == "list_bots" {
+                return (true, #"{"bots":[{"botId":"bot-fresh","name":"Fresh Bot","purpose":"Live","sessionThreadId":"thr-f"}]}"#, nil)
+            }
+            return (true, "{}", nil)
+        }
+        let ws = try await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(ws.bots.map(\.id), ["bot-fresh"])
+
+        // Deliver the stale empty response for the earlier `refreshBotsAsync` request.
+        bridge.triggerWake(with: NativeChangeBatch(
+            changes: [.rpcResponseReceived(
+                environmentID: "env-race",
+                requestID: staleReqID,
+                ok: true,
+                resultJSON: "{}",
+                errorCode: nil,
+                errorMessage: nil
+            )],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        // Yield so the resumed `refreshBotsAsync` task finishes its generation check.
+        for _ in 0..<20 { await Task.yield() }
+
+        let wsAfter = try await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(wsAfter.bots.map(\.id), ["bot-fresh"], "Stale connect refreshBotsAsync must never clobber newer bot roster")
     }
 }

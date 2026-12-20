@@ -181,14 +181,14 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
             };
             let page = blocking(move || store.list(&query).map_err(store_refusal));
             CommandValue {
-                artifact_list: Some(page.await.map_err(convert)?.into()),
+                artifact_list: Some(Box::new(page.await.map_err(convert)?.into())),
                 ..Default::default()
             }
         }
         Command::ArtifactGet { artifact_id, .. } => {
             let detail = blocking(move || store.detail(&artifact_id).map_err(store_refusal));
             CommandValue {
-                artifact_detail: Some(detail.await.map_err(convert)?),
+                artifact_detail: Some(Box::new(detail.await.map_err(convert)?)),
                 ..Default::default()
             }
         }
@@ -232,7 +232,7 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
                 .await
                 .map_err(convert)?;
             CommandValue {
-                artifact_write: Some(out.into()),
+                artifact_write: Some(Box::new(out.into())),
                 ..Default::default()
             }
         }
@@ -246,7 +246,7 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
             let detail = committed(host, pin, |out| Some((out.artifact.clone(), false)));
             let detail = detail.await.map_err(convert)?;
             CommandValue {
-                artifact_detail: Some(detail),
+                artifact_detail: Some(Box::new(detail)),
                 ..Default::default()
             }
         }
@@ -267,7 +267,7 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
                 .await
                 .map_err(convert)?;
             CommandValue {
-                artifact_write: Some(out.into()),
+                artifact_write: Some(Box::new(out.into())),
                 ..Default::default()
             }
         }
@@ -286,10 +286,10 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
                 .await
                 .map_err(convert)?;
             CommandValue {
-                artifact_deleted: Some(goat2_contracts::ArtifactDeletedValue {
+                artifact_deleted: Some(Box::new(goat2_contracts::ArtifactDeletedValue {
                     artifact: out.artifact,
                     replayed: out.replayed,
-                }),
+                })),
                 ..Default::default()
             }
         }
@@ -304,7 +304,7 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
             .await
             .map_err(convert)?;
             CommandValue {
-                artifact_detail: Some(detail),
+                artifact_detail: Some(Box::new(detail)),
                 ..Default::default()
             }
         }
@@ -321,7 +321,7 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
             .await
             .map_err(convert)?;
             CommandValue {
-                artifact_detail: Some(detail),
+                artifact_detail: Some(Box::new(detail)),
                 ..Default::default()
             }
         }
@@ -342,7 +342,7 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
                 .await
                 .map_err(convert)?;
             CommandValue {
-                artifact_write: Some(out.into()),
+                artifact_write: Some(Box::new(out.into())),
                 ..Default::default()
             }
         }
@@ -374,7 +374,7 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
             .await
             .map_err(convert)?;
             CommandValue {
-                artifact_saved: Some(saved),
+                artifact_saved: Some(Box::new(saved)),
                 ..Default::default()
             }
         }

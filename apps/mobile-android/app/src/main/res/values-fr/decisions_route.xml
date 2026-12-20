@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_route_title">Décisions</string>
+    <string name="decisions_route_intro">Questions, approbations et décisions en attente, issues des fils.</string>
+    <string name="decisions_route_history">Boîte de réception et historique des décisions</string>
+    <string name="decisions_route_loading">Chargement des décisions…</string>
+    <string name="decisions_route_checking_more">Vérification d’autres décisions…</string>
+    <string name="decisions_route_empty">Aucune demande en attente dans les fils</string>
+    <string name="decisions_route_empty_detail">Les questions et approbations en attente des environnements connectés apparaîtront ici.</string>
+    <string name="decisions_route_checking">Vérification de cette décision avant votre réponse.</string>
+    <string name="decisions_route_loaded">%1$d chargés</string>
+    <string name="decisions_route_one_waiting">1 décision en attente</string>
+    <string name="decisions_route_waiting">%1$d décisions en attente</string>
+    <string name="decisions_route_asked_by">Demandé par un agent dans %1$s</string>
+    <string name="decisions_route_status">%1$s · %2$s</string>
+    <string name="decisions_route_position">%1$d sur %2$d</string>
+    <string name="decisions_route_checking_decision">Vérification de la décision</string>
+    <string name="decisions_route_parent_handling">%1$s s’en occupe d’abord. Vous pouvez quand même répondre.</string>
+    <string name="decisions_route_parent_default">Son agent parent s’en occupe d’abord. Vous pouvez quand même répondre.</string>
+    <string name="decisions_route_handed_by">Transmis par %1$s : %2$s</string>
+    <string name="decisions_route_skip">Ignorer</string>
+    <string name="decisions_route_thread">Aller au fil</string>
+    <string name="decisions_route_attachments">Pour répondre avec des pièces jointes, ouvrez le fil.</string>
+    <string name="decisions_route_error">Certaines décisions n’ont pas pu être chargées.</string>
+    <string name="decisions_route_fill">Compléter les réponses en attente</string>
+</resources>

@@ -225,11 +225,13 @@ pub(crate) async fn pass(host: &Host) -> Result<(), String> {
             }
         };
         for wake in wakes.into_iter().filter(|w| w.thread == child.thread) {
-            let (cause, expires) = cause_of(&wake.confirm, now);
+            let Some((cause, expires)) = cause_of(&wake.confirm, now) else {
+                continue;
+            };
             // A folded waiter is offered on its own once this wake's own push wake is dead.
             let primary_dead = dead.contains(&BoardPushWake::id_for(&child.thread, &cause));
             offer(cause, expires, true);
-            for (cause, expires) in wake.also.iter().map(|c| cause_of(c, now)) {
+            for (cause, expires) in wake.also.iter().filter_map(|c| cause_of(c, now)) {
                 offer(cause, expires, primary_dead);
             }
         }
@@ -325,14 +327,14 @@ async fn send(host: &Host, outbox: &BoardWakeOutbox, entry: OutboxEntry) -> Resu
 }
 
 /// The push wake cause of a board wake's confirm, and when it stops being sent.
-fn cause_of(confirm: &WakeConfirm, now: u64) -> (BoardWakeCause, u64) {
+fn cause_of(confirm: &WakeConfirm, now: u64) -> Option<(BoardWakeCause, u64)> {
     match confirm {
         WakeConfirm::Waiter(waiter) | WakeConfirm::Timeout(waiter) => {
             let cause = BoardWakeCause::Waiter {
                 waiter_id: waiter.waiter_id.clone(),
                 after_seq: waiter.after_seq,
             };
-            (cause, waiter.expires_at_ms)
+            Some((cause, waiter.expires_at_ms))
         }
         WakeConfirm::Delivery(d) => {
             let cause = BoardWakeCause::Delivery {
@@ -340,8 +342,9 @@ fn cause_of(confirm: &WakeConfirm, now: u64) -> (BoardWakeCause, u64) {
                 member_id: d.member_id.clone(),
                 urgent: d.urgent,
             };
-            (cause, now.saturating_add(MENTION_TTL_MS))
+            Some((cause, now.saturating_add(MENTION_TTL_MS)))
         }
+        WakeConfirm::Doorbell => None,
     }
 }
 

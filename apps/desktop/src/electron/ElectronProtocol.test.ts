@@ -59,6 +59,15 @@ describe("makeDesktopContentSecurityPolicy", () => {
       "//live-visual-shell.html",
       "/%6cive-visual-shell.html",
       "/live-visual-shell.html/",
+      "/live-visual-shell.html/extra",
+      "/.%2flive-visual-shell.html",
+      "/a%2f..%2flive-visual-shell.html",
+      "/%5clive-visual-shell.html",
+      "/artifact-shell.html",
+      "/ARTIFACT-SHELL.HTML",
+      "/%61rtifact-shell.html",
+      "/%2e%2fartifact-shell.html",
+      "/artifact-shell.html/",
     ]) {
       assert.equal(
         contentSecurityPolicyForDesktopPath("goat2", variant),
@@ -67,6 +76,16 @@ describe("makeDesktopContentSecurityPolicy", () => {
       );
     }
 
+    assert.deepEqual(securityHeadersForDesktopPath("goat2", "/live-visual-shell.html"), {
+      "Content-Security-Policy": shellPolicy,
+      "Permissions-Policy": DOC_VIEWER_PERMISSIONS_POLICY,
+      "Referrer-Policy": "no-referrer",
+    });
+    assert.deepEqual(securityHeadersForDesktopPath("goat2", "/artifact-shell.html"), {
+      "Content-Security-Policy": shellPolicy,
+      "Permissions-Policy": DOC_VIEWER_PERMISSIONS_POLICY,
+      "Referrer-Policy": "no-referrer",
+    });
     const appPolicy = contentSecurityPolicyForDesktopPath("goat2", "/index.html");
     assert.equal(appPolicy, makeDesktopContentSecurityPolicy("goat2"));
     assert.doesNotMatch(appPolicy, /script-src[^;]*'unsafe-inline'/);
@@ -133,6 +152,7 @@ describe("serveDesktopAsset under nested routes", () => {
       assert.equal((await get(root, "goat2://app/threads/assets/missing.js")).status, 404);
       // Encoded slashes survive URL parsing and decode to a path that leaves the root: refused before any alias.
       assert.equal((await get(root, "goat2://app/threads/..%2f..%2f..%2f..%2fetc%2fhosts.js")).status, 404);
+      assert.equal((await get(root, "goat2://app/%5clive-visual-shell.html")).status, 400);
       assert.equal((await get(root, "goat2://app/assets/app.js")).body, "export const app = 1;");
       assert.equal((await get(root, "goat2://other/threads/assets/app.js")).status, 404);
       // Only the nested routes the renderer has reach the root's files; any other missing file stays missing.

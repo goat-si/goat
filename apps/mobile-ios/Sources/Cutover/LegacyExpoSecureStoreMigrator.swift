@@ -255,6 +255,8 @@ public actor LegacyExpoSecureStoreMigrator {
 
         // 1. Pen machines & pairings (Noise leaf keys -> records -> indexes last).
         var discoveredOutboxEnvIDs: [String] = []
+        var penMachineCount = 0, penPairingCount = 0, penKeyRefCount = 0, shardedSecretCount = 0
+        var catalogSource = "none"
         switch inspectPenIndex(
             indexKey: LegacyExpoSecureStoreKeys.penMachinesIndex,
             recordKeyBuilder: LegacyExpoSecureStoreKeys.penMachineKey(nodeID:),
@@ -264,6 +266,7 @@ public actor LegacyExpoSecureStoreMigrator {
         case .postponed(let key): return .postponed(key)
         case .failure(let message): return .failure(message)
         case .found(let refs, let records, let envIDs):
+            penMachineCount = records.count; penKeyRefCount += refs.count
             discoveredOutboxEnvIDs.append(contentsOf: envIDs)
             for keyRef in refs {
                 appendUnique(MigrationKeySpec(key: keyRef, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
@@ -284,6 +287,7 @@ public actor LegacyExpoSecureStoreMigrator {
         case .postponed(let key): return .postponed(key)
         case .failure(let message): return .failure(message)
         case .found(let refs, let records, _):
+            penPairingCount = records.count; penKeyRefCount += refs.count
             for keyRef in refs {
                 appendUnique(MigrationKeySpec(key: keyRef, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
             }
@@ -311,11 +315,13 @@ public actor LegacyExpoSecureStoreMigrator {
         case .postponed(let key): return .postponed(key)
         case .failure(let message): return .failure(message)
         case .authoritativeEnvelope(let keys, let envIDs):
+            catalogSource = "catalog_v2"; shardedSecretCount = keys.count
             discoveredOutboxEnvIDs.append(contentsOf: envIDs)
             for secretKey in keys {
                 appendUnique(MigrationKeySpec(key: secretKey, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
             }
         case .legacyMonolithFallback(let keys, let includeMonolith, let includeLegacyV0, let envIDs):
+            catalogSource = includeMonolith ? "catalog_v1" : (includeLegacyV0 ? "connections_v0" : "none"); shardedSecretCount = keys.count
             discoveredOutboxEnvIDs.append(contentsOf: envIDs)
             for secretKey in keys {
                 appendUnique(MigrationKeySpec(key: secretKey, namespace: .nativeSecretStore, required: true), into: &leafKeySpecs)
@@ -331,25 +337,18 @@ public actor LegacyExpoSecureStoreMigrator {
         // 4. Optional per-environment offline approval outbox DEKs (RN uses JS `encodeURIComponent(envId)`).
         for envID in discoveredOutboxEnvIDs {
             let uriEncoded = LegacyExpoSecureStoreKeys.encodeURIComponent(envID)
-            appendUnique(
-                MigrationKeySpec(key: LegacyExpoSecureStoreKeys.offlineOutboxDekKey(encodedEnvironmentID: uriEncoded), namespace: .nativeSecretStore, required: false),
-                into: &leafKeySpecs
-            )
+            appendUnique(MigrationKeySpec(key: LegacyExpoSecureStoreKeys.offlineOutboxDekKey(encodedEnvironmentID: uriEncoded), namespace: .nativeSecretStore, required: false), into: &leafKeySpecs)
             let segEncoded = LegacyExpoSecureStoreKeys.encodeSecureKeySegment(envID)
             if segEncoded != uriEncoded {
-                appendUnique(
-                    MigrationKeySpec(key: LegacyExpoSecureStoreKeys.offlineOutboxDekKey(encodedEnvironmentID: segEncoded), namespace: .nativeSecretStore, required: false),
-                    into: &leafKeySpecs
-                )
+                appendUnique(MigrationKeySpec(key: LegacyExpoSecureStoreKeys.offlineOutboxDekKey(encodedEnvironmentID: segEncoded), namespace: .nativeSecretStore, required: false), into: &leafKeySpecs)
             }
         }
 
         var staticSpecs: [MigrationKeySpec] = []
-        for spec in staticInventory {
-            appendUnique(spec, into: &staticSpecs)
-        }
-
-        return .success(leafKeySpecs + parentRecordSpecs + staticSpecs + indexSpecs)
+        for spec in staticInventory { appendUnique(spec, into: &staticSpecs) }
+        let planned = leafKeySpecs + parentRecordSpecs + staticSpecs + indexSpecs
+        GoatCoreLog.info("Keychain cutover discovery: penMachines=\(penMachineCount) penPairings=\(penPairingCount) penKeyRefs=\(penKeyRefCount) catalogSource=\(catalogSource) shardedSecrets=\(shardedSecretCount) plannedKeys=\(planned.count)")
+        return .success(planned)
     }
 
     private enum CloudMetaInspectionResult {

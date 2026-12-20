@@ -51,4 +51,8 @@
     <string name="w11f_board_handoff_details">Handoff details</string>
     <string name="w11f_board_open_thread">Open thread</string>
     <string name="w11f_board_back">Back</string>
+    <string name="w11f_board_manage_live_work">Manage live work</string>
+    <string name="w11f_board_stop">Stop</string>
+    <string name="w11f_board_force_stop">Force stop</string>
+    <string name="w11f_board_dismiss">Dismiss</string>
 </resources>

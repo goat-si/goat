@@ -147,7 +147,7 @@ class Wave12F2SystemTest {
         gate.complete(SettingsCrashLogSnapshot())
         advanceUntilIdle()
         val emptyState = vm.uiState.value.crashState as SettingsDiagnosticsCrashState.Empty
-        assertEquals("No JavaScript error has closed the app in the last 7 days.", emptyState.detail)
+        assertEquals("Nothing has closed the app in the last 7 days.", emptyState.detail)
 
         val record = SettingsCrashRecord(
             timestampMillis = 1_700_000_000_000L,
@@ -167,11 +167,11 @@ class Wave12F2SystemTest {
         assertEquals(SettingsDiagnosticsCrashState.Unavailable, unreadableVm.uiState.value.crashState)
 
         assertEquals(
-            "No JavaScript error has closed the app in the last 7 days. Errors during launch are kept only in store and TestFlight builds.",
+            "Nothing has closed the app in the last 7 days.",
             SettingsDiagnosticsCopy.emptyCrashLogDetail(SettingsStartupCrashLogStatus.DISABLED),
         )
         assertEquals(
-            "No JavaScript error has closed the app in the last 7 days. The launch crash log could not be read.",
+            "The system crash history could not be read.",
             SettingsDiagnosticsCopy.emptyCrashLogDetail(SettingsStartupCrashLogStatus.UNREADABLE),
         )
     }

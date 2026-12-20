@@ -56,7 +56,16 @@ public final class SettingsThreadBehaviorPageModel {
     /// RN AutoSettleSettingsRows returns null without a reference target (SettingsThreadsRouteScreen.tsx).
     public var showsUsageLimits: Bool { hostSnapshot != nil && !projectSelected }
     public var showsAutoSettle: Bool { hostSnapshot != nil }
-    public var showsAcrossEnvironments: Bool { hostSnapshot?.mismatchLabels.isEmpty == false }
+    /// RN writeInFlight: one host settings write at a time, and "Across environments" stays hidden while one is
+    /// pending (SettingsThreadsRouteScreen.tsx:97-118,241).
+    public private(set) var isWriting = false
+    public var showsAcrossEnvironments: Bool { !isWriting && hostSnapshot?.mismatchLabels.isEmpty == false }
+    /// P17B-10: Usage limits and Auto-settle are disabled while a write runs or without write access
+    /// (RN disabled, SettingsThreadsRouteScreen.tsx:140-141).
+    public var hostControlsDisabled: Bool { isWriting || hostSnapshot?.canWrite == false }
+    public private(set) var hostError: SettingsThreadHostError?
+    /// Changes when the selected computers change, so the page re-reads them (RN re-renders on syncTargets).
+    public var hostTargetKey: String { hostSettings?.targetKey ?? "" }
     public var mismatchSummary: String { hostSnapshot?.mismatchLabels.joined(separator: ", ") ?? "" }
     /// RN PLAN_MODE_ENABLED is false (packages/goat2-client/src/planMode.ts), so the note is omitted.
     public var showsPlanModeNote: Bool { false }
@@ -93,14 +102,48 @@ public final class SettingsThreadBehaviorPageModel {
     }
 
     public func applyAutoSettleDefaults() async {
-        await hostSettings?.applyAutoSettleDefaults()
+        // RN disables Apply without write access (SettingsThreadsRouteScreen.tsx:248-252).
+        guard let hostSettings, !isWriting, hostSnapshot?.canWrite == true else { return }
+        isWriting = true
+        defer { isWriting = false }
+        await hostSettings.applyAutoSettleDefaults()
+        reportWriteFailure(hostSettings)
+        // RN's settings query re-reads after the write, so the mismatch row follows the host (P15A-02).
+        hostSnapshot = await hostSettings.load()
     }
 
     private func mutate(_ change: (inout SettingsThreadHostSnapshot) -> Void) async {
-        guard var snapshot = hostSnapshot else { return }
+        guard !isWriting, var snapshot = hostSnapshot, snapshot.canWrite else { return }
         change(&snapshot)
         hostSnapshot = snapshot
+        isWriting = true
+        defer { isWriting = false }
         await hostSettings?.update(snapshot)
+        guard let hostSettings else { return }
+        reportWriteFailure(hostSettings)
+        // RN's settings query re-reads after a write, so the page shows what the computers saved, or nothing when
+        // they no longer answer.
+        hostSnapshot = await hostSettings.load()
+    }
+
+    /// RN alerts "Could not save settings" with one line per computer that refused (useSettingsWriter.ts:25-40).
+    private func reportWriteFailure(_ hostSettings: any SettingsThreadHostSettingsServing) {
+        if let message = hostSettings.lastWriteFailure {
+            hostError = SettingsThreadHostError(title: "Could not save settings", message: message)
+        }
+    }
+
+    public func dismissHostError() { hostError = nil }
+}
+
+/// The alert after a host settings write that some computers refused.
+public struct SettingsThreadHostError: Equatable, Sendable, Identifiable {
+    public var title: String
+    public var message: String
+    public var id: String { message }
+    public init(title: String, message: String) {
+        self.title = title
+        self.message = message
     }
 }
 

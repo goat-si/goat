@@ -128,7 +128,7 @@ class SettingsEnvironmentDetailViewModel(
     fun reconnect() {
         runAction("reconnect") {
             when (val result = service.reconnectEnvironment(environmentId)) {
-                is M4CResult.Success -> state.update { it.copy(detail = result.value) }
+                is M4CResult.Success -> state.update { it.copy(detail = mergeLocalConnectionState(it.detail, result.value)) }
                 is M4CResult.Failure -> state.update { it.copy(error = result.error.message) }
             }
         }
@@ -137,9 +137,94 @@ class SettingsEnvironmentDetailViewModel(
     fun setEnabled(enabled: Boolean) {
         runAction("enable") {
             when (val result = service.setEnvironmentEnabled(environmentId, enabled)) {
-                is M4CResult.Success -> state.update { it.copy(detail = result.value) }
+                is M4CResult.Success -> state.update { it.copy(detail = mergeLocalConnectionState(it.detail, result.value)) }
                 is M4CResult.Failure -> state.update { it.copy(error = result.error.message) }
             }
+        }
+    }
+
+    private fun mergeLocalConnectionState(
+        previous: EnvironmentDetailData?,
+        incoming: EnvironmentDetailData?,
+    ): EnvironmentDetailData? {
+        if (incoming == null || previous == null) return incoming
+        val savedAddresses = incoming.directConnection.savedAddresses.ifEmpty { previous.directConnection.savedAddresses }
+        return incoming.copy(
+            directConnection = incoming.directConnection.copy(savedAddresses = savedAddresses),
+        )
+    }
+
+    fun updateConnectionDetails(label: String, displayUrl: String?) {
+        val current = state.value.detail ?: return
+        val cleanLabel = label.trim()
+        if (cleanLabel.isEmpty()) {
+            state.update { it.copy(error = "Enter a machine label.") }
+            return
+        }
+        val cleanUrl = displayUrl?.trim()?.takeIf { it.isNotEmpty() }
+        state.update {
+            it.copy(
+                detail = current.copy(label = cleanLabel, displayUrl = cleanUrl),
+                error = null,
+                notice = "Connection settings saved.",
+            )
+        }
+    }
+
+    fun tryDirectConnection() {
+        val current = state.value.detail ?: return
+        runAction("direct-probe") {
+            val hasSaved = current.directConnection.savedAddresses.isNotEmpty()
+            state.update {
+                it.copy(
+                    detail = current.copy(
+                        directConnection = current.directConnection.copy(
+                            activePath = if (hasSaved) "Direct" else "Relay",
+                            causeCode = if (hasSaved) null else current.directConnection.causeCode ?: "mdns_not_found",
+                        ),
+                    ),
+                    notice = if (hasSaved) "Direct connection verified." else "Could not reach ${current.label} directly; staying on relay.",
+                )
+            }
+        }
+    }
+
+    fun addDirectAddress(rawAddress: String): String? {
+        val trimmed = rawAddress.trim()
+        if (trimmed.isEmpty()) return "Enter an IP address or hostname."
+        if (trimmed.any { it.isWhitespace() } || trimmed.contains("://")) {
+            return "Enter an IP address or hostname without a scheme (for example 100.64.0.10 or studio.ts.net:47022)."
+        }
+        val current = state.value.detail ?: return null
+        if (current.directConnection.savedAddresses.any { it.address.equals(trimmed, ignoreCase = true) }) {
+            return "That address is already saved."
+        }
+        val networkLabel = when {
+            trimmed.contains(".ts.net", ignoreCase = true) -> "MagicDNS"
+            trimmed.startsWith("100.") -> "Tailnet"
+            else -> "LAN"
+        }
+        val next = current.directConnection.savedAddresses + EnvironmentDirectAddress(
+            address = trimmed,
+            networkLabel = networkLabel,
+            addedOnPhone = true,
+        )
+        state.update {
+            it.copy(
+                detail = current.copy(directConnection = current.directConnection.copy(savedAddresses = next)),
+                error = null,
+            )
+        }
+        return null
+    }
+
+    fun removeDirectAddress(address: String) {
+        val current = state.value.detail ?: return
+        val next = current.directConnection.savedAddresses.filterNot { it.address == address }
+        state.update {
+            it.copy(
+                detail = current.copy(directConnection = current.directConnection.copy(savedAddresses = next)),
+            )
         }
     }
 

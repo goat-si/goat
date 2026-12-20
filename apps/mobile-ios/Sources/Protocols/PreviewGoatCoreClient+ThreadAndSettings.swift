@@ -10,7 +10,8 @@ extension PreviewGoatCoreClient {
                 throw GoatCoreError.environmentOffline(environmentID: machineID)
             }
             // A side chat the demo started opens like any thread; its prompt is its first message (P10T1-01).
-            let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values)
+            // Agent child threads open from the Agents sheet (PreviewGoatCoreClient+ThreadAgents.swift).
+            let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values) + agentChildren.all
             guard let summary = allThreads.first(where: { $0.id == threadID }) else {
                 throw GoatCoreError.rpcFailure(message: "This thread was not found.")
             }
@@ -245,6 +246,9 @@ extension PreviewGoatCoreClient {
 
     public func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem {
         try checkForcedError()
+        if let sent = try await retryPendingNewThreadCreation(entryID: entryID) {
+            return sent
+        }
         let entry = try lock.withLock { () -> OutboxMessageEntry in
             guard !inFlightOutboxRetryIDs.contains(entryID) else {
                 throw GoatCoreError.rpcFailure(message: "Outbox item \(entryID) is already being retried.")
@@ -277,6 +281,9 @@ extension PreviewGoatCoreClient {
 
     public func cancelOutboxMessage(entryID: String) async throws {
         try checkForcedError()
+        if try cancelPendingNewThreadCreation(entryID: entryID) {
+            return
+        }
         try lock.withLock {
             guard !inFlightOutboxRetryIDs.contains(entryID) else {
                 throw GoatCoreError.rpcFailure(message: "Cannot cancel outbox item \(entryID) while retry is in flight.")

@@ -3,6 +3,10 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 const probe = vi.hoisted(() => ({
+  platform: "ios" as "ios" | "android",
+  focused: true,
+  scrollProps: null as Record<string, unknown> | null,
+  backListeners: new Set<() => boolean>(),
   heights: [] as number[],
   backgrounds: [] as (string | undefined)[],
   session: { setSearchQuery: vi.fn(), setFavoritesOnly: vi.fn(), setProviderFilter: vi.fn() },
@@ -10,11 +14,28 @@ const probe = vi.hoisted(() => ({
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
   return {
-    Platform: { OS: "ios", isPad: false },
-    ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", { "data-scroll": true }, children),
+    Platform: {
+      get OS() {
+        return probe.platform;
+      },
+      isPad: false,
+    },
+    BackHandler: {
+      addEventListener: (_event: string, listener: () => boolean) => {
+        probe.backListeners.add(listener);
+        return { remove: () => probe.backListeners.delete(listener) };
+      },
+    },
+    ScrollView: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      probe.scrollProps = rest;
+      return createElement("div", { "data-scroll": true }, children);
+    },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
   };
 });
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => probe.focused,
+}));
 vi.mock("react-native-reanimated", async () => {
   const { createElement } = await import("react");
   return {
@@ -48,6 +69,10 @@ vi.mock("./ThreadSettingsModelStage", async () => {
 import { ThreadSettingsStages } from "./ThreadSettingsStages";
 
 afterEach(() => {
+  probe.platform = "ios";
+  probe.focused = true;
+  probe.scrollProps = null;
+  probe.backListeners.clear();
   probe.heights.length = 0;
   vi.unstubAllGlobals();
 });
@@ -82,6 +107,43 @@ it("grows the one sheet into the model picker and folds it back without pushing 
     await act(() => container.querySelector<HTMLButtonElement>('[data-stage="effort"]')?.click());
     await act(() => container.querySelector<HTMLButtonElement>("[data-close]")?.click());
     expect(onClose).toHaveBeenCalledOnce();
+  } finally {
+    await act(() => root.unmount());
+  }
+});
+
+it("enables nested scrolling on the effort stage ScrollView and gates Android Back on screen focus", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  probe.platform = "android";
+  probe.focused = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onClose = vi.fn();
+  await act(() => root.render(<ThreadSettingsStages onClose={onClose} />));
+  const stage = () => container.querySelector("[data-stage]")?.getAttribute("data-stage");
+  try {
+    expect(probe.scrollProps?.nestedScrollEnabled).toBe(true);
+
+    // Move to models stage while focused: hardware Back collapses back to effort.
+    await act(() => container.querySelector<HTMLButtonElement>('[data-stage="effort"]')?.click());
+    expect(stage()).toBe("models");
+    expect(probe.backListeners.size).toBe(1);
+
+    // When another screen/modal covers this sheet, Back must NOT be swallowed by the unfocused sheet.
+    probe.focused = false;
+    await act(() => root.render(<ThreadSettingsStages onClose={onClose} />));
+    expect(probe.backListeners.size).toBe(0);
+
+    // Returning focus restores Back collapse to effort.
+    probe.focused = true;
+    await act(() => root.render(<ThreadSettingsStages onClose={onClose} />));
+    expect(probe.backListeners.size).toBe(1);
+    let handled = false;
+    await act(async () => {
+      handled = [...probe.backListeners].some((listener) => listener());
+    });
+    expect(handled).toBe(true);
+    expect(stage()).toBe("effort");
   } finally {
     await act(() => root.unmount());
   }

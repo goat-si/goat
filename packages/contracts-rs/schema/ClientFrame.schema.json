@@ -909,6 +909,30 @@
       ],
       "type": "object"
     },
+    "BoardWakeInput": {
+      "additionalProperties": false,
+      "description": "Input to `BoardWsAction::Wake` (`goat2 board wake <board-id>`).",
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "member": {
+          "description": "Optional member id, `@alias`, `@owner`, or thread id; defaults to the board owner.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "urgent": {
+          "description": "When true, delivers the wake with urgent/steer priority.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "boardId"
+      ],
+      "type": "object"
+    },
     "BoardWsAction": {
       "description": "A board action a client sends over the WebSocket. Same rules as the MCP tool of the same name.\n\nThe WebSocket caller is the person (a desktop window or a paired phone), never a thread: `join`\nand `leave` act for the calling thread, so they are refused there. `ack` from the person resolves\nan item that needs the person (`state: resolved` only, [crate::BOARD_RESOLVE_CAPABILITY]).\n`join_thread` is the person's explicit hand-off of one thread onto a board.",
       "oneOf": [
@@ -1127,6 +1151,42 @@
             "action",
             "boardId",
             "threadId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Board roster status, unread counts, and deterministic 0-token stall diagnosis.",
+          "properties": {
+            "action": {
+              "const": "status",
+              "type": "string"
+            },
+            "boardId": {
+              "$ref": "#/$defs/BoardId"
+            }
+          },
+          "required": [
+            "action",
+            "boardId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Explicit operator/CLI wake doorbell for the board owner or a named member.",
+          "properties": {
+            "action": {
+              "const": "wake",
+              "type": "string"
+            },
+            "input": {
+              "$ref": "#/$defs/BoardWakeInput"
+            }
+          },
+          "required": [
+            "action",
+            "input"
           ],
           "type": "object"
         }

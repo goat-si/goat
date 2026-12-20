@@ -450,6 +450,12 @@ func TestTempWebRestartPersistenceRefusesReplayAndRevoked(t *testing.T) {
 	a.d.Stop()
 	stopErr := <-a.done
 	a.done <- stopErr // preserve result for startWith's t.Cleanup(<-n.done)
+	// The daemon has stopped, but relaytest may still be draining its old uplink.
+	// Wait for that socket before startWith's Online check, so it cannot accept the
+	// stale old uplink as proof that the restarted daemon is reachable.
+	if err := rs.WaitUplinkSocketsDone(ctx, a.d.NodeID()); err != nil {
+		t.Fatalf("old uplink did not drain after restart: %v", err)
+	}
 
 	a2 := startWith(t, ctx, rs, a.st, func(o *Options) { o.Now = clk.now })
 	h2 := register(t, a2, "goat2", prog.port(), key)

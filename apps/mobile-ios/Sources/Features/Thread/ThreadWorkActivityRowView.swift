@@ -60,6 +60,7 @@ struct ThreadLineCountsView: View {
 
 /// One work item (RN `ThreadWorkLogRow`, `features/threads/thread-work-log.tsx:995-1570`).
 public struct ThreadWorkActivityRowView: View {
+    @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatHaptics) private var haptics
     public let row: ThreadWorkActivityRow
@@ -229,10 +230,21 @@ public struct ThreadWorkActivityRowView: View {
                                 .textSelection(.enabled)
                         }
                         if let detail = activity.detail {
-                            Text(detail)
-                                .font(isReasoning ? ThreadWorkLogMetrics.labelFont : ThreadWorkLogMetrics.detailFont)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .textSelection(.enabled)
+                            if isReasoning {
+                                // RN useThreadFeedMarkdown.tsx:465-474 uses assistant Markdown for reasoning.
+                                ThreadMarkdownRendererView(
+                                    blocks: MarkdownBlockParser.parseCached(detail),
+                                    isMutedProse: true,
+                                    trailingFenceOpen: (activity.isStreaming || activity.lifecycle == .inProgress)
+                                        && ThreadRichFenceRoute.endsInsideOpenFence(detail)
+                                )
+                                .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+                            } else {
+                                Text(detail)
+                                    .font(ThreadWorkLogMetrics.detailFont)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .textSelection(.enabled)
+                            }
                         }
                         if let exitCode = activity.exitCode, exitCode != 0 {
                             Text("exit \(exitCode)")

@@ -797,7 +797,7 @@ pub async fn reply(req_id: String, request: ListRefsRequest) -> HostFrame {
         Ok(Ok(list)) => HostFrame::command_ok(
             req_id,
             CommandValue {
-                list_refs: Some(list),
+                list_refs: Some(Box::new(list)),
                 ..Default::default()
             },
         ),

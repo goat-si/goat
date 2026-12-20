@@ -21,8 +21,13 @@ public struct ThreadsCustomSnoozeSheet: View {
         _unit = State(initialValue: ThreadsCustomSnoozeCopy.defaultDurationUnit)
     }
 
+    private var popoverSurface: Color {
+        RNWorkspaceSurfaces.cardAlt(for: palette)
+    }
+
     public var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            snoozeHeader
             ScrollView {
                 VStack(alignment: .leading, spacing: GoatTokens.Layout.screenHorizontalPadding) {
                     modePicker
@@ -39,30 +44,67 @@ public struct ThreadsCustomSnoozeSheet: View {
                             .accessibilityLabel(errorMessage)
                     }
                 }
-                .padding(GoatTokens.Layout.screenHorizontalPadding)
+                .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+                .padding(.bottom, GoatTokens.Layout.screenHorizontalPadding)
                 .foregroundStyle(palette.foreground.color)
             }
             .scrollIndicators(.hidden)
-            .background(palette.sheet.color)
-            .navigationTitle(ThreadsCustomSnoozeCopy.title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(palette.sheet.color, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            #endif
-            .toolbar { snoozeToolbar }
-            .onChange(of: mode) { _, _ in errorMessage = nil }
-            .onChange(of: wakeDate) { _, _ in errorMessage = nil }
-            .onChange(of: amount) { _, _ in errorMessage = nil }
-            .onChange(of: unit) { _, _ in errorMessage = nil }
         }
-        .background(palette.sheet.color)
+        .background(popoverSurface.ignoresSafeArea())
+        .onChange(of: mode) { _, _ in errorMessage = nil }
+        .onChange(of: wakeDate) { _, _ in errorMessage = nil }
+        .onChange(of: amount) { _, _ in errorMessage = nil }
+        .onChange(of: unit) { _, _ in errorMessage = nil }
         .presentationDetents([.height(sheetHeight)])
-        .presentationBackground(palette.sheet.color)
+        .presentationBackground(popoverSurface)
         #if os(iOS)
         .presentationDragIndicator(.hidden)
         .presentationContentInteraction(.scrolls)
         #endif
+    }
+
+    /// RN `SheetHeader` inside CustomSnoozeSheet.ios.tsx: circular bordered X on left, bold centered
+    /// "Custom snooze", and solid primary circular checkmark on right (safe contrast in Light & Dark).
+    private var snoozeHeader: some View {
+        ZStack {
+            Text(ThreadsCustomSnoozeCopy.title)
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(palette.foreground.color)
+                .accessibilityAddTraits(.isHeader)
+
+            HStack {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(palette.foreground.color)
+                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                        .background(popoverSurface, in: Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(GoatPlainChromeButtonStyle())
+                .accessibilityLabel(ThreadsCustomSnoozeCopy.cancelAccessibilityLabel)
+
+                Spacer()
+
+                Button(action: { submit() }) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.primaryForeground.color)
+                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                        .background(palette.primary.color, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(GoatPlainChromeButtonStyle())
+                .accessibilityLabel(ThreadsCustomSnoozeCopy.confirmAccessibilityLabel)
+            }
+        }
+        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
     }
 
     /// RN iOS popover height is 324, or 364 while the validation line is visible. Wheels are 180.
@@ -126,27 +168,6 @@ public struct ThreadsCustomSnoozeSheet: View {
             )
             .clipped()
             .accessibilityLabel(ThreadsCustomSnoozeCopy.unitAccessibilityLabel)
-        }
-    }
-
-    @ToolbarContentBuilder
-    private var snoozeToolbar: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.body.weight(.semibold))
-            }
-            .accessibilityLabel(ThreadsCustomSnoozeCopy.cancelAccessibilityLabel)
-            .tint(palette.foreground.color)
-        }
-        ToolbarItem(placement: .confirmationAction) {
-            Button(action: { submit() }) {
-                Image(systemName: "checkmark")
-                    .font(.body.weight(.semibold))
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(palette.primary.color)
-            .accessibilityLabel(ThreadsCustomSnoozeCopy.confirmAccessibilityLabel)
         }
     }
 

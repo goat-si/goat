@@ -82,59 +82,63 @@ private func usageFilterPlacement() -> ToolbarItemPlacement {
 }
 
 struct UsageEnvironmentMenu: View {
+    @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: UsageViewModel
 
     var body: some View {
         Menu {
-            Button {
-                viewModel.selectAllEnvironments()
-            } label: {
-                if viewModel.allEnvironmentsSelected {
-                    Label("All environments", systemImage: "checkmark")
-                } else {
-                    Text("All environments")
-                }
-            }
-            if viewModel.showsAllMachines {
+            Section("Environments") {
                 Button {
-                    viewModel.selectAllMachines()
+                    viewModel.selectAllEnvironments()
                 } label: {
-                    if viewModel.allMachinesSelected {
-                        Label("All machines", systemImage: "checkmark")
+                    if viewModel.allEnvironmentsSelected {
+                        Label("All environments", systemImage: "checkmark")
                     } else {
-                        Text("All machines")
+                        Text("All environments")
                     }
-                    Text("Every machine a connected host reaches")
                 }
-            }
-            ForEach(viewModel.snapshot.environments) { environment in
-                Button {
-                    viewModel.toggleEnvironment(environment.id)
-                } label: {
-                    if viewModel.environmentIsOn(environment.id) {
-                        Label(environment.label, systemImage: "checkmark")
-                    } else {
-                        Text(environment.label)
+                if viewModel.showsAllMachines {
+                    Button {
+                        viewModel.selectAllMachines()
+                    } label: {
+                        if viewModel.allMachinesSelected {
+                            Label("All machines", systemImage: "checkmark")
+                        } else {
+                            Text("All machines")
+                        }
+                        Text("Every machine a connected host reaches")
                     }
-                    Text(usageEnvironmentSubtitle(environment, refreshing: viewModel.isRefreshing || viewModel.isLoading))
                 }
-            }
-            ForEach(viewModel.snapshot.peers) { peer in
-                Button {
-                    viewModel.selectPeer(peer)
-                } label: {
-                    if viewModel.selectedPeer == peer || (viewModel.allEnvironmentsSelected && viewModel.tab == .limits) {
-                        Label(peer.name.isEmpty ? peer.id : peer.name, systemImage: "checkmark")
-                    } else {
-                        Text(peer.name.isEmpty ? peer.id : peer.name)
+                ForEach(viewModel.snapshot.environments) { environment in
+                    Button {
+                        viewModel.toggleEnvironment(environment.id)
+                    } label: {
+                        if viewModel.environmentIsOn(environment.id) {
+                            Label(environment.label, systemImage: "checkmark")
+                        } else {
+                            Text(environment.label)
+                        }
+                        Text(usageEnvironmentSubtitle(environment, refreshing: viewModel.isRefreshing || viewModel.isLoading))
                     }
-                    if !peer.online { Text("Offline") }
+                }
+                ForEach(viewModel.snapshot.peers) { peer in
+                    Button {
+                        viewModel.selectPeer(peer)
+                    } label: {
+                        if viewModel.selectedPeer == peer || (viewModel.allEnvironmentsSelected && viewModel.tab == .limits) {
+                            Label(peer.name.isEmpty ? peer.id : peer.name, systemImage: "checkmark")
+                        } else {
+                            Text(peer.name.isEmpty ? peer.id : peer.name)
+                        }
+                        if !peer.online { Text("Offline") }
+                    }
                 }
             }
         } label: {
             Image(systemName: viewModel.allEnvironmentsSelected
                 ? "line.3.horizontal.decrease"
                 : "line.3.horizontal.decrease.circle.fill")
+                .foregroundStyle(palette.icon.color)
         }
         .accessibilityLabel("Filter usage environments")
     }

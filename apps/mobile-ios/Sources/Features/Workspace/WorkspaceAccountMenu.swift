@@ -136,8 +136,13 @@ extension WorkspaceViewModel {
         }
         dismissAccountMenu()
         switch item {
-        case .account, .pairedHosts, .usage, .pairMachine:
+        case .account, .pairedHosts, .usage:
             if let page = GoatRoute.settingsPageRoute(item.routeName) {
+                navigator.openSettings(page)
+            }
+        case .pairMachine:
+            let intent = (snapshot?.machines.isEmpty ?? true) ? "hub" : "add-server"
+            if let page = GoatRoute.settingsPageRoute(item.routeName, GoatRouteParams(["intent": intent])) {
                 navigator.openSettings(page)
             }
         case .pullRequests:

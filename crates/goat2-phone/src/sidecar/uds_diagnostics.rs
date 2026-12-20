@@ -19,6 +19,8 @@ const ADDITIVE_DIAGNOSTIC_KEYS: &[&str] = &[
     "surface_attested",
     "lockStateSignals",
     "lock_state_signals",
+    "flagSecureAllowedByHost",
+    "flag_secure_allowed_by_host",
 ];
 
 /// Upper bound on serialized additive diagnostics appended to a `UdsError` message.
@@ -28,9 +30,17 @@ fn is_surface_attestation_key(key: &str) -> bool {
     matches!(key, "surfaceAttested" | "surface_attested")
 }
 
+fn is_flag_secure_allowed_key(key: &str) -> bool {
+    matches!(
+        key,
+        "flagSecureAllowedByHost" | "flag_secure_allowed_by_host"
+    )
+}
+
 /// Fail-closed merge for attestation keys: `false` or any malformed (non-bool) value always
 /// overrides `true` so conflicting envelope/result/detail layers can never silently resolve to
-/// `true`.
+/// `true`. For `flagSecureAllowedByHost`, any non-false/non-null value overrides `false`/`null`
+/// so a curtain-skip signal can never be masked across layers.
 fn merge_diagnostic_entry(
     dest: &mut Map<String, Value>,
     key: String,
@@ -48,6 +58,20 @@ fn merge_diagnostic_entry(
             Some(_) => {
                 // Existing value is already `false` or malformed, or both are `true`: keep it.
             }
+        }
+        return;
+    }
+    if is_flag_secure_allowed_key(&key) {
+        match dest.get(&key) {
+            None => {
+                dest.insert(key, incoming);
+            }
+            Some(Value::Null | Value::Bool(false))
+                if !matches!(incoming, Value::Null | Value::Bool(false)) =>
+            {
+                dest.insert(key, incoming);
+            }
+            Some(_) => {}
         }
         return;
     }

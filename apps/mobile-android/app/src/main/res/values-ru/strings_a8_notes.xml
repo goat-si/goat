@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lane A8 localized strings from RN apps/mobile/src/i18n/translations/*.json (pass-7 N8-307). -->
+<resources>
+    <string name="a8_notes_title">Заметки</string>
+    <string name="a8_notes_hub_subtitle">Заметки хранятся на выбранном хабе. Изменения сначала сохраняются на этом телефоне, а затем синхронизируются.</string>
+    <string name="a8_notes_connect_hub_title">Подключить хаб</string>
+    <string name="a8_notes_connect_hub_message">Выполните сопряжение с хабом, чтобы читать и редактировать заметки.</string>
+    <string name="a8_notes_invalid_path">Используйте формат note.md или folder/note.md без скрытых или пустых сегментов пути.</string>
+    <string name="a8_notes_duplicate_path">Заметка с таким путём уже существует. Откройте её из списка.</string>
+    <string name="a8_notes_offline_banner">Офлайн-черновики остаются на этом телефоне и синхронизируются, когда у подключения появится доступ на редактирование.</string>
+    <string name="a8_notes_new_path_a11y">Путь к новой заметке</string>
+    <string name="a8_notes_create_note">Создать заметку</string>
+    <string name="a8_notes_read_only">У этого подключения доступ только для чтения.</string>
+    <string name="a8_notes_feed_error_saved">%1$s Сохранённые изменения остаются на этом телефоне.</string>
+    <string name="a8_notes_partial_list">Хаб вернул неполный список.</string>
+    <string name="a8_notes_connecting">Подключение к хабу…</string>
+    <string name="a8_notes_empty_title">Заметок пока нет.</string>
+    <string name="a8_notes_empty_message">Создайте заметку выше, чтобы сохранить её на этом телефоне и синхронизировать с хабом.</string>
+    <string name="a8_notes_group_pinned">Закреплённые</string>
+    <string name="a8_notes_sync_pending">Сохранено на этом телефоне · Синхронизируется при подключении</string>
+    <string name="a8_notes_sync_syncing">Синхронизация…</string>
+    <string name="a8_notes_sync_conflict">Требуется ваш выбор</string>
+    <string name="a8_notes_status_idea">Идея</string>
+    <string name="a8_notes_status_doing">В работе</string>
+    <string name="a8_notes_status_done">Готово</string>
+    <string name="a8_notes_thread_status_running">Выполняется</string>
+    <string name="a8_notes_thread_status_working">В работе</string>
+    <string name="a8_notes_thread_status_idle">Простаивает</string>
+    <string name="a8_notes_thread_status_waiting">Ожидает</string>
+    <string name="a8_notes_thread_status_pending">Ожидает</string>
+    <string name="a8_notes_thread_status_queued">В очереди</string>
+    <string name="a8_notes_thread_status_starting">Запуск</string>
+    <string name="a8_notes_thread_status_completed">Завершено</string>
+    <string name="a8_notes_thread_status_done">Готово</string>
+    <string name="a8_notes_thread_status_failed">Сбой</string>
+    <string name="a8_notes_thread_status_error">Ошибка</string>
+    <string name="a8_notes_thread_status_cancelled">Отменено</string>
+    <string name="a8_notes_thread_status_interrupted">Прерван</string>
+    <string name="a8_notes_thread_status_stopped">Остановлено</string>
+    <string name="a8_notes_thread_status_paused">На паузе</string>
+    <string name="a8_notes_thread_status_blocked">Заблокировано</string>
+    <string name="a8_notes_thread_status_needs_you">Требуется ваше участие</string>
+    <string name="a8_notes_thread_status_expired">Истекло</string>
+    <string name="a8_notes_thread_status_declined">Отклонено</string>
+    <string name="a8_notes_thread_status_approved">Одобрен</string>
+    <string name="a8_notes_run_outcome_no_changes">Без изменений</string>
+    <string name="a8_notes_thread_fallback">Тред</string>
+    <string name="a8_notes_this_hub">Этот хаб</string>
+    <string name="a8_notes_no_result_reported">Результат не передан</string>
+    <string name="a8_notes_no_result_yet">Результата пока нет</string>
+    <string name="a8_notes_unsaved_title">Несохранённая заметка</string>
+    <string name="a8_notes_unsaved_message">Сохраните правки на этом телефоне перед выходом или отмените их.</string>
+    <string name="a8_notes_keep_editing">Продолжить редактирование</string>
+    <string name="a8_notes_discard_edits">Отменить правки</string>
+    <string name="a8_notes_delete_has_local_edits">У этой заметки есть правки на этом телефоне. Сохраните или отмените их перед удалением.</string>
+    <string name="a8_notes_delete_has_outbox_edits">На этом телефоне есть правки для этой заметки. Синхронизируйте или отмените их перед удалением.</string>
+    <string name="a8_notes_delete_conflict">Эта заметка изменилась на хабе. Проверьте её, затем удалите снова, если всё ещё хотите это сделать.</string>
+    <string name="a8_notes_sync_saving_on_phone">Сохранение на телефоне…</string>
+    <string name="a8_notes_sync_unsaved">Несохранённые правки</string>
+    <string name="a8_notes_sync_loading_saved">Загрузка сохранённых правок…</string>
+    <string name="a8_notes_sync_new_note">Новая заметка · сохраните на телефоне, чтобы создать</string>
+    <string name="a8_notes_sync_not_loaded">Не загружен</string>
+    <string name="a8_notes_sync_offline_last_loaded">Офлайн · показана последняя загруженная заметка</string>
+    <string name="a8_notes_sync_synced">Синхронизировано с хабом</string>
+    <string name="a8_notes_saving">Сохранение…</string>
+    <string name="a8_notes_save_on_phone">Сохранить на телефоне</string>
+    <string name="a8_notes_refresh_sync">Обновить / синхронизировать</string>
+    <string name="a8_notes_discard_saved_edits">Отменить сохранённые правки</string>
+    <string name="a8_notes_discard_saved_edits_title">Отменить сохранённые правки?</string>
+    <string name="a8_notes_discard_saved_edits_message">Черновик на этом телефоне будет удалён. Заметка, уже сохранённая на хабе, не удалится.</string>
+    <string name="a8_notes_cancel">Отмена</string>
+    <string name="a8_notes_discard">Удалить</string>
+    <string name="a8_notes_discard_changed">Черновик изменился или начал синхронизироваться. Проверьте его перед отменой.</string>
+    <string name="a8_notes_compare_versions">Сравнить версии</string>
+    <string name="a8_notes_retry_saving">Повторить сохранение на телефоне</string>
+    <string name="a8_notes_start_work_from_note">Начать работу по этой заметке</string>
+    <string name="a8_notes_deleting">Удаление…</string>
+    <string name="a8_notes_delete_note">Удалить заметку</string>
+    <string name="a8_notes_delete_note_title">Удалить заметку?</string>
+    <string name="a8_notes_delete_note_message">Заметка «%1$s» будет удалена из «Заметок» на хабе.</string>
+    <string name="a8_notes_delete">Удалить</string>
+    <string name="a8_notes_markdown_a11y">Markdown заметки</string>
+    <string name="a8_notes_edit_markdown">Редактировать markdown</string>
+    <string name="a8_notes_connect_to_open">Подключитесь к хабу, чтобы открыть эту заметку.</string>
+    <string name="a8_notes_conflict_legend">+ Добавлено на этом телефоне · − Удалено из версии на хабе</string>
+    <string name="a8_notes_conflict_keep_mine_warning">«Оставить мою» может снова привести к конфликту, если хаб изменится.</string>
+    <string name="a8_notes_conflict_large_note">Большая заметка: выделяются версии целиком.</string>
+    <string name="a8_notes_conflict_on_phone">На этом телефоне</string>
+    <string name="a8_notes_empty_note">Пустая заметка</string>
+    <string name="a8_notes_conflict_on_hub">На хабе</string>
+    <string name="a8_notes_conflict_use_theirs">Использовать их версию</string>
+    <string name="a8_notes_conflict_keep_mine">Оставить мою</string>
+    <string name="a8_notes_conflict_none_title">Нет неразрешённых конфликтов</string>
+    <string name="a8_notes_conflict_none_message">В этой заметке нет неразрешённых конфликтов.</string>
+    <string name="a8_notes_back">Назад</string>
+    <string name="a8_notes_start_work_title">Начать работу</string>
+    <string name="a8_notes_start_work_node">Узел</string>
+    <string name="a8_notes_start_work_choose_node">Выбрать узел</string>
+    <string name="a8_notes_start_work_project">Проект</string>
+    <string name="a8_notes_start_work_project_selected">%1$s · Выбрано</string>
+    <string name="a8_notes_start_work_loading_projects">Загрузка проектов…</string>
+    <string name="a8_notes_start_work_no_projects">На этом узле нет доступных проектов.</string>
+    <string name="a8_notes_start_work_model">Модель</string>
+    <string name="a8_notes_start_work_hub_default">По умолчанию для хаба</string>
+    <string name="a8_notes_start_work_choose_model">Выбрать модель</string>
+    <string name="a8_notes_start_work_runtime_note">Работа начинается в папке проекта в режиме выполнения по умолчанию для хаба.</string>
+    <string name="a8_notes_start_work_retry_note">При повторе этой попытки сохраняются выбранные узел, проект и модель.</string>
+    <string name="a8_notes_start_work_ambiguous">Результат запуска неизвестен. Проверьте треды хоста, прежде чем снова нажимать «Начать». Повтор не запустит новый тред автоматически.</string>
+    <string name="a8_notes_start_work_starting">Запуск…</string>
+    <string name="a8_notes_start_work_retry">Повторить эту попытку</string>
+    <string name="a8_notes_start_work_start_again">Начать заново</string>
+    <string name="a8_notes_start_work_reload_targets">Перезагрузить цели</string>
+    <string name="a8_notes_toolbar_bold">Жирный</string>
+    <string name="a8_notes_toolbar_italic">Курсив</string>
+    <string name="a8_notes_toolbar_heading">Заголовок</string>
+    <string name="a8_notes_toolbar_bullet">Маркированный список</string>
+    <string name="a8_notes_toolbar_checklist">Список задач</string>
+    <string name="a8_notes_toolbar_undo">Отменить</string>
+    <string name="a8_notes_toolbar_redo">Повторить</string>
+    <string name="a8_notes_toolbar_show_markdown">Показать Markdown</string>
+    <string name="a8_notes_toolbar_hide_keyboard">Скрыть клавиатуру</string>
+    <string name="a8_notes_open_thread">Открыть ветку</string>
+    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
+    <!-- RN untranslated (NotesRouteScreen.tsx placeholder (not wrapped in gt())) -->
+    <string name="a8_notes_path_placeholder">folder/note.md</string>
+    <!-- RN untranslated (note-editor-support.ts:13) -->
+    <string name="a8_notes_editor_source_cr">This note uses carriage-return line breaks, so it opens as markdown source.</string>
+    <!-- RN untranslated (note-editor-support.ts:19) -->
+    <string name="a8_notes_editor_source_mixed">This note mixes Windows and Unix line breaks, so it opens as markdown source.</string>
+    <!-- RN untranslated (rpc/delivery.ts:10) -->
+    <string name="a8_notes_err_could_not_load">Notes could not be loaded. Try again when connected.</string>
+    <!-- RN untranslated (outbox-controller.ts:198) -->
+    <string name="a8_notes_err_could_not_sync">Note could not sync.</string>
+    <!-- RN untranslated (useNoteFiles.ts:132) -->
+    <string name="a8_notes_err_could_not_open_file">Could not open file</string>
+    <!-- RN untranslated (Android multiline editor placeholder (not in RN en.json)) -->
+    <string name="a8_notes_editor_placeholder">Write markdown…</string>
+    <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
+    <string name="a8_notes_checkbox_checked">Checked: %1$s</string>
+    <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
+    <string name="a8_notes_checkbox_unchecked">Unchecked: %1$s</string>
+</resources>

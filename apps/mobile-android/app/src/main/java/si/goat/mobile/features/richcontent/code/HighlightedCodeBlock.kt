@@ -1,0 +1,114 @@
+package si.goat.mobile.features.richcontent.code
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.WrapText
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
+import si.goat.mobile.features.richcontent.RichContentSharing
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
+
+private val CodePadding = 12.dp
+
+/**
+ * Syntax-highlighted reply code fence, porting RN `apps/mobile/src/native/HighlightedCodeBlock.tsx`
+ * and `EnrichedMarkdownText.tsx`.
+ *
+ * - Frame header carries the normalized language label (empty when unlabeled) plus line-wrap
+ *   toggle ("Wrap lines" / "Disable line wrap") and "Copy code" buttons.
+ * - Text is selectable monospace with horizontal scroll when unwrapped.
+ * - Syntax coloring runs only when [isFinal] is true and [fenceHighlightable] permits it
+ *   (<= 16,000 characters and known language).
+ */
+@Composable
+fun HighlightedCodeBlock(
+    code: String,
+    language: String?,
+    modifier: Modifier = Modifier,
+    isFinal: Boolean = true,
+) {
+    val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var wrapped by remember { mutableStateOf(false) }
+
+    val label = remember(language) { displayLanguageName(language) }
+    val highlightable = isFinal && fenceHighlightable(code, openCode = null)
+    val highlighted = remember(code, language, colors.isDark, highlightable) {
+        SyntaxHighlighter.highlight(
+            code = code,
+            language = language,
+            isDark = colors.isDark,
+            enabled = highlightable,
+        )
+    }
+
+    CodeBlockFrame(
+        label = label,
+        modifier = modifier,
+        actions = {
+            CodeBlockHeaderActionButton(
+                icon = Icons.AutoMirrored.Outlined.WrapText,
+                label = stringResource(
+                    if (wrapped) R.string.rich_code_disable_line_wrap else R.string.rich_code_wrap_lines,
+                ),
+                active = wrapped,
+                onClick = { wrapped = !wrapped },
+            )
+            CodeBlockHeaderButton(
+                icon = Icons.Outlined.ContentCopy,
+                label = stringResource(R.string.rich_code_copy),
+                onClick = {
+                    RichContentSharing.copyText(
+                        context,
+                        code,
+                        label = context.getString(R.string.artifacts_kind_code),
+                    )
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                },
+            )
+        },
+    ) {
+        val codeText = @Composable {
+            SelectionContainer {
+                Text(
+                    text = highlighted,
+                    style = GoatTokens.MonoStyle.copy(color = colors.foreground),
+                    softWrap = wrapped,
+                    modifier = Modifier.padding(CodePadding),
+                )
+            }
+        }
+        if (wrapped) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                codeText()
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                codeText()
+            }
+        }
+    }
+}

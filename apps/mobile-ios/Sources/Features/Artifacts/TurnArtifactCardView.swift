@@ -37,7 +37,7 @@ public struct TurnArtifactChipView: View {
                         .multilineTextAlignment(.leading)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.card.color))
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)

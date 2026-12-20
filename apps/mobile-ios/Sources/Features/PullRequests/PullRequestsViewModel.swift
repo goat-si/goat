@@ -48,7 +48,7 @@ public final class PullRequestsViewModel {
         self.init(coordinator: PullRequestCoordinatorStore(client: client))
     }
 
-    public var client: any GoatCoreClientProtocol {
+    public var client: PullRequestRoutingClient {
         coordinator.client
     }
 

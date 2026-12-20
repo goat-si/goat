@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settingssuite
 
+import si.goat.mobile.core.NotificationPrivacyMode
 // Interface pages: notifications, appearance, language, navigation tabs, microphone.
 
 /**
@@ -8,51 +9,20 @@ package si.goat.mobile.features.settingssuite
  */
 internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = SettingsPageUi()): SettingsPage {
     val prefs = snapshot.notifications
-    val botAlertsEnabled = SettingsNotificationsModel.botAlertsEnabled(prefs)
-    val localControls = buildList {
-        add(
-            toggle(
-                SettingsControlIds.NOTIFICATIONS_BOT_ALERTS,
-                "Bot alerts on this device",
-                botAlertsEnabled,
-                "Show alerts from paired computers while GOAT is running.",
-            ),
-        )
-        if (prefs.permission == SettingsNotificationPermission.NOT_ASKED) {
-            add(
-                SettingsControl.Action(
-                    id = SettingsControlIds.NOTIFICATIONS_ALLOW,
-                    label = SettingsNotificationsModel.ALLOW_LABEL,
-                    subtitle = SettingsNotificationsModel.ALLOW_SUBTITLE,
-                    effect = SettingsActionEffect.Mutate,
-                ),
-            )
-        }
-        if (prefs.permission == SettingsNotificationPermission.DISABLED) {
-            add(
-                SettingsControl.Action(
-                    id = SettingsControlIds.NOTIFICATIONS_OPEN_SYSTEM,
-                    label = SettingsNotificationsModel.OPEN_SYSTEM_LABEL,
-                    subtitle = SettingsNotificationsModel.OPEN_SYSTEM_SUBTITLE,
-                    effect = SettingsActionEffect.OpenSystemNotificationSettings,
-                ),
-            )
-        }
-        if (botAlertsEnabled) {
-            add(
-                SettingsControl.Action(
-                    id = SettingsControlIds.NOTIFICATIONS_SEND_TEST,
-                    label = SettingsNotificationsModel.SEND_TEST_LABEL,
-                    subtitle = if (ui.testNotificationSent) SettingsNotificationsModel.TEST_SENT_SUBTITLE else null,
-                    effect = SettingsActionEffect.Mutate,
-                ),
-            )
-        }
-    }
-
+    val copy = ui.notificationsCopy
+    val localControls = localNotificationControls(prefs, ui)
     val sections = buildList {
         add(section(*localControls.toTypedArray(), title = "GOAT Bot"))
+        agentAlertScopeSection(snapshot, ui)?.let(::add)
         if (SettingsNotificationsModel.isHostConnected(snapshot)) {
+            // RN HostNotificationSettingsSection.tsx:141,156-243: disabled while the computer cannot be written or a
+            // save runs; the choices carry no label of their own under their section title (N14-203, N14-204).
+            val writable = prefs.canWriteNotifications && !ui.mutating
+            fun SettingsControl.gated(): SettingsControl = when (this) {
+                is SettingsControl.Toggle -> copy(enabled = writable)
+                is SettingsControl.Choice -> copy(enabled = writable)
+                else -> this
+            }
             val quietSubtitle = if (prefs.quietHoursEnabled) {
                 "${prefs.quietStart} – ${prefs.quietEnd}"
             } else {
@@ -64,7 +34,7 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                     add(
                         choice(
                             SettingsControlIds.NOTIFICATIONS_QUIET_PRESET,
-                            SettingsNotificationsModel.QUIET_WINDOW_LABEL,
+                            "",
                             SettingsNotificationsModel.QUIET_WINDOW_PRESETS.map { it.label },
                             SettingsNotificationsModel.selectedQuietPresetIndex(prefs.quietStart, prefs.quietEnd),
                         ),
@@ -87,15 +57,21 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                     ),
                 )
             }
-            add(section(*deliveryControls.toTypedArray(), title = "Delivery & quiet hours"))
+            add(
+                SettingsPageSection(
+                    title = "Delivery & quiet hours",
+                    controls = deliveryControls.map { it.gated() },
+                    error = ui.hostDeliveryError?.let(copy::errorText),
+                ),
+            )
             add(
                 section(
                     choice(
                         SettingsControlIds.NOTIFICATIONS_FINISHED,
-                        "Finished turns",
+                        "",
                         SettingsFinishedTurnAlerts.entries.map { it.label },
                         selected(SettingsFinishedTurnAlerts.entries, prefs.finishedTurns),
-                    ),
+                    ).gated(),
                     title = "Finished turns",
                 ),
             )
@@ -103,10 +79,10 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                 section(
                     choice(
                         SettingsControlIds.NOTIFICATIONS_GRACE,
-                        "Desktop grace before phone alert",
+                        "",
                         SettingsDesktopGrace.entries.map { it.label },
                         selected(SettingsDesktopGrace.entries, prefs.desktopGrace),
-                    ),
+                    ).gated(),
                     title = "Desktop grace before phone alert",
                 ),
             )
@@ -227,11 +203,49 @@ internal fun appearance(snapshot: SettingsSuiteSnapshot): SettingsPage {
     return page(SettingsRoute.APPEARANCE, sections)
 }
 
+internal fun keyboard(snapshot: SettingsSuiteSnapshot): SettingsPage {
+    val prefs = snapshot.keyboard
+    val sections = buildList {
+        add(
+            section(
+                SettingsControl.Choice(
+                    id = SettingsControlIds.KEYBOARD_RETURN_KEY,
+                    label = "Return key",
+                    options = SettingsReturnKeyBehavior.entries.map { it.label },
+                    selectedIndex = selected(SettingsReturnKeyBehavior.entries, prefs.returnKey),
+                    optionDescriptions = SettingsReturnKeyBehavior.entries.map { it.description },
+                ),
+                title = "Return key",
+                footer = "Applies to the composer when a hardware keyboard is connected.",
+            ),
+        )
+        if (snapshot.environments.any { it.connected }) {
+            add(
+                section(
+                    toggle(
+                        SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS,
+                        "Prompt suggestions",
+                        prefs.promptSuggestions,
+                        "After a reply, show a likely next prompt above the empty composer. Tap it to fill the composer; it is never sent for you.",
+                    ),
+                    title = "Composer",
+                ),
+            )
+        }
+    }
+    return page(SettingsRoute.KEYBOARD, sections)
+}
+
+
+/**
+ * Language page (RN `SettingsLanguageRouteScreen.tsx:18,43`).
+ * Selection is a device preference overlaid from [SettingsAppLocaleStore] and intercepted in [SettingsSuiteViewModel.apply].
+ */
 internal fun language(snapshot: SettingsSuiteSnapshot) = page(
     SettingsRoute.LANGUAGE,
     listOf(section(
-choice(SettingsControlIds.LANGUAGE_LOCALE, "Language", SettingsLocale.entries.map { it.nativeName }, selected(SettingsLocale.entries, snapshot.locale))
-)),
+        choice(SettingsControlIds.LANGUAGE_LOCALE, "Language", SettingsLocale.entries.map { it.nativeName }, selected(SettingsLocale.entries, snapshot.locale)),
+    )),
 )
 
 internal fun navigation(snapshot: SettingsSuiteSnapshot) = page(
@@ -333,11 +347,64 @@ internal fun microphone(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Se
                     section(
                         *modelControls.toTypedArray(),
                         title = SettingsMicrophoneModel.SECTION_VOICE_MODELS,
-                        footer = errorMessage,
                     ),
                 )
             }
         }
     }
     return page(SettingsRoute.MICROPHONE, sections)
+}
+
+internal fun localNotificationControls(prefs: SettingsNotificationPrefs, ui: SettingsPageUi): List<SettingsControl> {
+    val copy = ui.notificationsCopy
+    val botAlertsEnabled = SettingsNotificationsModel.botAlertsEnabled(prefs)
+    return buildList {
+        add(
+            toggle(
+                SettingsControlIds.NOTIFICATIONS_BOT_ALERTS,
+                "Bot alerts on this device",
+                botAlertsEnabled,
+                "Show alerts from paired computers while GOAT is running.",
+            ),
+        )
+        // R12-01 (RN GoatBotLocalNotificationsSettings.tsx): this device's preference, on unless "full" was chosen here.
+        add(
+            toggle(
+                SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN,
+                copy.hideLockScreenContent,
+                ui.lockScreenPreview != NotificationPrivacyMode.FULL,
+                copy.hideLockScreenContentDetail,
+            ),
+        )
+        if (prefs.permission == SettingsNotificationPermission.NOT_ASKED) {
+            add(
+                SettingsControl.Action(
+                    id = SettingsControlIds.NOTIFICATIONS_ALLOW,
+                    label = SettingsNotificationsModel.ALLOW_LABEL,
+                    subtitle = SettingsNotificationsModel.ALLOW_SUBTITLE,
+                    effect = SettingsActionEffect.Mutate,
+                ),
+            )
+        }
+        if (prefs.permission == SettingsNotificationPermission.DISABLED) {
+            add(
+                SettingsControl.Action(
+                    id = SettingsControlIds.NOTIFICATIONS_OPEN_SYSTEM,
+                    label = SettingsNotificationsModel.OPEN_SYSTEM_LABEL,
+                    subtitle = SettingsNotificationsModel.OPEN_SYSTEM_SUBTITLE,
+                    effect = SettingsActionEffect.OpenSystemNotificationSettings,
+                ),
+            )
+        }
+        if (botAlertsEnabled) {
+            add(
+                SettingsControl.Action(
+                    id = SettingsControlIds.NOTIFICATIONS_SEND_TEST,
+                    label = SettingsNotificationsModel.SEND_TEST_LABEL,
+                    subtitle = if (ui.testNotificationSent) SettingsNotificationsModel.TEST_SENT_SUBTITLE else null,
+                    effect = SettingsActionEffect.Mutate,
+                ),
+            )
+        }
+    }
 }

@@ -63,8 +63,18 @@ extension GoatBotFullViewModel {
     /// RN canSend: the chat can take messages now (the bot's computer is connected).
     public var chatCanSend: Bool { bot?.isConnected == true && chatID != nil }
 
-    var hasDraft: Bool {
+    public var hasDraft: Bool {
         !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+    }
+
+    /// RN `GoatBotEmptyChat` `onSelectStarter`: populates the composer only when empty and ready.
+    @discardableResult
+    public func applyStarterDraft(_ draft: String) -> Bool {
+        guard chatCanSend, composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        composerText = draft
+        return true
     }
 
     /// RN canSubmit: the chat can send and there is a draft (text or attachments).
@@ -97,16 +107,21 @@ extension GoatBotFullViewModel {
             Task { await resetSession() }
             return
         }
-        guard canSubmit, let bot, let chatID else { return }
+        guard canSubmit else { return }
+        enqueueMessage(text, attachments: attachments)
+        composerText = ""
+        attachments = []
+    }
+
+    /// Card replies use the same delivery and retry path without consuming the composer's draft.
+    func enqueueMessage(_ text: String, attachments sent: [ComposerAttachmentItem]) {
+        guard chatCanSend, let bot, let chatID else { return }
         nextClientKey += 1
         let key = "local-\(nextClientKey)"
-        let sent = attachments
         let row = GoatBotChatRow(id: key, kind: .user, text: text, createdAt: now(), delivery: .sending)
         var next = rows
         next.append(row)
         replaceRows(next)
-        composerText = ""
-        attachments = []
         dispatch(text: text, attachments: sent, key: key, botID: bot.id, chatID: chatID)
     }
 

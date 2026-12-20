@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thread_row_approval">승인</string>
+    <string name="thread_row_input">입력</string>
+    <string name="thread_row_working">작업 중</string>
+    <string name="thread_row_waiting">대기 중</string>
+    <string name="thread_row_failed">실패</string>
+    <string name="thread_row_limited">제한됨</string>
+    <string name="thread_row_pinned">고정됨</string>
+    <string name="thread_row_dismiss_woke">깨어남 알림 닫기</string>
+    <string name="thread_row_request">요청</string>
+    <string name="thread_row_woke">깨어남</string>
+    <string name="thread_row_queued_message">대기 중인 메시지</string>
+    <string name="thread_pr_open">열림</string>
+    <string name="thread_pr_draft">초안</string>
+    <string name="thread_pr_merged">병합됨</string>
+    <string name="thread_pr_closed">닫힘</string>
+    <string name="thread_pr_pending">상태 대기 중</string>
+    <string name="thread_pr_single">풀 리퀘스트 #%1$d %2$s</string>
+    <string name="thread_pr_stack">스택의 풀 리퀘스트 %1$d개, %2$s</string>
+    <string name="thread_pr_linked">연결된 풀 리퀘스트 %1$d개, 전체 %2$s</string>
+    <string name="thread_pr_show">%1$s 표시</string>
+    <string name="thread_pr_open_action">%1$s 열기</string>
+    <string name="thread_history_archived">보관됨, 열면 복원됨</string>
+    <string name="thread_history_deleted">도구 기록 삭제됨</string>
+</resources>

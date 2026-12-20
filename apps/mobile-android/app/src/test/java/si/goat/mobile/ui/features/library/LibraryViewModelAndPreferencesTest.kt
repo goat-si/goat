@@ -40,12 +40,12 @@ class LibraryViewModelAndPreferencesTest {
         // Appearance and notification privacy update even on Unbound client
         vm.setThemeMode(AppThemeMode.DARK)
         vm.setDynamicColor(true)
-        vm.setNotificationPrivacy(NotificationPrivacyMode.THREAD_TITLE_ONLY)
+        vm.setNotificationPrivacy(NotificationPrivacyMode.FULL)
 
         assertEquals(AppThemeMode.DARK, vm.uiState.value.preferences.themeMode)
         assertTrue(vm.uiState.value.preferences.dynamicColorEnabled)
         assertEquals(
-            NotificationPrivacyMode.THREAD_TITLE_ONLY,
+            NotificationPrivacyMode.FULL,
             vm.uiState.value.preferences.notificationPrivacy,
         )
     }

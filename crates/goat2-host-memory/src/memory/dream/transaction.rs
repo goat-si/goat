@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod agentic;
+use agentic::AgenticBatch;
 mod commit;
 mod gate;
 
@@ -21,8 +23,8 @@ struct DreamRun {
     bounded: bool,
     reached_tail: bool,
     tombstones: Vec<ForgetTombstone>,
-    agentic_failed_at_runtime: bool,
-    agentic_attempted_for_migration: bool,
+    mixed_agentic: bool,
+    agentic_bindings: Option<BTreeMap<String, Option<String>>>,
     entry_target_paths: BTreeMap<String, Vec<String>>,
     facts_extracted: u32,
     deferred_entry_ids: BTreeSet<String>,
@@ -129,11 +131,6 @@ impl MemoryDreamEngine {
 
         // ---- Stage 1: COLLECT ----
         self.stage_tx.send_replace(Some(DreamStage::Collect));
-        if !opts.dry_run {
-            let _ = self.recover_incomplete_dreams_inner(service).await;
-            let _ = self.expire_stale_pending_l1_approvals(service).await;
-        }
-
         let cursor_store = self.cursor_store();
         let mut cursor = {
             let cs = cursor_store.clone();
@@ -253,99 +250,130 @@ impl MemoryDreamEngine {
                     .unwrap_or_else(|| live.policy.clone())
             }
         };
-        let policy_error = consent_cfg.is_err();
-        let consent_cfg = consent_cfg.unwrap_or_else(|_| DreamModelConsentConfig {
-            policy: DreamModelPolicy::DeterministicOnly,
-            ..Default::default()
-        });
+        // Fail closed before entering the local planner. A missing model, a torn policy
+        // or an exhausted retry is not permission to consolidate locally.
+        let scanned = entries.len() as u32;
+        let fail = |reason: String| {
+            self.agentic_failure(
+                &run_id,
+                &ts_str,
+                cursor.dream_epoch,
+                scanned,
+                reason,
+                opts.dry_run,
+            )
+        };
+        let consent_cfg = match consent_cfg {
+            Ok(cfg) => cfg,
+            Err(_)
+                if opts.pressure_only
+                    || opts.model_policy == Some(DreamModelPolicy::DeterministicOnly)
+                    || DreamModelPolicy::from_contract(&service.dream_model_config())
+                        == DreamModelPolicy::DeterministicOnly =>
+            {
+                DreamModelConsentConfig {
+                    policy: DreamModelPolicy::DeterministicOnly,
+                    ..Default::default()
+                }
+            }
+            Err(_) => return Ok(fail("memory_policy_unavailable".into())),
+        };
         let effective_policy = policy_now(&consent_cfg);
+        let local = opts.pressure_only || effective_policy == DreamModelPolicy::DeterministicOnly;
 
-        struct AgenticStage2Outcome {
-            plans: Vec<CandidateFilePlan>,
-            pending_l1: Vec<PendingL1Approval>,
-            entry_targets: BTreeMap<String, Vec<String>>,
-            facts_extracted: u32,
-            tier: DreamExecutionTier,
-            resolved_label: Option<String>,
-            turns: Option<u32>,
-            usage: Option<String>,
-            telemetry: AgenticRunTelemetry,
+        if local && !opts.dry_run {
+            self.recover_incomplete_dreams_inner(service).await?;
+            self.expire_stale_pending_l1_approvals(service).await?;
         }
 
-        // Attempt multi-turn sandboxed Agentic Dreaming first when configured and not a zero-LLM
-        // pressure run. Any model/provider failure or unavailable pool falls back cleanly to Tier 0.
-        // Model-assisted consolidation can combine pages. Keep project-scoped batches on
-        // the deterministic topic path even during the one-time cleanup pass.
-        let project_batch = entries.iter().any(|e| e.scope == "project");
-        let mut agentic_fallback_reason = if policy_error {
-            Some("memory_policy_unavailable".to_owned())
-        } else {
-            project_batch.then(|| "project_scope".to_owned())
-        };
-        let mut agentic_failed_at_runtime = false;
-        let mut agentic_failed_telemetry: Option<AgenticRunTelemetry> = None;
-        let mut agentic_stage2: Option<AgenticStage2Outcome> = None;
-        let mut agentic_attempted_for_migration = false;
-
-        // Safe deterministic pre-cleanup scan for pre-20261212.2 stores (runs for all users,
-        // including offline/Tier 0, and supplies flagged pages to the Agentic Store Audit pass).
+        // Bound the original ordered scan before partitioning. All sessions share a single
+        // manifest and cursor. A failed session discards every overlay before staging.
+        let mut digests = Vec::new();
+        if !local {
+            digests = build_agentic_episodic_digests(&entries, &tombstones);
+            let limit = agentic_batch_len(&digests);
+            if let Some(next) = digests.get(limit)
+                && let Some(pos) = entries.iter().position(|e| e.entry_id == next.entry_id)
+            {
+                reached_tail = entries[..=pos]
+                    .windows(2)
+                    .any(|pair| entry_sort_key(&pair[0]) > entry_sort_key(&pair[1]));
+                entries.truncate(pos);
+                bounded = true;
+            }
+            digests.truncate(limit);
+        }
+        let needs_cleanup_migration = needs_cleanup_migration
+            && (local || entries.is_empty() || digests.iter().any(|d| d.scope != "project"));
         let legacy_cleanup = if needs_cleanup_migration {
             Some(
-                scan_and_build_deterministic_cleanup(
-                    service,
-                    &run_id,
-                    &ts_str,
-                    opts.require_l1_approval,
-                )
-                .await?,
+                scan_legacy_cleanup(service, &run_id, &ts_str, opts.require_l1_approval, local)
+                    .await?,
             )
         } else {
             None
         };
 
-        let agentic_runner = self.agentic_runner();
-        if !opts.pressure_only
-            && (!entries.is_empty() || needs_cleanup_migration)
-            && !project_batch
-            && !policy_error
-            && agentic_runner.is_configured()
-        {
+        let mut mixed_agentic = false;
+        let mut agentic_stage2 = if local {
+            None
+        } else {
+            let mut groups: BTreeMap<Option<String>, Vec<AgenticEpisodicDigest>> = BTreeMap::new();
+            for digest in digests {
+                let key = if digest.scope == "project" {
+                    let Some(key) = digest.project_key.clone() else {
+                        return Ok(fail("invalid_project_binding".into()));
+                    };
+                    Some(key)
+                } else {
+                    None
+                };
+                groups.entry(key).or_default().push(digest);
+            }
+            if needs_cleanup_migration {
+                groups.entry(None).or_default();
+            }
+            mixed_agentic = groups.len() > 1;
+            let mut batch = AgenticBatch::default();
+            let agentic_runner = self.agentic_runner();
             let pool = self.provider_pool();
-            let mut digests = build_agentic_episodic_digests(&entries, &tombstones);
-            let limit = agentic_batch_len(&digests);
-            let omitted = digests.get(limit).map(|d| d.entry_id.clone());
-            digests.truncate(limit);
-            let digest_bullets: u32 = digests
-                .iter()
-                .map(|d| u32::try_from(d.bullets.len()).unwrap_or(u32::MAX))
-                .sum();
-            if digests.is_empty() && !needs_cleanup_migration {
-                agentic_fallback_reason = Some("no_clean_episodic_signal".to_owned());
-            } else if effective_policy == DreamModelPolicy::DeterministicOnly {
-                agentic_fallback_reason = Some("policy_deterministic_only".into());
-            } else if let Some(svc_arc) = service.upgrade_arc() {
+            if !groups.is_empty() {
+                if !agentic_runner.is_configured() {
+                    return Ok(fail("agentic_runner_unconfigured".into()));
+                }
                 pool.refresh_for_memory().await;
-                let user_l1_chars = match service.read_file("USER.md".to_owned(), false).await {
-                    Ok(doc) => doc.content.chars().count(),
-                    Err(_) => 0,
+            }
+            let Some(svc_arc) = service.upgrade_arc() else {
+                return Ok(fail("memory_service_unavailable".into()));
+            };
+            let bounds = AgenticDreamBounds::default();
+            for (project, digests) in groups {
+                let cleanup = project.is_none() && needs_cleanup_migration;
+                let (user_l1_chars, rules_l1_chars) = if project.is_none() {
+                    (
+                        service
+                            .read_file("USER.md".into(), false)
+                            .await
+                            .map_or(0, |d| d.content.chars().count()),
+                        service
+                            .read_file("MEMORY.md".into(), false)
+                            .await
+                            .map_or(0, |d| d.content.chars().count()),
+                    )
+                } else {
+                    (0, 0)
                 };
-                let rules_l1_chars = match service.read_file("MEMORY.md".to_owned(), false).await {
-                    Ok(doc) => doc.content.chars().count(),
-                    Err(_) => 0,
-                };
-                let bounds = AgenticDreamBounds::default();
                 let mut failed = None;
-                for _ in 0..2 {
+                let mut reason = None;
+                loop {
                     if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
                         return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
                     }
                     let Ok(live) = self.current_consent() else {
-                        agentic_fallback_reason = Some("memory_policy_unavailable".to_owned());
-                        break;
+                        return Ok(fail("memory_policy_unavailable".into()));
                     };
                     if live.policy != consent_cfg.policy || policy_now(&live) != effective_policy {
-                        agentic_fallback_reason = Some("memory_policy_changed".into());
-                        break;
+                        return Ok(fail("memory_policy_changed".into()));
                     }
                     let candidates = pool.list_candidates();
                     let resolution = match &failed {
@@ -353,17 +381,27 @@ impl MemoryDreamEngine {
                         Some(tier) => retry_agentic(&live, candidates, tier),
                     };
                     if failed.is_none() {
-                        agentic_fallback_reason = resolution.fallback_reason;
+                        reason = resolution.fallback_reason;
                     }
                     if matches!(resolution.tier, DreamExecutionTier::Tier0Deterministic) {
-                        break;
+                        return Ok(fail(
+                            reason.unwrap_or_else(|| "no_eligible_model_in_authorized_pool".into()),
+                        ));
                     }
-                    let sandbox = Arc::new(DreamMemorySandbox::new_with_cleanup(
-                        Arc::clone(&svc_arc),
-                        tombstones.clone(),
-                        &bounds,
-                        needs_cleanup_migration,
-                    ));
+                    let sandbox = Arc::new(match &project {
+                        Some(key) => DreamMemorySandbox::for_project(
+                            svc_arc.clone(),
+                            tombstones.clone(),
+                            &bounds,
+                            key,
+                        )?,
+                        None => DreamMemorySandbox::new_with_cleanup(
+                            svc_arc.clone(),
+                            tombstones.clone(),
+                            &bounds,
+                            cleanup,
+                        ),
+                    });
                     let req = AgenticDreamRequest {
                         run_id: run_id.clone(),
                         tier: resolution.tier.clone(),
@@ -381,9 +419,10 @@ impl MemoryDreamEngine {
                         user_l1_chars,
                         rules_l1_chars,
                         sandbox: Arc::clone(&sandbox),
-                        cleanup_migration_mode: needs_cleanup_migration,
+                        cleanup_migration_mode: cleanup,
                         cleanup_flagged_pages: legacy_cleanup
                             .as_ref()
+                            .filter(|_| cleanup)
                             .map(|c| {
                                 c.flagged_pages
                                     .iter()
@@ -395,150 +434,88 @@ impl MemoryDreamEngine {
                         cancel_flag: Arc::clone(&self.cancel_flag),
                         cancel_notify: Arc::clone(&self.cancel_notify),
                     };
-                    if needs_cleanup_migration {
-                        agentic_attempted_for_migration = true;
-                    }
-                    // Give the outer timeout +15s headroom so the inner event loop always runs
-                    // `session.interrupt` + `session.shutdown().await` cleanly (no leaked child).
+
+                    // Let the inner session interrupt and shut down before the outer timeout.
                     let attempt = tokio::time::timeout(
                         bounds.timeout + Duration::from_secs(15),
-                        agentic_runner.run_agentic_dream(req),
+                        agentic_runner.run_agentic_dream(req.clone()),
                     )
                     .await;
                     if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
                         return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
                     }
-                    let mut telemetry = sandbox.snapshot_telemetry();
-                    let result = match attempt {
-                        Err(_) => Err(DreamSemanticError::ModelFailure {
-                            reason: "agentic_timeout".into(),
-                        }),
-                        Ok(Ok(mut out)) => {
-                            if out.staged_edits.is_empty() {
-                                out.staged_edits = sandbox.snapshot_staged_edits();
+                    let result = attempt
+                        .unwrap_or_else(|_| {
+                            Err(DreamSemanticError::ModelFailure {
+                                reason: "agentic_timeout".into(),
+                            })
+                        })
+                        .and_then(|mut out| {
+                            // Only the validated, scope-bound overlay is authoritative. A runner
+                            // cannot inject a path or mislabel L1 when returning its own edits.
+                            let staged = sandbox.snapshot_staged_edits();
+                            if !out.staged_edits.is_empty() && out.staged_edits != staged {
+                                return Err(DreamSemanticError::PolicyViolation {
+                                    reason: "unverified_staged_edits".into(),
+                                });
                             }
+                            out.staged_edits = staged;
                             if out.staged_edits.is_empty()
-                                && !telemetry.has_rejections_or_errors()
+                                && !sandbox.snapshot_telemetry().has_rejections_or_errors()
                                 && (sandbox.tool_call_count() == 0
                                     || out.summary.as_deref().is_none_or(|s| s.trim().is_empty()))
                             {
-                                Err(DreamSemanticError::ModelFailure {
+                                return Err(DreamSemanticError::ModelFailure {
                                     reason: "empty_output".into(),
-                                })
-                            } else {
-                                Ok(out)
+                                });
                             }
-                        }
-                        Ok(Err(e)) => Err(e),
-                    };
+                            Ok(out)
+                        });
                     match result {
                         Ok(out) => {
-                            // Only an accepted agent run is limited to its visible prefix.
-                            if let Some(next) = &omitted
-                                && let Some(pos) = entries.iter().position(|e| &e.entry_id == next)
-                            {
-                                reached_tail = entries[..=pos].windows(2).any(|pair| {
-                                    entry_sort_key(&pair[0]) > entry_sort_key(&pair[1])
-                                });
-                                entries.truncate(pos);
-                                bounded = true;
+                            batch.accept(&req, out, &ts_str, opts.require_l1_approval);
+                            if reason.is_some() {
+                                batch.reason = reason;
                             }
-                            let mut agent_plans = Vec::new();
-                            let mut agent_pending_l1 = Vec::new();
-                            let mut touched_paths = Vec::new();
-                            for edit in &out.staged_edits {
-                                touched_paths.push(edit.path.clone());
-                                if edit.is_l1 && opts.require_l1_approval {
-                                    agent_pending_l1.push(PendingL1Approval {
-                                        run_id: run_id.clone(),
-                                        at: ts_str.clone(),
-                                        base_sha256: edit.base_sha256.clone(),
-                                        proposed_content: edit.new_content.clone(),
-                                        unified_diff: build_simple_unified_diff(
-                                            &edit.path,
-                                            &edit.base_content,
-                                            &edit.new_content,
-                                        ),
-                                        path: Some(edit.path.clone()),
-                                    });
-                                } else {
-                                    let (added, moved) = count_agentic_fact_deltas(
-                                        &edit.base_content,
-                                        &edit.new_content,
-                                    );
-                                    agent_plans.push(CandidateFilePlan {
-                                        path: edit.path.clone(),
-                                        is_l1: edit.is_l1,
-                                        base_content: edit.base_content.clone(),
-                                        base_revision: edit.base_revision.clone(),
-                                        base_sha256: edit.base_sha256.clone(),
-                                        new_content: edit.new_content.clone(),
-                                        facts_added: added,
-                                        facts_moved_to_history: moved,
-                                        family: None,
-                                        family_order: 0,
-                                        gate: None,
-                                        allow_shrink: false,
-                                        archived_demoted_keys: BTreeSet::new(),
-                                        archive_deps: BTreeSet::new(),
-                                    });
-                                }
-                            }
-                            let mut entry_targets = BTreeMap::new();
-                            if !touched_paths.is_empty() {
-                                for entry in &entries {
-                                    entry_targets
-                                        .insert(entry.entry_id.clone(), touched_paths.clone());
-                                }
-                            }
-                            let resolved_label = resolved_model_for_tier(&resolution.tier);
-                            let usage = Some(out.usage_summary());
-                            if telemetry.agent_summary.is_none()
-                                && let Some(ref s) = out.summary
-                            {
-                                let clean = sanitize_summary_fragment(s, 240);
-                                if !clean.is_empty() {
-                                    telemetry.agent_summary = Some(clean);
-                                }
-                            }
-                            agentic_stage2 = Some(AgenticStage2Outcome {
-                                plans: agent_plans,
-                                pending_l1: agent_pending_l1,
-                                entry_targets,
-                                facts_extracted: digest_bullets,
-                                tier: resolution.tier,
-                                resolved_label,
-                                turns: Some(out.turns.max(1)),
-                                usage,
-                                telemetry,
-                            });
-                            agentic_failed_at_runtime = false;
                             break;
                         }
                         Err(DreamSemanticError::Cancelled) => {
                             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
                         }
                         Err(error) => {
-                            let retryable =
-                                matches!(error, DreamSemanticError::ModelFailure { .. });
-                            let reason = agentic_failure_code(&error);
-                            telemetry.error_reason = Some(reason.clone());
-                            agentic_failed_at_runtime = true;
-                            agentic_failed_telemetry = Some(telemetry);
-                            agentic_fallback_reason = Some(match agentic_fallback_reason {
-                                Some(prior) => format!("{prior}, {reason}"),
-                                None => reason,
-                            });
-                            if !retryable {
-                                break;
+                            let code = agentic_failure_code(&error);
+                            let detail = match reason {
+                                Some(prior) => format!("{prior}, {code}"),
+                                None => code,
+                            };
+                            if failed.is_some()
+                                || !matches!(error, DreamSemanticError::ModelFailure { .. })
+                            {
+                                return Ok(fail(detail));
                             }
                             failed = Some(resolution.tier);
+                            reason = Some(detail);
                         }
                     }
                 }
             }
-        }
+            // A failed provider attempt must be read-only, including housekeeping. Boot
+            // recovery is independent. Only a successful shared run may maintain global state.
+            if !opts.dry_run
+                && !mixed_agentic
+                && batch.usage.turns > 0
+                && (entries.is_empty() || entries.iter().any(|e| e.scope != "project"))
+            {
+                self.recover_incomplete_dreams_inner(service).await?;
+                // A concurrent user edit may have changed an L1 base while the
+                // model ran. Preserve existing approvals for the commit gate.
+            }
+            Some(batch)
+        };
 
+        let agentic_bindings = agentic_stage2
+            .as_mut()
+            .map(|batch| std::mem::take(&mut batch.bindings));
         let (
             mut plans,
             entry_target_paths,
@@ -560,19 +537,8 @@ impl MemoryDreamEngine {
             agent_turns,
             usage_summary,
             agentic_telemetry,
-        ) = if let Some(AgenticStage2Outcome {
-            plans: agent_plans,
-            pending_l1: agent_pending_l1,
-            entry_targets: agent_entry_targets,
-            facts_extracted: agent_facts_extracted,
-            tier,
-            resolved_label,
-            turns,
-            usage,
-            telemetry,
-        }) = agentic_stage2
-        {
-            let prior_pending_run_id = if opts.require_l1_approval {
+        ) = if let Some(batch) = agentic_stage2 {
+            let prior_pending_run_id = if !batch.pending_l1.is_empty() {
                 self.pending_l1_approvals()?
                     .into_iter()
                     .find(|p| p.path.as_deref().unwrap_or("MEMORY.md") == "MEMORY.md")
@@ -580,27 +546,29 @@ impl MemoryDreamEngine {
             } else {
                 None
             };
+            let ran = batch.usage.turns > 0;
+            let label = resolved_model_for_tier(&batch.tier);
             (
-                agent_plans,
-                agent_entry_targets,
-                agent_facts_extracted,
-                BTreeSet::new(),
+                batch.plans,
+                batch.targets,
+                batch.facts,
+                batch.deferred,
                 0u32,
                 BTreeSet::new(),
                 Vec::new(),
                 Vec::new(),
                 0u32,
-                agent_pending_l1,
+                batch.pending_l1,
                 BTreeSet::new(),
                 BTreeSet::new(),
                 prior_pending_run_id,
-                tier,
+                batch.tier,
                 "agentic".to_owned(),
-                resolved_label,
-                agentic_fallback_reason,
-                turns,
-                usage,
-                Some(telemetry),
+                label,
+                batch.reason,
+                ran.then_some(batch.usage.turns),
+                ran.then(|| batch.usage.usage_summary()),
+                Some(batch.telemetry),
             )
         } else {
             let mut topic_proposals: BTreeMap<String, Vec<CollectedEpisodicEntry>> =
@@ -758,92 +726,13 @@ impl MemoryDreamEngine {
                 &mut plans,
             )
             .await?;
-            let mut l1_conflicts = staged_l1.conflicts;
+            let l1_conflicts = staged_l1.conflicts;
             let duplicates_pruned = staged_l1.duplicates_pruned;
-            let mut pending_l1 = staged_l1.pending_l1;
+            let pending_l1 = staged_l1.pending_l1;
             let pending_l1_archived_keys = staged_l1.pending_l1_archived_keys;
             let pending_l1_archive_deps = staged_l1.pending_l1_archive_deps;
             let prior_pending_run_id = staged_l1.prior_pending_run_id;
 
-            // Optional Tier 1 / Tier 2 semantic consolidation (model-unpinned Auto / Pinned).
-            // A Pressure Dream is Tier 0 only: neither the provider pool nor the consolidator is touched.
-            let semantic_outcome = if opts.pressure_only {
-                SemanticTierOutcome::pressure_tier0_only()
-            } else if agentic_fallback_reason.is_some() {
-                SemanticTierOutcome {
-                    executed_tier: DreamExecutionTier::Tier0Deterministic,
-                    resolved_model: None,
-                    fallback_reason: agentic_fallback_reason.clone(),
-                    accepted_rewrites: BTreeMap::new(),
-                    conflicts: Vec::new(),
-                }
-            } else {
-                let mut tier_inputs: Vec<(String, bool, String, String, BTreeSet<String>)> = plans
-                    .iter()
-                    .filter(|p| p.family.is_none())
-                    .map(|p| {
-                        (
-                            p.path.clone(),
-                            p.is_l1,
-                            p.base_content.clone(),
-                            p.new_content.clone(),
-                            p.archived_demoted_keys.clone(),
-                        )
-                    })
-                    .collect();
-                if let Some(ref pend) = pending_l1 {
-                    let base_mem = match service.read_file("MEMORY.md".to_owned(), false).await {
-                        Ok(doc) => doc.content,
-                        Err(_) => String::new(),
-                    };
-                    tier_inputs.push((
-                        "MEMORY.md".to_owned(),
-                        true,
-                        base_mem,
-                        pend.proposed_content.clone(),
-                        pending_l1_archived_keys.clone(),
-                    ));
-                }
-                let pool = self.provider_pool();
-                let consolidator = self.semantic_consolidator();
-                let live = self.current_consent()?;
-                if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
-                    return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
-                }
-                run_optional_semantic_tier(
-                    &policy_now(&live),
-                    &live,
-                    pool.as_ref(),
-                    consolidator.as_ref(),
-                    &tier_inputs,
-                    &tombstones,
-                )
-                .await
-            };
-            l1_conflicts.extend(semantic_outcome.conflicts);
-            for (path, rewritten) in semantic_outcome.accepted_rewrites {
-                if let Some(plan) = plans.iter_mut().find(|p| p.path == path) {
-                    plan.new_content = rewritten;
-                } else if path == "MEMORY.md"
-                    && let Some(ref mut pend) = pending_l1
-                {
-                    let base_mem = match service.read_file("MEMORY.md".to_owned(), false).await {
-                        Ok(doc) => doc.content,
-                        Err(_) => String::new(),
-                    };
-                    pend.unified_diff =
-                        build_simple_unified_diff("MEMORY.md", &base_mem, &rewritten);
-                    pend.proposed_content = rewritten;
-                }
-            }
-            let executed_mode = if matches!(
-                semantic_outcome.executed_tier,
-                DreamExecutionTier::Tier0Deterministic
-            ) {
-                "deterministic".to_owned()
-            } else {
-                "semantic".to_owned()
-            };
             (
                 plans,
                 entry_target_paths,
@@ -858,18 +747,25 @@ impl MemoryDreamEngine {
                 pending_l1_archived_keys,
                 pending_l1_archive_deps,
                 prior_pending_run_id,
-                semantic_outcome.executed_tier,
-                executed_mode,
-                semantic_outcome.resolved_model,
-                semantic_outcome.fallback_reason,
+                DreamExecutionTier::Tier0Deterministic,
+                "deterministic".into(),
+                None,
+                Some(
+                    if opts.pressure_only {
+                        "pressure_dream_tier0_only"
+                    } else {
+                        "policy_deterministic_only"
+                    }
+                    .into(),
+                ),
                 None,
                 None,
-                agentic_failed_telemetry,
+                None,
             )
         };
 
         // Merge deterministic legacy cleanup repairs for any file not already edited by Stage 2.
-        if let Some(cleanup_scan) = legacy_cleanup {
+        if local && let Some(cleanup_scan) = legacy_cleanup {
             let existing_plan_paths: BTreeSet<String> =
                 plans.iter().map(|p| p.path.clone()).collect();
             for cplan in cleanup_scan.plans {
@@ -892,7 +788,7 @@ impl MemoryDreamEngine {
             }
         }
 
-        // True ONLY when Stage 2 (deterministic/semantic) explicitly pruned every carried-over
+        // True ONLY when local Stage 2 explicitly pruned every carried-over
         // MEMORY.md pending candidate as stale/junk before Stage 3/4 gating begins.
         // Never true when Stage 3 or Stage 4 later rejects/skips a valid MEMORY.md proposal.
         let prior_memory_pending_pruned = executed_mode != "agentic"
@@ -903,6 +799,8 @@ impl MemoryDreamEngine {
                 .all(|p| p.path.as_deref().unwrap_or("MEMORY.md") != "MEMORY.md");
 
         let run = DreamRun {
+            mixed_agentic,
+            agentic_bindings,
             policy_generation,
             run_id,
             ts_str,
@@ -918,8 +816,6 @@ impl MemoryDreamEngine {
             bounded,
             reached_tail,
             tombstones,
-            agentic_failed_at_runtime,
-            agentic_attempted_for_migration,
             entry_target_paths,
             facts_extracted,
             deferred_entry_ids,

@@ -3,6 +3,7 @@ import Observation
 
 /// Navigation the GOAT Bot screens hand to their host (artifact viewer, thread, URL, bot Home, Settings › Channels).
 public struct GoatBotFullNavigation {
+    var fileOpener: @MainActor (GoatThreadRef) -> (@MainActor @Sendable (String, Int?) -> Void)? = { _ in nil }
     public var openArtifact: @MainActor (GoatBotArtifactRef) -> Void
     public var openThread: @MainActor (String) -> Void
     public var openURL: @MainActor (URL) -> Void
@@ -10,6 +11,11 @@ public struct GoatBotFullNavigation {
     public var openChannels: @MainActor () -> Void
     /// Whether Settings › Channels can open; the Home sheet's Channels action shows only then (P7T1a-05).
     public var channelsAvailable: @MainActor () -> Bool
+    /// R16-15: closes Home and pushes Settings › Scheduled tasks over the chat, so Back returns to the bot
+    /// (GoatBotScreen.tsx:709-720,1042-1049).
+    public var openScheduledTasks: @MainActor () -> Void
+    /// Whether Settings › Scheduled tasks can open. A routine's Edit shows only then.
+    public var scheduledTasksAvailable: @MainActor () -> Bool
 
     public init(
         openArtifact: @escaping @MainActor (GoatBotArtifactRef) -> Void = { _ in },
@@ -17,7 +23,9 @@ public struct GoatBotFullNavigation {
         openURL: @escaping @MainActor (URL) -> Void = { _ in },
         openHome: @escaping @MainActor () -> Void = {},
         openChannels: @escaping @MainActor () -> Void = {},
-        channelsAvailable: @escaping @MainActor () -> Bool = { true }
+        channelsAvailable: @escaping @MainActor () -> Bool = { true },
+        openScheduledTasks: @escaping @MainActor () -> Void = {},
+        scheduledTasksAvailable: @escaping @MainActor () -> Bool = { false }
     ) {
         self.openArtifact = openArtifact
         self.openThread = openThread
@@ -25,6 +33,8 @@ public struct GoatBotFullNavigation {
         self.openHome = openHome
         self.openChannels = openChannels
         self.channelsAvailable = channelsAvailable
+        self.openScheduledTasks = openScheduledTasks
+        self.scheduledTasksAvailable = scheduledTasksAvailable
     }
 }
 
@@ -55,7 +65,9 @@ public final class GoatBotFullViewModel {
     public internal(set) var loadPhase: LoadPhase = .idle
     public internal(set) var rows: [GoatBotChatRow] = []
     public internal(set) var feedItems: [GoatBotFeedItem] = []
-    /// Parsed markdown of rows that finished streaming; streaming rows render plain text until then.
+    /// Only replies containing cards need a segmented presentation during streaming.
+    var cardReplies: [String: [GoatBotReplyPart]] = [:]
+    /// Ordinary replies use the existing block cache once streaming finishes.
     public internal(set) var markdownByRowID: [String: [MarkdownBlock]] = [:]
     /// A recoverable failure while rows stay on screen.
     public internal(set) var banner: String?
@@ -103,6 +115,8 @@ public final class GoatBotFullViewModel {
     public var routinesShowAll = false
     public internal(set) var expandedRoutineIDs: Set<String> = []
     public internal(set) var openRunByRoutineID: [String: String] = [:]
+    /// R16-10, R16-11: routine create, edit and delete (access, the check-in draft, delete confirmation and errors).
+    public internal(set) var routineEdit = GoatBotRoutineEditState()
 
     // MARK: Internals
 
@@ -205,7 +219,11 @@ public final class GoatBotFullViewModel {
 
     /// The named bot on the named machine; a bot whose machine is unknown never stands in for a named machine.
     private func isRequested(_ candidate: GoatBotFullBot, id: String) -> Bool {
-        candidate.id == id && (requestedMachineID == nil || candidate.machineID == requestedMachineID)
+        guard requestedMachineID == nil || candidate.machineID == requestedMachineID else { return false }
+        if candidate.id == id { return true }
+        guard let machine = requestedMachineID,
+              let scoped = HostScopedThreadID.parse(candidate.id), scoped.environmentID == machine else { return false }
+        return scoped.threadID == id
     }
 
     /// Opens this bot (two machines can list the same id; the roster's machine picks between them).
@@ -225,6 +243,7 @@ public final class GoatBotFullViewModel {
         openRunByRoutineID = [:]
         expandedRoutineIDs = []
         routinesShowAll = false
+        routineEdit = GoatBotRoutineEditState()
         switchChat(to: target.chats.first?.id, clearRows: true)
         reloadHome()
     }
@@ -361,6 +380,7 @@ public final class GoatBotFullViewModel {
     /// Applies one host feed operation (goatBotNativeRowMapper.ts:538-548 / feed reducer exact-end rule).
     func apply(_ event: GoatBotStreamEvent) {
         switch event {
+        case .snapshot(let snapshot): apply(snapshot: snapshot)
         case .insertRow(let row):
             if rowIndexByID[row.id] != nil {
                 resync()
@@ -376,6 +396,7 @@ public final class GoatBotFullViewModel {
             }
             rows[index].text += text
             heldUTF16[rowID, default: 0] += text.utf16.count
+            parseMarkdown(rows[index])
             refreshFeedRow(at: index)
         case .replaceText(let rowID, let text):
             guard let index = rowIndexByID[rowID] else {
@@ -384,7 +405,7 @@ public final class GoatBotFullViewModel {
             }
             rows[index].text = text
             heldUTF16[rowID] = text.utf16.count
-            if !rows[index].isStreaming { parseMarkdown(rows[index]) }
+            parseMarkdown(rows[index])
             refreshFeedRow(at: index)
         case .finishRow(let rowID):
             guard let index = rowIndexByID[rowID] else {
@@ -423,14 +444,17 @@ public final class GoatBotFullViewModel {
     }
 
     func replaceRows(_ next: [GoatBotChatRow]) {
+        let previous = rows
+        let previousIndices = rowIndexByID
         rows = next
         rowIndexByID = Dictionary(uniqueKeysWithValues: next.enumerated().map { ($1.id, $0) })
         heldUTF16 = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0.text.utf16.count) })
-        var parsed: [String: [MarkdownBlock]] = [:]
-        for row in next where row.kind == .bot && !row.isStreaming {
-            parsed[row.id] = markdownByRowID[row.id] ?? MarkdownBlockParser.parse(row.text)
+        markdownByRowID = markdownByRowID.filter { rowIndexByID[$0.key] != nil }
+        cardReplies = cardReplies.filter { rowIndexByID[$0.key] != nil }
+        for row in next {
+            if let old = previousIndices[row.id], previous[old] == row { continue }
+            parseMarkdown(row)
         }
-        markdownByRowID = parsed
         rebuildFeed()
     }
 
@@ -454,8 +478,10 @@ public final class GoatBotFullViewModel {
     }
 
     func parseMarkdown(_ row: GoatBotChatRow) {
-        guard row.kind == .bot else { return }
-        markdownByRowID[row.id] = MarkdownBlockParser.parse(row.text)
+        let parts = GoatBotReplyPart.split(row)
+        cardReplies[row.id] = parts
+        markdownByRowID[row.id] = row.kind == .bot && parts == nil && !row.isStreaming
+            ? MarkdownBlockParser.parse(row.text) : nil
     }
 
     // MARK: - Approvals

@@ -41,17 +41,28 @@ sealed class GoatRoute(val name: GoatRouteName) {
     /** A member bot's `botId` and the roster's environment (`BotsTabScreen.tsx:500-509`); both null for GOAT. */
     data class GoatBot(val botId: String? = null, val rosterEnvironmentId: String? = null) : GoatRoute(GoatRouteName.GoatBot)
     data class Thread(val target: GoatThreadTarget) : GoatRoute(GoatRouteName.Thread)
-    data class NewTaskProject(val defaultMachine: Boolean = false) : GoatRoute(GoatRouteName.NewTaskProject)
+    /** RN NewTaskRouteParams (NewTaskRouteScreen.tsx:56-70): prompt-link params, incomingShareId, draftId, machine. */
+    data class NewTaskProject(
+        val defaultMachine: Boolean = false,
+        val params: GoatRouteParams = GoatRouteParams.None,
+    ) : GoatRoute(GoatRouteName.NewTaskProject)
     data object NewTaskEnvironment : GoatRoute(GoatRouteName.NewTaskEnvironment)
     data object NewTaskBranch : GoatRoute(GoatRouteName.NewTaskBranch)
-    data object AddProject : GoatRoute(GoatRouteName.AddProject)
+    /** RN AddProject params: the machine to add the project on (`environmentId`, NewTaskRouteScreen.tsx:331-335). */
+    data class AddProject(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProject)
     data class AddProjectRepository(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProjectRepository)
     data class AddProjectDestination(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProjectDestination)
     data class AddProjectLocal(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProjectLocal)
     data class AddProjectNew(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.AddProjectNew)
     data object NewTaskFiles : GoatRoute(GoatRouteName.NewTaskFiles)
     data class NewTaskFile(val path: String) : GoatRoute(GoatRouteName.NewTaskFile)
-    data class NewTaskAttachment(val attachmentId: String) : GoatRoute(GoatRouteName.NewTaskAttachment)
+    /** [fileName], [mimeType] and [sizeBytes] are RN's optional route params (AttachmentFileScreen.tsx:41-50), shown before the file loads. */
+    data class NewTaskAttachment(
+        val attachmentId: String,
+        val fileName: String? = null,
+        val mimeType: String? = null,
+        val sizeBytes: Long? = null,
+    ) : GoatRoute(GoatRouteName.NewTaskAttachment)
     data object NewTaskThreadSettings : GoatRoute(GoatRouteName.NewTaskThreadSettings)
     data object NewTaskModelPicker : GoatRoute(GoatRouteName.NewTaskModelPicker)
     data class ThreadTerminal(
@@ -72,7 +83,7 @@ sealed class GoatRoute(val name: GoatRouteName) {
     ) : GoatRoute(GoatRouteName.ThreadBrowserPreview), ThreadTool
     data class ThreadReview(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadReview), ThreadTool
     data class ThreadReviewComment(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadReviewComment), ThreadTool
-    data class ProjectFiles(val environmentId: String, val projectId: String) : GoatRoute(GoatRouteName.ProjectFiles)
+    data class ProjectFiles(val environmentId: String, val projectId: String, val cwd: String? = null, val projectName: String? = null) : GoatRoute(GoatRouteName.ProjectFiles)
     /** RN `ThreadFiles` params (ThreadFilesRouteScreen.tsx:256-263); the same screen serves a project. */
     data class ThreadFiles(val scope: GoatFilesScope) : GoatRoute(GoatRouteName.ThreadFiles)
     /** RN `ThreadFile` params (ThreadFilesRouteScreen.tsx:265-274): path segments and an optional line target. */
@@ -81,8 +92,20 @@ sealed class GoatRoute(val name: GoatRouteName) {
         val path: List<String>,
         val line: Int? = null,
     ) : GoatRoute(GoatRouteName.ThreadFile)
-    data class ThreadMcpApp(override val ref: GoatThreadRef, val itemId: String) : GoatRoute(GoatRouteName.ThreadMcpApp), ThreadTool
-    data class ThreadAttachment(override val ref: GoatThreadRef, val attachmentId: String) : GoatRoute(GoatRouteName.ThreadAttachment), ThreadTool
+    data class ThreadMcpApp(
+        override val ref: GoatThreadRef,
+        val itemId: String,
+        val conversationThreadId: String? = null,
+        val revision: String? = null,
+    ) : GoatRoute(GoatRouteName.ThreadMcpApp), ThreadTool
+    /** [fileName], [mimeType] and [sizeBytes] are RN's optional route params (MessageAttachments.tsx:131-138), shown before the file loads. */
+    data class ThreadAttachment(
+        override val ref: GoatThreadRef,
+        val attachmentId: String,
+        val fileName: String? = null,
+        val mimeType: String? = null,
+        val sizeBytes: Long? = null,
+    ) : GoatRoute(GoatRouteName.ThreadAttachment), ThreadTool
     data class ThreadSettingsSheet(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadSettingsSheet), ThreadTool
     data class ThreadModelPicker(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadModelPicker), ThreadTool
     data class ThreadQueue(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadQueue), ThreadTool

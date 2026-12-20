@@ -22,8 +22,11 @@ pub const PROVIDER_SEND_TURN_MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 pub const PROVIDER_SEND_TURN_MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 const ANTIGRAVITY_MAX_AUDIO_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
 pub const ANTIGRAVITY_MAX_VIDEO_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
-/// Cumulative raw decoded media cap enforced when inlining video attachments in one prompt.
-pub const ANTIGRAVITY_MAX_TOTAL_INLINE_MEDIA_BYTES: u64 = 30 * 1024 * 1024;
+/// Cumulative raw media budget for inline audio and video in one prompt (24 MiB raw is 32 MiB
+/// once base64-encoded). Images are inlined first and count toward it, but are bounded by their
+/// own per-image and per-message caps; audio or video that would exceed it stays path-only without
+/// aborting the turn. Advertised as `max_total_bytes` of the model's audio and video input.
+pub const ANTIGRAVITY_MAX_TOTAL_INLINE_MEDIA_BYTES: u64 = 24 * 1024 * 1024;
 const ANTIGRAVITY_MAX_TEXT_ATTACHMENT_BYTES: u64 = 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES: u64 = PROVIDER_SEND_TURN_MAX_FILE_BYTES;
 
@@ -829,22 +832,24 @@ mod tests {
     }
 
     #[test]
-    fn video_inline_budget_respects_20mb_item_and_30mb_cumulative_cap() {
+    fn video_inline_budget_respects_20mb_item_and_24mb_cumulative_cap() {
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(ANTIGRAVITY_MAX_TOTAL_INLINE_MEDIA_BYTES, 24 * MIB as u64);
         let dir = tempfile::tempdir().unwrap();
         let vid1 = dir.path().join("a.mp4");
         let vid2 = dir.path().join("b.mp4");
         let big_img = dir.path().join("photo.png");
 
-        // 16 MiB valid MP4 + 16 MiB valid MP4 => first inlined, second exceeds 30 MiB cumulative.
+        // Images go first: 8 MiB image + 16 MiB MP4 = exactly 24 MiB inline; the second 16 MiB MP4
+        // would bring the prompt to 40 MiB and stays path-only.
         let mut payload_16m = minimal_mp4();
-        payload_16m.resize(16 * 1024 * 1024, 0);
+        payload_16m.resize(16 * MIB, 0);
         std::fs::write(&vid1, &payload_16m).unwrap();
         std::fs::write(&vid2, &payload_16m).unwrap();
 
-        // 9 MiB image after video: 16 + 9 = 25 MiB <= 30 MiB, both pass; with a 22 MiB video + 9 MiB image, video skips.
-        let mut img_9m = vec![0x89, b'P', b'N', b'G'];
-        img_9m.resize(9 * 1024 * 1024, 0);
-        std::fs::write(&big_img, &img_9m).unwrap();
+        let mut img_8m = vec![0x89, b'P', b'N', b'G'];
+        img_8m.resize(8 * MIB, 0);
+        std::fs::write(&big_img, &img_8m).unwrap();
 
         let init = InitializeInfo {
             agent_version: Some("1.6.0".into()),
@@ -870,10 +875,36 @@ mod tests {
             },
         ];
         let blocks = attachment_blocks(&init, Some(("gemini-4-neon", None)), &list, false).unwrap();
-        // a.mp4 (16 MiB) + photo.png (9 MiB) = 25 MiB <= 30 MiB; b.mp4 skipped cleanly.
+        // photo.png (8 MiB) + a.mp4 (16 MiB) = 24 MiB; b.mp4 skipped cleanly.
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0]["type"], "resource");
         assert_eq!(blocks[1]["type"], "image");
+
+        // One byte past 24 MiB: the video stays path-only, the image still goes inline, and the
+        // turn is not aborted.
+        let vid_over = dir.path().join("c.mp4");
+        let mut payload_over_budget = minimal_mp4();
+        payload_over_budget.resize(16 * MIB + 1, 0);
+        std::fs::write(&vid_over, &payload_over_budget).unwrap();
+        let a_over_budget = attachment(ChatAttachmentType::File, "c.mp4", "video/mp4");
+        let over_budget = attachment_blocks(
+            &init,
+            Some(("gemini-4-neon", None)),
+            &[
+                PromptAttachment {
+                    attachment: &a_over_budget,
+                    path: Some(&vid_over),
+                },
+                PromptAttachment {
+                    attachment: &img,
+                    path: Some(&big_img),
+                },
+            ],
+            false,
+        )
+        .unwrap();
+        assert_eq!(over_budget.len(), 1);
+        assert_eq!(over_budget[0]["type"], "image");
 
         // Single video > 20 MiB fails closed to path-only without aborting the turn.
         let oversized = dir.path().join("over20m.mp4");

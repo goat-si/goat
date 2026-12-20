@@ -1,13 +1,12 @@
 package si.goat.mobile.features.pullrequests.list
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -15,30 +14,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -49,9 +39,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
+import si.goat.mobile.ui.components.GoatMenu
+import si.goat.mobile.ui.components.GoatMenuAction
+import si.goat.mobile.ui.components.GoatMenuGroup
+import si.goat.mobile.ui.components.GoatMenuItem
 import si.goat.mobile.features.pullrequests.data.PullRequestActor
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.theme.GoatType
 
 /**
  * Parses a validated 6-hex label color string (e.g. `"#3DDC84"` or `"3DDC84"`) into a Compose [Color].
@@ -210,7 +205,8 @@ fun PullRequestConflictBadge(
 }
 
 /**
- * Capsule filter pill matching RN `ListFilterMenu.tsx` + iOS pill geometry with a 48dp touch target.
+ * Capsule filter pill matching RN `PullRequests--empty-no-remote.png` (`Views v`, `≡ Filters`,
+ * `Open v`, `All PRs v`, `Labels v`) with elevated bordered pill chrome and a 48dp touch target.
  */
 @Composable
 fun PullRequestFilterChip(
@@ -219,11 +215,13 @@ fun PullRequestFilterChip(
     accessibilityLabel: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
     trailingChevron: Boolean = true,
 ) {
     val colors = GoatTheme.colors
-    val container = if (selected) colors.primary else colors.groupedCard
+    val container = if (selected) colors.primary else colors.card
     val content = if (selected) colors.onPrimary else colors.foreground
+    val border = if (selected) null else BorderStroke(GoatTokens.BorderWidth, colors.border)
 
     Box(
         modifier = modifier
@@ -236,17 +234,27 @@ fun PullRequestFilterChip(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(50),
+            shape = CircleShape,
             color = container,
+            border = border,
+            shadowElevation = if (selected) 0.dp else 1.dp,
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (leadingIcon != null) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = content,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = GoatType.Chip,
                     color = content,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -255,7 +263,7 @@ fun PullRequestFilterChip(
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
                         contentDescription = null,
-                        tint = content,
+                        tint = if (selected) content else colors.foregroundMuted,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -277,8 +285,9 @@ data class PullRequestMenuNode(
 )
 
 /**
- * Anchored menu with single-level submenu drill-in (matching Android's `AndroidAnchoredMenu`
- * used by `PullRequestListFilters.tsx` and `PullRequestSavedViewsMenu.tsx`).
+ * Menu with submenus (lane A4's [GoatMenu]), for the filter and saved-view menus RN draws with
+ * AndroidAnchoredMenu (PullRequestListFilters.tsx, PullRequestSavedViewsMenu.tsx). Label colour dots are not
+ * drawn: [GoatMenuAction] has no tinted icon yet (asked of lane A4).
  */
 @Composable
 fun PullRequestNestedMenu(
@@ -288,125 +297,31 @@ fun PullRequestNestedMenu(
     onSelect: (String) -> Unit,
     title: String? = null,
 ) {
-    var activeSubmenu by remember(expanded) { mutableStateOf<PullRequestMenuNode?>(null) }
-
-    DropdownMenu(
+    GoatMenu(
         expanded = expanded,
-        onDismissRequest = {
-            activeSubmenu = null
-            onDismiss()
-        },
-        containerColor = GoatTheme.colors.card,
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-    ) {
-        val current = activeSubmenu
-        if (current != null) {
-            DropdownMenuItem(
-                text = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = GoatTheme.colors.foregroundMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = current.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = GoatTheme.colors.foregroundMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                },
-                onClick = { activeSubmenu = null },
-            )
-            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = GoatTheme.colors.divider)
-        } else if (!title.isNullOrEmpty()) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = GoatTheme.colors.foregroundMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = GoatTheme.colors.divider)
-        }
+        onDismissRequest = onDismiss,
+        items = remember(nodes, onSelect) { pullRequestMenuItems(nodes, onSelect) },
+        title = title?.takeIf { it.isNotEmpty() },
+    )
+}
 
-        val visibleNodes = current?.subactions ?: nodes
-        visibleNodes.forEach { node ->
-            val hasChildren = node.subactions.isNotEmpty()
-            DropdownMenuItem(
+/** The shared menu rows for [nodes]: nodes with subactions open a submenu. */
+internal fun pullRequestMenuItems(nodes: List<PullRequestMenuNode>, onSelect: (String) -> Unit): List<GoatMenuItem> =
+    nodes.map { node ->
+        if (node.subactions.isNotEmpty()) {
+            GoatMenuGroup(id = node.id, items = pullRequestMenuItems(node.subactions, onSelect), title = node.title)
+        } else {
+            GoatMenuAction(
+                id = node.id,
+                title = node.title,
+                onClick = { onSelect(node.id) },
+                icon = if (node.isSearch) Icons.Rounded.Search else null,
                 enabled = node.enabled,
-                onClick = {
-                    if (hasChildren) {
-                        activeSubmenu = node
-                    } else {
-                        activeSubmenu = null
-                        onDismiss()
-                        onSelect(node.id)
-                    }
-                },
-                leadingIcon = when {
-                    node.isSearch -> {
-                        {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                                tint = GoatTheme.colors.foregroundMuted,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    node.dotColorHex != null -> {
-                        { PullRequestLabelDot(colorHex = node.dotColorHex) }
-                    }
-                    else -> null
-                },
-                text = {
-                    Text(
-                        text = node.title,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = when {
-                            !node.enabled -> GoatTheme.colors.foregroundTertiary
-                            node.destructive -> GoatTheme.colors.danger
-                            else -> GoatTheme.colors.foreground
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                trailingIcon = when {
-                    hasChildren -> {
-                        {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = GoatTheme.colors.foregroundMuted,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    node.checked -> {
-                        {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Selected",
-                                tint = GoatTheme.colors.foreground,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    else -> null
-                },
+                selected = node.checked,
+                destructive = node.destructive,
             )
         }
     }
-}
 
 /** Helper for rendering a compact badge row inside cards/headers. */
 @Composable

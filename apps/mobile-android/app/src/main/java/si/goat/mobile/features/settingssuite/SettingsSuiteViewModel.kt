@@ -26,20 +26,24 @@ class SettingsSuiteViewModel(
     private val memoryUndoStore: MemoryUndoNoticeStore = InMemoryUndoNoticeStore(),
     /** The app's theme preferences; when set, Appearance's theme controls read and write them (N6-302). */
     private val appThemeStore: SettingsAppThemeStore? = null,
+    /** The app's per-app locale store; when set, Language reads and writes it (N8-205). */
+    private val appLocaleStore: SettingsAppLocaleStore? = null,
+    /** This device's lock-screen preview choice, AppPreferences.notificationPrivacy (R13-01). */
+    private val lockScreenStore: SettingsLockScreenPreviewStore = InMemoryLockScreenPreviewStore(),
 ) : ViewModel() {
-    private val state = MutableStateFlow(SettingsSuiteUiState())
+    internal val useDeviceAlertPreferences: Boolean = service !is PreviewSettingsSuiteService
+    private val state = MutableStateFlow(
+        SettingsSuiteUiState(appLocale = appLocaleStore?.locale?.value, lockScreenPreview = lockScreenStore.current),
+    )
     val uiState: StateFlow<SettingsSuiteUiState> = state.asStateFlow()
+    internal val scheduledList = ScheduledListController(service, viewModelScope)
     private var loadGeneration = 0
     private val writeMutex = Mutex()
+    private val notificationPrivacy =
+        SettingsNotificationPrivacyController(state, service, lockScreenStore, viewModelScope, writeMutex) { ++loadGeneration }
 
     init {
-        appThemeStore?.let { store ->
-            viewModelScope.launch {
-                store.preferences.collect { prefs ->
-                    state.update { it.copy(appTheme = SettingsAppTheme(prefs, store.dynamicColorAvailable)) }
-                }
-            }
-        }
+        observeSettingsSources(viewModelScope, state, appThemeStore, appLocaleStore, lockScreenStore)
     }
 
     fun load(preserveStatus: Boolean = false) {
@@ -61,7 +65,7 @@ class SettingsSuiteViewModel(
                             loadState = SettingsSuiteLoadState.Loaded(result.value),
                             actionErrorMessage = if (preserveStatus) current.actionErrorMessage else null,
                             interruptedMemoryUndo = interrupted ?: current.interruptedMemoryUndo,
-                        )
+                        ).withReconciledScope()
                     }
                     reconcileQueuedMemoryUndo(result.value)
                 }
@@ -255,10 +259,47 @@ class SettingsSuiteViewModel(
             runMemoryUndoOp { current -> MemoryUndoRunner.forgetWithUndo(service, current, confirmation.memoryId) }
             return
         }
+        if (confirmation is SettingsConfirmation.DeleteArchivedThread) {
+            runSnapshotOp(call = { service.deleteArchivedThread(confirmation.environmentId, confirmation.threadId) })
+            return
+        }
         apply(SettingsMutation.RunConfirmed(confirmation))
     }
 
     fun apply(mutation: SettingsMutation) {
+        if (mutation is SettingsMutation.Toggle && (
+                mutation.id == SettingsControlIds.NOTIFICATIONS_LOCK_SCREEN_HIDE ||
+                    mutation.id == "notifications.hideLockScreenContent"
+            )) {
+            notificationPrivacy.handle(mutation)
+            if (service is PreviewSettingsSuiteService) {
+                viewModelScope.launch {
+                    when (val result = service.apply(mutation)) {
+                        is M4CResult.Success -> state.update { it.copy(loadState = SettingsSuiteLoadState.Loaded(result.value)) }
+                        is M4CResult.Failure -> state.update { it.copy(actionErrorMessage = result.error.message) }
+                    }
+                }
+            }
+            state.update { current ->
+                val nextLoadState = (current.loadState as? SettingsSuiteLoadState.Loaded)?.let { loaded ->
+                    SettingsSuiteLoadState.Loaded(
+                        loaded.snapshot.copy(
+                            notifications = loaded.snapshot.notifications.copy(lockScreenHideContent = mutation.value),
+                        ),
+                    )
+                } ?: current.loadState
+                current.copy(loadState = nextLoadState)
+            }
+            return
+        }
+        if (notificationPrivacy.handle(mutation)) return
+        val localeStore = appLocaleStore
+        val localeWrite = localeStore?.let { appLocaleWriteFor(mutation) }
+        if (localeStore != null && localeWrite != null) {
+            val error = localeStore.setLocale(localeWrite)
+            state.update { it.copy(appLocale = localeStore.locale.value, actionErrorMessage = error) }
+            return
+        }
         val themeStore = appThemeStore
         val themeWrite = themeStore?.let { appThemeWriteFor(mutation, it.dynamicColorAvailable) }
         if (themeStore != null && themeWrite != null) {
@@ -361,10 +402,10 @@ class SettingsSuiteViewModel(
                                 it.copy(
                                     loadState = SettingsSuiteLoadState.Loaded(result.value),
                                     deviceRevokeNotice = if (revokingDevice != null) "Revoked ${revokingDevice.name}." else it.deviceRevokeNotice,
-                                )
+                                ).withReconciledScope()
                             }
                         }
-                        is M4CResult.Failure -> state.update { it.copy(actionErrorMessage = result.error.message) }
+                        is M4CResult.Failure -> state.update { notificationPrivacy.failed(it, mutation, result.error.message) }
                     }
                 }
             } finally {
@@ -466,27 +507,7 @@ class SettingsSuiteViewModel(
     }
 
     private fun updateDeletionSnapshot(snapshot: SettingsSuiteSnapshot) {
-        state.update { latest ->
-            when {
-                snapshot.account.deleted -> latest.copy(
-                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
-                    actionErrorMessage = null,
-                    statusBannerMessage = "Account deleted.",
-                    deletionForm = SettingsDeletionForm(),
-                    deletionCompletions = latest.deletionCompletions + 1,
-                )
-                snapshot.account.deletionInFlight -> latest.copy(
-                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
-                    actionErrorMessage = "Account deletion is still finishing. Checking live status…",
-                    statusBannerMessage = null,
-                )
-                else -> latest.copy(
-                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
-                    actionErrorMessage = "Could not finish deleting your account. Please try again.",
-                    statusBannerMessage = null,
-                )
-            }
-        }
+        state.update { latest -> applyDeletionSnapshot(latest, snapshot) }
     }
 
     /** Refreshes account status through the service (RN SettingsAccountRouteScreen.tsx:139-163). */
@@ -547,32 +568,10 @@ class SettingsSuiteViewModel(
             { current, snapshot -> current.copy(loadState = SettingsSuiteLoadState.Loaded(snapshot)) },
         onFailure: (SettingsSuiteUiState, String) -> SettingsSuiteUiState =
             { current, message -> current.copy(actionErrorMessage = message) },
-    ) {
-        state.update { before(it).copy(activeMutations = it.activeMutations + 1) }
-        viewModelScope.launch {
-            try {
-                writeMutex.withLock {
-                    when (val result = call()) {
-                        is M4CResult.Success -> {
-                            ++loadGeneration
-                            state.update { onSuccess(it, result.value) }
-                        }
-                        is M4CResult.Failure -> state.update { onFailure(it, result.error.message) }
-                    }
-                }
-            } finally {
-                state.update { after(it).copy(activeMutations = it.activeMutations - 1) }
-            }
-        }
-    }
+    ) = launchSettingsSnapshotOp(viewModelScope, writeMutex, state, { ++loadGeneration }, { it.withReconciledScope() }, before, after, call, onSuccess, onFailure)
 
     fun undoMemoryRemove() = runMemoryUndoOp { current -> MemoryUndoRunner.runUndoOrQueue(service, memoryUndoStore, current) }
-
-    fun cancelQueuedMemoryUndo() {
-        memoryUndoStore.clear()
-        state.update { it.copy(memoryUndo = null) }
-    }
-
+    fun cancelQueuedMemoryUndo() { memoryUndoStore.clear(); state.update { it.copy(memoryUndo = null) } }
     private fun reconcileQueuedMemoryUndo(snapshot: SettingsSuiteSnapshot) {
         when (MemoryUndoController.reconnectAction(state.value.memoryUndo, snapshot)) {
             MemoryReconnectAction.CANCEL_DEVICE_MISMATCH -> cancelQueuedMemoryUndo()
@@ -580,19 +579,6 @@ class SettingsSuiteViewModel(
             MemoryReconnectAction.NONE -> Unit
         }
     }
-
-    private fun runMemoryUndoOp(op: suspend (SettingsSuiteUiState) -> SettingsSuiteUiState) {
-        state.update { it.copy(activeMutations = it.activeMutations + 1) }
-        viewModelScope.launch {
-            try {
-                writeMutex.withLock {
-                    val next = op(state.value)
-                    if (next.loadState !== state.value.loadState) ++loadGeneration
-                    state.value = next
-                }
-            } finally {
-                state.update { it.copy(activeMutations = it.activeMutations - 1) }
-            }
-        }
-    }
+    private fun runMemoryUndoOp(op: suspend (SettingsSuiteUiState) -> SettingsSuiteUiState) =
+        launchSettingsMemoryUndoOp(viewModelScope, writeMutex, state, { ++loadGeneration }, op)
 }

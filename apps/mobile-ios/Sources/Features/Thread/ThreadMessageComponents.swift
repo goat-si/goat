@@ -75,13 +75,12 @@ public struct StreamingMessageTailView: View {
 
     public var body: some View {
         let usesLiveTail = streamingTail.messageID == messageID && !streamingTail.text.isEmpty
-        VStack(alignment: .leading, spacing: 6) {
-            if usesLiveTail {
-                ThreadMarkdownRendererView(blocks: streamingTail.renderedBlocks, trailingFenceOpen: streamingTail.isInsideOpenFence)
-            } else if !fallbackText.isEmpty {
-                ThreadMarkdownRendererView(markdown: fallbackText)
-            }
-            // RN streams the reply as plain markdown with no status label (`renderMessageEntry.tsx:617-632`).
+        // Keep the same view identity as the snapshot gives way to the incremental tail.
+        // The first snapshot can already contain valid JSON inside an unfinished fence.
+        if usesLiveTail || !fallbackText.isEmpty {
+            let blocks = usesLiveTail ? streamingTail.renderedBlocks : MarkdownBlockParser.parseCached(fallbackText)
+            let open = usesLiveTail ? streamingTail.isInsideOpenFence : ThreadRichFenceRoute.endsInsideOpenFence(fallbackText)
+            ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
         }
     }
 }
@@ -96,6 +95,8 @@ public struct StreamingMessageTailView: View {
 ///   leading footer below when not streaming.
 public struct ThreadMessageCardView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.goatOpenFeedFile) private var openFeedFile
+    @Environment(\.goatActiveThreadRef) private var activeThreadRef
     public let message: ThreadMessageItem
     public let streamingTail: ThreadStreamingTailStore?
     @Binding public var askDraftText: String
@@ -147,6 +148,11 @@ public struct ThreadMessageCardView: View {
                 fallbackMaxWidth: ThreadRNFeedStyle.userBubbleFallbackMaxWidth
             ) {
                 messageBodyContent(isMutedProse: false, insideBorderedSurface: true)
+                    .threadMessageAttachments(
+                        message.attachments,
+                        threadRef: activeThreadRef,
+                        inlineAttachmentIDs: message.inlineAttachmentIDs
+                    )
                     .padding(.horizontal, ThreadRNFeedStyle.userBubbleHorizontalPadding)
                     .padding(.vertical, ThreadRNFeedStyle.userBubbleVerticalPadding)
                     .background(ThreadRNFeedStyle.userBubble(for: palette).color)
@@ -172,7 +178,12 @@ public struct ThreadMessageCardView: View {
 
     private var flatCanvasBody: some View {
         VStack(alignment: .leading, spacing: 10) {
-            messageBodyContent(isMutedProse: message.role == .system, insideBorderedSurface: false)
+            if message.role == .system {
+                messageBodyContent(isMutedProse: true, insideBorderedSurface: false)
+                    .threadMessageAttachments(message.attachments, threadRef: activeThreadRef)
+            } else {
+                messageBodyContent(isMutedProse: false, insideBorderedSurface: false)
+            }
 
             // Pending approvals and questions sit above the composer (ThreadPendingRequestsView), as in RN.
             // Tool calls and the diff preview render as work-log rows before the reply (ThreadFeedPresenter).
@@ -199,6 +210,9 @@ public struct ThreadMessageCardView: View {
                     streamingTail: streamingTail,
                     isStreaming: message.isStreaming
                 )
+            } else if message.isStreaming, message.role == .assistant {
+                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(message.body),
+                                           trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(message.body))
             } else if !message.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ThreadMarkdownRendererView(
                     markdown: message.body,
@@ -209,6 +223,14 @@ public struct ThreadMessageCardView: View {
         }
         // RN pages every image of the message in the viewer (MessageImageGalleryScope.tsx:17-40).
         .environment(\.threadMessageImageGroup, message.isStreaming ? [] : ThreadMarkdownImage.all(in: message.body))
+        // GenUI cards in replies only, never in user bubbles (RN UserMessageContent.tsx:167,198). A thread reply wires only
+        // open_file (AssistantMarkdownBlocks.tsx:260), so send, submit and command buttons render disabled here.
+        .environment(\.genUiHost, Self.genUiHost(role: message.role, openFile: openFeedFile))
+    }
+
+    /// The GenUI host for a message body: replies get cards that can open thread files; everything else keeps fences.
+    static func genUiHost(role: ThreadMessageRole, openFile: (@MainActor @Sendable (String, Int?) -> Void)?) -> GenUiHostActions? {
+        role == .assistant ? GenUiHostActions(openFile: openFile) : nil
     }
 
     public nonisolated static func primaryActionColors(

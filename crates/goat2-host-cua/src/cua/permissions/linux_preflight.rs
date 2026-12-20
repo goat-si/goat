@@ -16,6 +16,7 @@ pub struct LinuxPreflightSnapshot {
     pub swaysock: Option<String>,
     pub hyprland_instance_signature: Option<String>,
     pub niri_socket: Option<String>,
+    pub umbriel_socket: Option<String>,
     pub xdg_runtime_dir: Option<std::path::PathBuf>,
     /// Problem describing why `XDG_RUNTIME_DIR` is missing, not a real dir, wrong owner, or not `0700`.
     pub xdg_runtime_dir_issue: Option<String>,
@@ -40,6 +41,9 @@ pub struct LinuxPreflightSnapshot {
     pub wayland_enabled: Option<bool>,
     /// `Some(false)` when `gdbus` is missing on the host while AT-SPI failed (`WL-206` / `WL-211`).
     pub gdbus_available: Option<bool>,
+    /// Non-blocking Hyprland `>= 0.57` plugin ABI mismatch diagnostic reported by `cua-driver`
+    /// (`linux-hyprland-plugin-abi` / `CWindow::getPID`).
+    pub hyprland_plugin_abi_note: Option<String>,
 }
 
 /// Inspects `XDG_RUNTIME_DIR`: must exist as a real (non-symlink) directory owned by current euid
@@ -300,8 +304,8 @@ fn detect_xvfb_display(display: Option<&str>) -> Option<bool> {
 ///
 /// Wayland sessions using `xdg-desktop-portal` + `libei` are treated as valid out of the box
 /// without requiring `/dev/uinput` write access. Wayland compositors launched from a TTY
-/// (`SWAYSOCK`, `HYPRLAND_INSTANCE_SIGNATURE`, `NIRI_SOCKET`) are recognized even when
-/// `XDG_SESSION_TYPE=tty`.
+/// (`SWAYSOCK`, `HYPRLAND_INSTANCE_SIGNATURE`, `NIRI_SOCKET`, `UMBRIEL_SOCKET`) are recognized
+/// even when `XDG_SESSION_TYPE=tty`.
 pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPreflightDiagnostics {
     let mut out = PlatformPreflightDiagnostics::default();
     let session = snapshot
@@ -322,6 +326,10 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
             .is_some_and(|v| !v.trim().is_empty())
         || snapshot
             .niri_socket
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
+        || snapshot
+            .umbriel_socket
             .as_deref()
             .is_some_and(|v| !v.trim().is_empty());
     let has_wayland = has_wayland_display || has_wayland_compositor_socket;
@@ -470,6 +478,17 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
             );
         }
     }
+
+    if let Some(note) = snapshot
+        .hyprland_plugin_abi_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        out.advisory_notes.push(format!(
+            "Hyprland >= 0.57 plugin ABI mismatch (linux-hyprland-plugin-abi): {note} Rebuild the Hyprland plugin against Hyprland >= 0.57 (window->backend().pid()) or use AT-SPI / app.bringToFront()."
+        ));
+    }
     out.linux_session = Some(linux_session_checks(snapshot, &out));
     out
 }
@@ -487,7 +506,8 @@ fn linux_session_checks(
     let has_wayland = set(&snapshot.wayland_display)
         || set(&snapshot.swaysock)
         || set(&snapshot.hyprland_instance_signature)
-        || set(&snapshot.niri_socket);
+        || set(&snapshot.niri_socket)
+        || set(&snapshot.umbriel_socket);
     let has_x11 = set(&snapshot.display);
     let x11_session = snapshot
         .xdg_session_type
@@ -595,6 +615,7 @@ pub fn linux_session_gate(env: &[(String, String)]) -> Option<&'static str> {
         swaysock: env_nonempty("SWAYSOCK"),
         hyprland_instance_signature: env_nonempty("HYPRLAND_INSTANCE_SIGNATURE"),
         niri_socket: env_nonempty("NIRI_SOCKET"),
+        umbriel_socket: env_nonempty("UMBRIEL_SOCKET"),
         xdg_runtime_dir,
         xdg_runtime_dir_issue,
         dbus_session_bus_present: Some(env_nonempty("DBUS_SESSION_BUS_ADDRESS").is_some()),
@@ -825,6 +846,25 @@ pub(crate) fn probe_linux_preflight_from_env(
     let display = env_nonempty("DISPLAY");
     let wayland_display = env_nonempty("WAYLAND_DISPLAY");
     let has_x11 = display.is_some();
+    let hyprland_plugin_abi_note = driver_source.and_then(|s| {
+        s.get("hyprland_plugin_abi_note")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                s.get("compositor_note")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| {
+                        !v.is_empty()
+                            && (v.contains("linux-hyprland-plugin-abi")
+                                || v.contains("linux_hyprland_plugin_abi")
+                                || v.contains("CWindow::getPID"))
+                    })
+                    .map(str::to_owned)
+            })
+    });
 
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut diag = evaluate_linux_preflight(&LinuxPreflightSnapshot {
@@ -834,6 +874,7 @@ pub(crate) fn probe_linux_preflight_from_env(
         swaysock: env_nonempty("SWAYSOCK"),
         hyprland_instance_signature: env_nonempty("HYPRLAND_INSTANCE_SIGNATURE"),
         niri_socket: env_nonempty("NIRI_SOCKET"),
+        umbriel_socket: env_nonempty("UMBRIEL_SOCKET"),
         xdg_runtime_dir,
         xdg_runtime_dir_issue,
         xdg_current_desktop,
@@ -847,6 +888,7 @@ pub(crate) fn probe_linux_preflight_from_env(
         atspi_ok: linux_status.and_then(|l| l.atspi),
         wayland_enabled: linux_status.and_then(|l| l.wayland_enabled),
         gdbus_available,
+        hyprland_plugin_abi_note,
     });
     #[cfg(target_os = "linux")]
     if let Some(status) = linux_status

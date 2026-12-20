@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bot_profile_face">フェイス</string>
+    <string name="bot_profile_generate_ai">AI で生成</string>
+    <string name="bot_profile_upload">アップロード</string>
+    <string name="bot_profile_color">色</string>
+    <string name="bot_profile_neutral">ニュートラル</string>
+    <string name="bot_profile_model">モデル</string>
+    <string name="bot_profile_inherit_model">%1$s と同じ</string>
+    <string name="bot_profile_describe">ボットの顔を説明</string>
+    <string name="bot_profile_describe_hint">キャラクターや雰囲気を入力…</string>
+    <string name="bot_profile_style_minimal">ミニマル</string>
+    <string name="bot_profile_style_soft">ソフト 3D</string>
+    <string name="bot_profile_style_pixel">ドット絵</string>
+    <string name="bot_profile_style_ink">インク線画</string>
+    <string name="bot_profile_style_watercolor">水彩</string>
+    <string name="bot_profile_generate">生成</string>
+    <string name="bot_profile_apply">ボットの顔に設定</string>
+    <string name="bot_profile_discard">破棄</string>
+    <string name="bot_profile_regenerate">再生成</string>
+    <string name="bot_profile_choose_image">画像を選択</string>
+    <string name="bot_profile_use_face">アニメーションフェイスを使う</string>
+    <string name="bot_profile_color_zinc">亜鉛</string>
+    <string name="bot_profile_color_slate">スレート</string>
+    <string name="bot_profile_color_stone">石</string>
+    <string name="bot_profile_color_clay">粘土</string>
+    <string name="bot_profile_color_ember">残り火</string>
+    <string name="bot_profile_color_wheat">小麦</string>
+    <string name="bot_profile_color_moss">苔</string>
+    <string name="bot_profile_color_glacier">氷河</string>
+    <string name="bot_profile_color_goat">ヤギ</string>
+    <string name="bot_profile_color_dusk">夕暮れ</string>
+    <string name="bot_profile_color_heather">ヒース</string>
+    <string name="bot_profile_image_unavailable">画像がありません</string>
+    <string name="bot_profile_frame">フレーム</string>
+    <string name="bot_profile_circle">円形</string>
+    <string name="bot_profile_rounded">角丸</string>
+    <string name="bot_profile_square">正方形</string>
+    <string name="bot_profile_generating">生成中…</string>
+    <string name="bot_profile_uploading">アップロード中…</string>
+</resources>

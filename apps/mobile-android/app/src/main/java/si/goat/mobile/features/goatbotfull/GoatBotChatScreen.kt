@@ -22,8 +22,14 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -73,8 +79,17 @@ fun GoatBotChatScreen(
     onBack: () -> Unit,
     /** Opens RN ArtifactViewer; null while that screen is not registered, and artifact rows are then inert. */
     onOpenArtifact: ((artifactId: String, version: Int?) -> Unit)?,
-    /** Opens RN Edit bot sheet; null when no Edit bot destination is registered (control stays hidden). */
+    /** Opens RN Edit bot; null for main bot or when no Edit destination is registered (control stays hidden). */
     onEditBot: (() -> Unit)? = null,
+    /** Opens Customize target from Home Suggested (`SettingsGoatBot` for main bot, Edit for member). */
+    onCustomize: (() -> Unit)? = null,
+    /** Opens Pair a computer from Home Suggested (`SettingsEnvironmentNew`); null when unregistered. */
+    onRoutineEdit: (() -> Unit)? = null,
+    onPairComputer: (() -> Unit)? = null,
+    /** Whether a followed thread or task work thread can be drawn on the navigator. */
+    canOpenThread: (environmentId: String, threadId: String) -> Boolean = { _, _ -> false },
+    /** Opens a followed thread or task work thread; null when Thread is unregistered. */
+    onOpenThread: ((environmentId: String, threadId: String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -91,6 +106,10 @@ fun GoatBotChatScreen(
     val headerVis = GoatBotHeaderVisibility.resolve(snapshot, hasEditBotDestination = onEditBot != null)
     val selectedMatchEntryId = state.findMatchEntryIds.getOrNull(state.findSelectedIndex)
 
+    val canDraftRoutine = snapshot?.isOnline == true &&
+        snapshot.refusedBy == null &&
+        snapshot.availability == GoatBotAvailability.READY
+
     if (state.homeSheetOpen) {
         GoatBotHomeSheet(
             state = state,
@@ -105,7 +124,27 @@ fun GoatBotChatScreen(
             } else {
                 null
             },
-            onNewRoutine = viewModel::requestNewRoutineDraft,
+            onRoutineEdit = onRoutineEdit,
+            onNewRoutine = if (canDraftRoutine) viewModel::requestNewRoutineDraft else null,
+            onCustomize = onCustomize?.let { act ->
+                {
+                    viewModel.closeHomeSheet()
+                    act()
+                }
+            },
+            onPairComputer = onPairComputer?.let { act ->
+                {
+                    viewModel.closeHomeSheet()
+                    act()
+                }
+            },
+            canOpenThread = canOpenThread,
+            onOpenThread = onOpenThread?.let { open ->
+                { envId, threadId ->
+                    viewModel.closeHomeSheet()
+                    open(envId, threadId)
+                }
+            },
         )
     }
     GoatBotRunConfirmationDialog(state = state, viewModel = viewModel)
@@ -140,6 +179,15 @@ fun GoatBotChatScreen(
                 onClose = viewModel::closeFind,
             )
         }
+        val chatTabs = snapshot?.chatTabs.orEmpty()
+        if (chatTabs.size > 1) {
+            GoatBotChatTabStrip(
+                tabs = chatTabs,
+                activeTabId = snapshot?.activeChatTabId,
+                switching = state.isSwitchingChat,
+                onSelect = viewModel::selectChatTab,
+            )
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (state.rows.isEmpty()) {
                 GoatBotEmptyChat(
@@ -153,6 +201,7 @@ fun GoatBotChatScreen(
                     state = state,
                     botName = botName,
                     focusedEntryId = selectedMatchEntryId,
+                    onLoadOlderHistory = viewModel::loadOlderHistory,
                     onOpenArtifact = onOpenArtifact,
                     onAnswer = viewModel::answerQuestion,
                     onRespond = viewModel::respondToApproval,
@@ -417,21 +466,94 @@ private fun GoatBotFindBar(
     }
 }
 
+/** Horizontally scrollable chat-tab switcher supporting >32 bot chat tabs with zero client cap. */
+@Composable
+internal fun GoatBotChatTabStrip(
+    tabs: List<GoatBotChatTab>,
+    activeTabId: String?,
+    switching: Boolean,
+    onSelect: (tabId: String, threadId: String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    LazyRow(
+        modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(items = tabs, key = { it.tabId }) { tab ->
+            val selected = tab.tabId == activeTabId
+            Surface(
+                shape = CircleShape,
+                color = if (selected) colors.primary else colors.groupedCard,
+                modifier = Modifier
+                    .heightIn(min = 32.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = !switching, role = Role.Tab) { onSelect(tab.tabId, tab.threadId) },
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = tab.title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) colors.onPrimary else colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun GoatBotTranscript(
     state: GoatBotFullUiState,
     botName: String,
     focusedEntryId: String?,
+    onLoadOlderHistory: () -> Unit,
     onOpenArtifact: ((String, Int?) -> Unit)?,
     onAnswer: (String, Int) -> Unit,
     onRespond: (String, String) -> Unit,
     onResolve: (String, Boolean) -> Unit,
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(state.rows.lastOrNull()?.key) {
-        val last = state.rows.lastIndex
-        if (last >= 0 && focusedEntryId == null) listState.scrollToItem(last)
+    val hasMoreHistory = state.snapshot?.hasMoreHistory == true
+    var prevFirstKey by remember { mutableStateOf<String?>(null) }
+    var prevLastKey by remember { mutableStateOf<String?>(null) }
+    var prevRowCount by remember { mutableIntStateOf(0) }
+    var initialScrollSettled by remember { mutableStateOf(false) }
+
+    // Anchor to newest message on initial mount, preserve scroll anchor when older rows prepend at index 0,
+    // and auto-scroll when a new message appends at the bottom.
+    LaunchedEffect(state.rows.firstOrNull()?.key, state.rows.lastOrNull()?.key, state.rows.size) {
+        val firstKey = state.rows.firstOrNull()?.key
+        val lastKey = state.rows.lastOrNull()?.key
+        val addedCount = state.rows.size - prevRowCount
+        val prependedOlder = prevFirstKey != null && firstKey != prevFirstKey && lastKey == prevLastKey && addedCount > 0
+        if (prependedOlder) {
+            val anchorIdx = (listState.firstVisibleItemIndex + addedCount).coerceIn(0, state.rows.lastIndex.coerceAtLeast(0))
+            listState.scrollToItem(anchorIdx, listState.firstVisibleItemScrollOffset)
+        } else if (lastKey != prevLastKey && state.rows.isNotEmpty() && focusedEntryId == null) {
+            listState.scrollToItem(state.rows.lastIndex)
+        }
+        prevFirstKey = firstKey
+        prevLastKey = lastKey
+        prevRowCount = state.rows.size
+        if (state.rows.isNotEmpty()) initialScrollSettled = true
     }
+
+    val nearTop by remember(listState) {
+        derivedStateOf { listState.layoutInfo.totalItemsCount > 0 && listState.firstVisibleItemIndex <= 1 }
+    }
+    LaunchedEffect(initialScrollSettled, nearTop, hasMoreHistory, state.isLoadingOlderHistory, state.rows.firstOrNull()?.key) {
+        if (initialScrollSettled && nearTop && hasMoreHistory && !state.isLoadingOlderHistory) {
+            onLoadOlderHistory()
+        }
+    }
+
     LaunchedEffect(focusedEntryId) {
         if (focusedEntryId != null) {
             val matchRow = state.rows.indexOfFirst { row ->
@@ -450,85 +572,12 @@ private fun GoatBotTranscript(
             when (row) {
                 is GoatBotChatRow.DayStamp -> GoatBotDayStampRow(row.label)
                 is GoatBotChatRow.Item -> {
-                    val top = if (
-                        row.position == GoatBotGroupPosition.FIRST ||
-                        row.position == GoatBotGroupPosition.SINGLE
-                    ) {
-                        16.dp
-                    } else {
-                        4.dp
-                    }
+                    val top = if (row.position == GoatBotGroupPosition.FIRST || row.position == GoatBotGroupPosition.SINGLE) 16.dp else 4.dp
                     Column(modifier = Modifier.fillMaxWidth().padding(top = top)) {
-                        GoatBotEntryBody(
-                            entry = row.entry,
-                            position = row.position,
-                            showReceipt = row.showReceipt,
-                            botName = botName,
-                            canAnswer = canAnswer,
-                            state = state,
-                            onOpenArtifact = onOpenArtifact,
-                            onAnswer = onAnswer,
-                            onRespond = onRespond,
-                            onResolve = onResolve,
-                        )
+                        GoatBotEntryBody(row.entry, row.position, row.showReceipt, botName, canAnswer, state, onOpenArtifact, onAnswer, onRespond, onResolve)
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun GoatBotEntryBody(
-    entry: GoatBotEntry,
-    position: GoatBotGroupPosition,
-    showReceipt: Boolean,
-    botName: String,
-    canAnswer: Boolean,
-    state: GoatBotFullUiState,
-    onOpenArtifact: ((String, Int?) -> Unit)?,
-    onAnswer: (String, Int) -> Unit,
-    onRespond: (String, String) -> Unit,
-    onResolve: (String, Boolean) -> Unit,
-) {
-    when (entry) {
-        is GoatBotEntry.User -> GoatBotUserBubble(entry = entry, botName = botName, showReceipt = showReceipt)
-        is GoatBotEntry.Bot -> {
-            if (entry.text.isNotBlank()) {
-                GoatBotProseRow(
-                    text = entry.text,
-                    botName = botName,
-                    tone = entry.tone,
-                    proactive = entry.proactive,
-                    position = position,
-                )
-            }
-            if (entry.options.isNotEmpty()) {
-                GoatBotQuestionCard(
-                    entry = entry,
-                    canAnswer = canAnswer && entry.id !in state.answeringMessageIds,
-                    onAnswer = { index -> onAnswer(entry.id, index) },
-                )
-            }
-        }
-        is GoatBotEntry.Approval -> GoatBotApprovalCard(
-            entry = entry,
-            respondingApprovalId = state.respondingApprovalId,
-            closed = entry.request.requestId in state.closedApprovalIds,
-            onRespond = { optionId -> onRespond(entry.request.requestId, optionId) },
-        )
-        is GoatBotEntry.Proposal -> GoatBotProposalCard(
-            proposal = entry.proposal,
-            settled = state.settledProposals[entry.proposal.proposalId],
-            saving = entry.proposal.proposalId in state.savingProposalIds,
-            nowMillis = state.nowMillis,
-            onResolve = { accept -> onResolve(entry.proposal.proposalId, accept) },
-        )
-        is GoatBotEntry.Artifact -> GoatBotArtifactRow(
-            title = entry.displayTitle,
-            version = entry.version,
-            onClick = onOpenArtifact?.let { open -> { open(entry.artifactId, entry.version) } },
-        )
-        is GoatBotEntry.Event -> GoatBotEventRow(entry.text)
     }
 }

@@ -9,7 +9,7 @@ import UIKit
 /// answer" must bring the field above the keyboard. RN's card scrolls its questions in a ScrollView with Submit pinned
 /// under it (PendingUserInputCard.tsx:198-235) and UIKit scrolls the focused input into view; here the card's own scroll
 /// and the card slot scroll to the field and to Submit when the field takes focus. Hosted in UIKit with the keyboard as
-/// a bottom safe-area inset, the composer hidden as it is while a question is pending.
+/// a bottom safe-area inset, with room for the approval feedback composer.
 @MainActor
 final class S8P11CustomAnswerKeyboardIOSTests: XCTestCase {
     func testFocusingTheCustomAnswerBringsItAboveTheKeyboard() async throws {
@@ -18,12 +18,17 @@ final class S8P11CustomAnswerKeyboardIOSTests: XCTestCase {
         await viewModel.load()
         XCTAssertFalse(ThreadPendingRequests.questions(in: viewModel.messages).isEmpty, "the Keychain thread has a question")
         XCTAssertFalse(ThreadPendingRequests.approvals(in: viewModel.messages).isEmpty, "and an approval")
-        let root = ThreadComposerColumn {
+        let root = ThreadComposerColumn(
+            pendingTopReserve: 0,
+            pendingMaxHeight: ThreadPendingRequestsLayout.effectiveMaxHeight(
+                hasSimultaneousCards: ThreadPendingRequestsLayout.hasSimultaneousCards(messages: viewModel.messages)
+            )
+        ) {
             Color.gray.frame(maxWidth: .infinity, maxHeight: .infinity)
         } pending: {
             ThreadPendingRequestsView(viewModel: viewModel)
         } composer: {
-            EmptyView()
+            Color.clear.frame(height: 66)
         }
         let controller = UIHostingController(rootView: root)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
@@ -40,7 +45,7 @@ final class S8P11CustomAnswerKeyboardIOSTests: XCTestCase {
         XCTAssertTrue(field.becomeFirstResponder(), "the field takes focus")
         settle(controller, seconds: 1.2)
         let after = field.convert(field.bounds, to: window)
-        XCTAssertLessThanOrEqual(after.maxY, keyboardTop + 0.5, "focused field \(after) is under the keyboard at \(keyboardTop)")
+        XCTAssertLessThanOrEqual(after.maxY, keyboardTop - 66 + 0.5, "focused field \(after) is under the keyboard at \(keyboardTop)")
         XCTAssertGreaterThanOrEqual(after.minY, 100 - 0.5, "and not under the header")
         #else
         throw XCTSkip("iOS only: UIKit keyboard safe area and focus")

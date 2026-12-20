@@ -5,14 +5,30 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
 import type { ThreadSettingsSessionValue } from "./thread-settings-session";
 
-const ui = vi.hoisted(() => ({ keyboard: 0 }));
+const ui = vi.hoisted(() => ({
+  keyboard: 0,
+  platform: "ios" as "ios" | "android",
+  dockProps: null as Record<string, unknown> | null,
+  listProps: null as Record<string, unknown> | null,
+  listMounts: 0,
+  scrollToOffset: vi.fn(),
+  scrollToIndex: vi.fn(),
+}));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
-  type Props = { children?: ReactNode; accessibilityRole?: string; accessibilityLabel?: string; accessibilityState?: { selected?: boolean; checked?: boolean }; onPress?: () => void; disabled?: boolean };
+  type Props = { children?: ReactNode; accessibilityRole?: string; accessibilityLabel?: string; accessibilityState?: { selected?: boolean; checked?: boolean }; onPress?: () => void; disabled?: boolean } & Record<string, unknown>;
   return {
+    Platform: {
+      get OS() {
+        return ui.platform;
+      },
+    },
     StyleSheet: { hairlineWidth: 0.5 },
     View: ({ children }: Props) => createElement("div", null, children),
-    ScrollView: ({ children }: Props) => createElement("div", { "data-dock": true }, children),
+    ScrollView: ({ children, ...rest }: Props) => {
+      ui.dockProps = rest;
+      return createElement("div", { "data-dock": true }, children);
+    },
     RefreshControl: () => null,
     Pressable: (props: Props) => createElement("button", {
       role: props.accessibilityRole, "aria-label": props.accessibilityLabel,
@@ -24,10 +40,26 @@ vi.mock("react-native", async () => {
   };
 });
 vi.mock("@legendapp/list/react-native", async () => {
-  const { createElement } = await import("react");
+  const { createElement, useEffect, useImperativeHandle } = await import("react");
   return {
-    LegendList: (props: { data: ModelOption[]; renderItem: (info: { item: ModelOption }) => ReactNode; ListHeaderComponent?: ReactNode; ListEmptyComponent?: ReactNode; ListFooterComponent?: ReactNode }) =>
-      createElement("div", { "data-list": true }, props.ListHeaderComponent, props.data.length === 0 ? props.ListEmptyComponent : props.data.map((item) => createElement("div", { key: item.key }, props.renderItem({ item }))), props.ListFooterComponent),
+    LegendList: (props: {
+      ref?: React.Ref<{ scrollToOffset: typeof ui.scrollToOffset; scrollToIndex: typeof ui.scrollToIndex }>;
+      data: ModelOption[];
+      renderItem: (info: { item: ModelOption }) => ReactNode;
+      ListHeaderComponent?: ReactNode;
+      ListEmptyComponent?: ReactNode;
+      ListFooterComponent?: ReactNode;
+    } & Record<string, unknown>) => {
+      ui.listProps = props;
+      useImperativeHandle(props.ref, () => ({
+        scrollToOffset: ui.scrollToOffset,
+        scrollToIndex: ui.scrollToIndex,
+      }));
+      useEffect(() => {
+        ui.listMounts += 1;
+      }, []);
+      return createElement("div", { "data-list": true }, props.ListHeaderComponent, props.data.length === 0 ? props.ListEmptyComponent : props.data.map((item) => createElement("div", { key: item.key }, props.renderItem({ item }))), props.ListFooterComponent);
+    },
   };
 });
 vi.mock("react-native-keyboard-controller", () => ({
@@ -89,6 +121,12 @@ function fakeSession(overrides: Partial<ThreadSettingsSessionValue> = {}): Threa
 
 afterEach(() => {
   ui.keyboard = 0;
+  ui.platform = "ios";
+  ui.dockProps = null;
+  ui.listProps = null;
+  ui.listMounts = 0;
+  ui.scrollToOffset.mockClear();
+  ui.scrollToIndex.mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -187,6 +225,40 @@ it("keeps a bot's inherited model choice at the top and names sub-provider route
     expect(select).toHaveBeenCalledOnce();
     expect(view.onClose).not.toHaveBeenCalled();
     expect(radios[2]?.textContent).toContain("OpenRouter");
+  } finally {
+    await act(() => view.root.unmount());
+  }
+});
+
+it("keeps Android formSheet vertical scroll nested-enabled without RefreshControl or remounting on tab switch", async () => {
+  ui.platform = "android";
+  const view = await render(fakeSession());
+  try {
+    expect(ui.dockProps?.nestedScrollEnabled).toBe(false);
+    expect(ui.listProps?.nestedScrollEnabled).toBe(true);
+    expect(ui.listProps?.refreshControl).toBeUndefined();
+    expect(ui.listMounts).toBe(1);
+
+    // Switching provider tabs must reuse the same LegendList so Android BottomSheetBehavior
+    // does not lose its nestedScrollingChildRef to a detached ScrollView.
+    session.current = fakeSession({ providerFilter: "claudeAgent" });
+    await act(() =>
+      view.root.render(
+        <ThreadSettingsModelStage height={675} onCollapse={view.onCollapse} onClose={view.onClose} />,
+      ),
+    );
+    expect(ui.listMounts).toBe(1);
+    expect(ui.scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false });
+  } finally {
+    await act(() => view.root.unmount());
+  }
+});
+
+it("keeps pull-to-refresh enabled on iOS", async () => {
+  ui.platform = "ios";
+  const view = await render(fakeSession());
+  try {
+    expect(ui.listProps?.refreshControl).toBeDefined();
   } finally {
     await act(() => view.root.unmount());
   }

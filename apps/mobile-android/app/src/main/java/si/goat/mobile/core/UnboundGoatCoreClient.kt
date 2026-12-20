@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.update
 class UnboundGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.fromBuildConfig(),
     private val unboundReason: String = DEFAULT_UNBOUND_REASON,
+    private val preferencesStore: AppPreferencesStore? = null,
 ) : GoatCoreClient {
 
     private val _workspace = MutableStateFlow(
@@ -23,7 +24,7 @@ class UnboundGoatCoreClient(
             bots = emptyList(),
             threads = emptyList(),
             inboxItems = emptyList(),
-            librarySections = DEFAULT_LIBRARY_SECTIONS,
+            librarySections = emptyList(),
             hosts = emptyList(),
             cacheSummary = ClientCacheSummary(
                 volatileBytes = 0L,
@@ -35,12 +36,15 @@ class UnboundGoatCoreClient(
     )
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
 
+    override val supportsNewTaskCatalog: Boolean = false
+
     private val _pairingState = MutableStateFlow<PairingState>(
         PairingState.Unbound(unboundReason),
     )
     override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
 
-    private val _preferences = MutableStateFlow(AppPreferences())
+    private val preferencesLock = Any()
+    private val _preferences = MutableStateFlow(preferencesStore?.load() ?: AppPreferences())
     override val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
 
     private val emptyThread = MutableStateFlow<ThreadDetailSnapshot?>(null).asStateFlow()
@@ -71,16 +75,6 @@ class UnboundGoatCoreClient(
 
     override suspend fun removeHost(hostId: String): CoreActionResult =
         CoreActionResult.Unavailable(unboundReason)
-
-    override suspend fun launchBotQuickPrompt(
-        botId: String,
-        prompt: String,
-    ): Pair<CoreActionResult, String?> {
-        if (prompt.isBlank()) {
-            return CoreActionResult.Rejected("Enter a prompt to launch this bot.") to null
-        }
-        return CoreActionResult.Unavailable(unboundReason) to null
-    }
 
     override suspend fun createThread(
         title: String?,
@@ -145,6 +139,11 @@ class UnboundGoatCoreClient(
         selection: ComposerSelection,
     ): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
 
+    override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
+    override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
+    override suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
+    override suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> = CoreActionResult.Unavailable(unboundReason) to null
+    override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
     override suspend fun respondToInlineApproval(
         threadId: String,
         approvalId: String,
@@ -155,8 +154,9 @@ class UnboundGoatCoreClient(
         threadId: String,
         askId: String,
         answer: String,
+        attachments: List<ComposerAttachment>,
     ): CoreActionResult {
-        if (answer.isBlank()) {
+        if (answer.isBlank() && attachments.isEmpty()) {
             return CoreActionResult.Rejected("Select or type an answer first.")
         }
         return CoreActionResult.Unavailable(unboundReason)
@@ -172,36 +172,42 @@ class UnboundGoatCoreClient(
         CoreActionResult.Accepted
 
     override suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult {
-        _preferences.update { it.copy(themeMode = mode) }
+        updatePreferences { it.copy(themeMode = mode) }
         return CoreActionResult.Accepted
     }
 
+    @Deprecated(
+        message = "Routes only to the active appearance; use setThemeIdForAppearance(darkTheme, themeId) so Light and Dark themes are updated independently.",
+        replaceWith = ReplaceWith("setThemeIdForAppearance(darkTheme, themeId)"),
+    )
+    @Suppress("DEPRECATION")
     override suspend fun setThemeId(themeId: String): CoreActionResult {
-        val normalized = AppPreferences.normalizeThemeId(themeId)
-        _preferences.update {
-            it.copy(
-                themeId = normalized,
-                dynamicColorEnabled = normalized == AppPreferences.MATERIAL_YOU_THEME_ID,
-            )
-        }
+        val systemDark = preferencesStore?.isSystemDarkTheme() == true
+        updatePreferences { it.withThemeId(themeId, systemDarkTheme = systemDark) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult {
+        updatePreferences { it.withThemeIdForAppearance(darkTheme, themeId) }
         return CoreActionResult.Accepted
     }
 
     override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-        _preferences.update { current ->
-            val nextThemeId = when {
-                enabled -> AppPreferences.MATERIAL_YOU_THEME_ID
-                current.themeId == AppPreferences.MATERIAL_YOU_THEME_ID -> AppPreferences.DEFAULT_THEME_ID
-                else -> current.themeId
-            }
-            current.copy(themeId = nextThemeId, dynamicColorEnabled = enabled)
-        }
+        updatePreferences { it.withDynamicColorEnabled(enabled) }
         return CoreActionResult.Accepted
     }
 
     override suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode): CoreActionResult {
-        _preferences.update { it.copy(notificationPrivacy = mode) }
+        updatePreferences { it.copy(notificationPrivacy = mode) }
         return CoreActionResult.Accepted
+    }
+
+    private fun updatePreferences(transform: (AppPreferences) -> AppPreferences) {
+        synchronized(preferencesLock) {
+            val next = transform(_preferences.value)
+            _preferences.value = next
+            preferencesStore?.save(next)
+        }
     }
 
     override suspend fun clearVolatileCache(): CoreActionResult {
@@ -308,43 +314,6 @@ class UnboundGoatCoreClient(
         const val DEFAULT_UNBOUND_REASON =
             "Rust client core (M1-INT) is not linked into this scaffold build yet."
 
-        val DEFAULT_LIBRARY_SECTIONS: List<LibrarySectionSummary> = listOf(
-            LibrarySectionSummary(
-                id = LibrarySectionId.NOTES,
-                title = "Notes",
-                subtitle = "Shared project notes and drafts",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.ARTIFACTS,
-                title = "Artifacts",
-                subtitle = "Saved reports, diagrams, and previews",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.PULL_REQUESTS,
-                title = "Pull Requests",
-                subtitle = "Open reviews and merge checks",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.MEDIA_STUDIO,
-                title = "Media Studio",
-                subtitle = "Generated images and captures",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.USAGE,
-                title = "Usage",
-                subtitle = "Provider quotas and token ledger",
-                itemCount = null,
-            ),
-            LibrarySectionSummary(
-                id = LibrarySectionId.ARCHIVE,
-                title = "Archive",
-                subtitle = "Archived threads across environments",
-                itemCount = null,
-            ),
-        )
+
     }
 }

@@ -37,7 +37,20 @@ struct SettingsBotHomePage: View {
                         SettingsBotModelsHost(makeModel: { models(id) }).id(id)
                     }
                 } else {
-                    Text(snapshot.targets.isEmpty ? "Pair a machine to choose where GOAT Bot runs." : "Update GOAT on your computer to choose where GOAT Bot runs.")
+                    let alternatives = SettingsBotHomeModel.offlineSwitchTargets(snapshot)
+                    if alternatives.isEmpty {
+                        Text(snapshot.targets.isEmpty ? "Pair a machine to choose where GOAT Bot runs." : "Update GOAT on your computer to choose where GOAT Bot runs.")
+                    } else {
+                        Section("Switch computer") {
+                            Text("The current computer is offline. Choose where this device's GOAT Bot should answer.")
+                            ForEach(alternatives) { target in
+                                Button(target.label) {
+                                    preferences.switchGoatBotComputer(to: target.id, homeSupported: snapshot.supported)
+                                    Task { await model.refresh() }
+                                }
+                            }
+                        }
+                    }
                 }
                 if let id = snapshot.resolvedProactiveTargetID, let proactive = model.proactive {
                     SettingsBotProactiveHost(makeModel: { proactive(id) }).id(id)
@@ -70,60 +83,53 @@ struct SettingsBotChannelsPage: View {
     @State private var authorization = SettingsChannelAuthorization()
     @Bindable var model: SettingsBotChannelsModel
     var callbackScheme: String = "goat2"
+
     var body: some View {
-        List {
-            if let notice = model.notice {
-                Section { Text(notice); if model.canRetry { Button("Try again") { Task { await model.refresh() } } } }
-            }
-            if case let .legacySlack(state) = model.snapshot {
-                SettingsLegacySlackSections(model: model, state: state)
-            }
-            if case let .available(computer, connections) = model.snapshot {
-                Section {
-                    Text(computer)
-                    Text(connections.filter { $0.status == "connected" }.count == 1 ? "1 connected channel" : "\(connections.filter { $0.status == "connected" }.count) connected channels")
-                    Button("Refresh") { Task { await model.refresh() } }
-                    Picker("Platform", selection: $model.filter) {
-                        Text("All").tag(Optional<SettingsBotChannelPlatform>.none)
-                        ForEach(model.platforms, id: \.self) { Text($0.label).tag(Optional($0)) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let notice = model.notice {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(notice)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if model.canRetry {
+                            Button {
+                                Task { await model.refresh() }
+                            } label: {
+                                SettingsOutlinedPillLabel(title: "Try again")
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                ForEach(model.platforms.filter { model.filter == nil || model.filter == $0 }, id: \.self) { platform in
-                    Section(platform.label) {
-                        HStack {
-                            if let glyph = GoatChannelKind(rawValue: platform.rawValue) { GoatChannelGlyph(channel: glyph, size: 20) }
-                            Text(SettingsChannelPresentation.subtitle(platform)).font(.footnote)
-                        }
-                        if platform == .discord {
-                            Text("From your GOAT conversations, the bot can list channels, look up members, read channels and threads, and send messages. Member lists need Server Members Intent; message text needs Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). People writing in Discord cannot use these tools.").font(.footnote)
-                        }
-                        if model.canConnect(platform) {
-                            Button(SettingsChannelPresentation.connectLabel(platform, count: connections.filter { $0.platform == platform }.count)) { Task { await model.connect(platform) } }.disabled(model.isConnecting(platform))
-                        } else {
-                            Text("Sign-in is not available for this app build. Use the production app or configure a custom bot.").font(.footnote)
-                        }
-                        if model.shouldRefreshAfterConnect(platform) {
-                            Button("Refresh") { Task { await model.refresh() } }
-                        }
-                        if let error = model.connectFailure(platform) { Text(error) }
-                        if let feedback = model.connectFeedback(platform) { Text(feedback) }
-                        ForEach(connections.filter { $0.platform == platform }) { connection in
-                            SettingsChannelConnectionRow(model: model, platform: platform, connection: connection)
-                        }
-                        SettingsChannelCustomBot(model: model, platform: platform, connections: connections.filter { $0.platform == platform })
-                        if let error = model.configurationFailure(platform) { Text(error) }
-                        if let feedback = model.configurationFeedback(platform) { Text(feedback) }
-                        Text("Disconnect and Remove stay in the GOAT desktop app on \(computer): Settings › Channels.").font(.footnote)
+
+                if case let .legacySlack(state) = model.snapshot {
+                    SettingsLegacySlackSections(model: model, state: state)
+                }
+
+                if case let .available(computer, connections) = model.snapshot {
+                    hostHeader(computer: computer, connections: connections)
+                    SettingsChannelPlatformPills(platforms: model.platforms, selection: model.filter) { model.filter = $0 }
+                    ForEach(model.platforms.filter { model.filter == nil || model.filter == $0 }, id: \.self) { platform in
+                        platformCard(
+                            platform: platform,
+                            computer: computer,
+                            connections: connections.filter { $0.platform == platform }
+                        )
                     }
                 }
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 32)
         }
+        .background(palette.sheet.color)
         #if os(iOS)
-        .listStyle(.insetGrouped)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .navigationTitle("Channels")
-        // Neutral ink for buttons and switches, as the other Settings pages (RN ThemedSwitch, mobileTheme.ts:447).
         .tint(palette.primary.color)
         .task {
             model.setAuthorizationHandlers(authorize: { try await authorization.authorize($0, callbackScheme: callbackScheme) }, openTelegram: { url in
@@ -135,6 +141,126 @@ struct SettingsBotChannelsPage: View {
             await model.refresh()
         }
     }
+
+    private func hostHeader(computer: String, connections: [SettingsBotChannelConnection]) -> some View {
+        let connectedCount = connections.filter { $0.status == "connected" }.count
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(computer)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(palette.foreground.color)
+                Text(connectedCount == 1 ? "1 connected channel" : "\(connectedCount) connected channels")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+            Spacer(minLength: 8)
+            Button {
+                Task { await model.refresh() }
+            } label: {
+                SettingsOutlinedPillLabel(title: "Refresh")
+            }
+            .buttonStyle(.plain)
+            .disabled(model.loading)
+        }
+    }
+
+    private func platformCard(
+        platform: SettingsBotChannelPlatform,
+        computer: String,
+        connections: [SettingsBotChannelConnection]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                if let glyph = GoatChannelKind(rawValue: platform.rawValue) {
+                    GoatChannelGlyph(channel: glyph, size: 20, renderingMode: .brand)
+                        .padding(.top, 2)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(platform.label)
+                        .font(.headline)
+                        .foregroundStyle(palette.foreground.color)
+                    Text(SettingsChannelPresentation.subtitle(platform))
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if platform == .discord {
+                Text("From your GOAT conversations, the bot can list channels, look up members, read channels and threads, and send messages. Member lists need Server Members Intent; message text needs Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). People writing in Discord cannot use these tools.")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if model.canConnect(platform) {
+                SettingsWrapFlowLayout(spacing: 8, lineSpacing: 8) {
+                    Button {
+                        Task { await model.connect(platform) }
+                    } label: {
+                        SettingsPrimaryPillLabel(
+                            title: model.connectButtonTitle(platform, count: connections.count)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.isConnecting(platform))
+                    .opacity(model.isConnecting(platform) ? 0.6 : 1)
+
+                    if model.shouldRefreshAfterConnect(platform) {
+                        Button {
+                            Task { await model.refresh() }
+                        } label: {
+                            SettingsOutlinedPillLabel(title: "Refresh")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            } else {
+                Text("Sign-in is not available for this app build. Use the production app or configure a custom bot.")
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let error = model.connectFailure(platform) {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(palette.danger.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let feedback = model.connectFeedback(platform) {
+                Text(feedback)
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ForEach(connections) { connection in
+                SettingsChannelConnectionRow(model: model, platform: platform, connection: connection)
+            }
+
+            SettingsChannelCustomBot(model: model, platform: platform, connections: connections)
+
+            if let error = model.configurationFailure(platform) {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(palette.danger.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let feedback = model.configurationFeedback(platform) {
+                Text(feedback)
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text("Disconnect and Remove stay in the GOAT desktop app on \(computer): Settings › Channels.")
+                .font(.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .settingsPanelCard(palette)
+    }
 }
 
 /// SettingsConnectorsRouteScreen.tsx:498-613.
@@ -143,30 +269,57 @@ struct SettingsBotConnectorsPage: View {
     @Environment(\.openURL) private var openURL
     @Bindable var model: SettingsBotConnectorsModel
     var body: some View {
-        List {
-            if let error = model.error {
-                Section {
-                    Text(error)
-                    if !model.showsLoadedContent { Button("Try again") { Task { await model.refresh() } } }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let error = model.error {
+                    if model.showsLoadedContent {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(palette.danger.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .settingsPanelCard(palette, radius: 12, padding: 12)
+                    } else {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(error)
+                                .font(.subheadline)
+                                .foregroundStyle(palette.danger.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button {
+                                Task { await model.refresh() }
+                            } label: {
+                                SettingsOutlinedPillLabel(title: "Try again")
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                if let snapshot = model.snapshot {
+                    switch snapshot {
+                    case .noComputer:
+                        Text("Pair a computer to manage personal connectors, OAuth sign-in, and standing grants.")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    case let .available(connectors):
+                        SettingsConnectorDetails(model: model, connectors: connectors, bots: [], grants: [], approvals: [], builtIns: [])
+                    case let .detailed(connectors, bots, grants, approvals, builtIns):
+                        SettingsConnectorDetails(model: model, connectors: connectors, bots: bots, grants: grants, approvals: approvals, builtIns: builtIns)
+                    }
+                } else if model.error == nil {
+                    Text("Loading connectors...")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
                 }
             }
-            if let snapshot = model.snapshot {
-                switch snapshot {
-                case .noComputer:
-                    Text("Pair a computer to manage personal connectors, OAuth sign-in, and standing grants.")
-                case let .available(connectors):
-                    SettingsConnectorDetails(model: model, connectors: connectors, bots: [], grants: [], approvals: [], builtIns: [])
-                case let .detailed(connectors, bots, grants, approvals, builtIns):
-                    SettingsConnectorDetails(model: model, connectors: connectors, bots: bots, grants: grants, approvals: approvals, builtIns: builtIns)
-                }
-            } else if model.error == nil { ProgressView() }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 32)
         }
+        .background(palette.sheet.color)
         #if os(iOS)
-        .listStyle(.insetGrouped)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .navigationTitle("Connectors")
-        // Neutral ink for buttons and switches, as the other Settings pages (RN ThemedSwitch, mobileTheme.ts:447).
         .tint(palette.primary.color)
         .onOpenURL { url in Task { await model.handleOAuthReturn(url) } }
         .task {

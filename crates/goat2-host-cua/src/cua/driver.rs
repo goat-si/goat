@@ -117,6 +117,7 @@ const PASSED_ENV: &[&str] = &[
     "GNOME_SHELL_SESSION_MODE",
     "AT_SPI_BUS_ADDRESS",
     "NIRI_SOCKET",
+    "UMBRIEL_SOCKET",
     "QT_ACCESSIBILITY",
     "GTK_MODULES",
 ];

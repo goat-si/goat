@@ -1,9 +1,62 @@
 import Foundation
+
+extension UniFFINativeClientBridge {
+    /// Extracts the host's user-facing `error.message` from a failed `command_result` or
+    /// request-correlated `error` frame before Rust FFI collapses it to a numeric code.
+    static func extractRpcErrorMessage(from rawJSON: String) -> (requestID: String, message: String)? {
+        guard rawJSON.contains("\"command_result\"") || rawJSON.contains("\"error\"") else {
+            return nil
+        }
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
+              let frameType = root["type"] as? String,
+              let reqID = (root["reqId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !reqID.isEmpty else {
+            return nil
+        }
+        if frameType == "command_result" {
+            guard (root["ok"] as? Bool) == false,
+                  let errObj = root["error"] as? [String: Any],
+                  let msg = (errObj["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !msg.isEmpty else {
+                return nil
+            }
+            return (reqID, msg)
+        }
+        if frameType == "error" {
+            guard let msg = (root["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !msg.isEmpty else {
+                return nil
+            }
+            return (reqID, msg)
+        }
+        return nil
+    }
+
+    static func resolveRpcErrorMessage(
+        ok: Bool,
+        resultJSON: String?,
+        cachedMessage: String?,
+        errorCode: String?
+    ) -> String? {
+        guard !ok else { return nil }
+        if let cached = cachedMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !cached.isEmpty {
+            return cached
+        }
+        if let resultJSON = resultJSON?.trimmingCharacters(in: .whitespacesAndNewlines), !resultJSON.isEmpty {
+            return resultJSON
+        }
+        return errorCode.map { "RPC error \($0)" } ?? "RPC request failed"
+    }
+}
+
 #if canImport(GoatClientCore)
 import GoatClientCore
 
 extension UniFFINativeClientBridge {
-    static func mapChangeBatch(_ batch: FfiNativeChangeBatch) -> (
+    static func mapChangeBatch(
+        _ batch: FfiNativeChangeBatch,
+        consumeRpcErrorMessage: ((String) -> String?)? = nil
+    ) -> (
         changes: [NativeClientChange],
         rpcResponseCount: UInt64,
         socketUpdates: [(environmentID: String, socketID: String, epoch: UInt64?)]
@@ -26,7 +79,13 @@ extension UniFFINativeClientBridge {
             case .rpcResponseReceived(let envID, let reqID, _, let ok, let resultJSON, let errorCode, _):
                 rpcResponses &+= 1
                 let codeString = errorCode.map { String($0) }
-                let errMsg = ok ? nil : (resultJSON ?? codeString.map { "RPC error \($0)" } ?? "RPC request failed")
+                let cachedMsg = ok ? nil : consumeRpcErrorMessage?(reqID)
+                let errMsg = Self.resolveRpcErrorMessage(
+                    ok: ok,
+                    resultJSON: resultJSON,
+                    cachedMessage: cachedMsg,
+                    errorCode: codeString
+                )
                 mapped.append(.rpcResponseReceived(
                     environmentID: envID,
                     requestID: reqID,
@@ -141,7 +200,8 @@ extension UniFFINativeClientBridge {
             payloadJSON: entry.payloadJson,
             status: outboxStatusLabel(entry.status),
             lastError: entry.lastError,
-            createdAtMs: entry.createdAtMs
+            createdAtMs: entry.createdAtMs,
+            attachmentPathCount: entry.attachmentPaths.count
         )
     }
 

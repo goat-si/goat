@@ -2728,3 +2728,166 @@ fn display_parent_preserves_absent_root_and_nested_card_states() {
         );
     }
 }
+
+#[tokio::test]
+async fn restore_deleted_channel_and_unlinked_bot_threads_never_pollutes_chat_tabs() {
+    use goat2_contracts::{
+        BotFace, BotRole, EngineConfig, FollowUpMode, ModelSelection, ParentRef,
+        ProviderInstanceId, RuntimeMode, ThreadCreated, ThreadKind,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(tmp.path()).unwrap();
+    let mut opts = crate::core::HostOptions::new(
+        tmp.path().to_path_buf(),
+        1,
+        "t".into(),
+        tmp.path().display().to_string(),
+    );
+    opts.soft_delete_receipts = Some(true);
+    let host = crate::core::Host::open(
+        opts,
+        std::sync::Arc::new(store),
+        std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(tmp.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    let selection = ModelSelection {
+        instance_id: ProviderInstanceId::new("codex"),
+        model: "gpt-5".into(),
+        options: None,
+    };
+    let bot = crate::bot::registry::create_bot(
+        &host,
+        "Ops".into(),
+        "Ops bot".into(),
+        BotFace {
+            shape: "circle".into(),
+            color: "#225588".into(),
+            goat: false,
+            image_url: None,
+            image_crop: None,
+        },
+        selection.clone(),
+        BotRole::Member,
+    )
+    .unwrap();
+
+    let mk_engine = || EngineConfig {
+        provider_instance_id: selection.instance_id.clone(),
+        model_selection: selection.clone(),
+        runtime_mode: RuntimeMode::FullAccess,
+        interaction_mode: None,
+        cwd: tmp.path().display().to_string(),
+    };
+
+    // 1. Linked external channel thread (ThreadKind::Bot + bot_id + parent, NOT a chat tab).
+    let channel_id = ThreadId::new("thr_slack_C123_1");
+    host.create(
+        &channel_id,
+        ThreadCreated {
+            kind: ThreadKind::Bot,
+            title: "Slack #ops".into(),
+            project_id: None,
+            bot_id: Some(bot.bot_id.clone()),
+            parent: Some(ParentRef::escalation_only(
+                bot.session_thread_id.clone(),
+                goat2_contracts::ItemId::new("channel-parent"),
+            )),
+            launched_by: None,
+            side_chat_of: None,
+            workspace: None,
+            engine: mk_engine(),
+            follow_up_mode: FollowUpMode::Followup,
+            capability_ceiling: None,
+            forked_from: None,
+            engine_ref: None,
+            client_request_id: None,
+            request_hash: None,
+            bot_work_kind: None,
+        },
+    )
+    .unwrap();
+
+    // 2. Unlinked external channel thread (ThreadKind::Bot with bot_id: None).
+    let unlinked_id = ThreadId::new("thr_slack_unlinked_U999");
+    host.create(
+        &unlinked_id,
+        ThreadCreated {
+            kind: ThreadKind::Bot,
+            title: "Slack unlinked".into(),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            workspace: None,
+            engine: mk_engine(),
+            follow_up_mode: FollowUpMode::Followup,
+            capability_ceiling: None,
+            forked_from: None,
+            engine_ref: None,
+            client_request_id: None,
+            request_hash: None,
+            bot_work_kind: None,
+        },
+    )
+    .unwrap();
+
+    // 3. Regular non-bot thread for contrast in receipt_targets_bot_thread.
+    let regular_id = ThreadId::new("thr_regular_1");
+    host.create(
+        &regular_id,
+        ThreadCreated {
+            kind: ThreadKind::User,
+            title: "Regular".into(),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            workspace: None,
+            engine: mk_engine(),
+            follow_up_mode: FollowUpMode::Followup,
+            capability_ceiling: None,
+            forked_from: None,
+            engine_ref: None,
+            client_request_id: None,
+            request_hash: None,
+            bot_work_kind: None,
+        },
+    )
+    .unwrap();
+
+    let chan_receipt = host.delete_thread_with_receipt(&channel_id).await.unwrap();
+    let unlinked_receipt = host.delete_thread_with_receipt(&unlinked_id).await.unwrap();
+    let regular_receipt = host.delete_thread_with_receipt(&regular_id).await.unwrap();
+
+    assert!(host.receipt_targets_bot_thread(&chan_receipt.receipt_id));
+    assert!(host.receipt_targets_bot_thread(&unlinked_receipt.receipt_id));
+    assert!(!host.receipt_targets_bot_thread(&regular_receipt.receipt_id));
+
+    // Even with a 0-tab cap, restoring a channel thread and an unlinked bot thread succeeds and
+    // NEVER inserts either into bot.chat_tabs.
+    let restored_chan = host
+        .restore_deleted_thread_with_bot_tab_cap(&chan_receipt.receipt_id, 0)
+        .await
+        .expect("channel thread restores cleanly");
+    assert_eq!(restored_chan.id, channel_id);
+    let restored_unlinked = host
+        .restore_deleted_thread_with_bot_tab_cap(&unlinked_receipt.receipt_id, 0)
+        .await
+        .expect("unlinked channel thread restores cleanly");
+    assert_eq!(restored_unlinked.id, unlinked_id);
+
+    let after = host.bot(&bot.bot_id).unwrap();
+    assert!(
+        after.chat_tabs.is_empty(),
+        "channel threads must never be pushed into bot.chat_tabs"
+    );
+    assert!(!after.owns_chat(&channel_id));
+    assert!(!after.owns_chat(&unlinked_id));
+    host.shutdown().await;
+}

@@ -258,7 +258,7 @@ pub async fn reply_with_peers(
         Ok(results) => HostFrame::command_ok(
             req_id,
             CommandValue {
-                search_threads: Some(results_wire(results)),
+                search_threads: Some(Box::new(results_wire(results))),
                 ..Default::default()
             },
         ),

@@ -332,6 +332,19 @@
     <string name="notifications_bypass_quiet_hours">需处理请求不受免打扰限制</string>
     <string name="notifications_delivery_quiet_hours">推送与免打扰时段</string>
     <string name="notifications_empty">暂无通知</string>
+    <string name="notifications_lock_screen_hide_title">在锁定屏幕上隐藏消息内容</string>
+    <string name="notifications_lock_screen_hide_detail">此设备上的提醒只显示 GOAT 和更新类型。关闭后会显示会话名称和消息预览。</string>
+    <string name="notifications_agent_alerts_title">来自智能体的提醒</string>
+    <string name="notifications_agent_scope_all">所有智能体</string>
+    <string name="notifications_agent_scope_all_detail">你的会话、你的机器人，以及他人与你共享的智能体。</string>
+    <string name="notifications_agent_scope_owned">仅我的智能体</string>
+    <string name="notifications_agent_scope_owned_detail">仅你自己的会话和你自己的机器人。</string>
+    <string name="notifications_agent_scope_update_host">请更新这台电脑，以选择哪些智能体可以提醒你。</string>
+    <string name="notifications_generic_bot_reply">机器人有新回复</string>
+    <string name="notifications_generic_needs_attention">需要你处理</string>
+    <string name="notifications_generic_turn_finished">任务已完成</string>
+    <string name="notifications_generic_turn_failed">任务失败</string>
+    <string name="settings_host_setting_not_saved">电脑未能保存该设置。</string>
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">诊断</string>
@@ -389,4 +402,29 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">Webhook 签名密钥</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">此密钥不会再次显示。请立即复制。</string>
+    <string name="scheduled_tasks_copy_secret">复制密钥</string>
+    <string name="scheduled_tasks_rotate_signing_secret">轮换签名密钥</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">要轮换签名密钥吗？</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">使用当前密钥的发送方会立即被拒绝。</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">无法轮换签名密钥</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">此轮换已完成。请再次轮换以获取新密钥。</string>
+    <string name="scheduled_tasks_fixed_context_note">使用绑定线程的模型和文件夹运行，或在项目文件夹中使用这台电脑的默认模型运行。</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">此主机支持轮换此 Webhook 的 URL，但不支持编辑其计划。</string>
+    <string name="goat_bot_routine_delete_title">删除例程？</string>
+    <string name="goat_bot_routine_delete_failed">无法删除此例程：%1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">可在“编辑”中轮换签名密钥。</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">准备中</string>
+    <string name="genui_dismissed">已关闭</string>
+    <string name="genui_restore">恢复</string>
+    <string name="genui_dismiss">忽略</string>
+    <string name="genui_copied">已复制</string>
+    <string name="genui_copy">复制</string>
+    <string name="genui_reset">重置</string>
+    <string name="genui_show">显示</string>
+    <string name="genui_hide">隐藏</string>
 </resources>

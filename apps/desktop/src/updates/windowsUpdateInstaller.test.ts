@@ -675,7 +675,8 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     assert.ok(list, "the sidecars are named by their path in the install folder");
     const owned = [...(list[1] ?? "").matchAll(/'([^']+)'/gu)].map((match) => match[1]).sort();
     // Everything GOAT itself starts from resources\bin that can outlive the app (scripts/release/package-platform-release.ts
-    // stages them there): the host and its screen cells and MCP bridges, goat2-pen, cua-driver and the two helpers it
+    // stages them there): the host and its screen cells and MCP bridges, goat2-pen and goat2-pen-rust (whichever Pen the
+    // Labs switch selects), cua-driver and the two helpers it
     // starts, herdr-core (hc.exe: its core and every holder run that file) and the console host its holders start. The
     // CLI a person runs (goat2.exe) is not GOAT's to end.
     assert.deepEqual(owned, [
@@ -685,6 +686,7 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
       "resources\\bin\\cua-driver.exe",
       "resources\\bin\\goat2-acp-mcp-bridge.exe",
       "resources\\bin\\goat2-host.exe",
+      "resources\\bin\\goat2-pen-rust.exe",
       "resources\\bin\\goat2-pen.exe",
       "resources\\bin\\goat2-screen-cell.exe",
       "resources\\bin\\hc.exe",

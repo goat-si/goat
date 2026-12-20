@@ -11,6 +11,10 @@ import UIKit
 final class S8P11FeedTapTextInputIOSTests: XCTestCase {
     func testATapOnATextInputOverTheFeedIsNotAFeedTap() throws {
         #if canImport(UIKit)
+        let bar = UINavigationBar()
+        let action = UIButton()
+        bar.addSubview(action)
+        XCTAssertTrue(ThreadFeedTapRecognizer.ignoresTouch(on: action), "a navigation action never belongs to the feed")
         let field = UITextField()
         XCTAssertTrue(ThreadFeedTapRecognizer.ignoresTouch(on: field), "a text field (the find bar's)")
         let search = UISearchTextField()

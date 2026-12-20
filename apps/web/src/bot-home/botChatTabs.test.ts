@@ -57,4 +57,23 @@ describe("bot chat tabs (#4246)", () => {
     rememberBotChat("writer", null);
     expect(rememberedBotChat("writer")).toBeNull();
   });
+
+  it("handles more than 32 open and closed chat tabs without truncation", () => {
+    const many = {
+      ...legacy,
+      chatTabs: [
+        ...Array.from({ length: 40 }, (_, i) => ({ threadId: `t-open-${i}` })),
+        ...Array.from({ length: 40 }, (_, i) => ({ threadId: `t-closed-${i}`, closedAt: `2026-12-20T00:${String(i).padStart(2, "0")}:00Z` })),
+      ],
+    };
+    const open = openBotChats(many);
+    expect(open).toHaveLength(41);
+    expect(open[0]).toBe("t-s");
+    expect(open[40]).toBe("t-open-39");
+    expect(hasClosedBotChat(many)).toBe(true);
+    expect(botChatTabRows(many, {})).toHaveLength(41);
+    expect(adjacentBotChat(many, "t-open-39", 1)).toBe("t-s");
+    expect(adjacentBotChat(many, "t-s", -1)).toBe("t-open-39");
+    expect(chatAfterClose(many, "t-open-39", "t-open-39")).toBe("t-open-38");
+  });
 });

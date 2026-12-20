@@ -37,11 +37,27 @@ public enum ThreadProjectLabel {
 
 /// A project the filter offers: keyed by project id, shown by its folder label.
 public struct ThreadProjectOption: Hashable, Sendable {
+    /// Sentinel filter key for scratch / no-project threads (RN `No project` filter menu option).
+    public static let noProjectKey = "__goat_no_project__"
+
     public let key: String
     public let label: String
+
+    public init(key: String, label: String) {
+        self.key = key
+        self.label = label
+    }
 }
 
 extension ThreadSummary {
+    /// True when the thread belongs to RN's scratch ("No project") bucket rather than a named project.
+    public var isScratchProject: Bool {
+        if projectID == newTaskNoProjectStartLocationID { return true }
+        if projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines) == "No project" { return true }
+        let hasWorkspaceRoot = projectWorkspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        return projectID.isEmpty && projectName.isEmpty && !hasWorkspaceRoot
+    }
+
     /// The filter key: environment and project id as RN keys a project (`threadListV2.ts:476-500`), or the older
     /// project name when a client sends no id.
     public var projectKey: String { projectID.isEmpty ? projectName : "\(machineID):\(projectID)" }

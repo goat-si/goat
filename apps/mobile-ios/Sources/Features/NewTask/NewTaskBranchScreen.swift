@@ -55,8 +55,6 @@ public struct NewTaskBranchScreen: View {
     public var body: some View {
         ScrollView {
             VStack(spacing: GoatTokens.Layout.sectionSpacing) {
-                searchField
-
                 if model.showsStartFromRemote {
                     startFromRemoteCard
                 }
@@ -88,7 +86,7 @@ public struct NewTaskBranchScreen: View {
                 }
             }
             .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-            .padding(.top, 12)
+            .padding(.top, 16)
             .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
@@ -96,6 +94,12 @@ public struct NewTaskBranchScreen: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            searchField
+                .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+        }
         .background(palette.sheet.color.ignoresSafeArea())
         .background {
             #if os(iOS)
@@ -180,18 +184,19 @@ public struct NewTaskBranchScreen: View {
                 .accessibilityLabel("Clear branch search")
             }
         }
-        .padding(.leading, 12)
-        .padding(.trailing, showsClear ? 2 : 12)
+        .padding(.leading, 14)
+        .padding(.trailing, showsClear ? 4 : 14)
         .frame(minHeight: GoatChromeMetrics.minimumTouchTarget)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(style.background.color)
+            Capsule()
+                .fill(palette.card.color)
+                .shadow(color: Color.black.opacity(palette.screen.relativeLuminance < 0.18 ? 0.30 : 0.06), radius: 10, x: 0, y: 4)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            Capsule()
                 .strokeBorder(style.border.color, lineWidth: GoatTokens.Layout.borderWidth)
         )
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(Capsule())
         .onTapGesture {
             if !model.isCheckingOut {
                 isSearchFocused = true
@@ -212,7 +217,7 @@ public struct NewTaskBranchScreen: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .frame(minHeight: 52)
-        .background(palette.groupedCard.color)
+        .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
     }
 
@@ -235,7 +240,7 @@ public struct NewTaskBranchScreen: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-        .background(palette.groupedCard.color)
+        .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
         .accessibilityElement(children: .combine)
     }
@@ -259,7 +264,7 @@ public struct NewTaskBranchScreen: View {
                     }
             }
         }
-        .background(palette.groupedCard.color)
+        .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
     }
 

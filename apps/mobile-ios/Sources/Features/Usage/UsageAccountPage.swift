@@ -159,6 +159,7 @@ final class UsageAccountViewModel {
 }
 
 struct UsageAccountPage: View {
+    @Environment(\.goatPalette) private var palette
     @State var model: UsageAccountViewModel
     var body: some View {
         // Freshness and countdowns move with the minute, as RN useNowMinuteMs (UsageLimitsSection.tsx:323).
@@ -176,22 +177,71 @@ struct UsageAccountPage: View {
                                    onRedeem: { Task { await model.redeemCredit() } })
             } else if model.loading {
                 ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(palette.screen.color)
             } else if let error = model.error {
-                ContentUnavailableView("Couldn't load account", systemImage: "exclamationmark.triangle", description: Text(error))
+                ScrollView {
+                    Text(error)
+                        .font(GoatTokens.Typography.body)
+                        .foregroundStyle(palette.danger.color)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 48)
+                }
+                .background(palette.screen.color)
             } else {
-                ContentUnavailableView("This account is no longer reporting limits on the selected environments.", systemImage: "person.crop.circle")
+                ScrollView {
+                    Text("This account is no longer reporting limits on the selected environments.")
+                        .font(GoatTokens.Typography.body)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 48)
+                }
+                .background(palette.screen.color)
             }
         }
         .navigationTitle("Account")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .task { await model.refresh() }
         .refreshable { await model.refresh() }
     }
 }
 
 public extension SettingsPageDestinations {
-    @MainActor static func usageBuilders(service: any UsageServiceProtocol) -> [SettingsRouteName: Builder] {
-        [.settingsUsageAccount: { request, _ in
-            AnyView(UsageAccountPage(model: UsageAccountViewModel(request: request, service: service)))
-        }]
+    @MainActor static func usageBuilders(
+        service: any UsageServiceProtocol,
+        canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true }
+    ) -> [SettingsRouteName: Builder] {
+        [
+            .settingsUsage: { request, open in
+                AnyView(SettingsStatefulPage(UsageViewModel(
+                    service: service,
+                    tabParam: request.params["tab"]
+                )) { model in
+                    UsageScreenView(
+                        viewModel: model,
+                        onOpenConnections: { open(SettingsRouteRequest(.settingsEnvironments)) },
+                        onOpenUsageAccount: { open($0) },
+                        canOpenUsageAccount: { canOpen(.settingsUsageAccount) },
+                        onSelectMachine: { machine in
+                            model.selectPeer(UsagePeer(id: machine.id, name: machine.name, viaEnvironmentID: "", online: machine.status == .reporting))
+                        },
+                        onManageChatGPTUsage: {
+                            if let url = URL(string: "https://chatgpt.com/codex/settings/usage") {
+                                Task { _ = await SettingsSystemLinks.open(url) }
+                            }
+                        }
+                    )
+                })
+            },
+            .settingsUsageAccount: { request, _ in
+                AnyView(UsageAccountPage(model: UsageAccountViewModel(request: request, service: service)))
+            },
+        ]
     }
 }

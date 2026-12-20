@@ -86,7 +86,7 @@ fn the_phone_commands_are_commands_and_the_feed_is_not() {
 fn debug_never_shows_the_qr() {
     let invite: goat2_contracts::PhoneInvite = serde_json::from_value(json!({"inviteId": "0Fh_z1uKAGoODu_-", "qr": "goat2-pair:TOPSECRET", "expiresAt": "2026-11-30T09:10:00Z"})).unwrap();
     let value = goat2_contracts::CommandValue {
-        phone_invite: Some(invite.clone()),
+        phone_invite: Some(Box::new(invite.clone())),
         ..Default::default()
     };
     let frame: HostFrame = serde_json::from_value(json!({"type": "command_result", "reqId": "r", "ok": true, "value": {"phoneInvite": {"inviteId": "0Fh_z1uKAGoODu_-", "qr": "goat2-pair:TOPSECRET", "expiresAt": "2026-11-30T09:10:00Z"}}})).unwrap();

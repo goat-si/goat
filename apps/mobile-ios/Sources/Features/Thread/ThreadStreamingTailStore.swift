@@ -258,15 +258,15 @@ public final class ThreadStreamingTailStore {
         }
         if let firstNewline = tailBuffer.firstIndex(of: "\n") {
             let firstLine = String(tailBuffer[..<firstNewline])
-            if let fence = MarkdownBlockParser.parseOpeningFence(firstLine) {
+            // The cached open state bypasses the streaming scan, so both callers must accept the opener.
+            if let fence = MarkdownBlockParser.parseOpeningFence(firstLine),
+               ThreadRichFenceRoute.streamingFence(firstLine) != nil {
                 let afterFirst = String(tailBuffer[tailBuffer.index(after: firstNewline)...])
                 let bodyLines = afterFirst.components(separatedBy: "\n")
                 let hasClose = bodyLines.contains { line in
-                    MarkdownBlockParser.isClosingFence(
-                        line.trimmingCharacters(in: .whitespaces),
-                        char: fence.char,
-                        minLength: fence.length
-                    )
+                    guard let closer = ThreadRichFenceRoute.streamingFence(line) else { return false }
+                    return closer.marker == fence.char && closer.length >= fence.length
+                        && closer.info.unicodeScalars.allSatisfy(isJSWhitespace)
                 }
                 if !hasClose {
                     activeOpenFence = (fence.char, fence.length, fence.language, afterFirst)

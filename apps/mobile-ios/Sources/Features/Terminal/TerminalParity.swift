@@ -133,3 +133,17 @@ public func previousLiveTerminalId(sessions: [TerminalSessionItem], exited: Stri
     let below = live.filter { $0.localizedStandardCompare(exited) == .orderedAscending }
     return below.last ?? live.first
 }
+
+/// RN `ThreadTerminalRouteScreen.tsx:419` & `terminalMenu.ts`: shows the project title when available,
+/// otherwise the workspace folder basename (e.g. `goat-mobile-demo`), never the full raw filesystem path.
+public func terminalHeaderSubtitle(projectTitle: String?, cwd: String?) -> String? {
+    if let title = projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+        return title
+    }
+    guard let cwd = cwd?.trimmingCharacters(in: .whitespacesAndNewlines), !cwd.isEmpty else {
+        return nil
+    }
+    let normalized = cwd.replacingOccurrences(of: "\\", with: "/")
+    let parts = normalized.split(separator: "/").map(String.init)
+    return parts.last ?? normalized
+}

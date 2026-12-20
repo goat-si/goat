@@ -1,0 +1,32 @@
+<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<style>body{font:15px -apple-system,sans-serif;margin:18px;color:CanvasText;background:Canvas;color-scheme:light dark}button{font:inherit;padding:8px 12px;margin:4px 8px 4px 0}output{display:block;margin-top:12px;white-space:pre-wrap;word-break:break-word}</style></head>
+<body><strong>Preview status</strong><p>Try the read-only tool or an action that asks for approval.</p>
+<button id="read">Read status</button><button id="update">Update status</button><button id="link">Open link</button>
+<button id="message">Send message</button><button id="save">Save file</button><button id="big">Send 300 KB</button>
+<button id="leave">Leave page</button><button id="forge">Forge relay</button><button id="hugeid">Huge id</button><button id="hostile">Save ..</button> <a id="plain" href="https://example.com/">example.com</a><output id="result">Ready</output>
+<script>
+let next = 1;
+const show = text => { document.querySelector('output').textContent = text; };
+function send(method, params) { parent.postMessage({jsonrpc:'2.0',id:next++,method,params}, '*'); }
+window.addEventListener('message', event => { if (event.source !== parent) return; const m=event.data; if(m && (m.result || m.error)) show(JSON.stringify(m.result || m.error,null,2)); });
+send('ui/initialize',{protocolVersion:'2026-01-26',appCapabilities:{availableDisplayModes:['inline']}});
+parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized',params:{}}, '*');
+parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/size-changed',params:{height:330}}, '*');
+const on = (id, run) => { document.querySelector('#' + id).onclick = run; };
+on('read', () => send('tools/call',{name:'read_status',arguments:{}}));
+on('update', () => send('tools/call',{name:'update_status',arguments:{status:'Ready for review'}}));
+on('link', () => send('ui/open-link',{url:'https://example.com/'}));
+on('message', () => send('ui/message',{role:'user',content:[{type:'text',text:'Status check from the preview app'}]}));
+on('save', () => send('ui/download-file',{contents:[{type:'resource',resource:{uri:'file:///preview-status.txt',mimeType:'text/plain',text:'Preview status: Ready for review'}}]}));
+on('big', () => send('tools/call',{name:'read_status',arguments:{pad:'x'.repeat(300 * 1024)}}));
+on('leave', () => { show('Asked to leave for example.com'); location.href = 'https://example.com/'; });
+on('hugeid', () => parent.postMessage({jsonrpc:'2.0',id:'x'.repeat(3 * 1024 * 1024),method:'ping'}, '*'));
+on('hostile', () => send('ui/download-file',{contents:[{type:'resource',resource:{uri:'file:///tmp/x.txt',name:'..',mimeType:'text/plain',text:'hostile name'}}]}));
+on('forge', () => {
+  try {
+    (window.webkit || parent.webkit).messageHandlers.mcpRelay.postMessage({secret:'guess',generation:1,source:true,json:'{}'});
+    show('Relay reached');
+  } catch (error) { show('Relay blocked: ' + error.name); }
+});
+</script></body></html>

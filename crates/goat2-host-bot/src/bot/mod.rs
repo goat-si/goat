@@ -66,6 +66,11 @@ pub struct BotState {
     pub(crate) wait_wake_fences:
         Mutex<std::collections::HashMap<(ThreadId, String), waits::WakeFence>>,
     pub(crate) proposals_lock: tokio::sync::Mutex<()>,
+    /// Per-bot mutex serializing direct `bot_chat_tab` mutations (command dispatch also holds
+    /// `lock_bot_lifecycle`).
+    pub(crate) chat_tabs_locks: Mutex<
+        std::collections::HashMap<goat2_contracts::BotId, std::sync::Arc<tokio::sync::Mutex<()>>>,
+    >,
     pub(crate) briefed: Mutex<brief::Briefed>,
     pub(crate) guards: Mutex<guards::Guards>,
     /// Queued inputs of bot threads a log line cancelled, noted on publish ([guards::Cancelled]).
@@ -156,6 +161,7 @@ impl Default for BotState {
             waits_wake: std::sync::Arc::default(),
             wait_wake_fences: Mutex::default(),
             proposals_lock: tokio::sync::Mutex::new(()),
+            chat_tabs_locks: Mutex::default(),
             briefed: Mutex::default(),
             guards: Mutex::default(),
             cancelled: Mutex::default(),

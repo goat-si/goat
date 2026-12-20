@@ -800,6 +800,31 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Result<Option<Box<dyn Send + Sync>>, String> {
         Err("board write admission unavailable".into())
     }
+    /// True when `thread`'s mailbox is held (Stop hold, UsageLimit, or blocking human request)
+    /// so the 0-token stall monitor should not wake it.
+    fn board_thread_held(&self, _thread: &ThreadId) -> bool {
+        false
+    }
+    /// Live board roster status, unread counts, and deterministic 0-token stall diagnosis.
+    async fn board_status(
+        &self,
+        _board: &goat2_contracts::BoardId,
+    ) -> crate::board::BoardServiceResult<goat2_contracts::BoardStatusResult> {
+        Err(crate::board::BoardServiceError::new(
+            goat2_contracts::BoardErrorCode::NotFound,
+            "board service unavailable",
+        ))
+    }
+    /// Explicit operator/CLI wake doorbell for a board's owner or a named member.
+    async fn board_wake(
+        &self,
+        _input: goat2_contracts::BoardWakeInput,
+    ) -> crate::board::BoardServiceResult<goat2_contracts::BoardWakeResult> {
+        Err(crate::board::BoardServiceError::new(
+            goat2_contracts::BoardErrorCode::Busy,
+            "board wake unavailable on this host",
+        ))
+    }
     /// Whether the thread still works in its folder: a run, a run start, an open ask or resend, a
     /// worktree being prepared, or live subagents after its run ended (host-core `card_is_busy`).
     /// A host without that runtime state answers true, so a checkpoint file restore refuses.

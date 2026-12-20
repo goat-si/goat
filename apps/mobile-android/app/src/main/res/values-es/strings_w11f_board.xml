@@ -51,4 +51,8 @@
     <string name="w11f_board_handoff_details">Detalles del traspaso</string>
     <string name="w11f_board_open_thread">Abrir hilo</string>
     <string name="w11f_board_back">Atrás</string>
+    <string name="w11f_board_manage_live_work">Gestionar trabajo en curso</string>
+    <string name="w11f_board_stop">Detener</string>
+    <string name="w11f_board_force_stop">Forzar detención</string>
+    <string name="w11f_board_dismiss">Descartar</string>
 </resources>

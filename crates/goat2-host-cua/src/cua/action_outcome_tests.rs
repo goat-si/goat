@@ -322,3 +322,56 @@ fn an_explicit_effect_outranks_a_refused_status() {
         assert_eq!(safety.retry_class, expected_retry, "{code}");
     }
 }
+
+#[test]
+fn denylist_input_cancelled_fresh_view_and_hyprland_abi_are_pre_dispatch() {
+    let read = |structured: Value| {
+        action_result_from_driver(&DriverToolResult {
+            tool: Some("click"),
+            is_error: true,
+            text: "Driver refused.",
+            structured: &structured,
+        })
+    };
+
+    for (code, expected_reason, expected_retry) in [
+        (
+            "computer_denylist_refused",
+            "appNotAllowed",
+            RetryClass::Never,
+        ),
+        ("hard_denied_app", "appNotAllowed", RetryClass::Never),
+        ("input_cancelled", "userStoppedSession", RetryClass::Never),
+        (
+            "inter_field_fresh_view_blocked",
+            "staleElement",
+            RetryClass::NewKey,
+        ),
+        (
+            "linux-hyprland-plugin-abi",
+            "backgroundUnavailable",
+            RetryClass::FixInput,
+        ),
+        (
+            "linux_hyprland_plugin_abi",
+            "backgroundUnavailable",
+            RetryClass::FixInput,
+        ),
+    ] {
+        assert!(
+            PRE_DISPATCH_CODES.contains(&code),
+            "{code} must be in PRE_DISPATCH_CODES"
+        );
+        let result = read(json!({"code": code}));
+        assert!(
+            matches!(result, ActionResult::Refused { reason: r, .. } if r == expected_reason),
+            "{code} without effect: {result:?}"
+        );
+        let safety = classify_computer_use_action_outcome(&result, Some(EffectKind::Write));
+        assert!(
+            !safety.possible_commit,
+            "{code} must not set possible_commit"
+        );
+        assert_eq!(safety.retry_class, expected_retry, "{code}");
+    }
+}

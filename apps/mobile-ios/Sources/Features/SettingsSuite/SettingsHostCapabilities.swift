@@ -10,13 +10,23 @@ public struct SettingsHubMachine: Identifiable, Equatable, Sendable {
     public let isOnline: Bool
     /// RN `connectionState === "error"` with a connection error.
     public let hasConnectionError: Bool
+    /// Optional human-readable error string for the checklist diagnostics banner.
+    public let connectionError: String?
 
-    public init(id: String, label: String, hostAddress: String, isOnline: Bool, hasConnectionError: Bool) {
+    public init(
+        id: String,
+        label: String,
+        hostAddress: String,
+        isOnline: Bool,
+        hasConnectionError: Bool,
+        connectionError: String? = nil
+    ) {
         self.id = id
         self.label = label
         self.hostAddress = hostAddress
         self.isOnline = isOnline
         self.hasConnectionError = hasConnectionError
+        self.connectionError = connectionError
     }
 
     /// Maps the client's machine summary: online or degraded is connected; an expired sign-in is a connection error.
@@ -26,7 +36,8 @@ public struct SettingsHubMachine: Identifiable, Equatable, Sendable {
             label: summary.name,
             hostAddress: summary.hostAddress,
             isOnline: summary.status == .online || summary.status == .degraded,
-            hasConnectionError: summary.status == .authExpired
+            hasConnectionError: summary.status == .authExpired,
+            connectionError: summary.status == .authExpired ? "Sign-in expired. Reconnect this computer." : nil
         )
     }
 }

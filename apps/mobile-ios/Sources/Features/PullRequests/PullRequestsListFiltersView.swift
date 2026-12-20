@@ -62,16 +62,21 @@ public struct PullRequestsListFiltersView: View {
     }
 
     public var body: some View {
-        GoatHorizontalChipStrip(spacing: 8) {
-            PullRequestSavedViewsMenuView(viewModel: viewModel)
-            moreFiltersMenu
-            if viewModel.environments.count > 1 {
-                environmentMenu
+        ScrollView(.horizontal, showsIndicators: false) {
+            WorkspaceGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    PullRequestSavedViewsMenuView(viewModel: viewModel)
+                    moreFiltersMenu
+                    if viewModel.environments.count > 1 {
+                        environmentMenu
+                    }
+                    stateMenu
+                    involvementMenu
+                    labelsMenu
+                    authorMenu
+                }
             }
-            stateMenu
-            involvementMenu
-            labelsMenu
-            authorMenu
+            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         }
     }
 
@@ -494,10 +499,11 @@ public struct PullRequestSavedViewsMenuView: View {
     }
 }
 
-// MARK: - Neutral Recessed Precision Menu Chip Chrome
+// MARK: - RN-Parity Glass Filter Menu Chip Chrome (`ListFilterMenu.tsx` + `Chip.tsx`)
 
 public struct PullRequestFilterMenuChipLabel: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.reviewForceMaterialFallback) private var forceMaterialFallback
     public let title: String
     public let leadingSystemImage: String?
     public let isActive: Bool
@@ -508,36 +514,73 @@ public struct PullRequestFilterMenuChipLabel: View {
         self.isActive = isActive
     }
 
+    /// RN `ListFilterMenu.tsx:33-34`: chips with a leading filter icon (`Filters`) omit the trailing chevron.
+    public var showsTrailingChevron: Bool {
+        leadingSystemImage == nil
+    }
+
     public var body: some View {
-        let style = GoatChromeStyleResolver.filterChip(palette: palette, isSelected: isActive)
-        HStack(spacing: 5) {
+        let textColor = isActive ? palette.primaryForeground.color : palette.foreground.color
+        let iconColor = isActive ? palette.primaryForeground.color : palette.iconMuted.color
+
+        chipVisual(textColor: textColor, iconColor: iconColor)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func chipVisual(textColor: Color, iconColor: Color) -> some View {
+        let content = HStack(spacing: 6) {
             if let leadingSystemImage {
                 Image(systemName: leadingSystemImage)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(iconColor)
             }
             Text(title)
-                .font(GoatTokens.Typography.pill)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(textColor)
                 .lineLimit(1)
                 .goatTabularDigits()
-            Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .semibold))
+            if showsTrailingChevron {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(iconColor)
+            }
         }
         .fixedSize(horizontal: true, vertical: false)
-        .foregroundStyle(style.foreground.color)
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(
-            Capsule(style: .continuous)
-                .fill(style.background.color)
-        )
-        .overlay(
-            Capsule(style: .continuous)
-                .strokeBorder(
-                    style.border?.color ?? Color.clear,
-                    lineWidth: style.border == nil ? 0 : GoatTokens.Layout.borderWidth
+        .padding(.vertical, 7)
+        .frame(minHeight: 34)
+
+        #if os(iOS)
+        if #available(iOS 26.0, *), !forceMaterialFallback {
+            content
+                .glassEffect(
+                    isActive
+                        ? .regular.tint(palette.primary.color).interactive()
+                        : .regular.interactive(),
+                    in: Capsule(style: .continuous)
                 )
-        )
-        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-        .contentShape(Capsule(style: .continuous))
+        } else {
+            fallbackChipSurface(content)
+        }
+        #else
+        fallbackChipSurface(content)
+        #endif
+    }
+
+    private func fallbackChipSurface<Content: View>(_ content: Content) -> some View {
+        content
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isActive ? palette.primary.color : palette.card.color)
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        isActive ? Color.clear : palette.border.color,
+                        lineWidth: isActive ? 0 : GoatTokens.Layout.borderWidth
+                    )
+            )
     }
 }

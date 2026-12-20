@@ -153,8 +153,20 @@ class SQLiteCatalogMetadataProvider(
                 null,
                 SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
             )
-            db.rawQuery("PRAGMA query_only = ON", null).use { it.moveToFirst() }
-            return db
+            try {
+                db.rawQuery("PRAGMA busy_timeout = 1000", null).use { it.moveToFirst() }
+                db.rawQuery("PRAGMA query_only = ON", null).use { it.moveToFirst() }
+                val queryOnlyConfirmed = db.rawQuery("PRAGMA query_only", null).use { cursor ->
+                    cursor.moveToFirst() && cursor.getInt(0) == 1
+                }
+                if (!queryOnlyConfirmed) {
+                    throw SQLiteException("PRAGMA query_only = ON did not take effect")
+                }
+                return db
+            } catch (err: SQLiteException) {
+                runCatching { db.close() }
+                throw err
+            }
         } catch (_: SQLiteException) {
             // Fall through to OPEN_READONLY below (preserves read-only directory support).
         }
