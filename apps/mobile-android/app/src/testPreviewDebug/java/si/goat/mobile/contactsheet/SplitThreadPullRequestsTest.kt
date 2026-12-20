@@ -13,10 +13,7 @@ import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.MainActivity
 
-/**
- * N7-302: on an expanded window the thread opens in the split pane beside the list, and its PRs pill opens the
- * thread's linked pull requests sheet as on a phone (RN Stack.tsx:1022-1031).
- */
+/** N17-103. The split header has no PRs pill. The linked sheet still accepts the same scoped route as the list. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w1280dp-h800dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -41,8 +38,16 @@ class SplitThreadPullRequestsTest {
         ui.settle()
         ui.click("Threads")
         ui.click("M3-B Android 4-screen interactive MVP")
-        ui.assertShows("Open Files")
-        ui.click("PRs")
+        ui.assertShows("Thread actions")
+        ui.assertAbsent("PRs")
+        // N17-103: the threads list owns the PR entry. Exercise the same scoped sheet via the shell.
+        val ref = si.goat.mobile.navigation.GoatThreadRef("host-mac-lan", "thread-m3b")
+        val route = si.goat.mobile.navigation.GoatRoute.ThreadPullRequests(ref)
+        org.junit.Assert.assertTrue(controller.get().applyDeepLinkToShell(
+            si.goat.mobile.navigation.GoatDeepLink.Route(route),
+        ))
+        ui.settle()
+        org.junit.Assert.assertEquals(route, controller.get().navigationState.stack.last().route)
         ui.assertShows("Linked pull requests")
         controller.pause().stop().destroy()
     }

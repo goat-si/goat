@@ -27,15 +27,17 @@ internal object LiveGoatCoreClientItemParser {
             "user_message" -> {
                 val text = item.optNonNullString("text")
                 val msgId = item.optNonNullString("messageId").trim().ifEmpty { id }
-                if (text.isBlank()) null else ThreadFeedItem(
-                    id = msgId, kind = ThreadMessageKind.USER, authorLabel = "You",
+                val files = item.messageAttachments()
+                if (text.isBlank() && files.isEmpty()) null else ThreadFeedItem(
+                    attachments = files, id = msgId, kind = ThreadMessageKind.USER, authorLabel = "You",
                     body = text, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs,
                 )
             }
             "assistant_message" -> {
                 val text = item.optNonNullString("text")
-                if (text.isBlank()) null else ThreadFeedItem(
-                    id = id, kind = ThreadMessageKind.ASSISTANT, authorLabel = "Assistant",
+                val files = item.messageAttachments()
+                if (text.isBlank() && files.isEmpty()) null else ThreadFeedItem(
+                    attachments = files, id = id, kind = ThreadMessageKind.ASSISTANT, authorLabel = "Assistant",
                     body = text, timestampLabel = timestampLabel, isStreaming = item.optBoolean("streaming", false),
                     runId = runId, createdAtEpochMs = tsMs,
                 )
@@ -119,6 +121,7 @@ internal object LiveGoatCoreClientItemParser {
                         command = prompt,
                         riskLabel = item.optNonNullString("requestKind").ifBlank { "Review required" },
                         decisionState = InlineDecisionState.PENDING,
+                        request = item.approvalDetails(reqId, prompt),
                     ),
                     runId = runId,
                     createdAtEpochMs = tsMs,
@@ -146,6 +149,8 @@ internal object LiveGoatCoreClientItemParser {
                         questionId = questionId,
                         allowCustomAnswer = allowCustom,
                         dismissible = dismissible,
+                        questions = item.questionDetails(),
+                        capability = item.responseCapability(),
                     ),
                     runId = runId,
                     createdAtEpochMs = tsMs,
@@ -190,8 +195,14 @@ internal object LiveGoatCoreClientItemParser {
             "failed", "error" -> ToolCallStatus.FAILED
             else -> ToolCallStatus.SUCCEEDED
         }
+        val result = if (bodyType == "dynamic_tool" && item.optString("status") == "completed") {
+            toolResult(item.opt("output"))
+        } else null
         return ThreadFeedItem(
             id = id,
+            artifacts = listOfNotNull(result.turnArtifact(toolName, item.optJSONObject("input"))),
+            hasInlineApp = result?.matchesInlineApp(toolName) == true,
+            revision = item.optNonNullString("revision").takeIf { it.isNotEmpty() },
             kind = ThreadMessageKind.TOOL,
             authorLabel = toolName,
             body = "",
@@ -334,4 +345,21 @@ internal object LiveGoatCoreClientItemParser {
 
     private fun JSONObject.optNonNullString(key: String): String =
         if (isNull(key)) "" else optString(key, "")
+}
+
+private fun JSONObject.messageAttachments(): List<ComposerAttachment> {
+    val files = optJSONArray("attachments") ?: return emptyList()
+    return buildList {
+        for (i in 0 until files.length()) {
+            val file = files.optJSONObject(i) ?: continue
+            val id = file.optString("id").takeIf { it.isNotBlank() && !file.isNull("id") } ?: continue
+            val mime = file.optString("mimeType").takeUnless { file.isNull("mimeType") }
+            val image = file.optString("type") == "image" || mime?.startsWith("image/") == true
+            add(ComposerAttachment(
+                id = id, name = file.optString("name", id),
+                kind = if (image) AttachmentKind.IMAGE else AttachmentKind.FILE,
+                sizeLabel = "", mimeType = mime, sizeBytes = file.optLong("sizeBytes", -1).takeIf { it >= 0 },
+            ))
+        }
+    }
 }

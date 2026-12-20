@@ -150,7 +150,10 @@ internal object LiveGoatCoreClientFeedParser {
                 val keys = answersObj.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
-                    val v = answersObj.optNonNullString(key).trim()
+                    val values = answersObj.optJSONArray(key)
+                    val v = if (values == null) answersObj.optNonNullString(key).trim() else {
+                        (0 until values.length()).map { values.optString(it) }.joinToString(", ")
+                    }
                     if (v.isNotEmpty()) add(v)
                 }
             }
@@ -179,6 +182,7 @@ internal object LiveGoatCoreClientFeedParser {
                 val existingAppr = existing.approval
                 val mergedAppr = InlineApprovalPayload(
                     approvalId = apprId,
+                    request = nextAppr.request ?: existingAppr?.request,
                     title = existingAppr?.title?.takeIf { it.isNotBlank() && it != "Approval requested" } ?: nextAppr.title,
                     command = if ((existingAppr?.command?.length ?: 0) >= nextAppr.command.length) {
                         existingAppr?.command ?: nextAppr.command
@@ -210,6 +214,10 @@ internal object LiveGoatCoreClientFeedParser {
                 val nextAsk = item.ask
                 val mergedAsk = InlineAskPayload(
                     askId = askId,
+                    questions = nextAsk.questions.ifEmpty { existingAsk?.questions.orEmpty() },
+                    capability = if (existingAsk?.capability == RequestResponseCapability.NOT_RESUMABLE) {
+                        existingAsk.capability
+                    } else nextAsk.capability,
                     question = if (nextAsk.question.length > (existingAsk?.question?.length ?: 0) &&
                         nextAsk.question != "Input requested"
                     ) {
@@ -292,6 +300,9 @@ internal object LiveGoatCoreClientFeedParser {
                         question = summary.ifEmpty { context.ifEmpty { q0?.optNonNullString("question").orEmpty().ifBlank { "Input requested" } } },
                         options = opts, selectedAnswer = null, questionId = questionId,
                         allowCustomAnswer = allowCustom, dismissible = dismissible,
+                        questions = nestedItem?.questionDetails().orEmpty().ifEmpty { obj.questionDetails() },
+                        capability = if (obj.has("responseCapability")) obj.responseCapability()
+                            else (nestedItem ?: obj).responseCapability(),
                     ),
                     runId = runId, createdAtEpochMs = tsMs,
                 )
@@ -304,6 +315,7 @@ internal object LiveGoatCoreClientFeedParser {
                         approvalId = reqId, title = summary.ifEmpty { "Approval requested" },
                         command = context.ifEmpty { prompt.ifEmpty { summary } },
                         riskLabel = "Review required", decisionState = InlineDecisionState.PENDING,
+                        request = (nestedItem ?: obj).approvalDetails(reqId, context.ifEmpty { prompt.ifEmpty { summary } }),
                     ),
                     runId = runId, createdAtEpochMs = tsMs,
                 )

@@ -380,7 +380,8 @@ class Wave7IProviderGlyphTest {
         assertTrue("Composer components must wire GoatProviderGlyph", componentsSource.contains("GoatProviderGlyph("))
         assertFalse("Legacy Hexagon fallback must be replaced by GoatProviderGlyph", componentsSource.contains("Icons.Outlined.Hexagon"))
 
-        val sheetsSource = readMainSource("ui/features/thread/ThreadComposerSheets.kt")
+        val sheetsSource = readMainSource("ui/features/thread/ThreadComposerSheets.kt") +
+            readMainSource("ui/features/thread/ThreadProviderModelList.kt")
         assertTrue("Stage 1/2 sheets must wire GoatProviderGlyph", sheetsSource.contains("GoatProviderGlyph("))
         assertTrue("Stage 2 must render provider dock tabs", sheetsSource.contains("ModelPickerProviderTab"))
         assertTrue("Stage 2 must wire favorites toggle", sheetsSource.contains("toggleFavorite"))

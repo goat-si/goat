@@ -267,6 +267,9 @@ class CutoverGatedGoatCoreClient(
         }
     }
 
+    override fun threadKey(environmentId: String, threadId: String): String =
+        HostScopedThreadId.format(environmentId, HostScopedThreadId.parse(threadId).threadId)
+
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         observedThreadFlows.computeIfAbsent(threadId) { id ->
             combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
@@ -378,6 +381,14 @@ class CutoverGatedGoatCoreClient(
     override suspend fun stopThreadRun(threadId: String) = gatedAction { it.stopThreadRun(threadId) }
     override suspend fun updateComposerSelection(threadId: String, selection: ComposerSelection) =
         gatedAction { it.updateComposerSelection(threadId, selection) }
+    override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision) =
+        gatedAction { it.respondToApproval(threadId, requestId, decision) }
+    override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>) =
+        gatedAction { it.submitUserInput(threadId, requestId, answers) }
+    override suspend fun submitUserInputWithAttachments(threadId: String, requestId: String, answers: Map<String, List<String>>, attachmentsByQuestionId: Map<String, List<ComposerAttachment>>) =
+        gatedAction { it.submitUserInputWithAttachments(threadId, requestId, answers, attachmentsByQuestionId) }
+    override suspend fun dismissUserInput(threadId: String, requestId: String) =
+        gatedAction { it.dismissUserInput(threadId, requestId) }
     override suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean) =
         gatedAction { it.respondToInlineApproval(threadId, approvalId, approve) }
     override suspend fun answerInlineAsk(

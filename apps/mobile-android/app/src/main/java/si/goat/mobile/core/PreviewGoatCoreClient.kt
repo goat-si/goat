@@ -21,7 +21,7 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
 class PreviewGoatCoreClient private constructor(
     override val penChannel: PenChannel,
     private val pullRequestHosts: PreviewPullRequestHosts,
-) : GoatCoreClient, FleetHubClient, GoatBotRosterClient,
+) : GoatCoreClient, FleetHubClient, GoatBotRosterClient, ThreadRequestCalls,
     Wave12GCloudCoreCalls by PreviewWave12GCloud(),
     GoatRichContentHost by PreviewRichContentHost(),
     PullRequestCoreCalls by PreviewPullRequestCalls(pullRequestHosts),

@@ -232,6 +232,9 @@ class LiveGoatCoreClient(
 
     // ---- Path 3: Thread Feed observation ----
 
+    override fun threadKey(environmentId: String, threadId: String): String =
+        HostScopedThreadId.format(environmentId, HostScopedThreadId.parse(threadId).threadId)
+
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> {
         val scoped = runtime.resolveScopedThreadId(threadId)
         val flow = threadFlows.getOrPut(scoped.compositeId) {
@@ -409,6 +412,18 @@ class LiveGoatCoreClient(
 
     override suspend fun updateComposerSelection(threadId: String, selection: ComposerSelection): CoreActionResult =
         actions.updateComposerSelection(threadId, selection)
+
+    override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision): CoreActionResult =
+        actions.respondToApproval(threadId, requestId, decision)
+
+    override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>): CoreActionResult =
+        actions.submitUserInput(threadId, requestId, answers)
+
+    override suspend fun submitUserInputWithAttachments(threadId: String, requestId: String, answers: Map<String, List<String>>, attachmentsByQuestionId: Map<String, List<ComposerAttachment>>): CoreActionResult =
+        actions.submitUserInput(threadId, requestId, answers, attachmentsByQuestionId)
+
+    override suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult =
+        actions.dismissUserInput(threadId, requestId)
 
     override suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean): CoreActionResult =
         actions.respondToInlineApproval(threadId, approvalId, approve)

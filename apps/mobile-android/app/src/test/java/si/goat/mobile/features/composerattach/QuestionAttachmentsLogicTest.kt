@@ -17,14 +17,12 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.HOST_CALL_NOT_ATTACHED
-import si.goat.mobile.core.InlineAskPayload
 import si.goat.mobile.core.PreviewComposerAttachHostCalls
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.ThreadDetailSnapshot
-import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.ui.features.thread.ThreadViewModel
+import si.goat.mobile.ui.features.thread.ThreadFeedController
+import si.goat.mobile.core.UserInputQuestion
+import si.goat.mobile.core.PendingUserInput
 
 class QuestionAttachmentsLogicTest {
 
@@ -159,155 +157,121 @@ class QuestionAttachmentsLogicTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun viewModelEnforcesSharedLimitAcrossQuestionsAndAllowCustomAnswerGate() =
-        runTest(UnconfinedTestDispatcher()) {
-            val base = PreviewGoatCoreClient()
-            val baseSnapshot = base.observeThread("thread-m3b").value!!
-            val lockedAsk = InlineAskPayload(
-                askId = "ask-locked",
-                questionId = "q-locked",
-                question = "Choose one preset only",
-                options = listOf("Alpha", "Beta"),
-                allowCustomAnswer = false,
-            )
-            val snapshotWithLocked = baseSnapshot.copy(
-                items = listOf(
-                    ThreadFeedItem(
-                        id = "msg-locked",
-                        kind = ThreadMessageKind.ASK,
-                        authorLabel = "Question",
-                        body = "Preset only",
-                        timestampLabel = "now",
-                        ask = lockedAsk,
-                    ),
-                ) + baseSnapshot.items,
-            )
-            val flow = kotlinx.coroutines.flow.MutableStateFlow<ThreadDetailSnapshot?>(snapshotWithLocked)
-            val client = object : GoatCoreClient by base {
-                override fun observeThread(threadId: String) = flow
-            }
-            val vm = ThreadViewModel("thread-m3b", client, backgroundScope)
-
-            // allowCustomAnswer == false blocks adding question attachments
-            val lockedRejected = vm.addQuestionAttachments(
-                askId = "ask-locked",
-                questionId = "q-locked",
-                newAttachments = listOf(attachment("blocked-1")),
-            )
-            assertEquals(1, lockedRejected)
-            assertTrue(vm.uiState.value.questionAttachments("ask-locked", "q-locked").isEmpty())
-
-            // Two questions sharing ask-privacy-1 share one 100-attachment limit
-            val firstBatch = (1..60).map { attachment("q1-$it") }
-            assertEquals(0, vm.addQuestionAttachments("ask-privacy-1", "q1", firstBatch))
-            val secondBatch = (1..45).map { attachment("q2-$it") }
-            assertEquals(5, vm.addQuestionAttachments("ask-privacy-1", "q2", secondBatch))
-            assertEquals(60, vm.uiState.value.questionAttachments("ask-privacy-1", "q1").size)
-            assertEquals(40, vm.uiState.value.questionAttachments("ask-privacy-1", "q2").size)
-
-            // Removing one from q1 frees one slot for q2
-            vm.removeQuestionAttachment("ask-privacy-1", "q1", "q1-1")
-            assertEquals(59, vm.uiState.value.questionAttachments("ask-privacy-1", "q1").size)
-            assertEquals(0, vm.addQuestionAttachments("ask-privacy-1", "q2", listOf(attachment("q2-extra"))))
-            assertEquals(41, vm.uiState.value.questionAttachments("ask-privacy-1", "q2").size)
-        }
+    fun controllerEnforcesSharedLimitAndCustomAnswerGate() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val original = base.observeThread("thread-m3b").value!!
+        val request = PendingUserInput("req", listOf(
+            UserInputQuestion("q1", "", "First", emptyList()),
+            UserInputQuestion("q2", "", "Second", emptyList()),
+            UserInputQuestion("locked", "", "Locked", emptyList(), allowCustomAnswer = false),
+        ))
+        val flow = kotlinx.coroutines.flow.MutableStateFlow<ThreadDetailSnapshot?>(original.copy(pendingUserInputs = listOf(request)))
+        val client = object : GoatCoreClient by base { override fun observeThread(threadId: String) = flow }
+        val controller = ThreadFeedController("thread-m3b", client, backgroundScope)
+        assertEquals(1, controller.addQuestionAttachments("req", "locked", listOf(attachment("blocked"))))
+        assertTrue(controller.questionAttachments("req", "locked").isEmpty())
+        assertEquals(0, controller.addQuestionAttachments("req", "q1", (1..60).map { attachment("q1-$it") }))
+        assertEquals(5, controller.addQuestionAttachments("req", "q2", (1..45).map { attachment("q2-$it") }))
+        assertEquals(60, controller.questionAttachments("req", "q1").size)
+        assertEquals(40, controller.questionAttachments("req", "q2").size)
+        controller.removeQuestionAttachment("req", "q1", "q1-1")
+        assertEquals(59, controller.questionAttachments("req", "q1").size)
+        assertEquals(0, controller.addQuestionAttachments("req", "q2", listOf(attachment("extra"))))
+        assertEquals(41, controller.questionAttachments("req", "q2").size)
+        assertEquals(1, controller.addQuestionAttachments("missing", "q1", listOf(attachment("stale"))))
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun submitAskAnswerCarriesAttachmentsClearsOnAcceptPreservesOnFailureAndChecksImageLimit() =
-        runTest(UnconfinedTestDispatcher()) {
-            val base = PreviewGoatCoreClient()
-            val calls = mutableListOf<Pair<String, List<ComposerAttachment>>>()
-            var shouldFail = true
-            val client = object : GoatCoreClient by base {
-                override suspend fun answerInlineAsk(
-                    threadId: String,
-                    askId: String,
-                    answer: String,
-                    attachments: List<ComposerAttachment>,
-                ): CoreActionResult {
-                    calls += answer to attachments
-                    if (shouldFail) return CoreActionResult.Unavailable("Offline")
-                    return base.answerInlineAsk(threadId, askId, answer, attachments)
-                }
+    fun attachmentOnlySubmissionRetriesAndClearsOnSuccess() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val calls = mutableListOf<Pair<Map<String, List<String>>, Map<String, List<ComposerAttachment>>>>()
+        var fail = true
+        val client = object : GoatCoreClient by base {
+            override suspend fun submitUserInputWithAttachments(threadId: String, requestId: String, answers: Map<String, List<String>>, attachmentsByQuestionId: Map<String, List<ComposerAttachment>>): CoreActionResult {
+                calls += answers to attachmentsByQuestionId
+                return if (fail) CoreActionResult.Unavailable("Offline") else CoreActionResult.Accepted
             }
-            val vm = ThreadViewModel("thread-m3b", client, backgroundScope)
-
-            // Attachments alone (without text) are submittable, matching RN userInputDraft.ts:101
-            val att1 = attachment("shot-1", kind = AttachmentKind.IMAGE, mimeType = "image/png", sizeBytes = 1024L)
-            val att2 = attachment("spec-1", kind = AttachmentKind.FILE, mimeType = "application/pdf", sizeBytes = 4096L)
-            vm.addQuestionAttachments("ask-privacy-1", "ask-privacy-1", listOf(att1))
-            vm.addQuestionAttachments("ask-privacy-1", "q-second", listOf(att2))
-
-            // A question card submits its own question's attachments only (review: no unkeyed list across questions).
-            vm.submitAskAnswer("ask-privacy-1", questionId = "ask-privacy-1")
-            assertEquals(1, calls.size)
-            assertEquals("", calls.first().first)
-            assertEquals(listOf("shot-1"), calls.first().second.map { it.id })
-            // Failed submission preserves question attachment drafts
-            assertEquals(1, vm.uiState.value.questionAttachments("ask-privacy-1", "ask-privacy-1").size)
-            assertEquals(1, vm.uiState.value.questionAttachments("ask-privacy-1", "q-second").size)
-
-            // Retry once online succeeds and clears only that question's drafts
-            shouldFail = false
-            vm.retryAskAnswer("ask-privacy-1")
-            assertEquals(2, calls.size)
-            assertEquals(listOf("shot-1"), calls.last().second.map { it.id })
-            assertTrue(vm.uiState.value.questionAttachments("ask-privacy-1", "ask-privacy-1").isEmpty())
-            assertEquals(1, vm.uiState.value.questionAttachments("ask-privacy-1", "q-second").size)
         }
+        val controller = ThreadFeedController("thread-m3b", client, backgroundScope)
+        val request = controller.uiState.value.question!!
+        val q = request.questions.single().id
+        val image = attachment("shot", kind = AttachmentKind.IMAGE, mimeType = "image/png")
+        controller.addQuestionAttachments(request.requestId, q, listOf(image))
+        controller.submitUserInput()
+        assertEquals(1, calls.size)
+        assertEquals(emptyList<String>(), calls.single().first[q])
+        assertEquals(listOf(image), calls.single().second[q])
+        assertEquals(listOf(image), controller.questionAttachments(request.requestId, q))
+        fail = false
+        controller.submitUserInput()
+        assertEquals(2, calls.size)
+        assertEquals(listOf(image), calls.last().second[q])
+        assertTrue(controller.questionAttachments(request.requestId, q).isEmpty())
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun submitAskAnswerEnforcesProviderImageByteCapAndPreservesInFlightEdits() =
-        runTest(UnconfinedTestDispatcher()) {
-            val base = PreviewGoatCoreClient()
-            val gate = CompletableDeferred<CoreActionResult>()
-            var callCount = 0
-            val client = object : GoatCoreClient by base {
-                override suspend fun answerInlineAsk(
-                    threadId: String,
-                    askId: String,
-                    answer: String,
-                    attachments: List<ComposerAttachment>,
-                ): CoreActionResult {
-                    callCount += 1
-                    return gate.await()
-                }
+    fun imageLimitAndInFlightDraftEditsArePreserved() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val gate = CompletableDeferred<CoreActionResult>()
+        var calls = 0
+        val client = object : GoatCoreClient by base {
+            override suspend fun submitUserInputWithAttachments(threadId: String, requestId: String, answers: Map<String, List<String>>, attachmentsByQuestionId: Map<String, List<ComposerAttachment>>): CoreActionResult {
+                calls++
+                return gate.await()
             }
-            val vm = ThreadViewModel(
-                threadId = "thread-m3b",
-                coreClient = client,
-                scope = backgroundScope,
-                resolveComposerText = ComposerAttachText::resolveEnglish,
-            )
-
-            // 9 x 10 MiB images exceed 80 MiB contract limit
-            val tenMib = 10L * 1024L * 1024L
-            vm.addQuestionAttachments(
-                "ask-privacy-1",
-                "ask-privacy-1",
-                (1..9).map { attachment("img-$it", kind = AttachmentKind.IMAGE, mimeType = "image/png", sizeBytes = tenMib) },
-            )
-            vm.submitAskAnswer("ask-privacy-1")
-            assertEquals(0, callCount)
-            assertEquals(PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE.resolveEnglish(), vm.uiState.value.actionErrors["ask-privacy-1"])
-
-            // Remove two images -> 70 MiB -> submit starts
-            vm.removeQuestionAttachment("ask-privacy-1", "ask-privacy-1", "img-8")
-            vm.removeQuestionAttachment("ask-privacy-1", "ask-privacy-1", "img-9")
-            vm.submitAskAnswer("ask-privacy-1")
-            assertEquals(1, callCount)
-
-            // Adding an attachment while in flight bumps revision so late ack doesn't wipe the new draft
-            vm.addQuestionAttachments("ask-privacy-1", "ask-privacy-1", listOf(attachment("late-1")))
-            gate.complete(CoreActionResult.Accepted)
-            assertEquals(8, vm.uiState.value.questionAttachments("ask-privacy-1", "ask-privacy-1").size)
         }
+        val controller = ThreadFeedController("thread-m3b", client, backgroundScope, ComposerAttachText::resolveEnglish)
+        val request = controller.uiState.value.question!!
+        val q = request.questions.single().id
+        val tenMib = 10L * 1024L * 1024L
+        controller.addQuestionAttachments(request.requestId, q, (1..9).map { attachment("img-$it", AttachmentKind.IMAGE, "image/png", tenMib) })
+        controller.submitUserInput()
+        assertEquals(0, calls)
+        assertEquals(PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE.resolveEnglish(), controller.uiState.value.errorMessage)
+        controller.removeQuestionAttachment(request.requestId, q, "img-8")
+        controller.removeQuestionAttachment(request.requestId, q, "img-9")
+        controller.submitUserInput()
+        assertEquals(1, calls)
+        controller.addQuestionAttachments(request.requestId, q, listOf(attachment("late")))
+        gate.complete(CoreActionResult.Accepted)
+        assertEquals(8, controller.questionAttachments(request.requestId, q).size)
+    }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun submissionsKeepAttachmentsKeyedByQuestionAndRejectMissingRequiredAnswers() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val snapshot = base.observeThread("thread-m3b").value!!
+        val request = PendingUserInput("req", listOf(
+            UserInputQuestion("q1", "", "First", emptyList()),
+            UserInputQuestion("q2", "", "Second", emptyList()),
+        ))
+        val flow = kotlinx.coroutines.flow.MutableStateFlow<ThreadDetailSnapshot?>(snapshot.copy(pendingUserInputs = listOf(request)))
+        val calls = mutableListOf<Map<String, List<ComposerAttachment>>>()
+        val client = object : GoatCoreClient by base {
+            override fun observeThread(threadId: String) = flow
+            override suspend fun submitUserInputWithAttachments(threadId: String, requestId: String, answers: Map<String, List<String>>, attachmentsByQuestionId: Map<String, List<ComposerAttachment>>): CoreActionResult {
+                calls += attachmentsByQuestionId
+                return CoreActionResult.Accepted
+            }
+        }
+        val controller = ThreadFeedController("thread-m3b", client, backgroundScope)
+        val first = attachment("first")
+        val second = attachment("second")
+        controller.addQuestionAttachments("req", "q1", listOf(first))
+        controller.submitUserInput()
+        assertTrue(calls.isEmpty())
+        controller.addQuestionAttachments("req", "q2", listOf(second))
+        controller.submitUserInput()
+        assertEquals(mapOf("q1" to listOf(first), "q2" to listOf(second)), calls.single())
+        assertTrue(controller.questionAttachments("req", "q1").isEmpty())
+        assertTrue(controller.questionAttachments("req", "q2").isEmpty())
+    }
 
     @Test
     fun unboundClientAcceptsAttachmentsOnlyValidationBeforeReturningUnavailable() = runTest {
-        val unbound = UnboundGoatCoreClient()
+        val unbound = si.goat.mobile.core.UnboundGoatCoreClient()
         val blankNoAtt = unbound.answerInlineAsk("t-1", "ask-1", "   ")
         assertTrue(blankNoAtt is CoreActionResult.Rejected)
 

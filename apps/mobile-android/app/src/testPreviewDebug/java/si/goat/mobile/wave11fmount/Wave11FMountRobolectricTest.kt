@@ -84,7 +84,7 @@ class Wave11FMountRobolectricTest {
         ui.settle()
         controller.get().window.decorView.findFocus()?.clearFocus()
         ui.click("M3-B Android 4-screen interactive MVP")
-        ui.assertShows("Open Files")
+        ui.assertShows("Thread actions")
 
         // Below the header (RN ThreadDetailScreen.tsx:1456-1467): the strip's Stop, whatever the title names
         // ("Computer use active" or "Controlling {target}", MobileAutomationStrip.tsx:217-218).
@@ -103,7 +103,12 @@ class Wave11FMountRobolectricTest {
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
         ui.click("M3-B Android 4-screen interactive MVP")
-        ui.assertShows("Open Files")
+        ui.assertShows("Thread actions")
+        // N16-101: hit the chevron itself, immediately before the independent Stop action.
+        driver.tapOffsetFrom("Stop", dxDp = -24f, dyDp = 16f)
+        ui.assertShows("Expand user input")
+        ui.click("Expand user input, 1 question")
+        ui.click("Dismiss without answering")
         ui.assertShows("Start dictation")
 
         // Thread actions menu (RN ThreadHeader.tsx:55-76,105-120).
@@ -128,7 +133,7 @@ class Wave11FMountRobolectricTest {
         ui.assertShows("Close browser")
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
-        ui.assertShows("Open Files")
+        ui.assertShows("Thread actions")
 
         // Dictation outlives the thread screen (RN App.tsx:474-518 GlobalVoiceInputControl, ThreadComposer.tsx:385-398):
         // leaving the thread while recording shows the app-root edge pill, and finishing after returning commits the
@@ -138,7 +143,7 @@ class Wave11FMountRobolectricTest {
         assertTrue("the focused thread owns dictation, so no pill", findDescription { it.contains("dictating into") } == null)
         // A form sheet over the thread unfocuses it like RN useIsFocused, so the app-root pill shows over the sheet
         // (RN App.tsx:479 mounts the control above every screen).
-        ui.click("Git")
+        ui.click("Open git controls")
         ui.assertShows("dictating into M3-B Android 4-screen interactive MVP")
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
@@ -161,7 +166,7 @@ class Wave11FMountRobolectricTest {
             1.0,
         )
         ui.click("M3-B Android 4-screen interactive MVP")
-        ui.assertShows("Open Files")
+        ui.assertShows("Thread actions")
         ui.click("Finish dictation")
         ui.settle()
         assertTrue(

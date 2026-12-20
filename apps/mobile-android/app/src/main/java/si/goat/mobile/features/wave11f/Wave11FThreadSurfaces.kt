@@ -1,7 +1,6 @@
 package si.goat.mobile.features.wave11f
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -14,13 +13,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -81,7 +78,6 @@ private val EMPTY_DEVICES: StateFlow<List<DevicePreview>?> = MutableStateFlow(nu
 private val BROWSER_FLOAT_WIDTH = 184.dp
 
 /** Room at the end of the floating preview buttons for the feed's jump-to-latest button. */
-private val PREVIEW_CHIPS_END_CLEARANCE = 112.dp
 
 /**
  * Thread-scoped state holder connecting `ThreadDetailScreen` to the Wave 11F surfaces (automation
@@ -271,6 +267,8 @@ fun BoxScope.Wave11FFeedOverlays(
     surfaces: Wave11FThreadSurfaces,
     items: List<ThreadFeedItem>,
     listState: LazyListState,
+    chips: List<Wave11FPreviewChipModel> = visiblePreviewChips(surfaces),
+    indexForMessage: (String) -> Int = { wave11fFindScrollIndex(items, it) },
 ) {
     val navigator = LocalGoatNavigator.current
     val browserTabs by surfaces.browserTabs.collectAsStateWithLifecycle()
@@ -305,7 +303,7 @@ fun BoxScope.Wave11FFeedOverlays(
             entries = entries,
             hasOlderHistory = false,
             onRevealMatch = { match ->
-                val scrollIndex = wave11fFindScrollIndex(items, match.entryId)
+                val scrollIndex = indexForMessage(match.entryId)
                 if (scrollIndex >= 0) {
                     scrollScope.launch { listState.animateScrollToItem(scrollIndex) }
                 }
@@ -333,7 +331,8 @@ fun BoxScope.Wave11FFeedOverlays(
                     )
                 ) {
                     is Wave11FHistoryHitAction.JumpInThread -> {
-                        scrollScope.launch { listState.animateScrollToItem(action.scrollIndex) }
+                        val index = indexForMessage(items[action.scrollIndex].id)
+                        if (index >= 0) scrollScope.launch { listState.animateScrollToItem(index) }
                     }
                     is Wave11FHistoryHitAction.OpenThread -> {
                         navigator.selectDetail(action.route)
@@ -347,7 +346,7 @@ fun BoxScope.Wave11FFeedOverlays(
         )
     }
 
-    Wave11FPreviewChips(surfaces)
+    Wave11FPreviewChips(chips)
 }
 
 @Composable
@@ -421,77 +420,6 @@ private fun Wave11FBrowserFloatCard(
                         color = colors.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * The device and browser preview buttons of RN's FloatingWorkingControl (floating-working-control.tsx:237-241,
- * device/browser-preview-button.tsx:15, ThreadDetailScreen.tsx:1638-1647): a floating control over the feed's bottom
- * edge with no layout height, so it never takes rows from the feed. The end stays clear for the feed's jump-to-latest
- * button, which RN draws in the same control.
- */
-@Composable
-private fun BoxScope.Wave11FPreviewChips(surfaces: Wave11FThreadSurfaces) {
-    val navigator = LocalGoatNavigator.current
-    val devices by surfaces.devicePreviewDevices.collectAsStateWithLifecycle()
-    val browserTabs by surfaces.browserTabs.collectAsStateWithLifecycle()
-    val chips = wave11fPreviewChips(
-        environmentId = surfaces.environmentId,
-        threadId = surfaces.threadId,
-        devices = devices,
-        browserTabs = browserTabs,
-        canOpenDevicePreview = navigator.canOpen(GoatRouteName.ThreadDevicePreview),
-        canOpenBrowserPreview = navigator.canOpen(GoatRouteName.ThreadBrowserPreview),
-    ).filter { navigator.canDraw(it.route) }
-
-    if (chips.isEmpty()) return
-
-    val colors = GoatTheme.colors
-    Row(
-        modifier = Modifier
-            .align(Alignment.BottomStart)
-            .padding(start = 12.dp, end = PREVIEW_CHIPS_END_CLEARANCE, bottom = 8.dp)
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        for (chip in chips) {
-            val icon = when (chip.kind) {
-                Wave11FPreviewChipKind.DEVICE -> Icons.Rounded.Smartphone
-                Wave11FPreviewChipKind.BROWSER -> Icons.Rounded.Public
-            }
-            Surface(
-                onClick = { navigator.navigate(chip.route) },
-                shape = CircleShape,
-                color = colors.card,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                shadowElevation = 2.dp,
-                modifier = Modifier.defaultMinSize(
-                    minWidth = GoatTokens.MinTouchTarget,
-                    minHeight = GoatTokens.MinTouchTarget,
-                ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = colors.foreground,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = chip.label.resolve(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        softWrap = false,
                     )
                 }
             }
