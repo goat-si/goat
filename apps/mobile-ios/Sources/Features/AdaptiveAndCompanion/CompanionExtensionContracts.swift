@@ -179,7 +179,65 @@ public struct ShareExtensionHandoffPayload: Codable, Equatable, Hashable, Sendab
         guard decoded.version == currentVersion else {
             throw ShareExtensionHandoffError.unsupportedVersion(decoded.version)
         }
-        return decoded
+        let trimmedID = decoded.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty, trimmedID.utf8.count <= 128 else {
+            throw ShareExtensionHandoffError.invalidIdentifier
+        }
+        return normalized(
+            id: trimmedID,
+            createdAtMs: decoded.createdAtMs,
+            text: decoded.text,
+            urlString: decoded.urlString,
+            attachments: decoded.attachments,
+            targetThreadID: decoded.targetThreadID
+        )
+    }
+
+    /// Builds a guaranteed `<= 128`-UTF8-byte safe relative filename for staged share attachments
+    /// (including multi-byte Korean/emoji names).
+    public static func makeSafeRelativeFileName(
+        handoffID: String,
+        index: Int,
+        rawName: String,
+        fallback: String = "shared"
+    ) -> String {
+        let prefix = "\(handoffID)-\(index)-"
+        let budget = max(1, 128 - prefix.utf8.count)
+        let base = rawName.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last.map(String.init) ?? ""
+        let filtered = base.unicodeScalars.filter { scalar in
+            scalar.value >= 0x20 && scalar.value != 0x7F && scalar != "/" && scalar != "\\"
+        }
+        var cleaned = String(String.UnicodeScalarView(filtered)).trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+        cleaned = cleaned.replacingOccurrences(of: "..", with: "_")
+        if cleaned.isEmpty { cleaned = fallback }
+
+        let bounded: String
+        if cleaned.utf8.count <= budget {
+            bounded = cleaned
+        } else if let dot = cleaned.lastIndex(of: "."), dot != cleaned.startIndex,
+                  String(cleaned[dot...]).utf8.count < budget
+        {
+            let ext = String(cleaned[dot...])
+            let stem = clampUTF8(String(cleaned[..<dot]), maxBytes: budget - ext.utf8.count)
+            bounded = stem.isEmpty ? clampUTF8(cleaned, maxBytes: budget) : (stem + ext)
+        } else {
+            bounded = clampUTF8(cleaned, maxBytes: budget)
+        }
+        return prefix + (bounded.isEmpty ? "file" : bounded)
+    }
+
+    private static func clampUTF8(_ value: String, maxBytes: Int) -> String {
+        guard value.utf8.count > maxBytes else { return value }
+        var used = 0
+        var kept = ""
+        for scalar in value.unicodeScalars {
+            let bytes = String(scalar).utf8.count
+            if used + bytes > maxBytes { break }
+            kept.unicodeScalars.append(scalar)
+            used += bytes
+        }
+        return kept
     }
 
     private static func normalizeText(_ raw: String?) -> String? {
@@ -243,6 +301,7 @@ public struct ShareExtensionHandoffPayload: Codable, Equatable, Hashable, Sendab
 public enum ShareExtensionHandoffError: Error, Equatable, Sendable {
     case payloadTooLarge(actual: Int, limit: Int)
     case unsupportedVersion(Int)
+    case invalidIdentifier
 }
 
 // MARK: - WidgetKit Shared App Group Snapshot

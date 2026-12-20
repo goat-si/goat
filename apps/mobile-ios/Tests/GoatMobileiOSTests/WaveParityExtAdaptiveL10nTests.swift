@@ -99,8 +99,15 @@ final class WaveParityExtensionTargetsTests: XCTestCase {
         let shareInfo = try loadPlist(at: root.appendingPathComponent("Extensions/Share/Info.plist"))
         let shareExt = try XCTUnwrap(shareInfo["NSExtension"] as? [String: Any])
         XCTAssertEqual(shareExt["NSExtensionPointIdentifier"] as? String, "com.apple.share-services")
+        XCTAssertEqual(shareExt["NSExtensionPrincipalClass"] as? String, "GoatShareViewController")
         XCTAssertEqual(shareInfo["GOATAppGroupIdentifier"] as? String, "group.si.goat.goat2.native")
         XCTAssertEqual(shareInfo["GOATURLScheme"] as? String, "goat2-native")
+
+        let shareControllerSource = try String(
+            contentsOf: root.appendingPathComponent("Extensions/Share/GoatShareViewController.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(shareControllerSource.contains("@objc(GoatShareViewController)"))
 
         let watchInfo = try loadPlist(at: root.appendingPathComponent("Extensions/Watch/Info.plist"))
         XCTAssertEqual(watchInfo["WKCompanionAppBundleIdentifier"] as? String, "si.goat.goat2.native")
@@ -145,6 +152,44 @@ final class WaveParityExtensionTargetsTests: XCTestCase {
         XCTAssertEqual(deepLink.scheme, "goat2-native")
         XCTAssertEqual(deepLink.host, "share-handoff")
         XCTAssertTrue(deepLink.absoluteString.contains("id=handoff-42"))
+
+        // Untrusted JSON decoded from disk must re-normalize and strip traversal filenames and javascript: URLs.
+        let tamperedJSON = Data("""
+        {
+          "version": 1,
+          "id": "handoff-tampered",
+          "createdAtMs": 1766200000000,
+          "urlString": "javascript:alert(1)",
+          "attachments": [
+            {"relativeFileName": "../../etc/passwd", "mimeType": "text/plain", "byteCount": 64},
+            {"relativeFileName": "safe.txt", "mimeType": "TEXT/PLAIN; charset=utf-8", "byteCount": 128}
+          ]
+        }
+        """.utf8)
+        let decodedTampered = try ShareExtensionHandoffPayload.decodeJSONData(tamperedJSON)
+        XCTAssertNil(decodedTampered.urlString)
+        XCTAssertEqual(decodedTampered.attachments.count, 1)
+        XCTAssertEqual(decodedTampered.attachments[0].relativeFileName, "safe.txt")
+        XCTAssertEqual(decodedTampered.attachments[0].mimeType, "text/plain")
+
+        // Multi-byte Korean filename must stay strictly within the 128-UTF8-byte relative filename cap.
+        let uuid = "12345678-1234-1234-1234-1234567890ab"
+        let koreanName = String(repeating: "한글파일이름", count: 12) + ".png"
+        let safeKorean = ShareExtensionHandoffPayload.makeSafeRelativeFileName(
+            handoffID: uuid,
+            index: 0,
+            rawName: koreanName
+        )
+        XCTAssertLessThanOrEqual(safeKorean.utf8.count, 128)
+        XCTAssertTrue(safeKorean.hasSuffix(".png"))
+        let koreanPayload = ShareExtensionHandoffPayload.normalized(
+            id: uuid,
+            createdAtMs: 1_766_200_000_000,
+            text: nil,
+            urlString: nil,
+            attachments: [SharedHandoffAttachment(relativeFileName: safeKorean, mimeType: "image/png", byteCount: 512)]
+        )
+        XCTAssertEqual(koreanPayload.attachments.count, 1)
     }
 
     func testWidgetSharedSnapshotStaleProjectionAndSafeDeepLink() throws {
@@ -269,6 +314,36 @@ final class WaveParityAdaptiveDragDropTests: XCTestCase {
         XCTAssertEqual(result.rejected[4].reason, .symlinkNotAllowed)
         XCTAssertEqual(result.rejected[5].reason, .nonFileURL)
         XCTAssertEqual(result.rejected[6].reason, .emptyPayload)
+    }
+
+    func testBlocksMaskedExecutableExtensionsSpoofedImageMimesSvgAndOverlongExtensions() {
+        let exeURL = URL(fileURLWithPath: "/tmp/installer.exe")
+        let payloads: [AdaptiveRawDropPayload] = [
+            // .file with benign suggestedName masking a blocked .exe URL
+            .file(url: exeURL, fileName: "readme.txt", mimeType: "text/plain", byteSize: 256, isRegularFile: true, isSymbolicLink: false),
+            // .image with valid PNG bytes but blocked .exe extension
+            .image(data: Self.minimalPNGBytes, suggestedFileName: "payload.exe", mimeType: "image/png"),
+            // .image with valid PNG bytes claiming spoofed image/jpeg -> sniffed image/png wins
+            .image(data: Self.minimalPNGBytes, suggestedFileName: "photo.jpg", mimeType: "image/jpeg"),
+            // .fileData claiming image/png with non-image bytes -> rejected as invalidImageSignature
+            .fileData(data: Data("not-a-png".utf8), fileName: "fake.png", mimeType: "image/png"),
+            // .fileData with image/svg+xml -> consistently rejected
+            .fileData(data: Data("<svg></svg>".utf8), fileName: "vector.svg", mimeType: "image/svg+xml"),
+        ]
+
+        let result = AdaptiveDropNormalizer.normalize(payloads: payloads, existingAttachmentCount: 0)
+        XCTAssertEqual(result.accepted.count, 1)
+        XCTAssertEqual(result.accepted[0].mimeType, "image/png")
+        XCTAssertEqual(result.rejected.count, 4)
+        XCTAssertEqual(result.rejected[0].reason, .blockedFileExtension("exe"))
+        XCTAssertEqual(result.rejected[1].reason, .blockedFileExtension("exe"))
+        XCTAssertEqual(result.rejected[2].reason, .invalidImageSignature)
+        XCTAssertEqual(result.rejected[3].reason, .unsupportedMIMEType("image/svg+xml"))
+
+        // Filename with an absurdly long (>= 120 byte) extension must still stay <= 120 UTF-8 bytes.
+        let overlongExt = "a." + String(repeating: "x", count: 140)
+        let sanitized = AdaptiveDropNormalizer.sanitizeFileName(overlongExt, defaultBaseName: "file", mimeType: "text/plain")
+        XCTAssertLessThanOrEqual(sanitized.utf8.count, 120)
     }
 
     func testEnforcesRemainingComposerAttachmentSlotsAndPerDropCap() {

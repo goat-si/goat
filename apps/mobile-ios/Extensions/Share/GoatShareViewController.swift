@@ -1,7 +1,7 @@
 // GOAT 2 Native Share Extension principal controller.
 // Target: `GOAT2NativeShareExtension` (`si.goat.goat2.native.share`, App Group `group.si.goat.goat2.native`).
 // Stages shared text, URLs, images, and files into the native App Group container and hands off
-// to `goat2-native://share-handoff?id=<uuid>` with strict size, scheme, and filename bounds.
+// to `goat2-native://share-handoff?id=<uuid>` with strict size, scheme, symlink, and UTF-8 filename bounds.
 
 #if canImport(UIKit) && os(iOS)
 import Foundation
@@ -16,6 +16,7 @@ private enum ShareExtensionConstants {
     static let maxAttachments = 10
     static let maxAttachmentBytes: Int64 = 25 * 1024 * 1024
     static let maxTextUTF8Bytes = 32 * 1024
+    static let maxRelativeFileNameUTF8Bytes = 128
 }
 
 private struct ShareEnvelopeAttachment: Codable, Sendable {
@@ -31,6 +32,97 @@ private struct ShareEnvelope: Codable, Sendable {
     var text: String?
     var urlString: String?
     var attachments: [ShareEnvelopeAttachment]
+}
+
+private enum ShareExtensionHelpers {
+    static func buildSafeRelativeFileName(
+        handoffID: String,
+        index: Int,
+        rawName: String,
+        fallback: String
+    ) -> String {
+        let prefix = "\(handoffID)-\(index)-"
+        let budget = max(1, ShareExtensionConstants.maxRelativeFileNameUTF8Bytes - prefix.utf8.count)
+        let base = URL(fileURLWithPath: rawName).lastPathComponent
+        let filtered = base.unicodeScalars.filter { scalar in
+            scalar.value >= 0x20 && scalar.value != 0x7F && scalar != "/" && scalar != "\\"
+        }
+        var cleaned = String(String.UnicodeScalarView(filtered)).trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+        cleaned = cleaned.replacingOccurrences(of: "..", with: "_")
+        if cleaned.isEmpty {
+            cleaned = fallback
+        }
+        let bounded = clampFileNamePreservingExtension(cleaned, maxUTF8Bytes: budget)
+        return prefix + bounded
+    }
+
+    static func clampFileNamePreservingExtension(_ name: String, maxUTF8Bytes: Int) -> String {
+        guard name.utf8.count > maxUTF8Bytes else { return name }
+        if let dot = name.lastIndex(of: "."), dot != name.startIndex {
+            let ext = String(name[dot...])
+            if ext.utf8.count < maxUTF8Bytes {
+                let stemBudget = maxUTF8Bytes - ext.utf8.count
+                let stem = clampUTF8(String(name[..<dot]), maxBytes: stemBudget)
+                if !stem.isEmpty {
+                    return stem + ext
+                }
+            }
+        }
+        let truncated = clampUTF8(name, maxBytes: maxUTF8Bytes)
+        return truncated.isEmpty ? "file" : truncated
+    }
+
+    static func clampUTF8(_ value: String, maxBytes: Int) -> String {
+        guard value.utf8.count > maxBytes else { return value }
+        var used = 0
+        var kept = ""
+        for scalar in value.unicodeScalars {
+            let bytes = String(scalar).utf8.count
+            if used + bytes > maxBytes { break }
+            kept.unicodeScalars.append(scalar)
+            used += bytes
+        }
+        return kept
+    }
+
+    static func sniffImageFormat(from data: Data) -> (ext: String, mime: String)? {
+        guard data.count >= 4 else { return nil }
+        let bytes = Array(data.prefix(12))
+        if bytes.count >= 8,
+           bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47,
+           bytes[4] == 0x0D, bytes[5] == 0x0A, bytes[6] == 0x1A, bytes[7] == 0x0A
+        {
+            return ("png", "image/png")
+        }
+        if bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF {
+            return ("jpg", "image/jpeg")
+        }
+        if bytes.count >= 6,
+           bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x38,
+           (bytes[4] == 0x37 || bytes[4] == 0x39), bytes[5] == 0x61
+        {
+            return ("gif", "image/gif")
+        }
+        if bytes.count >= 12,
+           bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
+           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50
+        {
+            return ("webp", "image/webp")
+        }
+        if bytes.count >= 12,
+           bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70
+        {
+            let brand = String(bytes: bytes[8..<12], encoding: .ascii)?.lowercased() ?? ""
+            if brand.hasPrefix("hei") || brand.hasPrefix("hev") || brand == "mif1" || brand == "msf1" {
+                return ("heic", "image/heic")
+            }
+            if brand == "avif" || brand == "avis" {
+                return ("avif", "image/avif")
+            }
+        }
+        return nil
+    }
 }
 
 @MainActor
@@ -107,9 +199,12 @@ final class GoatShareViewController: UIViewController {
             let manifestURL = inboxURL.appendingPathComponent("\(handoffID).json")
             try data.write(to: manifestURL, options: [.atomic])
             if let handoffURL = URL(string: "\(ShareExtensionConstants.urlScheme)://share-handoff?id=\(handoffID)") {
-                openContainingApp(handoffURL)
+                openContainingApp(handoffURL) { [weak self] in
+                    self?.extensionContext?.completeRequest(returningItems: nil)
+                }
+            } else {
+                extensionContext?.completeRequest(returningItems: nil)
             }
-            extensionContext?.completeRequest(returningItems: nil)
         } catch {
             cancelShare()
         }
@@ -164,7 +259,9 @@ final class GoatShareViewController: UIViewController {
         }
 
         let joined = textParts.joined(separator: "\n")
-        let boundedText = joined.isEmpty ? nil : clampUTF8(joined, maxBytes: ShareExtensionConstants.maxTextUTF8Bytes)
+        let boundedText = joined.isEmpty
+            ? nil
+            : ShareExtensionHelpers.clampUTF8(joined, maxBytes: ShareExtensionConstants.maxTextUTF8Bytes)
         return (boundedText, foundURL, attachments)
     }
 
@@ -198,8 +295,11 @@ final class GoatShareViewController: UIViewController {
                     return
                 }
                 let fm = FileManager.default
-                guard let values = try? sourceURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey]),
+                guard let values = try? sourceURL.resourceValues(
+                    forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentTypeKey]
+                ),
                       values.isRegularFile == true,
+                      values.isSymbolicLink != true,
                       let size = values.fileSize,
                       size > 0,
                       Int64(size) <= ShareExtensionConstants.maxAttachmentBytes
@@ -207,8 +307,12 @@ final class GoatShareViewController: UIViewController {
                     continuation.resume(returning: nil)
                     return
                 }
-                let cleanName = Self.sanitizeFileName(sourceURL.lastPathComponent, fallback: "shared-\(index)")
-                let relative = "\(handoffID)-\(index)-\(cleanName)"
+                let relative = ShareExtensionHelpers.buildSafeRelativeFileName(
+                    handoffID: handoffID,
+                    index: index,
+                    rawName: sourceURL.lastPathComponent,
+                    fallback: "shared-\(index)"
+                )
                 let destURL = inboxURL.appendingPathComponent(relative)
                 do {
                     try fm.copyItem(at: sourceURL, to: destURL)
@@ -235,18 +339,27 @@ final class GoatShareViewController: UIViewController {
     ) async -> ShareEnvelopeAttachment? {
         await withCheckedContinuation { continuation in
             provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-                guard let data, !data.isEmpty, Int64(data.count) <= ShareExtensionConstants.maxAttachmentBytes else {
+                guard let data,
+                      !data.isEmpty,
+                      Int64(data.count) <= ShareExtensionConstants.maxAttachmentBytes,
+                      let format = ShareExtensionHelpers.sniffImageFormat(from: data)
+                else {
                     continuation.resume(returning: nil)
                     return
                 }
-                let relative = "\(handoffID)-\(index)-image.png"
+                let relative = ShareExtensionHelpers.buildSafeRelativeFileName(
+                    handoffID: handoffID,
+                    index: index,
+                    rawName: "image.\(format.ext)",
+                    fallback: "image.\(format.ext)"
+                )
                 let destURL = inboxURL.appendingPathComponent(relative)
                 do {
                     try data.write(to: destURL, options: [.atomic])
                     continuation.resume(
                         returning: ShareEnvelopeAttachment(
                             relativeFileName: relative,
-                            mimeType: "image/png",
+                            mimeType: format.mime,
                             byteCount: Int64(data.count)
                         )
                     )
@@ -257,39 +370,20 @@ final class GoatShareViewController: UIViewController {
         }
     }
 
-    private func openContainingApp(_ url: URL) {
+    private func openContainingApp(_ url: URL, completion: @escaping @MainActor () -> Void) {
         var responder: UIResponder? = self
         while let current = responder {
             if let application = current as? UIApplication {
-                application.open(url, options: [:], completionHandler: nil)
+                application.open(url, options: [:]) { _ in
+                    Task { @MainActor in
+                        completion()
+                    }
+                }
                 return
             }
             responder = current.next
         }
-    }
-
-    private static func sanitizeFileName(_ raw: String, fallback: String) -> String {
-        let base = URL(fileURLWithPath: raw).lastPathComponent
-        let filtered = base.unicodeScalars.filter { scalar in
-            scalar.value >= 0x20 && scalar.value != 0x7F && scalar != "/" && scalar != "\\"
-        }
-        var cleaned = String(String.UnicodeScalarView(filtered)).trimmingCharacters(in: .whitespacesAndNewlines)
-        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
-        cleaned = cleaned.replacingOccurrences(of: "..", with: "_")
-        return cleaned.isEmpty ? fallback : String(cleaned.prefix(80))
-    }
-
-    private func clampUTF8(_ value: String, maxBytes: Int) -> String {
-        guard value.utf8.count > maxBytes else { return value }
-        var used = 0
-        var kept = ""
-        for scalar in value.unicodeScalars {
-            let bytes = String(scalar).utf8.count
-            if used + bytes > maxBytes { break }
-            kept.unicodeScalars.append(scalar)
-            used += bytes
-        }
-        return kept
+        completion()
     }
 }
 

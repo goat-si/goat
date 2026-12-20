@@ -123,6 +123,9 @@ private struct GoatAgentStatusWidgetView: View {
 
     private var headerTitle: String {
         guard let activity = entry.activity else { return "GOAT" }
+        if !activity.activities.isEmpty && activity.activities.allSatisfy({ $0.phase == .stale }) {
+            return "Out of date"
+        }
         if activity.activeCount == 0 {
             return "GOAT · Idle"
         }

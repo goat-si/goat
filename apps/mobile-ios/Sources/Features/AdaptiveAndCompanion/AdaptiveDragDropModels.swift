@@ -277,6 +277,19 @@ public enum AdaptiveDropNormalizer {
                     rejected.append(AdaptiveDropRejection(itemIndex: index, fileName: suggestedFileName, reason: .emptyPayload))
                     continue
                 }
+                if let suggestedFileName,
+                   let ext = fileExtension(for: suggestedFileName),
+                   isBlockedExtension(ext)
+                {
+                    rejected.append(
+                        AdaptiveDropRejection(
+                            itemIndex: index,
+                            fileName: suggestedFileName,
+                            reason: .blockedFileExtension(ext)
+                        )
+                    )
+                    continue
+                }
                 let byteCount = Int64(data.count)
                 guard byteCount <= policy.maxImageBytes else {
                     rejected.append(
@@ -299,7 +312,12 @@ public enum AdaptiveDropNormalizer {
                     continue
                 }
                 let declaredMIME = normalizeMIMEType(rawMime)
-                let finalMIME = (declaredMIME?.hasPrefix("image/") == true) ? declaredMIME! : sniffedMIME
+                let finalMIME: String
+                if sniffedMIME == "image/heic", declaredMIME == "image/heif" {
+                    finalMIME = "image/heif"
+                } else {
+                    finalMIME = sniffedMIME
+                }
                 guard isSupportedMIMEType(finalMIME, kind: .image) else {
                     rejected.append(
                         AdaptiveDropRejection(
@@ -365,24 +383,50 @@ public enum AdaptiveDropNormalizer {
                     )
                     continue
                 }
-                let mime = resolveFileMIME(rawMime: rawMime, fileName: rawFileName, sniffedBytes: data)
-                guard isSupportedMIMEType(mime, kind: .file) else {
+                let resolvedMIME = resolveFileMIME(rawMime: rawMime, fileName: rawFileName, sniffedBytes: data)
+                let finalMIME: String
+                if resolvedMIME.hasPrefix("image/") {
+                    guard resolvedMIME != "image/svg+xml" else {
+                        rejected.append(
+                            AdaptiveDropRejection(
+                                itemIndex: index,
+                                fileName: rawFileName,
+                                reason: .unsupportedMIMEType(resolvedMIME)
+                            )
+                        )
+                        continue
+                    }
+                    guard let sniffedImage = sniffImageMIME(from: data) else {
+                        rejected.append(
+                            AdaptiveDropRejection(
+                                itemIndex: index,
+                                fileName: rawFileName,
+                                reason: .invalidImageSignature
+                            )
+                        )
+                        continue
+                    }
+                    finalMIME = (sniffedImage == "image/heic" && resolvedMIME == "image/heif") ? "image/heif" : sniffedImage
+                } else {
+                    finalMIME = resolvedMIME
+                }
+                guard isSupportedMIMEType(finalMIME, kind: .file) else {
                     rejected.append(
                         AdaptiveDropRejection(
                             itemIndex: index,
                             fileName: rawFileName,
-                            reason: .unsupportedMIMEType(mime)
+                            reason: .unsupportedMIMEType(finalMIME)
                         )
                     )
                     continue
                 }
-                let cleanName = sanitizeFileName(rawFileName, defaultBaseName: "dropped-file-\(index + 1)", mimeType: mime)
+                let cleanName = sanitizeFileName(rawFileName, defaultBaseName: "dropped-file-\(index + 1)", mimeType: finalMIME)
                 accepted.append(
                     AdaptiveNormalizedDropAttachment(
                         id: "drop-data-\(index)-\(cleanName)",
-                        kind: mime.hasPrefix("image/") ? .image : .file,
+                        kind: finalMIME.hasPrefix("image/") ? .image : .file,
                         fileName: cleanName,
-                        mimeType: mime,
+                        mimeType: finalMIME,
                         byteCount: byteCount,
                         sourceURL: nil,
                         inlineData: data
@@ -414,12 +458,12 @@ public enum AdaptiveDropNormalizer {
                     rejected.append(AdaptiveDropRejection(itemIndex: index, fileName: candidateName, reason: .notRegularFile))
                     continue
                 }
-                if let ext = fileExtension(for: candidateName), isBlockedExtension(ext) {
+                if let blockedExt = blockedExtension(in: [candidateName, url.lastPathComponent]) {
                     rejected.append(
                         AdaptiveDropRejection(
                             itemIndex: index,
                             fileName: candidateName,
-                            reason: .blockedFileExtension(ext)
+                            reason: .blockedFileExtension(blockedExt)
                         )
                     )
                     continue
@@ -502,16 +546,29 @@ public enum AdaptiveDropNormalizer {
         if cleaned.utf8.count > 120 {
             let ext = fileExtension(for: cleaned)
             let suffix = ext.map { ".\($0)" } ?? ""
-            let budget = max(1, 120 - suffix.utf8.count)
-            var kept = ""
-            var used = 0
-            for scalar in cleaned.unicodeScalars {
-                let bytes = String(scalar).utf8.count
-                if used + bytes > budget { break }
-                kept.unicodeScalars.append(scalar)
-                used += bytes
+            if !suffix.isEmpty && suffix.utf8.count < 120 {
+                let stem = String(cleaned.dropLast(suffix.count))
+                let budget = 120 - suffix.utf8.count
+                var kept = ""
+                var used = 0
+                for scalar in stem.unicodeScalars {
+                    let bytes = String(scalar).utf8.count
+                    if used + bytes > budget { break }
+                    kept.unicodeScalars.append(scalar)
+                    used += bytes
+                }
+                cleaned = kept.isEmpty ? String(suffix.prefix(120)) : (kept + suffix)
+            } else {
+                var kept = ""
+                var used = 0
+                for scalar in cleaned.unicodeScalars {
+                    let bytes = String(scalar).utf8.count
+                    if used + bytes > 120 { break }
+                    kept.unicodeScalars.append(scalar)
+                    used += bytes
+                }
+                cleaned = kept
             }
-            cleaned = kept + suffix
         }
         return cleaned
     }
@@ -541,6 +598,9 @@ public enum AdaptiveDropNormalizer {
         case .image:
             return normalized.hasPrefix("image/") && normalized != "image/svg+xml"
         case .file:
+            if normalized == "image/svg+xml" {
+                return false
+            }
             if normalized.hasPrefix("image/") || normalized.hasPrefix("text/") || normalized.hasPrefix("audio/") || normalized.hasPrefix("video/") {
                 return true
             }
@@ -593,6 +653,15 @@ public enum AdaptiveDropNormalizer {
             }
             if brand == "avif" || brand == "avis" {
                 return "image/avif"
+            }
+        }
+        return nil
+    }
+
+    private static func blockedExtension(in names: [String]) -> String? {
+        for name in names {
+            if let ext = fileExtension(for: name), isBlockedExtension(ext) {
+                return ext
             }
         }
         return nil

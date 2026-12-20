@@ -22,6 +22,7 @@ public struct IPadAdaptiveWorkspaceView<
     private let inspector: () -> Inspector
     private let settings: () -> Settings
     private let keyboard: AdaptiveKeyboardBinding?
+    private let existingAttachmentCount: ((String) -> Int)?
     private let onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)?
 
     public init(
@@ -37,6 +38,7 @@ public struct IPadAdaptiveWorkspaceView<
         inspector: @escaping () -> Inspector,
         settings: @escaping () -> Settings,
         keyboard: AdaptiveKeyboardBinding? = nil,
+        existingAttachmentCount: ((String) -> Int)? = nil,
         onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)? = nil
     ) {
         self.init(
@@ -52,6 +54,7 @@ public struct IPadAdaptiveWorkspaceView<
             inspector: inspector,
             settings: settings,
             keyboard: keyboard,
+            existingAttachmentCount: existingAttachmentCount,
             onDropAttachments: onDropAttachments
         )
     }
@@ -70,6 +73,7 @@ public struct IPadAdaptiveWorkspaceView<
         inspector: @escaping () -> Inspector,
         settings: @escaping () -> Settings,
         keyboard: AdaptiveKeyboardBinding? = nil,
+        existingAttachmentCount: ((String) -> Int)? = nil,
         onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)? = nil
     ) {
         self.init(
@@ -85,6 +89,7 @@ public struct IPadAdaptiveWorkspaceView<
             inspector: inspector,
             settings: settings,
             keyboard: keyboard,
+            existingAttachmentCount: existingAttachmentCount,
             onDropAttachments: onDropAttachments
         )
     }
@@ -102,6 +107,7 @@ public struct IPadAdaptiveWorkspaceView<
         inspector: @escaping () -> Inspector,
         settings: @escaping () -> Settings,
         keyboard: AdaptiveKeyboardBinding?,
+        existingAttachmentCount: ((String) -> Int)?,
         onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)?
     ) {
         self.state = state
@@ -116,6 +122,7 @@ public struct IPadAdaptiveWorkspaceView<
         self.inspector = inspector
         self.settings = settings
         self.keyboard = keyboard
+        self.existingAttachmentCount = existingAttachmentCount
         self.onDropAttachments = onDropAttachments
     }
 
@@ -343,6 +350,7 @@ public struct IPadAdaptiveWorkspaceView<
                 .adaptiveSplitDropTarget(
                     threadID: threadID,
                     state: state,
+                    existingAttachmentCount: existingAttachmentCount?(threadID) ?? 0,
                     onDropAttachments: onDropAttachments
                 )
         } else if let content = AdaptiveEmptyDetailContent.make(
@@ -506,6 +514,7 @@ extension IPadAdaptiveWorkspaceView where Settings == EmptyView {
         detail: @escaping (String) -> Detail,
         inspector: @escaping () -> Inspector,
         keyboard: AdaptiveKeyboardBinding? = nil,
+        existingAttachmentCount: ((String) -> Int)? = nil,
         onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)? = nil
     ) {
         self.init(
@@ -521,6 +530,7 @@ extension IPadAdaptiveWorkspaceView where Settings == EmptyView {
             inspector: inspector,
             settings: { EmptyView() },
             keyboard: keyboard,
+            existingAttachmentCount: existingAttachmentCount,
             onDropAttachments: onDropAttachments
         )
     }
@@ -538,6 +548,7 @@ extension IPadAdaptiveWorkspaceView where Settings == EmptyView {
         detail: @escaping (String) -> Detail,
         inspector: @escaping () -> Inspector,
         keyboard: AdaptiveKeyboardBinding? = nil,
+        existingAttachmentCount: ((String) -> Int)? = nil,
         onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)? = nil
     ) {
         self.init(
@@ -554,6 +565,7 @@ extension IPadAdaptiveWorkspaceView where Settings == EmptyView {
             inspector: inspector,
             settings: { EmptyView() },
             keyboard: keyboard,
+            existingAttachmentCount: existingAttachmentCount,
             onDropAttachments: onDropAttachments
         )
     }

@@ -94,6 +94,12 @@ private struct AdaptivePaneDropModifier: ViewModifier {
                     continuation.resume(returning: nil)
                     return
                 }
+                let didStartScope = url.startAccessingSecurityScopedResource()
+                defer {
+                    if didStartScope {
+                        url.stopAccessingSecurityScopedResource()
+                    }
+                }
                 let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentTypeKey])
                 continuation.resume(
                     returning: .file(

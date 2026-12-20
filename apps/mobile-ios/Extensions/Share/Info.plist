@@ -45,7 +45,7 @@
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.share-services</string>
 		<key>NSExtensionPrincipalClass</key>
-		<string>$(PRODUCT_MODULE_NAME).GoatShareViewController</string>
+		<string>GoatShareViewController</string>
 	</dict>
 </dict>
 </plist>

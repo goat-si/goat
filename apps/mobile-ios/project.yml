@@ -45,10 +45,13 @@ targets:
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore
-      - target: GOAT2NativeWidgets
-        embed: true
-      - target: GOAT2NativeShareExtension
-        embed: true
+      # Opt-in extension embedding: uncomment once Apple Developer Portal App IDs and provisioning
+      # profiles are provisioned for si.goat.goat2.native.{widgets,share} so main-app TestFlight
+      # archives stay unblocked until portal profiles exist.
+      # - target: GOAT2NativeWidgets
+      #   embed: true
+      # - target: GOAT2NativeShareExtension
+      #   embed: true
     settings:
       base:
         INFOPLIST_FILE: SupportingFiles/Info.plist

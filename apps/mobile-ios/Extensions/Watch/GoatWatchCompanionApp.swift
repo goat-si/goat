@@ -29,6 +29,45 @@ private struct WatchCompanionItem: Codable, Identifiable, Sendable {
     var id: String { "\(environmentId)::\(threadId)" }
 }
 
+private final class WatchOutboundPayloadBox: @unchecked Sendable {
+    let payload: [String: Any]
+    init(_ payload: [String: Any]) {
+        self.payload = payload
+    }
+}
+
+private enum WatchSessionDispatcher {
+    private static let queue = DispatchQueue(label: "si.goat.watch-companion")
+
+    static func sendApproval(
+        _ box: WatchOutboundPayloadBox,
+        onStatus: @escaping @Sendable (String) -> Void
+    ) {
+        queue.async {
+            guard WCSession.isSupported() else { return }
+            let session = WCSession.default
+            if session.isReachable {
+                session.sendMessage(
+                    box.payload,
+                    replyHandler: { response in
+                        let status = response["status"] as? String ?? "sent"
+                        onStatus(status)
+                    },
+                    errorHandler: { _ in
+                        queue.async {
+                            session.transferUserInfo(box.payload)
+                            onStatus("queued")
+                        }
+                    }
+                )
+            } else {
+                session.transferUserInfo(box.payload)
+                onStatus("queued")
+            }
+        }
+    }
+}
+
 @MainActor
 private final class WatchCompanionSessionStore: NSObject, ObservableObject {
     @Published var snapshot: WatchContextEnvelope?
@@ -40,7 +79,9 @@ private final class WatchCompanionSessionStore: NSObject, ObservableObject {
             let session = WCSession.default
             session.delegate = self
             session.activate()
-            applyContext(session.receivedApplicationContext)
+            if let json = session.receivedApplicationContext["payload"] as? String {
+                applyContextJSON(json)
+            }
         }
     }
 
@@ -61,33 +102,16 @@ private final class WatchCompanionSessionStore: NSObject, ObservableObject {
             "nonce": UUID().uuidString.lowercased(),
             "issuedAtMs": Int64(Date().timeIntervalSince1970 * 1000),
         ]
-        let payload: [String: Any] = ["approvalReply": reply]
-        let session = WCSession.default
-        if session.isReachable {
-            session.sendMessage(
-                payload,
-                replyHandler: { [weak self] response in
-                    Task { @MainActor in
-                        let status = response["status"] as? String ?? "sent"
-                        self?.statusNote = status
-                    }
-                },
-                errorHandler: { [weak self] _ in
-                    session.transferUserInfo(payload)
-                    Task { @MainActor in
-                        self?.statusNote = "queued"
-                    }
-                }
-            )
-        } else {
-            session.transferUserInfo(payload)
-            statusNote = "queued"
+        let box = WatchOutboundPayloadBox(["approvalReply": reply])
+        WatchSessionDispatcher.sendApproval(box) { [weak self] status in
+            Task { @MainActor in
+                self?.statusNote = status
+            }
         }
     }
 
-    private func applyContext(_ context: [String: Any]) {
-        guard let json = context["payload"] as? String,
-              let data = json.data(using: .utf8),
+    fileprivate func applyContextJSON(_ json: String) {
+        guard let data = json.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(WatchContextEnvelope.self, from: data)
         else {
             return
@@ -101,12 +125,21 @@ extension WatchCompanionSessionStore: WCSessionDelegate {
         _ session: WCSession,
         activationDidCompleteWith activationState: WCSessionActivationState,
         error: (any Error)?
-    ) {}
+    ) {
+        guard activationState == .activated,
+              let json = session.receivedApplicationContext["payload"] as? String
+        else {
+            return
+        }
+        Task { @MainActor in
+            self.applyContextJSON(json)
+        }
+    }
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         guard let json = applicationContext["payload"] as? String else { return }
         Task { @MainActor in
-            self.applyContext(["payload": json])
+            self.applyContextJSON(json)
         }
     }
 }
@@ -119,6 +152,11 @@ struct GoatWatchCompanionApp: App {
         WindowGroup {
             NavigationStack {
                 List {
+                    if let statusNote = store.statusNote, !statusNote.isEmpty {
+                        Text("Last reply: \(statusNote)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                     if let items = store.snapshot?.items, !items.isEmpty {
                         ForEach(items) { item in
                             VStack(alignment: .leading, spacing: 4) {
