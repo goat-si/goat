@@ -12,7 +12,10 @@ enum GoatLinkMatcher {
     static func match(_ segments: [String]) -> Match? {
         var best: (match: Match, literals: Int)?
         for name in GoatRouteName.allCases {
-            let patterns = (name.linkingPath.map { [$0] } ?? []) + name.linkingAliases
+            var patterns = (name.linkingPath.map { [$0] } ?? []) + name.linkingAliases
+            if name == .goatBot {
+                patterns.append(contentsOf: ["bot/:environmentId/:botId", "bot/:botId"])
+            }
             for pattern in patterns {
                 guard let params = bind(pattern: pattern, to: segments) else { continue }
                 let literals = pattern.split(separator: "/").filter { !$0.hasPrefix(":") }.count

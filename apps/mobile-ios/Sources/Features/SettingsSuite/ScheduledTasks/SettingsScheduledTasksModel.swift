@@ -35,6 +35,24 @@ public struct SettingsScheduledTaskAlertError: Equatable {
     public let message: String
 }
 
+/// Comparable connection/capability fingerprint for one paired machine so 80 ms workspace token
+/// ticks from unrelated streaming threads never trigger redundant RPC storms (`IOS-P0-1`).
+struct ScheduledTasksMachineDigest: Equatable, Sendable {
+    let id: String
+    let label: String
+    let isOnline: Bool
+    let routeKind: ConnectionRouteKind?
+    let permissionScopes: [SettingsMachinePermissionScope]
+
+    init(_ record: SettingsMachineRecord) {
+        self.id = record.id
+        self.label = record.label
+        self.isOnline = record.isOnline
+        self.routeKind = record.routeKind
+        self.permissionScopes = record.permissionScopes
+    }
+}
+
 /// Shared capability resolver for `host_status.mobileRoutineCrud` across list, editor, and deep-link routes
 /// (RN `SettingsScheduledTasksRouteScreen.tsx:228`). An explicit `false` from either source always wins.
 enum ScheduledTaskCapability {
@@ -76,11 +94,22 @@ public final class SettingsScheduledTasksModel {
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     @ObservationIgnored private let editorStore: SettingsScheduledTaskEditorStore?
     @ObservationIgnored private var refreshGenerations: [String: Int] = [:]
-    @ObservationIgnored private var lastConnectionRefreshOnlineIDs: Set<String>?
-    @ObservationIgnored private var lastConnectionRefreshAt: Date?
-    @ObservationIgnored private var connectionRefreshInFlightCount = 0
-    @ObservationIgnored private static let connectionRefreshCooldownSeconds: TimeInterval = 5.0
-    @ObservationIgnored private static let maxConcurrentHostRefreshes = 4
+    @ObservationIgnored private var lastConnectionDigests: [String: ScheduledTasksMachineDigest] = [:]
+    @ObservationIgnored private var inFlightEnvironments: Set<String> = []
+    @ObservationIgnored private var lastFailureAtByEnv: [String: Date] = [:]
+    @ObservationIgnored private var pendingDebouncedTargets: [String: SettingsScheduledTasksTarget] = [:]
+    @ObservationIgnored private var pendingFlushReads: [(SettingsScheduledTasksTarget, Int)] = []
+    @ObservationIgnored private var connectionDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var connectionDebounceTaskID: UInt64 = 0
+    @ObservationIgnored private var activeBatchTask: Task<Void, Never>?
+    @ObservationIgnored var connectionDebounceNanoseconds: UInt64 = 250_000_000
+    @ObservationIgnored var debounceWait: @MainActor (UInt64) async throws -> Void = { delay in
+        if delay > 0 {
+            try await Task.sleep(nanoseconds: delay)
+        }
+    }
+    @ObservationIgnored var transientFailureRetryCooldownSeconds: TimeInterval = 5.0
+    @ObservationIgnored static let maxConcurrentRefreshes = 4
     @ObservationIgnored var currentTargets: (@MainActor () -> [SettingsScheduledTasksTarget])?
 
     public convenience init(
@@ -148,9 +177,20 @@ public final class SettingsScheduledTasksModel {
         }
     }
 
+    private func hasActiveAuthorityOrPendingDelete(for environmentID: String) -> Bool {
+        if pendingDelete?.target.id == environmentID { return true }
+        if case let .loaded(result) = states[environmentID] {
+            return result.mobileRoutineCrud != nil || result.canWrite || result.canToggle || result.canRunNow
+        }
+        return false
+    }
+
     /// Immediately drops an environment to the operational view on disconnect and invalidates any in-flight refresh
     /// (RN `hostRoutineCrud.ts:65-70,87-105` — fail closed with no false settings:write denied flash).
     public func handleDisconnect(environmentID: String) {
+        pendingDebouncedTargets.removeValue(forKey: environmentID)
+        pendingFlushReads.removeAll { $0.0.id == environmentID }
+        inFlightEnvironments.remove(environmentID)
         _ = nextRefreshGeneration(for: environmentID)
         dropCapabilityFailClosed(for: environmentID)
     }
@@ -167,38 +207,134 @@ public final class SettingsScheduledTasksModel {
         await refresh(target)
     }
 
-    /// Reconciles live machine updates and re-reads capability and write permission whenever an online
-    /// machine's record or workspace state updates (RN `SettingsScheduledTasksRouteScreen.tsx:221`,
-    /// `state/hostRoutineCrud.ts:65`). Coalesces rapid workspace-change bursts for unchanged online sets
-    /// while immediately failing closed on any newly disconnected machine.
+    /// Reconciles live machine updates with per-environment digest filtering, single-flight dedup,
+    /// and starvation-free debounce so 80 ms `.goatLiveWorkspaceDidChange` churn across 21 machines
+    /// never fires redundant RPC storms, starves initial/recovery loads, or fails closed on unchanged
+    /// online hosts (`IOS-P0-1`).
     func connectionChanged(_ machines: [SettingsMachineRecord]) {
-        let online = Set(machines.filter(\.isOnline).map(\.id))
-        for id in states.keys where !online.contains(id) { handleDisconnect(environmentID: id) }
-        let relevantOnline = Set(targets.map(\.id)).intersection(online)
         let now = Date()
-        if lastConnectionRefreshOnlineIDs == relevantOnline {
-            if connectionRefreshInFlightCount > 0 {
-                return
-            }
-            if let lastAt = lastConnectionRefreshAt,
-               now.timeIntervalSince(lastAt) < Self.connectionRefreshCooldownSeconds {
-                return
+        let nextDigests = Dictionary(
+            machines.map { ($0.id, ScheduledTasksMachineDigest($0)) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        let knownIDs = Set(states.keys).union(lastConnectionDigests.keys)
+        for id in knownIDs {
+            let isNowOnline = nextDigests[id]?.isOnline ?? false
+            if !isNowOnline {
+                let wasOnline = lastConnectionDigests[id]?.isOnline ?? false
+                if wasOnline || hasActiveAuthorityOrPendingDelete(for: id) {
+                    handleDisconnect(environmentID: id)
+                }
+                if let next = nextDigests[id] {
+                    lastConnectionDigests[id] = next
+                } else {
+                    lastConnectionDigests.removeValue(forKey: id)
+                }
             }
         }
-        lastConnectionRefreshOnlineIDs = relevantOnline
-        lastConnectionRefreshAt = now
-        connectionRefreshInFlightCount += 1
-        let reads = targets.filter { online.contains($0.id) }.map { ($0, beginRefresh($0)) }
-        Task {
-            defer { connectionRefreshInFlightCount = max(0, connectionRefreshInFlightCount - 1) }
-            await finishBatch(reads)
+
+        var newlyQueued = false
+        var anyDigestChanged = false
+        for target in targets {
+            guard let digest = nextDigests[target.id], digest.isOnline else { continue }
+            let previous = lastConnectionDigests[target.id]
+            lastConnectionDigests[target.id] = digest
+            let digestChanged = (previous != nil && previous != digest)
+            let isInitialUnloaded = (states[target.id] == nil && !inFlightEnvironments.contains(target.id))
+            let isRecoveringFailure: Bool = {
+                guard case .failed = states[target.id], !inFlightEnvironments.contains(target.id) else { return false }
+                guard let failedAt = lastFailureAtByEnv[target.id] else { return true }
+                return now.timeIntervalSince(failedAt) >= transientFailureRetryCooldownSeconds
+            }()
+            if digestChanged || isInitialUnloaded || isRecoveringFailure {
+                // Single-flight & starvation guard: if an unchanged target is already debouncing or loading,
+                // do not cancel/reset the debounce timer or restart the in-flight RPC.
+                if !digestChanged && (inFlightEnvironments.contains(target.id) || pendingDebouncedTargets[target.id] != nil) {
+                    continue
+                }
+                pendingDebouncedTargets[target.id] = target
+                newlyQueued = true
+                if digestChanged {
+                    anyDigestChanged = true
+                }
+            }
+        }
+
+        guard newlyQueued else { return }
+        // Only reset an armed debounce timer when an actual machine digest changed; otherwise let the
+        // already-armed timer fire so continuous 80 ms workspace ticks can never starve initial/recovery loads.
+        if connectionDebounceTask != nil && !anyDigestChanged {
+            return
+        }
+        connectionDebounceTask?.cancel()
+        connectionDebounceTaskID &+= 1
+        let taskID = connectionDebounceTaskID
+        let delay = connectionDebounceNanoseconds
+        let wait = debounceWait
+        connectionDebounceTask = Task { [weak self] in
+            defer {
+                if let self, self.connectionDebounceTaskID == taskID {
+                    self.connectionDebounceTask = nil
+                }
+            }
+            if delay > 0 {
+                do {
+                    try await wait(delay)
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled, let self, self.connectionDebounceTaskID == taskID else { return }
+            self.connectionDebounceTask = nil
+            self.flushDebouncedConnectionRefreshes()
+        }
+    }
+
+    private func flushDebouncedConnectionRefreshes() {
+        let queued = Array(pendingDebouncedTargets.values)
+        pendingDebouncedTargets.removeAll()
+        guard !queued.isEmpty else { return }
+        let currentSet = Set(targets.map(\.id))
+        let reads = queued
+            .filter { currentSet.contains($0.id) }
+            .map { ($0, beginRefresh($0)) }
+        guard !reads.isEmpty else { return }
+        pendingFlushReads.append(contentsOf: reads)
+        guard activeBatchTask == nil else { return }
+        activeBatchTask = Task { [weak self] in
+            await self?.drainPendingFlushReads()
+        }
+    }
+
+    private func drainPendingFlushReads() async {
+        defer { activeBatchTask = nil }
+        while !pendingFlushReads.isEmpty {
+            let batch = pendingFlushReads
+            pendingFlushReads.removeAll()
+            await finishBatch(batch)
+        }
+    }
+
+    func waitForPendingConnectionRefreshesForTesting() async {
+        while connectionDebounceTask != nil || activeBatchTask != nil {
+            if let debounce = connectionDebounceTask {
+                await debounce.value
+            }
+            if let batch = activeBatchTask {
+                await batch.value
+            }
         }
     }
 
     public func syncConnectionStates(_ machines: [SettingsMachineRecord]) async {
-        let online = Set(machines.filter(\.isOnline).map(\.id))
-        lastConnectionRefreshOnlineIDs = Set(targets.map(\.id)).intersection(online)
-        lastConnectionRefreshAt = Date()
+        connectionDebounceTask?.cancel()
+        connectionDebounceTask = nil
+        connectionDebounceTaskID &+= 1
+        pendingDebouncedTargets.removeAll()
+        pendingFlushReads.removeAll()
+        for record in machines {
+            lastConnectionDigests[record.id] = ScheduledTasksMachineDigest(record)
+        }
         await finishBatch(prepareConnectionRefresh(machines))
     }
 
@@ -216,23 +352,28 @@ public final class SettingsScheduledTasksModel {
 
     private func finishBatch(_ reads: [(SettingsScheduledTasksTarget, Int)]) async {
         guard !reads.isEmpty else { return }
+        let maxConcurrent = min(Self.maxConcurrentRefreshes, reads.count)
         await withTaskGroup(of: Void.self) { group in
-            var nextIdx = 0
-            func enqueue() {
-                guard nextIdx < reads.count else { return }
-                let (target, generation) = reads[nextIdx]
-                nextIdx += 1
+            var index = 0
+            func enqueueNext() {
+                guard index < reads.count else { return }
+                let (target, generation) = reads[index]
+                index += 1
                 group.addTask { await self.finishRefresh(target, generation: generation) }
             }
-            for _ in 0..<min(Self.maxConcurrentHostRefreshes, reads.count) { enqueue() }
+            for _ in 0..<maxConcurrent {
+                enqueueNext()
+            }
             for await _ in group {
-                enqueue()
+                if Task.isCancelled { break }
+                enqueueNext()
             }
         }
     }
 
     private func beginRefresh(_ target: SettingsScheduledTasksTarget) -> Int {
         let generation = nextRefreshGeneration(for: target.id)
+        inFlightEnvironments.insert(target.id)
         dropCapabilityFailClosed(for: target.id)
         if case .loaded = states[target.id] { return generation }
         states[target.id] = .loading
@@ -245,6 +386,11 @@ public final class SettingsScheduledTasksModel {
     }
 
     private func finishRefresh(_ target: SettingsScheduledTasksTarget, generation: Int) async {
+        defer {
+            if refreshGenerations[target.id] == generation {
+                inFlightEnvironments.remove(target.id)
+            }
+        }
         guard refreshGenerations[target.id] == generation, !Task.isCancelled else { return }
         do {
             var result = try await load(target.id)
@@ -258,12 +404,16 @@ public final class SettingsScheduledTasksModel {
                     loadedFlag: result.mobileRoutineCrud
                 )
             }
+            lastFailureAtByEnv.removeValue(forKey: target.id)
             states[target.id] = .loaded(result)
             if let pending = pendingDelete, pending.target.id == target.id, !canDeleteRow(pending.target) {
                 pendingDelete = nil
             }
+        } catch is CancellationError {
+            return
         } catch {
             guard refreshGenerations[target.id] == generation, !Task.isCancelled else { return }
+            lastFailureAtByEnv[target.id] = Date()
             states[target.id] = .failed(error.localizedDescription)
         }
     }
