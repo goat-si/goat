@@ -111,6 +111,7 @@ pub(super) async fn get_turn_item(
             subagent_activity = Some(apply_subagent_detail(&mut item, detail));
         }
     }
+    goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut item);
     Ok(CommandValue {
         turn_item: Some(Box::new(item)),
         subagent_activity,

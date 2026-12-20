@@ -681,6 +681,9 @@ pub(super) async fn connection(
                                 };
                                 match reply {
                                     Ok(mut value) => {
+                                        if let Some(item) = value.turn_item.as_deref_mut() {
+                                            goat2_host_kit::genui_sanitize::sanitize_turn_item(item);
+                                        }
                                         if from_phone {
                                             goat2_host_ports::scheduled_tasks::edit::strip_nonlocal_scheduled_task_fields(&mut value);
                                         }
