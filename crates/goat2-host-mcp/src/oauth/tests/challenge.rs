@@ -50,6 +50,15 @@ fn parses_rfc9728_bearer_challenge_across_multiple_headers_and_schemes() {
     );
     assert_eq!(ch2.scopes, vec!["tools:exec"]);
     assert!(!ch2.rejected_resource_metadata);
+
+    // Multi-byte UTF-8 input outside quoted strings must never panic on char boundaries.
+    assert!(parse_bearer_challenge("é", public).is_none());
+    let utf8_param = parse_bearer_challenge("Bearer é=1", public).expect("parsed bearer");
+    assert!(utf8_param.error.is_none());
+    let utf8_multi =
+        parse_bearer_challenge("Basic realm=\"a\"é, Bearer scope=\"mcp:read\"", public)
+            .expect("parsed second bearer after utf8");
+    assert_eq!(utf8_multi.scopes, vec!["mcp:read"]);
 }
 
 #[test]

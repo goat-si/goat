@@ -702,24 +702,37 @@ fn sign_in_required_with_challenge(
     message: String,
     challenge: Option<&super::challenge::McpOAuthChallenge>,
 ) -> Response {
+    let action = challenge
+        .map(|c| c.reauth_action(server, account_id))
+        .unwrap_or_else(|| super::challenge::McpOAuthReauthAction::sign_in(server, account_id));
+    gateway_auth_error_response(server, body, reason, message, Some(action), challenge)
+}
+
+fn gateway_auth_error_response(
+    server: &str,
+    body: &[u8],
+    reason: &'static str,
+    message: String,
+    action: Option<super::challenge::McpOAuthReauthAction>,
+    challenge: Option<&super::challenge::McpOAuthChallenge>,
+) -> Response {
     let hint = goat2_host_ports::connectors::health::ConnectorHintEngine::classify_error_message(
         server,
         Some(GATEWAY_SIGN_IN_ERROR),
         &message,
     );
-    let action = challenge
-        .map(|c| c.reauth_action(server, account_id))
-        .unwrap_or_else(|| super::challenge::McpOAuthReauthAction::sign_in(server, account_id));
     let mut data = json!({
         "reason": reason,
         "server": server,
         "hint": hint,
-        "action": action,
     });
-    if let Some(challenge) = challenge
-        && let Some(obj) = data.as_object_mut()
-    {
-        obj.insert("challenge".into(), json!(challenge));
+    if let Some(obj) = data.as_object_mut() {
+        if let Some(ref action) = action {
+            obj.insert("action".into(), json!(action));
+        }
+        if let Some(challenge) = challenge {
+            obj.insert("challenge".into(), json!(challenge));
+        }
     }
     let make_err = |id: Value| {
         json!({
@@ -756,12 +769,14 @@ fn sign_in_required_with_challenge(
     let mut body_json = json!({
         "error": reason,
         "message": message,
-        "action": action,
     });
-    if let Some(challenge) = challenge
-        && let Some(obj) = body_json.as_object_mut()
-    {
-        obj.insert("challenge".into(), json!(challenge));
+    if let Some(obj) = body_json.as_object_mut() {
+        if let Some(action) = action {
+            obj.insert("action".into(), json!(action));
+        }
+        if let Some(challenge) = challenge {
+            obj.insert("challenge".into(), json!(challenge));
+        }
     }
     let mut resp = (StatusCode::UNAUTHORIZED, axum::Json(body_json)).into_response();
     resp.headers_mut()
@@ -775,7 +790,7 @@ fn sign_in_required_with_reason(
     reason: &'static str,
     message: String,
 ) -> Response {
-    sign_in_required_with_challenge(server, None, body, reason, message, None)
+    gateway_auth_error_response(server, body, reason, message, None, None)
 }
 
 fn insufficient_scope_message(server: &str, scopes: &[String]) -> String {
@@ -792,11 +807,13 @@ fn insufficient_scope_message(server: &str, scopes: &[String]) -> String {
 }
 
 fn sign_in_required(server: &str, body: &[u8]) -> Response {
-    sign_in_required_with_reason(
+    sign_in_required_with_challenge(
         server,
+        None,
         body,
         "mcp_oauth_sign_in_required",
         sign_in_message(server),
+        None,
     )
 }
 

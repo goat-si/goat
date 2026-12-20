@@ -227,6 +227,48 @@ async fn eligible_owner_select_and_form_encode_answers_and_set_restart_ineligibl
     let frame = next_frame(&mut writer_rx).await;
     assert_eq!(frame["response"]["response"]["action"], "accept");
     assert_eq!(frame["response"]["response"]["value"], "prod");
+
+    // Form kind strips control chars and caps option count at 20.
+    let big_enum: Vec<Value> = (0..30).map(|i| json!(format!("opt-{i}\x07"))).collect();
+    session.inner.on_control_request(
+        "ui-form-1",
+        &json!({
+            "subtype": "ui_request",
+            "kind": "form",
+            "title": "Form\x00Title",
+            "requested_schema": {
+                "type": "object",
+                "properties": {
+                    "choice": {
+                        "type": "string",
+                        "title": "Choice\x07",
+                        "enum": big_enum
+                    }
+                }
+            }
+        }),
+    );
+    let form_evs = drain_events(&mut events_rx);
+    let form_item = form_evs
+        .iter()
+        .find_map(|ev| match ev {
+            EngineEvent::RequestOpened {
+                key,
+                item: Some(item),
+                ..
+            } if key == "ui-form-1" => Some(item.clone()),
+            _ => None,
+        })
+        .expect("form RequestOpened");
+    match &form_item.body {
+        TurnItemBody::UserInputRequest { questions, .. } => {
+            assert_eq!(questions.len(), 1);
+            assert_eq!(questions[0].header, "Choice");
+            assert_eq!(questions[0].options.len(), 20);
+            assert_eq!(questions[0].options[0].label, "opt-0");
+        }
+        other => panic!("expected UserInputRequest, got {other:?}"),
+    }
 }
 
 #[tokio::test]

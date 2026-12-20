@@ -100,6 +100,12 @@ fn rejects_roots_home_wsl_and_system_paths_and_allows_safe_subpaths() {
         "/mnt/c/Program Files",
         "/mnt/c/Program Files (x86)",
         "/mnt/c/ProgramData",
+        "\\\\.\\C:\\Windows\\System32",
+        "\\\\.\\GLOBALROOT\\Device\\HarddiskVolume1",
+        "/system",
+        "/library",
+        "/applications",
+        "/volumes/Macintosh HD",
     ] {
         assert_eq!(
             validate_safe_delete_path_with_home(Path::new(sys), Some(home)).unwrap_err(),
@@ -182,6 +188,30 @@ fn rejects_symlink_escapes_outside_allowed_root_and_deletes_readonly_and_interna
     assert_eq!(
         validate_safe_delete_target(&via_mid, Some(&allowed_root)).unwrap_err(),
         SafeDeleteError::OutsideAllowedRoot
+    );
+
+    // Internal intermediate symlink under allowed_root pointing to another subdir INSIDE
+    // allowed_root must also be rejected (no deletion through intermediate symlinks).
+    let real_inside = allowed_root.join("real-inside");
+    let nested_inside = real_inside.join("sub");
+    fs::create_dir_all(&nested_inside).unwrap();
+    let internal_mid = allowed_root.join("internal-link");
+    symlink(&real_inside, &internal_mid).unwrap();
+    assert_eq!(
+        validate_safe_delete_target(&internal_mid.join("sub"), Some(&allowed_root)).unwrap_err(),
+        SafeDeleteError::SymlinkEscape
+    );
+
+    // External symlink outside allowed_root pointing INTO allowed_root must be rejected fail-closed.
+    let ext_link = tmp.path().join("ext-link-into-trash");
+    symlink(&real_inside, &ext_link).unwrap();
+    assert_eq!(
+        validate_safe_delete_target(&ext_link.join("sub"), Some(&allowed_root)).unwrap_err(),
+        SafeDeleteError::SymlinkEscape
+    );
+    assert!(
+        nested_inside.exists(),
+        "target inside allowed_root untouched"
     );
 
     // Legitimate folder containing a read-only file, read-only subdir, and an internal symlink

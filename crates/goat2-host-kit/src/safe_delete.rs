@@ -71,16 +71,25 @@ fn parse_lexical_abs(raw: &str) -> Result<ParsedAbsPath, SafeDeleteError> {
         return Err(SafeDeleteError::ControlOrNulChar);
     }
 
-    // Strip Windows verbatim prefix (`\\?\UNC\...` or `\\?\C:\...`).
+    // Strip Windows verbatim (`\\?\UNC\...`, `\\?\C:\...`) and Win32 device (`\\.\C:\...`) prefixes.
     if let Some(rest) = raw
         .strip_prefix(r"\\?\UNC\")
         .or_else(|| raw.strip_prefix(r"//?/UNC/"))
     {
         return parse_unc_rest(rest);
     }
+    if raw.starts_with(r"\\.\GLOBALROOT")
+        || raw.starts_with("//./GLOBALROOT")
+        || raw.starts_with(r"\\?\GLOBALROOT")
+        || raw.starts_with("//?/GLOBALROOT")
+    {
+        return Err(SafeDeleteError::SystemRoot);
+    }
     let normalized = raw
         .strip_prefix(r"\\?\")
         .or_else(|| raw.strip_prefix("//?/"))
+        .or_else(|| raw.strip_prefix(r"\\.\"))
+        .or_else(|| raw.strip_prefix("//./"))
         .unwrap_or(raw);
 
     if let Some(rest) = normalized
@@ -168,32 +177,23 @@ fn check_windows_drive_parts(parts: &[String]) -> Result<(), SafeDeleteError> {
 fn is_immutable_unix_system_root(first: &str) -> bool {
     matches!(
         first,
-        "etc"
-            | "usr"
-            | "bin"
-            | "sbin"
-            | "lib"
-            | "lib64"
-            | "boot"
-            | "dev"
-            | "proc"
-            | "sys"
-            | "run"
-            | "System"
-    )
+        "etc" | "usr" | "bin" | "sbin" | "lib" | "lib64" | "boot" | "dev" | "proc" | "sys" | "run"
+    ) || first.eq_ignore_ascii_case("system")
 }
 
 fn is_protected_unix_container_exact(parts: &[String]) -> bool {
     match parts.len() {
-        1 => matches!(
-            parts[0].as_str(),
-            "var" | "tmp" | "private" | "opt" | "Library" | "Applications" | "Volumes" | "mnt"
-        ),
+        1 => {
+            matches!(parts[0].as_str(), "var" | "tmp" | "private" | "opt" | "mnt")
+                || parts[0].eq_ignore_ascii_case("library")
+                || parts[0].eq_ignore_ascii_case("applications")
+                || parts[0].eq_ignore_ascii_case("volumes")
+        }
         2 => {
             matches!(
                 (parts[0].as_str(), parts[1].as_str()),
-                ("private", "var" | "tmp") | ("var", "folders" | "tmp") | ("Volumes", _)
-            )
+                ("private", "var" | "tmp") | ("var", "folders" | "tmp")
+            ) || parts[0].eq_ignore_ascii_case("volumes")
         }
         3 => {
             matches!(
@@ -329,12 +329,57 @@ fn is_loop_error(err: &io::Error) -> bool {
 
 /// Rejects any symlink component strictly between `allowed_root` and `path` (not above
 /// `allowed_root`, so OS symlinks like macOS `/var -> /private/var` or `/tmp -> /private/tmp` do
-/// not trigger false positives).
-fn check_no_intermediate_symlinks(allowed_root: &Path, path: &Path) -> Result<(), SafeDeleteError> {
-    let Ok(rel) = path.strip_prefix(allowed_root) else {
-        return Ok(());
+/// not trigger false positives). Fails closed if `path` does not actually traverse through a
+/// non-symlink anchor resolving to `canon_root` (preventing external symlinks pointing into
+/// `allowed_root` or alias-mismatch bypasses).
+fn check_no_intermediate_symlinks(
+    allowed_root: &Path,
+    canon_root: &Path,
+    path: &Path,
+) -> Result<(), SafeDeleteError> {
+    let (anchor, rel) = if let Ok(rel) = path.strip_prefix(allowed_root) {
+        (allowed_root.to_path_buf(), rel.to_path_buf())
+    } else if let Ok(rel) = path.strip_prefix(canon_root) {
+        (canon_root.to_path_buf(), rel.to_path_buf())
+    } else {
+        // Walk prefixes of `path` to locate the real (non-symlink) directory resolving to
+        // `canon_root` (handles e.g. `/tmp/trash/...` vs `/private/tmp/trash` on macOS while
+        // failing closed on external symlinks like `/tmp/ext_link -> /tmp/trash/victim`).
+        let mut cursor = PathBuf::new();
+        let mut matched: Option<PathBuf> = None;
+        for comp in path.components() {
+            cursor.push(comp);
+            let meta = fs::symlink_metadata(&cursor).map_err(|e| {
+                if is_loop_error(&e) {
+                    SafeDeleteError::SymlinkLoopDetected
+                } else {
+                    SafeDeleteError::Io(e.to_string())
+                }
+            })?;
+            if meta.file_type().is_symlink() {
+                if let Ok(resolved) = fs::canonicalize(&cursor)
+                    && (resolved == canon_root || resolved.starts_with(canon_root))
+                {
+                    return Err(SafeDeleteError::SymlinkEscape);
+                }
+                continue;
+            }
+            if let Ok(resolved) = fs::canonicalize(&cursor)
+                && resolved == canon_root
+            {
+                matched = Some(cursor.clone());
+                break;
+            }
+        }
+        let anchor = matched.ok_or(SafeDeleteError::SymlinkEscape)?;
+        let rel = path
+            .strip_prefix(&anchor)
+            .map_err(|_| SafeDeleteError::SymlinkEscape)?
+            .to_path_buf();
+        (anchor, rel)
     };
-    let mut cursor = allowed_root.to_path_buf();
+
+    let mut cursor = anchor;
     for comp in rel.components() {
         cursor.push(comp);
         let meta = fs::symlink_metadata(&cursor).map_err(|e| {
@@ -465,7 +510,7 @@ pub fn validate_safe_delete_target(
         if !canon_target.starts_with(&canon_root) || canon_target == canon_root {
             return Err(SafeDeleteError::OutsideAllowedRoot);
         }
-        check_no_intermediate_symlinks(root, path)?;
+        check_no_intermediate_symlinks(root, &canon_root, path)?;
     }
 
     if top_meta.is_dir() {

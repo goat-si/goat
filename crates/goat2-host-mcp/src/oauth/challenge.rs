@@ -229,8 +229,8 @@ pub fn parse_bearer_challenge(raw: &str, policy: EndpointPolicy) -> Option<McpOA
         }
         let scheme = &raw[scheme_start..i];
         if scheme.is_empty() {
-            // Skip unexpected character to guarantee linear progress.
-            i += 1;
+            // Advance by a full UTF-8 scalar value so multi-byte characters never split a boundary.
+            i += raw[i..].chars().next().map_or(1, char::len_utf8);
             continue;
         }
         skip_ows(bytes, &mut i);
@@ -265,7 +265,7 @@ pub fn parse_bearer_challenge(raw: &str, policy: EndpointPolicy) -> Option<McpOA
             }
             let key = &raw[key_start..i];
             if key.is_empty() {
-                i += 1;
+                i += raw[i..].chars().next().map_or(1, char::len_utf8);
                 break;
             }
             let after_key = i;

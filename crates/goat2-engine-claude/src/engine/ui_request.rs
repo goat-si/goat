@@ -347,9 +347,26 @@ pub(super) fn parse_ui_request_payload(
             let fallback = message
                 .or(title)
                 .unwrap_or_else(|| "Additional input required.".to_owned());
-            let questions = elicitation_form_questions(&schema, &fallback);
+            let mut questions = elicitation_form_questions(&schema, &fallback);
             if questions.is_empty() {
                 return Err(UiRequestReject::InvalidPayload);
+            }
+            questions.truncate(MAX_OPTIONS);
+            for q in &mut questions {
+                q.header = sanitize_ui_text(&q.header, MAX_TITLE_CHARS, false);
+                q.question = sanitize_ui_text(&q.question, MAX_PROMPT_CHARS, true);
+                if let Some(ref mut init) = q.initial_answer {
+                    *init = sanitize_ui_text(init, MAX_PROMPT_CHARS, false);
+                }
+                q.options.truncate(MAX_OPTIONS);
+                for opt in &mut q.options {
+                    opt.label = sanitize_ui_text(&opt.label, MAX_OPTION_LABEL_CHARS, false);
+                    opt.description =
+                        sanitize_ui_text(&opt.description, MAX_OPTION_LABEL_CHARS, false);
+                    if let Some(ref mut v) = opt.value {
+                        *v = sanitize_ui_text(v, MAX_OPTION_LABEL_CHARS, false);
+                    }
+                }
             }
             let primary_field = questions
                 .first()
