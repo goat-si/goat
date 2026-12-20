@@ -119,16 +119,32 @@ private struct ThreadMcpAppRouteScreen: View {
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
+        #if canImport(UIKit) && canImport(WebKit)
+        .modifier(ThreadMcpAppAlertHost())
+        #endif
         .task(id: "\(ref.environmentId)|\(ref.threadId)|\(itemID)") {
-            guard !ref.environmentId.isEmpty, !ref.threadId.isEmpty, !itemID.isEmpty else { return }
+            guard hasValidRouteParams else { return }
             if !vm.isDetailLoaded {
                 await vm.load()
             }
         }
     }
 
+    private var hasValidRouteParams: Bool {
+        !ref.environmentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !ref.threadId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !itemID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     @ViewBuilder
     private func content(viewModel vm: ThreadDetailViewModel, unavailableText: String) -> some View {
+        if !hasValidRouteParams {
+            Text(unavailableText)
+                .font(.subheadline)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
         switch vm.loadState {
         case .idle, .loading:
             ProgressView()
@@ -172,6 +188,7 @@ private struct ThreadMcpAppRouteScreen: View {
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             #endif
+        }
         }
     }
 }

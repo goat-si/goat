@@ -79,13 +79,15 @@ struct InboxFocusView: View {
                         viewModel.advanceFocus(in: queue, matching: { shownIDs.isEmpty || shownIDs.contains($0.id) })
                     }
                 }
-                GoatCardActionButton(
-                    GoatL10n.string(.threadsOpen, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
-                    horizontalPadding: 20,
-                    minHeight: 48,
-                    background: secondaryPill,
-                    action: onOpenThread
+                let openThreadLabel = GoatL10n.string(
+                    .threadsOpen,
+                    locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                 )
+                if openThreadLabel == "Open thread" {
+                    GoatCardActionButton("Open thread", horizontalPadding: 20, minHeight: 48, background: secondaryPill, action: onOpenThread)
+                } else {
+                    GoatCardActionButton(openThreadLabel, horizontalPadding: 20, minHeight: 48, background: secondaryPill, action: onOpenThread)
+                }
             }
             Text("To answer with attachments, open the thread.")
                 .font(.system(size: 13))

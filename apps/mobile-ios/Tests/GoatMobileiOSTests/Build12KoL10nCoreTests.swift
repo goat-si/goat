@@ -253,6 +253,15 @@ final class Build12KoL10nCoreTests: XCTestCase {
         XCTAssertTrue(refused.isEmpty, "Opening .threadMcpApp deep link must never hit onUnregisteredRoute")
         XCTAssertEqual(workspace.navigator.presentations.last?.root, route)
         XCTAssertEqual(route.presentation, .fullScreenModal)
+        // Verify ThreadMcpAppRouteScreen attaches ThreadMcpAppAlertHost so iOS fullscreen confirmations work.
+        let regSource = try String(
+            contentsOf: Self.repoMobileIOSRoot.appendingPathComponent("Sources/Navigation/WorkspaceRouteRegistrations.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(
+            regSource.contains(".modifier(ThreadMcpAppAlertHost())"),
+            "ThreadMcpAppRouteScreen must attach ThreadMcpAppAlertHost() so fullscreen MCP app confirmations are not auto-declined on iOS"
+        )
     }
 
     // MARK: - Task 4: Preserve WebSocket close codes across Mapping & Core/Transport
@@ -332,6 +341,20 @@ final class Build12KoL10nCoreTests: XCTestCase {
         ))
         await client.waitForDrainIdle()
         XCTAssertEqual(client.frames.rpcSession.lastCloseCodeForTesting(environmentID: "env-cc-1"), 4404)
+
+        // Stale socket close while a newer socket is active must NOT overwrite lastCloseCodeByEnv.
+        let sockID3 = "sock-cc-3"
+        bridge.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: "env-cc-1", socketID: sockID3, state: "connected", detail: nil)],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        client.frames.rpcSession.onSocketClosed(environmentID: "env-cc-1", socketID: "sock-stale-old", closeCode: 1001)
+        XCTAssertEqual(
+            client.frames.rpcSession.lastCloseCodeForTesting(environmentID: "env-cc-1"),
+            4404,
+            "Stale socket close while newer socket is active must not overwrite lastCloseCodeByEnv"
+        )
     }
 
     // MARK: - Task 5: Remove redundant `encodeJSON(root)` in `+BotSettings.swift` via `rawJSON` threading
@@ -366,5 +389,38 @@ final class Build12KoL10nCoreTests: XCTestCase {
             0,
             "Threading rawJSON from handleInboundFrame into botSettings.handleFrame must perform 0 redundant encodeJSON(root) calls"
         )
+
+        // Verify bot_upsert / bot_delete normalize their JSON type to bot_changed / bot_removed for sessionStore!
+        let upsertRaw = #"{"type":"bot_upsert","bot":{"botId":"bot-up-1","name":"Upsert Bot","role":"member","purpose":"QA"}}"#
+        frames.handleInboundFrame(
+            environmentID: envID,
+            socketID: "sock-1",
+            rawJSON: upsertRaw,
+            preParsedRoot: LiveGoatCoreClientProjections.parseJSONObject(upsertRaw),
+            machineNameLookup: { $0 }
+        )
+        let rosterAfterUpsert = frames.botSettings.sessionStore.projectRosterJSON(scopeKey: envID, nowMs: 1_700_000_000_000)
+        if let rosterAfterUpsert {
+            XCTAssertTrue(
+                rosterAfterUpsert.contains("bot-up-1"),
+                "bot_upsert must normalize type to bot_changed so Rust BotSessionStore ingests it (got: \(rosterAfterUpsert))"
+            )
+        }
+        let deleteRaw = #"{"type":"bot_delete","botId":"bot-up-1"}"#
+        frames.handleInboundFrame(
+            environmentID: envID,
+            socketID: "sock-1",
+            rawJSON: deleteRaw,
+            preParsedRoot: LiveGoatCoreClientProjections.parseJSONObject(deleteRaw),
+            machineNameLookup: { $0 }
+        )
+        let rosterAfterDelete = frames.botSettings.sessionStore.projectRosterJSON(scopeKey: envID, nowMs: 1_700_000_000_000)
+        if let rosterAfterDelete {
+            XCTAssertFalse(
+                rosterAfterDelete.contains("bot-up-1"),
+                "bot_delete must normalize type to bot_removed so Rust BotSessionStore removes it (got: \(rosterAfterDelete))"
+            )
+        }
+        XCTAssertEqual(frames.botSettings.perfFallbackEncodeJSONCount, 0)
     }
 }
