@@ -24,8 +24,8 @@ private final class AttributedMarkdownLRUCache: @unchecked Sendable {
 
     private let lock = NSLock()
     private let capacity: Int
-    private var storage: [Key: AttributedString] = [:]
-    private var order: [Key] = []
+    private var storage: [Key: (value: AttributedString, stamp: UInt64)] = [:]
+    private var accessClock: UInt64 = 0
     private var hits = 0
     private var misses = 0
 
@@ -35,33 +35,22 @@ private final class AttributedMarkdownLRUCache: @unchecked Sendable {
 
     func get(_ key: Key) -> AttributedString? {
         lock.withLock {
-            guard let value = storage[key] else {
+            guard let entry = storage[key] else {
                 misses += 1
                 return nil
             }
             hits += 1
-            if let idx = order.firstIndex(of: key), idx != order.count - 1 {
-                order.remove(at: idx)
-                order.append(key)
-            }
-            return value
+            accessClock &+= 1
+            storage[key] = (value: entry.value, stamp: accessClock)
+            return entry.value
         }
     }
 
     func set(_ key: Key, value: AttributedString) {
         lock.withLock {
-            if storage[key] != nil {
-                storage[key] = value
-                if let idx = order.firstIndex(of: key), idx != order.count - 1 {
-                    order.remove(at: idx)
-                    order.append(key)
-                }
-                return
-            }
-            storage[key] = value
-            order.append(key)
-            if order.count > capacity {
-                let evicted = order.removeFirst()
+            accessClock &+= 1
+            storage[key] = (value: value, stamp: accessClock)
+            if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
                 storage.removeValue(forKey: evicted)
             }
         }
@@ -74,9 +63,15 @@ private final class AttributedMarkdownLRUCache: @unchecked Sendable {
     func reset() {
         lock.withLock {
             storage.removeAll()
-            order.removeAll()
+            accessClock = 0
             hits = 0
             misses = 0
+        }
+    }
+
+    func trimMemory() {
+        lock.withLock {
+            storage.removeAll()
         }
     }
 }
@@ -93,6 +88,10 @@ public enum ThreadInlineMarkdownRenderer {
 
     internal static func resetAttributedCacheForTesting() {
         attributedCache.reset()
+    }
+
+    public static func trimMemory() {
+        attributedCache.trimMemory()
     }
 
     /// Posted when a `goat-thread://` reference is tapped without an explicit SwiftUI closure,
@@ -117,7 +116,7 @@ public enum ThreadInlineMarkdownRenderer {
             focus: palette.focus,
             groupedCard: palette.groupedCard,
             mdCodeBg: ThreadRNFeedStyle.mdCodeBg(for: palette),
-            fontKey: String(describing: baseFont),
+            fontKey: baseFont == ThreadRNFeedStyle.bodyFont ? "body" : String(describing: baseFont),
             baseColorKey: baseColor.map { String(describing: $0) } ?? "default",
             codeBgKey: inlineCodeBackground.map { String(describing: $0) } ?? "default",
             canOpenFeedFile: canOpenFeedFile,

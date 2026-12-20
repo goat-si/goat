@@ -3,6 +3,7 @@ import SwiftUI
 /// RN BotsTabScreen: header, pinned faces, rows, pair card, offline strip, pending, new-bot sheet.
 public struct BotsTabView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.workspaceTabActive) private var isTabActive
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel: BotsViewModel
     @State private var routes: BotsTabRoutes
@@ -107,36 +108,54 @@ public struct BotsTabView: View {
             BotsPairCard(onScan: routes.addEnvironmentAvailable() ? { routes.openAddEnvironment() } : nil)
         case .roster(let strip):
             if let bots = workspace.snapshot?.bots {
-                let entries = BotRosterEntry.entries(from: bots)
-                let sections = viewModel.sections(for: bots)
-                // RN ticks the working time once a minute while the tab is on screen (useVisibleNowMinuteMs,
-                // BotsTabScreen.tsx:446); TimelineView pauses when the view is not shown.
-                TimelineView(.everyMinute) { context in
-                    BotsRosterColumn(
-                        botsByID: Dictionary(uniqueKeysWithValues: entries.compactMap { entry in
-                            bots.first { $0.id == entry.id }.map { (entry.id, $0) }
-                        }),
-                        sections: sections,
-                        onlyBot: bots.count == 1,
-                        showAll: viewModel.showAllUnpinned,
-                        now: context.date,
-                        machines: workspace.snapshot?.machines ?? [],
-                        loadAvatar: { [client = workspace.client] env, path in
-                            if let botCalls = client as? any GoatBotClientCalls {
-                                return try await botCalls.goatBotLoadAvatar(environmentID: env, path: path)
-                            }
-                            return try await client.loadSettingsBotAvatar(environmentID: env, path: path)
-                        },
-                        onOpen: { open($0) },
-                        onPin: { viewModel.pin(botID: $0.id, in: bots) },
-                        onUnpin: { viewModel.unpin(botID: $0.id, in: bots) },
-                        onToggleMore: { viewModel.toggleShowAll() }
+                if bots.isEmpty, strip == nil, (workspace.snapshot?.machines.onlineCount ?? 0) > 0 {
+                    // Show a crisp loading skeleton while async multi-host `list_bots` hydration completes.
+                    BotsPendingSkeleton(
+                        bodyState: BotsPendingBody(
+                            facePlaceholders: BotRosterSections.defaultPinnedBots,
+                            rowPlaceholders: 0,
+                            showsMorePlaceholder: false,
+                            syncingLine: BotsBodyState.syncingLine,
+                            recovery: nil
+                        ),
+                        showRecovery: false,
+                        onRecover: nil
                     )
+                } else {
+                    let projection = viewModel.rosterProjection(for: bots)
+                    let machines = workspace.snapshot?.machines ?? []
+                    let avatarLoader = makeAvatarLoader()
+                    // RN ticks working time once a minute only while visible and a bot is actively working.
+                    TimelineView(ConditionalMinuteTimelineSchedule(isActive: isTabActive && projection.hasWorkingBot)) { context in
+                        BotsRosterColumn(
+                            botsByID: projection.botsByID,
+                            sections: projection.sections,
+                            onlyBot: bots.count == 1,
+                            showAll: viewModel.showAllUnpinned,
+                            now: context.date,
+                            machines: machines,
+                            loadAvatar: avatarLoader,
+                            onOpen: { open($0) },
+                            onPin: { viewModel.pin(botID: $0.id, in: bots) },
+                            onUnpin: { viewModel.unpin(botID: $0.id, in: bots) },
+                            onToggleMore: { viewModel.toggleShowAll() }
+                        )
+                    }
                 }
             }
             if let strip {
                 BotsConnectionCard(strip: strip, onRecover: recoveryAction(strip.recovery))
             }
+        }
+    }
+
+    private func makeAvatarLoader() -> BotAvatarImageLoader {
+        let client = workspace.client
+        return { env, path in
+            if let botCalls = client as? any GoatBotClientCalls {
+                return try await botCalls.goatBotLoadAvatar(environmentID: env, path: path)
+            }
+            return try await client.loadSettingsBotAvatar(environmentID: env, path: path)
         }
     }
 
@@ -283,6 +302,17 @@ public struct BotsTabView: View {
         case .none:
             break
         }
+    }
+}
+
+private struct ConditionalMinuteTimelineSchedule: TimelineSchedule {
+    let isActive: Bool
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnySequence<Date> {
+        guard isActive else {
+            return AnySequence(CollectionOfOne(startDate))
+        }
+        return AnySequence(EveryMinuteTimelineSchedule.everyMinute.entries(from: startDate, mode: mode))
     }
 }
 

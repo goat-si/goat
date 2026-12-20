@@ -48,11 +48,21 @@ public final class ThreadDetailViewModel {
     public internal(set) var inFlightDecisionIDs: Set<String> = []
     /// Approval requests the host reported as no longer open (settled on another device or closed by the agent).
     public internal(set) var closedApprovalDecisionIDs: Set<String> = []
-    public internal(set) var loadState: ThreadDetailLoadState = .idle
+    public internal(set) var loadState: ThreadDetailLoadState = .idle {
+        didSet {
+            perfLoadStateMutationCount &+= 1
+            cachedFeedDetail = nil
+        }
+    }
     public internal(set) var composerConfig: ComposerConfiguration = ComposerConfiguration()
     public internal(set) var outboxEntries: [OutboxMessageEntry] = [] {
-        didSet { syncOutboxAttachmentPins() }
+        didSet {
+            cachedFeedDetail = nil
+            syncOutboxAttachmentPins()
+        }
     }
+    @ObservationIgnored private var cachedFeedDetail: ThreadDetailSnapshot?
+    @ObservationIgnored internal var perfLoadStateMutationCount: Int = 0
     /// Attachment ids the outbox entries read, pinned in the draft store so a draft save never prunes them.
     var outboxPinnedAttachmentIDs: Set<String> = []
     /// Entries this process queued, each with the last snapshot request that started before it was queued. Only a
@@ -158,9 +168,14 @@ public final class ThreadDetailViewModel {
     }
 
     /// The loaded thread as the feed shows it: queued outbox messages end it (RN renderMessageEntry.tsx:550-585).
+    /// Cached per `(loadState, outboxEntries)` so typing in composer or scroll ticks never rebuild the snapshot.
     public var feedDetail: ThreadDetailSnapshot? {
         guard case .loaded(let detail) = loadState else { return nil }
-        return ThreadQueuedMessages.feedDetail(detail, outbox: outboxEntries)
+        if outboxEntries.isEmpty { return detail }
+        if let cachedFeedDetail { return cachedFeedDetail }
+        let built = ThreadQueuedMessages.feedDetail(detail, outbox: outboxEntries)
+        cachedFeedDetail = built
+        return built
     }
 
     /// The feed's messages, queued ones last.

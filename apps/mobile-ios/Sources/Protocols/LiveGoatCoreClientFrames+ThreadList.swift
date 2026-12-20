@@ -236,6 +236,79 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         let (rec, localVisitedMs) = lock.withLock {
             (lifecyclesByScopedID[scopedID], localVisitedAtMsByScopedID[scopedID])
         }
+        return Self.makeLifecycle(
+            record: rec,
+            localVisitedMs: localVisitedMs,
+            hasLocalOutboxSend: hasLocalOutboxSend,
+            isConnected: isConnected,
+            nowMs: nowMs
+        )
+    }
+
+    /// Single-lock batch snapshot for `loadThreadListLifecycle`, replacing 2×N lock acquisitions + full
+    /// dictionary copy with one O(T + E) lock hold.
+    func buildLifecycleSnapshotBatch(
+        threadIDs: [String],
+        envIDs: [String],
+        connectedEnvs: Set<String>,
+        fallbackActiveEnv: String?,
+        queuedScopedKeys: Set<String>,
+        now: Date
+    ) -> (
+        lifecycles: [String: ThreadListLifecycle],
+        hostStatusByEnv: [String: LiveHostStatusCapabilities],
+        remoteHostStatusByNodeID: [String: LiveHostStatusCapabilities]
+    ) {
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
+        return lock.withLock {
+            var lifecycles: [String: ThreadListLifecycle] = [:]
+            lifecycles.reserveCapacity(threadIDs.count)
+            var remoteHostStatus: [String: LiveHostStatusCapabilities] = [:]
+            for threadID in threadIDs {
+                let rec = lifecyclesByScopedID[threadID]
+                let localVisitedMs = localVisitedAtMsByScopedID[threadID]
+                let transportEnv = rec?.transportEnvironmentID
+                    ?? HostScopedThreadID.environmentID(from: threadID)
+                    ?? fallbackActiveEnv
+                    ?? ""
+                let isConnected = connectedEnvs.contains(transportEnv)
+                let hasLocalOutbox = queuedScopedKeys.contains(threadID)
+                lifecycles[threadID] = Self.makeLifecycle(
+                    record: rec,
+                    localVisitedMs: localVisitedMs,
+                    hasLocalOutboxSend: hasLocalOutbox,
+                    isConnected: isConnected,
+                    nowMs: nowMs
+                )
+                if let remoteNodeID = rec?.remoteMachineNodeID,
+                   remoteHostStatus[remoteNodeID] == nil,
+                   let transport = rec?.transportEnvironmentID {
+                    remoteHostStatus[remoteNodeID] = hostStatusByEnv[transport] ?? LiveHostStatusCapabilities()
+                }
+            }
+            var envCaps: [String: LiveHostStatusCapabilities] = [:]
+            envCaps.reserveCapacity(envIDs.count)
+            for envID in envIDs {
+                envCaps[envID] = hostStatusByEnv[envID] ?? LiveHostStatusCapabilities()
+            }
+            // Also include any remote machine nodes present in the store even if not in `threadIDs`.
+            for rec in lifecyclesByScopedID.values {
+                guard let remoteNodeID = rec.remoteMachineNodeID,
+                      envCaps[remoteNodeID] == nil,
+                      remoteHostStatus[remoteNodeID] == nil else { continue }
+                remoteHostStatus[remoteNodeID] = hostStatusByEnv[rec.transportEnvironmentID] ?? LiveHostStatusCapabilities()
+            }
+            return (lifecycles, envCaps, remoteHostStatus)
+        }
+    }
+
+    private static func makeLifecycle(
+        record rec: LiveThreadCardLifecycleRecord?,
+        localVisitedMs: Int64?,
+        hasLocalOutboxSend: Bool,
+        isConnected: Bool,
+        nowMs: Int64
+    ) -> ThreadListLifecycle {
         guard let rec else {
             return ThreadListLifecycle(
                 canOperate: isConnected,
@@ -500,6 +573,7 @@ extension LiveGoatCoreClientFrames {
     func backPatchProviderDrivers(for environmentID: String) {
         lock.withLock {
             guard var envCards = cardsByEnv[environmentID] else { return }
+            var changed = false
             for (scopedID, entry) in envCards {
                 guard let rec = threadList.lifecycleRecord(forScopedID: scopedID),
                       let instanceID = rec.providerInstanceID,
@@ -512,8 +586,11 @@ extension LiveGoatCoreClientFrames {
                 let s = entry.summary
                 let updated = s.copying(providerID: driver)
                 envCards[scopedID] = CardEntry(summary: updated, updatedMs: entry.updatedMs, metadata: entry.metadata)
+                changed = true
             }
-            cardsByEnv[environmentID] = envCards
+            if changed {
+                cardsByEnv[environmentID] = envCards
+            }
         }
     }
 

@@ -15,16 +15,38 @@ public struct BotStatusLine: Sendable, Equatable {
     }
 
     public static func resolve(_ bot: BotRosterItem, isMain: Bool, now: Date, machines: [MachineSummary]) -> BotStatusLine {
+        let machineName = machineLabel(bot.machineID, machines: machines)
+        return resolve(bot, isMain: isMain, now: now, resolvedMachineName: machineName)
+    }
+
+    /// O(1) machine-name lookup overload for multi-machine rosters (avoids O(B × M) scans across 19+ machines).
+    public static func resolve(
+        _ bot: BotRosterItem,
+        isMain: Bool,
+        now: Date,
+        machineNamesByID: [String: String]
+    ) -> BotStatusLine {
+        let raw = machineNamesByID[bot.machineID]
+        let machineName = (raw?.isEmpty == false) ? raw! : "Paired machine"
+        return resolve(bot, isMain: isMain, now: now, resolvedMachineName: machineName)
+    }
+
+    private static func resolve(
+        _ bot: BotRosterItem,
+        isMain: Bool,
+        now: Date,
+        resolvedMachineName: String
+    ) -> BotStatusLine {
         let waiting = bot.needsYou || bot.activityState == .needsAttention
         let needsYou = waiting || bot.ownedAskCount > 0
         let working = !needsYou && bot.activityState == .working
         let subtitle: String
         if waiting {
-            subtitle = "Needs you · \(machineLabel(bot.machineID, machines: machines))"
+            subtitle = "Needs you · \(resolvedMachineName)"
         } else if bot.ownedAskCount > 0 {
             subtitle = bot.ownedAskCount == 1 ? "1 item needs you" : "\(bot.ownedAskCount) items need you"
         } else if working {
-            subtitle = workingSubtitle(startedAt: bot.workingStartedAt, now: now, computer: machineLabel(bot.machineID, machines: machines))
+            subtitle = workingSubtitle(startedAt: bot.workingStartedAt, now: now, computer: resolvedMachineName)
         } else if let excerpt = bot.latestAnswerExcerpt.map(goatBotPlainLine), !excerpt.isEmpty {
             subtitle = excerpt
         } else if isMain {
@@ -53,15 +75,59 @@ public struct BotStatusLine: Sendable, Equatable {
     }
 }
 
+/// Bounded thread-safe cache for `goatBotPlainLine(_:)` so roster scrolling never re-runs 6 regexes per bot row.
+public enum BotStatusLinePlainLineCache {
+    private static let lock = NSLock()
+    private static let capacity = 256
+    nonisolated(unsafe) private static var storage: [String: (value: String, stamp: UInt64)] = [:]
+    nonisolated(unsafe) private static var clock: UInt64 = 0
+
+    static func lookup(_ key: String) -> String? {
+        lock.withLock {
+            guard let entry = storage[key] else { return nil }
+            clock &+= 1
+            storage[key] = (value: entry.value, stamp: clock)
+            return entry.value
+        }
+    }
+
+    static func store(_ key: String, value: String) {
+        lock.withLock {
+            clock &+= 1
+            storage[key] = (value: value, stamp: clock)
+            if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
+                storage.removeValue(forKey: evicted)
+            }
+        }
+    }
+
+    public static func clear() {
+        lock.withLock {
+            storage.removeAll()
+            clock = 0
+        }
+    }
+
+    internal static var count: Int {
+        lock.withLock { storage.count }
+    }
+}
+
 /// RN goatBotPlainLine (features/goat-bot/goatBotPlainLine.ts:5-14): one plain line, the markdown marks gone.
 public func goatBotPlainLine(_ markdown: String) -> String {
+    guard !markdown.isEmpty else { return "" }
+    if let cached = BotStatusLinePlainLineCache.lookup(markdown) {
+        return cached
+    }
     var text = markdown
     for step in goatBotPlainLineSteps {
         text = step.regex.stringByReplacingMatches(
             in: text, range: NSRange(text.startIndex..., in: text), withTemplate: step.template
         )
     }
-    return text.trimmingCharacters(in: .whitespaces)
+    let result = text.trimmingCharacters(in: .whitespaces)
+    BotStatusLinePlainLineCache.store(markdown, value: result)
+    return result
 }
 
 /// RN's replacements, in order. The patterns are constants, so compiling them cannot fail at run time.

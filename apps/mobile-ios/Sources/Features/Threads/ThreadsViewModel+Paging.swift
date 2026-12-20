@@ -19,12 +19,48 @@ extension ThreadsViewModel {
     }
 
     /// The workspace's threads changed: ask the host again, keeping the page on screen (RN `storeRevision` in the
-    /// request key, `useRustShellQueries.ts:360-363`).
+    /// request key, `useRustShellQueries.ts:360-363`). Ignores pure streaming-heartbeat ticks (`updatedAt` /
+    /// `previewText` on already-active running threads, matching RN `STREAMING_SHELL_IGNORED_KEYS`) and defers
+    /// bumps while the Threads tab is hidden off-screen.
     public func noteWorkspace(_ snapshot: WorkspaceSnapshot?) {
         let threads = snapshot?.threads
         guard threads != workspaceThreads else { return }
+        let previous = workspaceThreads
         workspaceThreads = threads
+        guard Self.requiresHostPageReload(previous: previous, next: threads) else { return }
+        guard isTabActive else {
+            pendingWorkspaceRefreshOnActivate = true
+            return
+        }
         hostRevision &+= 1
+    }
+
+    private static func requiresHostPageReload(previous: [ThreadSummary]?, next: [ThreadSummary]?) -> Bool {
+        guard let previous, let next, previous.count == next.count else { return true }
+        for (lhs, rhs) in zip(previous, next) {
+            if lhs == rhs { continue }
+            guard lhs.id == rhs.id,
+                  (lhs.status == .working || lhs.status == .waiting),
+                  (rhs.status == .working || rhs.status == .waiting),
+                  lhs.status == rhs.status,
+                  lhs.runState == rhs.runState,
+                  lhs.title == rhs.title,
+                  lhs.projectName == rhs.projectName,
+                  lhs.projectID == rhs.projectID,
+                  lhs.projectTitle == rhs.projectTitle,
+                  lhs.machineID == rhs.machineID,
+                  lhs.unreadCount == rhs.unreadCount,
+                  lhs.isPinned == rhs.isPinned,
+                  lhs.isArchived == rhs.isArchived,
+                  lhs.isOwnedAgent == rhs.isOwnedAgent,
+                  lhs.providerID == rhs.providerID,
+                  lhs.lineageParentThreadID == rhs.lineageParentThreadID,
+                  lhs.lineageRelationship == rhs.lineageRelationship,
+                  lhs.botSession == rhs.botSession else {
+                return true
+            }
+        }
+        return false
     }
 
     /// The page on hand belongs to another machine or query; RN shows an empty, pending page until the new one

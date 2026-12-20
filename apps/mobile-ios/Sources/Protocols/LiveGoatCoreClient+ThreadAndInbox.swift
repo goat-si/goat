@@ -409,12 +409,20 @@ extension LiveGoatCoreClient {
             attachmentPaths: attachments.map(\.localURI)
         )
         lock.withLock {
+            outboxEmptyConfirmedEnvs.remove(envID)
+            outboxDirtyEnvs.insert(envID)
             outboxScopeByEntryID[entryID] = (
                 environmentID: envID,
                 threadID: rawThreadID,
                 clientRequestID: clientRequestID,
                 payloadJSON: payloadJSON
             )
+            if outboxScopeByEntryID.count > Self.maxCachedScopedThreads {
+                let excess = outboxScopeByEntryID.count - Self.maxCachedScopedThreads
+                for key in outboxScopeByEntryID.keys.prefix(excess) {
+                    outboxScopeByEntryID.removeValue(forKey: key)
+                }
+            }
         }
 
         var resolvedMessageID = clientRequestID
@@ -549,12 +557,20 @@ extension LiveGoatCoreClient {
             attachmentPaths: attachments.map(\.localURI)
         )
         lock.withLock {
+            outboxEmptyConfirmedEnvs.remove(envID)
+            outboxDirtyEnvs.insert(envID)
             outboxScopeByEntryID[entryID] = (
                 environmentID: envID,
                 threadID: rawThreadID,
                 clientRequestID: clientRequestID,
                 payloadJSON: payloadJSON
             )
+            if outboxScopeByEntryID.count > Self.maxCachedScopedThreads {
+                let excess = outboxScopeByEntryID.count - Self.maxCachedScopedThreads
+                for key in outboxScopeByEntryID.keys.prefix(excess) {
+                    outboxScopeByEntryID.removeValue(forKey: key)
+                }
+            }
         }
         return OutboxMessageEntry(
             id: entryID,

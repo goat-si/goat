@@ -125,6 +125,8 @@ public final class WorkspaceViewModel {
     private var workspaceGeneration: UInt64 = 0
     @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
     @ObservationIgnored private var liveWorkspaceObserver: LiveNotificationToken?
+    @ObservationIgnored internal var perfSnapshotApplyCount: Int = 0
+    @ObservationIgnored internal var perfSnapshotSkippedIdenticalCount: Int = 0
 
     public init(
         client: any GoatCoreClientProtocol,
@@ -656,6 +658,11 @@ public final class WorkspaceViewModel {
     }
 
     private func applySnapshot(_ next: WorkspaceSnapshot, previousMachineID: String?) {
+        if case .loaded(let existing) = loadState, existing == next {
+            perfSnapshotSkippedIdenticalCount &+= 1
+            return
+        }
+        perfSnapshotApplyCount &+= 1
         loadState = .loaded(next)
         let validMachineIDs = Set(next.machines.map(\.id))
         let nextMachineID = next.activeMachine?.id

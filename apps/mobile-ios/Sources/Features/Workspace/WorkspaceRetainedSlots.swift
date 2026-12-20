@@ -1,5 +1,19 @@
 import SwiftUI
 
+private struct WorkspaceTabActiveKey: EnvironmentKey {
+    static let defaultValue: Bool = true
+}
+
+public extension EnvironmentValues {
+    /// True when the enclosing retained workspace tab is visible to the user (selected slot, and either
+    /// on split-view iPad columns or with no pushed phone screen covering the tab). Hidden retained tabs
+    /// pause `TimelineView` ticks and background refresh storms while preserving scroll/search state.
+    var workspaceTabActive: Bool {
+        get { self[WorkspaceTabActiveKey.self] }
+        set { self[WorkspaceTabActiveKey.self] = newValue }
+    }
+}
+
 /// Every visited slot stays mounted so its scroll position, search and view models survive a tab switch
 /// (RN `RetainedWorkspaceTab`, `WorkspaceNativeTabs.ios.tsx:76-79,141-143`). Only the active slot is
 /// visible, hit-testable and in the accessibility tree.
@@ -8,16 +22,21 @@ struct WorkspaceRetainedSlots: View {
 
     var body: some View {
         let navigator = viewModel.navigator
+        let rootUncovered = navigator.usesColumns || navigator.path.isEmpty
         ZStack {
             ForEach(WorkspaceTab.allCases) { tab in
                 if navigator.isMounted(.tab(tab)) {
+                    let isActive = navigator.activeSlot == .tab(tab)
                     tabBody(tab)
-                        .workspaceSlotVisibility(active: navigator.activeSlot == .tab(tab))
+                        .environment(\.workspaceTabActive, isActive && rootUncovered)
+                        .workspaceSlotVisibility(active: isActive)
                 }
             }
             if navigator.isMounted(.settings) {
+                let isActive = navigator.activeSlot == .settings
                 GoatRouteView(route: .settings)
-                    .workspaceSlotVisibility(active: navigator.activeSlot == .settings)
+                    .environment(\.workspaceTabActive, isActive && rootUncovered)
+                    .workspaceSlotVisibility(active: isActive)
             }
         }
     }

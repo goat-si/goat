@@ -64,7 +64,7 @@ public enum ThreadRowEmphasis {
 
 /// RN `ThreadListV2Row`: a card row (title, status or time, origin line) or a slim settled/snoozed row,
 /// with RN's left swipe (`swipeActions`) and long-press menu (`contextMenu`).
-struct ThreadRowView: View {
+struct ThreadRowView: View, Equatable {
     @Environment(\.goatPalette) private var palette
     let row: ThreadListRowModel
     let swipe: ThreadRowSwipe
@@ -84,6 +84,20 @@ struct ThreadRowView: View {
     var showsTrailingDivider = true
     let onOpen: () -> Void
     let onAction: (ThreadRowAction) -> Void
+
+    nonisolated static func == (lhs: ThreadRowView, rhs: ThreadRowView) -> Bool {
+        lhs.row == rhs.row
+            && lhs.swipe == rhs.swipe
+            && lhs.menu == rhs.menu
+            && lhs.showsPreview == rhs.showsPreview
+            && lhs.snoozeWakeLabel == rhs.snoozeWakeLabel
+            && lhs.pullRequest?.badge == rhs.pullRequest?.badge
+            && lhs.pullRequest?.route == rhs.pullRequest?.route
+            && lhs.showsMachineLabel == rhs.showsMachineLabel
+            && lhs.canDismissWoke == rhs.canDismissWoke
+            && lhs.isSelected == rhs.isSelected
+            && lhs.showsTrailingDivider == rhs.showsTrailingDivider
+    }
 
     private var thread: ThreadSummary { row.thread }
     private var isSlim: Bool { row.variant == .slim }

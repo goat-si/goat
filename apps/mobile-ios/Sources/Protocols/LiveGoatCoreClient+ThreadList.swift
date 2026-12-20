@@ -19,48 +19,62 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
 
     public func loadThreadListLifecycle(threadIDs: [String]) async throws -> ThreadListLifecycleSnapshot {
         let now = Date()
-        let (envIDs, connectedEnvs) = lock.withLock { () -> ([String], Set<String>) in
-            (machineOrder, Set(socketIDByEnv.keys))
+        let (envIDs, connectedEnvs, fallbackActiveEnv, envsToQueryOutbox) = lock.withLock {
+            () -> ([String], Set<String>, String?, [String]) in
+            let envs = machineOrder
+            let toQuery = envs.filter { envID in
+                !outboxEmptyConfirmedEnvs.contains(envID)
+            }
+            return (envs, Set(socketIDByEnv.keys), activeMachineID ?? machineOrder.first, toQuery)
         }
 
-        // Snapshot pending local `.threadMessage` outbox sends once per environment (RN `queuedThreadKeys`).
-        // Exclude `.offlineApproval` entries so queued approvals never falsely mark a thread as having queued sends.
+        // Snapshot pending local `.threadMessage` outbox sends only for environments that haven't been
+        // confirmed empty since the last outbox enqueue/change (eliminating 19× SQLite FFI calls per tick).
         var queuedScopedKeys = Set<String>()
-        for envID in envIDs {
+        var confirmedEmpty: [String] = []
+        for envID in envsToQueryOutbox {
             let entries = (try? bridge.listOutbox(environmentID: envID, scopeID: "")) ?? []
+            var envHasPending = false
             for entry in entries where entry.kind == .threadMessage
                 && entry.status.lowercased() != "delivered"
                 && entry.status.lowercased() != "cancelled" {
                 let raw = HostScopedThreadID.rawThreadID(from: entry.scopeID)
                 guard !raw.isEmpty else { continue }
                 queuedScopedKeys.insert(HostScopedThreadID.format(environmentID: envID, threadID: raw))
+                envHasPending = true
+            }
+            if !envHasPending {
+                confirmedEmpty.append(envID)
+            }
+        }
+        if !confirmedEmpty.isEmpty {
+            lock.withLock {
+                for envID in confirmedEmpty {
+                    // Only mark empty if no concurrent enqueue invalidated this env while we queried.
+                    if !outboxDirtyEnvs.contains(envID) {
+                        outboxEmptyConfirmedEnvs.insert(envID)
+                    }
+                }
+                for envID in confirmedEmpty {
+                    outboxDirtyEnvs.remove(envID)
+                }
             }
         }
 
-        var lifecycles: [String: ThreadListLifecycle] = [:]
-        lifecycles.reserveCapacity(threadIDs.count)
-        for threadID in threadIDs {
-            let rec = frames.threadList.lifecycleRecord(forScopedID: threadID)
-            let transportEnv = rec?.transportEnvironmentID
-                ?? HostScopedThreadID.environmentID(from: threadID)
-                ?? lock.withLock { activeMachineID ?? machineOrder.first }
-                ?? ""
-            let isConnected = connectedEnvs.contains(transportEnv)
-            let hasLocalOutbox = queuedScopedKeys.contains(threadID)
-            lifecycles[threadID] = frames.threadList.buildThreadListLifecycle(
-                forScopedID: threadID,
-                hasLocalOutboxSend: hasLocalOutbox,
-                isConnected: isConnected,
-                now: now
-            )
-        }
+        let batch = frames.threadList.buildLifecycleSnapshotBatch(
+            threadIDs: threadIDs,
+            envIDs: envIDs,
+            connectedEnvs: connectedEnvs,
+            fallbackActiveEnv: fallbackActiveEnv,
+            queuedScopedKeys: queuedScopedKeys,
+            now: now
+        )
 
         var capabilities: [String: ThreadListCapabilities] = [:]
         var snoozePresets: [String: [ThreadListSnoozePreset]] = [:]
         var softDeleteReceipts: [String: Bool] = [:]
         let presets = LiveThreadListCatalogStore.defaultSnoozePresets(now: now)
-        for envID in envIDs {
-            let hostCaps = frames.threadList.hostStatus(for: envID)
+        for (envID, hostCaps) in batch.hostStatusByEnv {
             var caps: ThreadListCapabilities = [.settlement, .snooze, .pinning, .autoSettleOptOut, .titleRegeneration]
             if hostCaps.remoteThreadCommands {
                 caps.insert(.remoteThreadCommands)
@@ -71,11 +85,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
                 softDeleteReceipts[envID] = receipts
             }
         }
-        // Also key capabilities/presets by every relayed remote machine's `nodeId` (which `ThreadSummary.machineID` carries)
-        // so `capabilities(forMachine: thread.machineID)` and `presets(forMachine: thread.machineID)` resolve accurately.
-        for rec in frames.threadList.allLifecycleRecords().values {
-            guard let remoteNodeID = rec.remoteMachineNodeID, capabilities[remoteNodeID] == nil else { continue }
-            let hostCaps = frames.threadList.hostStatus(for: rec.transportEnvironmentID)
+        for (remoteNodeID, hostCaps) in batch.remoteHostStatusByNodeID where capabilities[remoteNodeID] == nil {
             var caps: ThreadListCapabilities = [.settlement, .snooze, .pinning, .autoSettleOptOut, .titleRegeneration]
             if hostCaps.remoteThreadCommands {
                 caps.insert(.remoteThreadCommands)
@@ -88,7 +98,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         }
 
         return ThreadListLifecycleSnapshot(
-            lifecycles: lifecycles,
+            lifecycles: batch.lifecycles,
             capabilities: capabilities,
             snoozePresets: snoozePresets,
             calls: Self.supportedLiveCalls,

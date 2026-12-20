@@ -45,6 +45,11 @@ extension LiveGoatCoreClient {
 
     public func clearVolatileCache() async throws -> StorageCacheBreakdown {
         _ = bridge.trimMemory()
+        trimVolatileCaches()
+        ThreadInlineMarkdownRenderer.trimMemory()
+        InlineMarkdownParser.trimMemory()
+        MarkdownBlockParser.trimMemory()
+        BotStatusLinePlainLineCache.clear()
         let count = lock.withLock { () -> Int in
             lastClearedLabel = "Just now"
             return machineOrder.count

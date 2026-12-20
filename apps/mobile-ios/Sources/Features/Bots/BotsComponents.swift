@@ -19,9 +19,13 @@ struct BotsRosterColumn: View {
     let onToggleMore: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let machineNamesByID: [String: String] = Dictionary(
+            machines.map { ($0.id, $0.name) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        LazyVStack(alignment: .leading, spacing: 0) {
             if !sections.pinned.isEmpty {
-                pinned
+                pinned(machineNamesByID: machineNamesByID)
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
                     .padding(.bottom, 20)
@@ -37,13 +41,14 @@ struct BotsRosterColumn: View {
                         BotRosterRow(
                             bot: bot,
                             isMain: entry.kind == .main,
-                            status: status(bot, isMain: entry.kind == .main),
+                            status: status(bot, isMain: entry.kind == .main, machineNamesByID: machineNamesByID),
                             canPin: sections.canPinMore && entry.kind == .member,
                             showsPin: entry.kind == .member,
                             loadAvatar: loadAvatar,
                             onOpen: { onOpen(entry) },
                             onPin: { onPin(entry) }
                         )
+                        .equatable()
                     }
                 }
                 if sections.collapsible {
@@ -56,19 +61,19 @@ struct BotsRosterColumn: View {
         }
     }
 
-    private func status(_ bot: BotRosterItem, isMain: Bool) -> BotStatusLine {
-        BotStatusLine.resolve(bot, isMain: isMain, now: now, machines: machines)
+    private func status(_ bot: BotRosterItem, isMain: Bool, machineNamesByID: [String: String]) -> BotStatusLine {
+        BotStatusLine.resolve(bot, isMain: isMain, now: now, machineNamesByID: machineNamesByID)
     }
 
     @ViewBuilder
-    private var pinned: some View {
+    private func pinned(machineNamesByID: [String: String]) -> some View {
         if onlyBot, let entry = sections.pinned.first, let bot = botsByID[entry.id] {
             HStack {
                 Spacer(minLength: 0)
                 PinnedBotFace(
                     bot: bot,
                     isMain: true,
-                    status: status(bot, isMain: true),
+                    status: status(bot, isMain: true, machineNamesByID: machineNamesByID),
                     showsStatus: true,
                     loadAvatar: loadAvatar,
                     onUnpin: nil,
@@ -85,7 +90,7 @@ struct BotsRosterColumn: View {
                         PinnedBotFace(
                             bot: bot,
                             isMain: entry.kind == .main,
-                            status: status(bot, isMain: entry.kind == .main),
+                            status: status(bot, isMain: entry.kind == .main, machineNamesByID: machineNamesByID),
                             showsStatus: false,
                             loadAvatar: loadAvatar,
                             onUnpin: entry.kind == .member ? { onUnpin(entry) } : nil,
@@ -165,7 +170,7 @@ struct PinnedBotFace: View {
     }
 }
 
-struct BotRosterRow: View {
+struct BotRosterRow: View, Equatable {
     @Environment(\.goatPalette) private var palette
     let bot: BotRosterItem
     var isMain: Bool = false
@@ -175,6 +180,14 @@ struct BotRosterRow: View {
     var loadAvatar: BotAvatarImageLoader? = nil
     let onOpen: () -> Void
     let onPin: () -> Void
+
+    nonisolated static func == (lhs: BotRosterRow, rhs: BotRosterRow) -> Bool {
+        lhs.bot == rhs.bot
+            && lhs.isMain == rhs.isMain
+            && lhs.status == rhs.status
+            && lhs.canPin == rhs.canPin
+            && lhs.showsPin == rhs.showsPin
+    }
 
     var body: some View {
         HStack(spacing: 0) {

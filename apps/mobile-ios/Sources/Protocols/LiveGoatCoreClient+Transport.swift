@@ -203,11 +203,72 @@ extension LiveGoatCoreClient {
     }
 
     func notifyWorkspaceChanged() {
-        NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
+        let shouldPostNow = lock.withLock { () -> Bool in
+            if drainBatchActive {
+                drainPendingWorkspaceNotification = true
+                return false
+            }
+            perfWorkspaceNotificationCount &+= 1
+            return true
+        }
+        if shouldPostNow {
+            NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
+        }
     }
 
     func notifyTerminalsChanged() {
-        NotificationCenter.default.post(name: .goatLiveTerminalsDidChange, object: nil)
+        let shouldPostNow = lock.withLock { () -> Bool in
+            if drainBatchActive {
+                drainPendingTerminalsNotification = true
+                return false
+            }
+            return true
+        }
+        if shouldPostNow {
+            NotificationCenter.default.post(name: .goatLiveTerminalsDidChange, object: nil)
+        }
+    }
+
+    func invalidateOutboxEmptyCache(for environmentID: String?) {
+        lock.withLock {
+            if let environmentID, !environmentID.isEmpty {
+                outboxEmptyConfirmedEnvs.remove(environmentID)
+                outboxDirtyEnvs.insert(environmentID)
+            } else {
+                outboxEmptyConfirmedEnvs.removeAll()
+                for envID in machineOrder {
+                    outboxDirtyEnvs.insert(envID)
+                }
+            }
+        }
+    }
+
+    /// Releases bounded volatile caches under memory pressure or user "Clear volatile cache".
+    func trimVolatileCaches() {
+        lock.withLock {
+            cachedDiffRefsByKey.removeAll()
+            cachedDiffFileMetaByKey.removeAll()
+            cachedReviewCommentsList.removeAll()
+            uploadedAttachmentPreviewsByKey.removeAll()
+            uploadedAttachmentPreviewOrder.removeAll()
+            uploadedAttachmentPreviewTotalBytes = 0
+            if cachedPullRequests.count > 64 {
+                cachedPullRequests.removeAll()
+            }
+            if composerConfigByScopedThread.count > 64 {
+                composerConfigByScopedThread.removeAll()
+            }
+            if maxSeqByScopedThread.count > 128 {
+                maxSeqByScopedThread.removeAll()
+            }
+            if uploadedAttachmentsByKey.count > 64 {
+                uploadedAttachmentsByKey.removeAll()
+            }
+            outboxEmptyConfirmedEnvs.removeAll()
+        }
+        fileTreeCache.trimMemory()
+        historyPages.clearAll()
+        frames.clearParsedBotCaches()
     }
 
     func notifyThreadChanged(
@@ -382,7 +443,12 @@ extension LiveGoatCoreClient {
 
     private func runDrainLoop() {
         while true {
-            lock.withLock { drainPending = false }
+            lock.withLock {
+                drainPending = false
+                drainBatchActive = true
+                drainPendingWorkspaceNotification = false
+                drainPendingTerminalsNotification = false
+            }
             var remainingMore = false
             for _ in 0..<Self.maxDrainBatchesPerPass {
                 let batch = bridge.drainChanges(maxItems: 64)
@@ -392,13 +458,27 @@ extension LiveGoatCoreClient {
                 remainingMore = batch.hasMore
                 if !remainingMore { break }
             }
-            if remainingMore {
-                lock.withLock { drainPending = true }
-            }
-            let keepGoing = lock.withLock { () -> Bool in
-                if drainPending { return true }
+            let (shouldPostWorkspace, shouldPostTerminals, keepGoing) = lock.withLock { () -> (Bool, Bool, Bool) in
+                drainBatchActive = false
+                let postWorkspace = drainPendingWorkspaceNotification
+                let postTerminals = drainPendingTerminalsNotification
+                drainPendingWorkspaceNotification = false
+                drainPendingTerminalsNotification = false
+                if postWorkspace {
+                    perfWorkspaceNotificationCount &+= 1
+                }
+                if remainingMore {
+                    drainPending = true
+                }
+                if drainPending { return (postWorkspace, postTerminals, true) }
                 isDraining = false
-                return false
+                return (postWorkspace, postTerminals, false)
+            }
+            if shouldPostWorkspace {
+                NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
+            }
+            if shouldPostTerminals {
+                NotificationCenter.default.post(name: .goatLiveTerminalsDidChange, object: nil)
             }
             if !keepGoing { return }
         }
@@ -502,7 +582,8 @@ extension LiveGoatCoreClient {
                 deltaIsFinal: isFinal,
                 deltaRevision: revision
             )
-        case .outboxChanged(_, let clientRequestID):
+        case .outboxChanged(let envID, let clientRequestID):
+            invalidateOutboxEmptyCache(for: envID.isEmpty ? nil : envID)
             if !clientRequestID.isEmpty {
                 try? bridge.ackOutboxDelivered(clientRequestID: clientRequestID)
             }
@@ -644,34 +725,25 @@ extension LiveGoatCoreClient {
         // (zero activity-feed fallback, so running/unread-done/snoozed activities never leak
         // into the Inbox tab or turn the online machine pill dot orange).
         let inbox: [InboxDecisionItem] = frames.liveInboxItems()
-        // R7-06: cached per-machine waiting/running counts from Rust `shell_summary` apply strictly
-        // to non-live machines (`useFleetMachines.ts:317-366`), leaving live machines driven by live frames.
-        let cachedCountsByMachine: [String: NativeShellMachineCountRecord] = Dictionary(
-            (bridge.shellSummary()?.machines ?? []).map { ($0.machineID, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
         let threadCountByMachine: [String: Int] = threads.reduce(into: [:]) { counts, thread in
             counts[thread.machineID, default: 0] += 1
         }
-        let (pairedMachinesList, pairedIDsAndNodes, connectedEnvs, activeID, envOrder, rawBotsByEnv, remotePoolBots) = lock.withLock {
-            () -> ([MachineSummary], Set<String>, Set<String>, String?, [String], [String: String], [(hubNodeID: String, rawJSON: String)]) in
-            var seenPaired = Set<String>()
+        let (pairedRecords, connectedEnvs, activeID, envOrder, rawBotsByEnv, remotePoolBots, anyPairedOffline) = lock.withLock {
+            () -> ([(record: PersistedPairedMachineRecord, status: MachineConnectionStatus, isLive: Bool)], Set<String>, String?, [String], [String: String], [(hubNodeID: String, rawJSON: String)], Bool) in
             var connected = Set<String>()
-            let list = machineOrder.compactMap { envID -> MachineSummary? in
-                guard let rec = pairedMachines[envID] else { return nil }
-                seenPaired.insert(envID)
-                seenPaired.insert(rec.nodeID)
+            var records: [(PersistedPairedMachineRecord, MachineConnectionStatus, Bool)] = []
+            records.reserveCapacity(machineOrder.count)
+            var offlineFound = false
+            for envID in machineOrder {
+                guard let rec = pairedMachines[envID] else { continue }
                 let status = connectionStatusByEnv[envID] ?? .offline
-                let count = threadCountByMachine[envID] ?? 0
                 let isLiveMachine = (status == .online && socketIDByEnv[envID] != nil)
-                if isLiveMachine { connected.insert(envID) }
-                let cached = isLiveMachine ? nil : (cachedCountsByMachine[envID] ?? cachedCountsByMachine[rec.nodeID])
-                return rec.toMachineSummary(
-                    status: status,
-                    activeThreadCount: count,
-                    waitingCount: cached.map { Int($0.needsYouCards) },
-                    runningCount: cached.map { Int($0.runningCards) }
-                )
+                if isLiveMachine {
+                    connected.insert(envID)
+                } else {
+                    offlineFound = true
+                }
+                records.append((rec, status, isLiveMachine))
             }
             let activeRemoteHubIDs: Set<String> = Set(
                 machineOrder.compactMap { envID -> String? in
@@ -686,10 +758,45 @@ extension LiveGoatCoreClient {
                 .filter { activeRemoteHubIDs.contains($0.key) }
                 .sorted { $0.key < $1.key }
                 .map { (hubNodeID: $0.key, rawJSON: $0.value.rawJSON) }
-            return (list, seenPaired, connected, activeMachineID, machineOrder, cachedBotsRawJSONByEnv, remoteBots)
+            return (records, connected, activeMachineID, machineOrder, cachedBotsRawJSONByEnv, remoteBots, offlineFound)
         }
-        var seenFleetNodeIDs = pairedIDsAndNodes
-        let fleetMachines: [MachineSummary] = frames.catalog.liveFleetPeers(connectedTransports: connectedEnvs).compactMap { peer -> MachineSummary? in
+        let rawFleetPeers = frames.catalog.liveFleetPeers(connectedTransports: connectedEnvs)
+        let anyFleetOffline = rawFleetPeers.contains { peer in
+            guard !peer.isHidden else { return false }
+            let transportOnline = connectedEnvs.contains(peer.transportEnvironmentID)
+            return !(transportOnline && peer.isEnabled && peer.isOnline)
+        }
+        // R7-06: cached per-machine waiting/running counts from Rust `shell_summary` apply strictly
+        // to non-live machines (`useFleetMachines.ts:317-366`), so skip the FFI query when all machines are online.
+        let cachedCountsByMachine: [String: NativeShellMachineCountRecord]
+        if anyPairedOffline || anyFleetOffline {
+            lock.withLock { perfShellSummaryQueryCount &+= 1 }
+            cachedCountsByMachine = Dictionary(
+                (bridge.shellSummary()?.machines ?? []).map { ($0.machineID, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+        } else {
+            cachedCountsByMachine = [:]
+        }
+        var seenFleetNodeIDs = Set<String>()
+        var pairedMachinesList: [MachineSummary] = []
+        pairedMachinesList.reserveCapacity(pairedRecords.count)
+        for entry in pairedRecords {
+            let rec = entry.record
+            seenFleetNodeIDs.insert(rec.environmentID)
+            seenFleetNodeIDs.insert(rec.nodeID)
+            let count = threadCountByMachine[rec.environmentID] ?? 0
+            let cached = entry.isLive ? nil : (cachedCountsByMachine[rec.environmentID] ?? cachedCountsByMachine[rec.nodeID])
+            pairedMachinesList.append(
+                rec.toMachineSummary(
+                    status: entry.status,
+                    activeThreadCount: count,
+                    waitingCount: cached.map { Int($0.needsYouCards) },
+                    runningCount: cached.map { Int($0.runningCards) }
+                )
+            )
+        }
+        let fleetMachines: [MachineSummary] = rawFleetPeers.compactMap { peer -> MachineSummary? in
             guard !peer.isHidden, seenFleetNodeIDs.insert(peer.nodeID).inserted else { return nil }
             let transportOnline = connectedEnvs.contains(peer.transportEnvironmentID)
             let peerStatus: MachineConnectionStatus = (transportOnline && peer.isEnabled && peer.isOnline) ? .online : .offline
@@ -730,75 +837,61 @@ extension LiveGoatCoreClient {
         remotePoolBots: [(hubNodeID: String, rawJSON: String)],
         inbox: [InboxDecisionItem]
     ) -> [BotRosterItem] {
+        // Single-pass O(N) cached lookup maps instead of O(M×N) per-machine thread scans & JSON re-parsing.
+        let threadIndex = frames.liveThreadsIndexForBots()
+        let nodeIDByEnv: [String: String] = lock.withLock {
+            var map: [String: String] = [:]
+            for envID in envOrder {
+                if let nodeID = pairedMachines[envID]?.nodeID {
+                    map[envID] = nodeID
+                }
+            }
+            return map
+        }
         var result: [BotRosterItem] = []
         var seenKeys = Set<String>()
         var coveredEnvs = Set<String>()
         var mainBotKeys = Set<String>()
         for envID in envOrder {
             let botSnap = frames.botSettings.snapshot(for: envID)
-            let threadsByRaw = Dictionary(
-                frames.liveThreads(environmentID: envID).map { (HostScopedThreadID.rawThreadID(from: $0.id), $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            let metadataByRaw = frames.liveCardMetadataByRawID(environmentID: envID)
-            let envBots: [BotRosterItem]
+            let parsedProfiles: [ParsedBotProfile]
             if !botSnap.botsByID.isEmpty {
-                let profiles = botSnap.botsByID.values.compactMap { LiveGoatCoreClientProjections.parseJSONObject($0) }
-                for profile in profiles where LiveGoatCoreClientProjections.isMainBotProfile(profile) {
-                    if let bid = ((profile["botId"] as? String) ?? (profile["id"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines), !bid.isEmpty {
-                        mainBotKeys.insert("\(envID)::\(bid)")
-                    }
-                }
-                envBots = LiveGoatCoreClientProjections.projectBots(
-                    profiles: profiles,
-                    environmentID: envID,
-                    threadsByRawID: threadsByRaw,
-                    metadataByRawID: metadataByRaw,
-                    inboxItems: inbox
-                )
+                parsedProfiles = frames.parsedBotProfiles(environmentID: envID, botsByID: botSnap.botsByID)
             } else if !botSnap.botsSnapshotReady, let rawJSON = rawBotsByEnv[envID] {
-                if let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
-                   let arr = (root["bots"] as? [[String: Any]]) ?? (root["items"] as? [[String: Any]]) {
-                    for profile in arr where LiveGoatCoreClientProjections.isMainBotProfile(profile) {
-                        if let bid = ((profile["botId"] as? String) ?? (profile["id"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines), !bid.isEmpty {
-                            mainBotKeys.insert("\(envID)::\(bid)")
-                        }
-                    }
-                }
-                envBots = LiveGoatCoreClientProjections.projectBots(
-                    json: rawJSON,
-                    environmentID: envID,
-                    threadsByRawID: threadsByRaw,
-                    metadataByRawID: metadataByRaw,
-                    inboxItems: inbox
-                )
+                parsedProfiles = frames.parsedBotBundle(bundleKey: "env:\(envID)", rawJSON: rawJSON)
             } else {
-                envBots = []
+                parsedProfiles = []
             }
+            guard !parsedProfiles.isEmpty else { continue }
+            for profile in parsedProfiles where profile.isMain {
+                mainBotKeys.insert("\(envID)::\(profile.id)")
+            }
+            let threadsByRaw = threadIndex.byMachineAndRaw[envID] ?? [:]
+            let metadataByRaw = threadIndex.metadataByEnvAndRaw[envID] ?? [:]
+            let envBots = LiveGoatCoreClientProjections.projectBots(
+                parsed: parsedProfiles,
+                environmentID: envID,
+                threadsByRawID: threadsByRaw,
+                metadataByRawID: metadataByRaw,
+                inboxItems: inbox
+            )
             if !envBots.isEmpty {
                 coveredEnvs.insert(envID)
-                if let nodeID = lock.withLock({ pairedMachines[envID]?.nodeID }) { coveredEnvs.insert(nodeID) }
+                if let nodeID = nodeIDByEnv[envID] { coveredEnvs.insert(nodeID) }
             }
             for bot in envBots where seenKeys.insert("\(bot.machineID)::\(bot.id)").inserted {
                 result.append(bot)
             }
         }
         for entry in remotePoolBots where !coveredEnvs.contains(entry.hubNodeID) {
-            if let root = LiveGoatCoreClientProjections.parseJSONObject(entry.rawJSON),
-               let arr = (root["bots"] as? [[String: Any]]) ?? (root["items"] as? [[String: Any]]) {
-                for profile in arr where LiveGoatCoreClientProjections.isMainBotProfile(profile) {
-                    if let bid = ((profile["botId"] as? String) ?? (profile["id"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines), !bid.isEmpty {
-                        mainBotKeys.insert("\(entry.hubNodeID)::\(bid)")
-                    }
-                }
+            let parsedProfiles = frames.parsedBotBundle(bundleKey: "hub:\(entry.hubNodeID)", rawJSON: entry.rawJSON)
+            guard !parsedProfiles.isEmpty else { continue }
+            for profile in parsedProfiles where profile.isMain {
+                mainBotKeys.insert("\(entry.hubNodeID)::\(profile.id)")
             }
-            let hubThreads = Dictionary(
-                frames.liveThreads().filter { $0.machineID == entry.hubNodeID }
-                    .map { (HostScopedThreadID.rawThreadID(from: $0.id), $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
+            let hubThreads = threadIndex.byMachineAndRaw[entry.hubNodeID] ?? [:]
             let hubBots = LiveGoatCoreClientProjections.projectBots(
-                json: entry.rawJSON,
+                parsed: parsedProfiles,
                 environmentID: entry.hubNodeID,
                 threadsByRawID: hubThreads,
                 metadataByRawID: [:],
@@ -832,7 +925,30 @@ extension LiveGoatCoreClient {
         }
     }
 
-    func fetchRemotePoolHubBotsIfNeeded() async {
+    func hasRemotePoolHubBotsToFetch() -> Bool {
+        lock.withLock {
+            let connected = Set(socketIDByEnv.keys)
+            var directOnlineNodes = Set<String>()
+            for envID in machineOrder where connected.contains(envID) {
+                directOnlineNodes.insert(envID)
+                if let node = pairedMachines[envID]?.nodeID { directOnlineNodes.insert(node) }
+            }
+            for envID in machineOrder where connected.contains(envID) {
+                guard let owner = frames.catalog.poolOwner(for: envID) else { continue }
+                let localNode = pairedMachines[envID]?.nodeID
+                let revKey = owner.cacheRevisionKey
+                if owner.nodeID != envID, owner.nodeID != localNode,
+                   !directOnlineNodes.contains(owner.nodeID),
+                   cachedRemotePoolBotsByHub[owner.nodeID]?.revisionKey != revKey {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    @discardableResult
+    func fetchRemotePoolHubBotsIfNeeded() async -> Bool {
         pruneStaleRemotePoolBots()
         let candidates: [(transportEnvID: String, hubNodeID: String, hubLabel: String, revisionKey: String)] = lock.withLock {
             let connected = Set(socketIDByEnv.keys)
@@ -856,6 +972,7 @@ extension LiveGoatCoreClient {
             }
             return out
         }
+        var anyUpdated = false
         for candidate in candidates {
             let params = LiveGoatCoreClientProjections.encodeJSON([
                 "machine": RemoteMachineWireTarget(nodeID: candidate.hubNodeID, name: candidate.hubLabel).wireObject,
@@ -867,16 +984,19 @@ extension LiveGoatCoreClient {
                 clientRequestID: UUID().uuidString,
                 timeoutMs: 3_000
             ) {
-                lock.withLock {
+                let updated = lock.withLock { () -> Bool in
                     // Only commit if the transport is still online and names the same owner + revision.
                     guard socketIDByEnv[candidate.transportEnvID] != nil,
                           let currentOwner = frames.catalog.poolOwner(for: candidate.transportEnvID),
                           currentOwner.nodeID == candidate.hubNodeID,
-                          currentOwner.cacheRevisionKey == candidate.revisionKey else { return }
+                          currentOwner.cacheRevisionKey == candidate.revisionKey else { return false }
                     cachedRemotePoolBotsByHub[candidate.hubNodeID] = (revisionKey: candidate.revisionKey, rawJSON: raw)
+                    return true
                 }
+                if updated { anyUpdated = true }
             }
         }
+        return anyUpdated
     }
 
     func machineDisplayName(for environmentID: String) -> String {
@@ -896,7 +1016,15 @@ extension LiveGoatCoreClient {
     }
 
     func rememberTerminalSessions(_ sessions: [TerminalSessionItem]) {
-        lock.withLock { for s in sessions { cachedTerminals[s.sessionID] = s } }
+        lock.withLock {
+            for s in sessions { cachedTerminals[s.sessionID] = s }
+            if cachedTerminals.count > Self.maxCachedTerminals {
+                let excess = cachedTerminals.count - Self.maxCachedTerminals
+                for key in cachedTerminals.keys.prefix(excess) {
+                    cachedTerminals.removeValue(forKey: key)
+                }
+            }
+        }
     }
 
     func reconcileTerminalSessions(environmentID: String, rawThreadID: String, sessions: [TerminalSessionItem]) {
@@ -966,7 +1094,15 @@ extension LiveGoatCoreClient {
     }
 
     func rememberPullRequests(_ items: [PrSummaryItem]) {
-        lock.withLock { for item in items { cachedPullRequests[item.prID] = item } }
+        lock.withLock {
+            for item in items { cachedPullRequests[item.prID] = item }
+            if cachedPullRequests.count > Self.maxCachedPullRequests {
+                let excess = cachedPullRequests.count - Self.maxCachedPullRequests
+                for key in cachedPullRequests.keys.prefix(excess) {
+                    cachedPullRequests.removeValue(forKey: key)
+                }
+            }
+        }
     }
 
     func cachedPullRequest(id: String) -> PrSummaryItem? {

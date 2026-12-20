@@ -1,24 +1,39 @@
 import SwiftUI
 
-/// Non-scrolling feed body (renders under ImageRenderer); GoatBotChatView wraps it in a ScrollView.
+/// Feed body: uses `LazyVStack` in live scrolling mode for 120Hz scrolling on long histories,
+/// and eager `VStack` only for `staticLayout` headless `ImageRenderer` snapshots.
 struct GoatBotChatFeedContent: View {
     @Environment(\.goatPalette) private var palette
     let viewModel: GoatBotFullViewModel
     let width: CGFloat
+    var isLazy: Bool = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(viewModel.feedItems) { item in
-                switch item {
-                case .dayStamp(_, let at):
-                    GoatBotDayStampView(date: at, now: viewModel.currentDate, clock: viewModel.clock)
-                case .row(let row, let position):
-                    rowView(row, position)
-                        .padding(.top, position.rowGap)
+        Group {
+            if isLazy {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    feedRows
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    feedRows
                 }
             }
         }
         .padding(.horizontal, GoatBotFullMetrics.feedGutter)
+    }
+
+    @ViewBuilder
+    private var feedRows: some View {
+        ForEach(viewModel.feedItems) { item in
+            switch item {
+            case .dayStamp(_, let at):
+                GoatBotDayStampView(date: at, now: viewModel.currentDate, clock: viewModel.clock)
+            case .row(let row, let position):
+                rowView(row, position)
+                    .padding(.top, position.rowGap)
+            }
+        }
     }
 
     @ViewBuilder
@@ -264,20 +279,14 @@ struct GoatBotCodeBlockView: View {
     }
 }
 
-/// Inline markdown runs with crisp inline-code badge styling; text that does not parse stays plain.
+/// Inline markdown runs routed through the O(1) bounded `ThreadInlineMarkdownRenderer` LRU cache
+/// so 120Hz bot-chat scrolling never re-parses `AttributedString(markdown:)` on `@MainActor`.
 func goatBotInlineMarkdown(_ text: String, palette: GoatColorPalette = .light) -> AttributedString {
-    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    guard var attributed = try? AttributedString(markdown: text, options: options) else {
-        return AttributedString(text)
-    }
-    let codeBg = ThreadRNFeedStyle.mdCodeBg(for: palette).color
-    for run in attributed.runs {
-        if let intent = run.inlinePresentationIntent, intent.contains(.code) {
-            attributed[run.range].font = ThreadRNFeedStyle.inlineCodeFont
-            attributed[run.range].backgroundColor = codeBg
-        }
-    }
-    return attributed
+    ThreadInlineMarkdownRenderer.attributedString(
+        for: text,
+        palette: palette,
+        baseFont: .callout
+    )
 }
 
 /// The person's words: the native feed's 18pt bubble on the right (FeedCells.swift:244-284), then RN's caption.
