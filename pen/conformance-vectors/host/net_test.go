@@ -81,12 +81,16 @@ func buildNetConstants() netConstantsFile {
 		netCount("stream.MaxData", stream.MaxData),
 		netCount("stream.Window", stream.Window),
 		netCount("stream.CreditEvery", stream.CreditEvery),
+		netDuration("stream.CreditIdleFlush", stream.CreditIdleFlush),
 		netDuration("traffic.Span", traffic.Span),
 		netCount("traffic.Buckets", traffic.Buckets),
 		netCount("traffic.MaxEntries", traffic.MaxEntries),
 		netDuration("pathrace.DirectHeadStart", pathrace.DirectHeadStart()),
 		netDuration("pathrace.PrimaryHeadStart", pathrace.PrimaryHeadStart()),
 		netDuration("pathrace.FallbackHeadStart", pathrace.FallbackHeadStart()),
+		netDuration("pathrace.DialMemoryTTL", pathrace.DialMemoryTTL),
+		netCount("pathrace.DialMemoryMaxEntries", pathrace.DialMemoryMaxEntries),
+		netDuration("pathrace.DialMemoryHeadStart", pathrace.DialMemoryHeadStart()),
 	}
 	sort.Slice(cs, func(i, j int) bool { return cs[i].Name < cs[j].Name })
 	return netConstantsFile{

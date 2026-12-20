@@ -10,6 +10,18 @@
       "durationNs": 60000000000
     },
     {
+      "name": "pathrace.DialMemoryHeadStart",
+      "durationNs": 25000000
+    },
+    {
+      "name": "pathrace.DialMemoryMaxEntries",
+      "count": 1024
+    },
+    {
+      "name": "pathrace.DialMemoryTTL",
+      "durationNs": 86400000000000
+    },
+    {
       "name": "pathrace.DirectHeadStart",
       "durationNs": 100000000
     },
@@ -140,6 +152,10 @@
     {
       "name": "stream.CreditEvery",
       "count": 65536
+    },
+    {
+      "name": "stream.CreditIdleFlush",
+      "durationNs": 1000000000
     },
     {
       "name": "stream.MaxData",
