@@ -122,8 +122,10 @@ impl MemoryDreamEngine {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
         }
 
-        // Flip manifest to Committing before mutating any live file.
-        disk_staging.mark_committing()?;
+        // Mixed runs flip the manifest inside the store lock after preflight.
+        if !mixed_agentic {
+            disk_staging.mark_committing()?;
+        }
 
         let mut file_changes = Vec::new();
         let mut facts_written: u32 = 0;
@@ -193,59 +195,64 @@ impl MemoryDreamEngine {
                 resolution: "skipped_concurrent_user_edit".to_owned(),
             };
             let result = if mixed_agentic {
-                let engine = Arc::clone(service.dream_engine());
-                let pending = pending_l1_list.clone();
-                service
-                    .write_mixed_dream(
-                        writes,
-                        dream_commit_write_options(),
-                        pending.clone(),
-                        move || {
-                            if pending.is_empty() {
-                                return Ok(());
-                            }
-                            let _guard = engine.lock_pending_l1()?;
-                            let (mut existing, cleanup) = engine.read_pending_l1_envelope()?;
-                            for item in pending {
-                                let path = item.path.as_deref().unwrap_or("MEMORY.md");
-                                if existing
-                                    .iter()
-                                    .any(|p| p.path.as_deref().unwrap_or("MEMORY.md") == path)
-                                {
-                                    return Err(MemoryError::Conflict {
-                                        current_revision: path.into(),
-                                        current_content: String::new(),
-                                    });
-                                }
-                                existing.push(item);
-                            }
-                            engine.write_pending_l1_approvals(
-                                &existing,
-                                cleanup || needs_cleanup_migration,
-                            )
-                        },
-                    )
-                    .await
-            } else {
-                service
-                    .write_family_v2(writes, dream_commit_write_options())
-                    .await
-            };
-            let results = match result {
-                Err(err) if mixed_agentic => {
-                    disk_staging.abort();
-                    if is_fatal_store_error(&err) {
-                        return Err(err);
-                    }
-                    return Ok(self.agentic_failure(
+                let rejected = || {
+                    self.agentic_failure(
                         &run_id,
                         &ts_str,
                         cursor.dream_epoch,
                         entries.len() as u32,
                         "agentic_commit_rejected".into(),
                         opts.dry_run,
-                    ));
-                }
+                    )
+                };
+                // Keep approval state stable across preflight, writes and publish.
+                let pending_guard = if pending_l1_list.is_empty() {
+                    None
+                } else {
+                    Some(self.lock_pending_l1()?)
+                };
+                let envelope = if pending_guard.is_some() {
+                    let (mut existing, cleanup) = self.read_pending_l1_envelope()?;
+                    for item in &pending_l1_list {
+                        let path = item.path.as_deref().unwrap_or("MEMORY.md");
+                        if existing
+                            .iter()
+                            .any(|p| p.path.as_deref().unwrap_or("MEMORY.md") == path)
+                        {
+                            return Ok(rejected());
+                        }
+                        existing.push(item.clone());
+                    }
+                    Some((existing, cleanup || needs_cleanup_migration))
+                } else {
+                    None
+                };
+                let engine = Arc::clone(service.dream_engine());
+                let Some((staging, results)) = service
+                    .write_mixed_dream(
+                        writes,
+                        dream_commit_write_options(),
+                        pending_l1_list.clone(),
+                        disk_staging,
+                        move || {
+                            if let Some((items, cleanup)) = envelope {
+                                engine.write_pending_l1_approvals(&items, cleanup)?;
+                            }
+                            Ok(())
+                        },
+                    )
+                    .await?
+                else {
+                    return Ok(rejected());
+                };
+                disk_staging = staging;
+                Ok(results.into_iter().map(Ok).collect())
+            } else {
+                service
+                    .write_family_v2(writes, dream_commit_write_options())
+                    .await
+            };
+            let results = match result {
                 Ok(results) => results,
                 Err(MemoryError::Conflict { .. }) => {
                     for plan in group {

@@ -483,6 +483,8 @@ async fn mixed_batch_rejection_preserves_all_scopes_and_cursor() {
                 )
                 .unwrap();
         }
+        let before = svc.sync_hello_state().await.unwrap().1;
+        let history_bytes = goat2_memory::history::total_history_bytes(root).unwrap();
         let result = svc
             .run_transactional_dream_now(TransactionalDreamOptions {
                 force: true,
@@ -492,6 +494,17 @@ async fn mixed_batch_rejection_preserves_all_scopes_and_cursor() {
             .unwrap();
         assert_eq!(result.report.status, MemoryDreamStatus::Failed);
         assert_eq!(result.entries_consumed, 0);
+        assert!(
+            svc.ops_since(before, 100, 1024 * 1024)
+                .await
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            goat2_memory::history::total_history_bytes(root).unwrap(),
+            history_bytes
+        );
         assert!(result.file_changes.is_empty());
         assert_eq!(engine.cursor_store().load().unwrap().dream_epoch, 0);
         if matches!(interruption, Interruption::PendingConflict) {
@@ -566,4 +579,54 @@ async fn filtered_noise_never_reaches_the_local_planner() {
     assert!(result.agent_turns.is_none());
     assert!(result.file_changes.is_empty());
     assert!(!root.join("projects/alpha.md").exists());
+}
+
+#[tokio::test]
+async fn project_binding_rejects_aliases_and_accepts_canonical_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = MemoryService::open(dir.path().to_owned(), "home", true, false).unwrap();
+    let bounds = AgenticDreamBounds::default();
+    for invalid in ["../alpha", "alpha/other", "", ".alpha"] {
+        assert!(
+            DreamMemorySandbox::for_project(service.clone(), vec![], &bounds, invalid).is_err()
+        );
+    }
+    let projects = service.memory_root().join("projects");
+    fs::create_dir_all(projects.join("Alpha")).unwrap();
+    fs::write(projects.join("Alpha.md"), "# Private\n").unwrap();
+    fs::write(projects.join("Alpha/part-2.md"), "# Private\n").unwrap();
+    let sandbox =
+        DreamMemorySandbox::for_project(service.clone(), vec![], &bounds, "alpha").unwrap();
+    for path in ["projects/alpha.md", "projects/alpha/part-2.md"] {
+        assert!(sandbox.read_file(path.into()).await.is_err());
+    }
+    let sandbox = DreamMemorySandbox::for_project(service, vec![], &bounds, "p").unwrap();
+    let part = "projects/p/part-2.md";
+    sandbox
+        .propose_edit(
+            part.into(),
+            "# Release\n\n## Current\n- Use signed tags.\n".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    sandbox
+        .propose_patch(
+            part.into(),
+            MemoryPatchRequest {
+                append_current: vec!["Publish release notes after testing.".into()],
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sandbox.search("release notes".into(), None).await.unwrap()["hits"][0]["path"],
+        part
+    );
+    assert_eq!(
+        sandbox.list_files(None).await.unwrap()["files"][0]["path"],
+        part
+    );
 }

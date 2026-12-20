@@ -602,7 +602,11 @@ impl DreamMemorySandbox {
 
     fn is_visible_to_dream_agent(&self, path: &str) -> bool {
         if let Some(key) = self.project_key() {
-            return project_target(key, path);
+            // On a case-insensitive volume the exact string check alone could
+            // open another project's differently cased file or part directory.
+            return project_target(key, path)
+                && goat2_memory::paths::check_path_collision(self.service.memory_root(), path)
+                    .is_ok();
         }
         if path.starts_with('.')
             || path == "forgotten.jsonl"

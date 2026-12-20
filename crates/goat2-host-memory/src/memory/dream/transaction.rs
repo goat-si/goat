@@ -307,13 +307,8 @@ impl MemoryDreamEngine {
             && (local || entries.is_empty() || digests.iter().any(|d| d.scope != "project"));
         let legacy_cleanup = if needs_cleanup_migration {
             Some(
-                scan_and_build_deterministic_cleanup(
-                    service,
-                    &run_id,
-                    &ts_str,
-                    opts.require_l1_approval,
-                )
-                .await?,
+                scan_legacy_cleanup(service, &run_id, &ts_str, opts.require_l1_approval, local)
+                    .await?,
             )
         } else {
             None
@@ -507,6 +502,7 @@ impl MemoryDreamEngine {
             // A failed provider attempt must be read-only, including housekeeping. Boot
             // recovery is independent. Only a successful shared run may maintain global state.
             if !opts.dry_run
+                && !mixed_agentic
                 && batch.usage.turns > 0
                 && (entries.is_empty() || entries.iter().any(|e| e.scope != "project"))
             {
