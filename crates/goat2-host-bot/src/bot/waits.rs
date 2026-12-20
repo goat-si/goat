@@ -235,6 +235,23 @@ pub(crate) fn active_wait_count(host: &Host, bot: &BotId) -> usize {
         .filter(|entry| &entry.bot_id == bot)
         .count()
 }
+
+/// Whether `thread` has an active `bot.wait_until` watch or a pending wake delivery.
+pub(crate) fn has_thread_wait(host: &Host, thread: &ThreadId) -> bool {
+    let state = host
+        .bot_services()
+        .waits
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state
+        .entries
+        .iter()
+        .any(|entry| &entry.thread == thread || entry.worker.as_ref() == Some(thread))
+        || state
+            .pending
+            .iter()
+            .any(|wake| wake.effective_thread() == *thread)
+}
 #[derive(Default)]
 struct ProbeResult {
     satisfied: bool,

@@ -128,3 +128,61 @@ fn generated_typescript_includes_bot_lifecycle_contracts() {
         assert!(client_ts.contains(tag), "ClientFrame.ts missing {tag}");
     }
 }
+
+#[test]
+fn bot_chat_tabs_max_headroom_stays_well_under_host_frame_budget() {
+    use goat2_contracts::{
+        BOT_CHAT_TABS_MAX, BotChatTab, BotFace, BotId, BotRole, ModelSelection, ProviderInstanceId,
+        ThreadId, limits,
+    };
+
+    assert_eq!(BOT_CHAT_TABS_MAX, 512);
+    let tabs: Vec<BotChatTab> = (0..BOT_CHAT_TABS_MAX)
+        .map(|i| BotChatTab {
+            thread_id: ThreadId::new(format!("thr_{i:032x}")),
+            closed_at: Some("2026-12-20T07:00:00.000Z".into()),
+        })
+        .collect();
+    let profile = BotProfile {
+        default_work_machine_id: None,
+        fast_routing: None,
+        cache_policy: None,
+        runtime_mode: None,
+        bot_id: BotId::new("goat"),
+        name: "GOAT".into(),
+        purpose: "p".repeat(4000),
+        face: BotFace {
+            shape: "circle".into(),
+            color: "#225588".into(),
+            goat: true,
+            image_url: None,
+            image_crop: None,
+        },
+        role: BotRole::Main,
+        session_thread_id: ThreadId::new("thr_main_000000000000000000000000"),
+        default_model_selection: ModelSelection {
+            instance_id: ProviderInstanceId::new("codex"),
+            model: "gpt-5".into(),
+            options: None,
+        },
+        instructions: Some("i".repeat(limits::BOT_INSTRUCTIONS_MAX_CHARS)),
+        archived_at: None,
+        exclude_shared_memory: false,
+        capabilities: None,
+        trust_origin: Default::default(),
+        tools: None,
+        connectors: None,
+        approved_fallbacks: Vec::new(),
+        final_confirm: false,
+        chat_tabs: tabs,
+    };
+    let bytes = serde_json::to_vec(&profile).unwrap();
+    assert!(
+        bytes.len() < 128 * 1024,
+        "maximal BotProfile with {BOT_CHAT_TABS_MAX} closed tabs serialized to {} bytes",
+        bytes.len()
+    );
+    assert!(bytes.len() * 64 < limits::HOST_FRAME_MAX_BYTES);
+    let roundtripped: BotProfile = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(roundtripped, profile);
+}
