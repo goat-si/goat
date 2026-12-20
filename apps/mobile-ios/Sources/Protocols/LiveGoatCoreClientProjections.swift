@@ -259,7 +259,7 @@ enum LiveGoatCoreClientProjections {
         }
     }
 
-    private static func isMainBotProfile(_ dict: [String: Any]) -> Bool {
+    static func isMainBotProfile(_ dict: [String: Any]) -> Bool {
         if (dict["role"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "main" {
             return true
         }

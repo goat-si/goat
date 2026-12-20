@@ -28,7 +28,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
                 botName: name,
                 liveThreadsByRawID: liveThreadsByRawID
             )
-            let supportsTabs = hostSupportsChatTabs || chats.count > 1 || (profile["chatTabs"] is [[String: Any]])
+            let supportsTabs = hostSupportsChatTabs || chats.count > 1
             return GoatBotFullBot(id: HostScopedThreadID.format(environmentID: env, threadID: raw),
                 name: name, machineName: home.targets.first { $0.id == env }?.label ?? env,
                 machineID: env, isConnected: true, chats: chats,
@@ -126,6 +126,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
 
     public func goatBotOpenChat(botID: String) async throws -> GoatBotChat {
         let env = try liveBotEnvironmentID(botID: botID)
+        _ = try requireOperableBotSettingsEnvironment(env, message: "Permission required to open a bot chat tab.")
         let rawBotID = HostScopedThreadID.rawThreadID(from: botID)
         _ = try confirmedBot(botID, thread: nil)
         let params: [String: Any] = [
@@ -139,13 +140,14 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        if let updatedBot = root?["bot"] as? [String: Any] {
+        if let updatedBot = root?["bot"] as? [String: Any],
+           (updatedBot["botId"] as? String) == rawBotID {
             frames.botSettings.upsertBotProfileObject(environmentID: env, botObject: updatedBot)
             notifyWorkspaceChanged()
         }
         guard let threadID = (root?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !threadID.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Host did not return a thread ID for the new bot chat tab.")
+              !threadID.isEmpty, !threadID.contains("::") else {
+            throw GoatCoreError.rpcFailure(message: "Host did not return a valid thread ID for the new bot chat tab.")
         }
         let title = frames.liveThreads(environmentID: env)
             .first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == threadID })?.title
@@ -155,11 +157,21 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
     }
 
     public func goatBotCloseChat(botID: String, chatID: String) async throws {
-        let target = try confirmedBot(botID, thread: chatID)
+        let trimmedChatID = chatID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedChatID.isEmpty, !trimmedChatID.contains("::") else {
+            throw GoatCoreError.rpcFailure(message: "Invalid bot chat tab ID.")
+        }
+        let target = try confirmedBot(botID, thread: trimmedChatID)
+        _ = try requireOperableBotSettingsEnvironment(target.environmentId, message: "Permission required to close a bot chat tab.")
         let rawBotID = HostScopedThreadID.rawThreadID(from: botID)
+        let sessionThreadID = frames.botSettings.snapshot(for: target.environmentId).botsByID[rawBotID]
+            .flatMap { LiveGoatCoreClientProjections.parseJSONObject($0)?["sessionThreadId"] as? String }
+        if sessionThreadID == trimmedChatID {
+            throw GoatCoreError.rpcFailure(message: "The bot's main session thread cannot be closed.")
+        }
         let params: [String: Any] = [
             "botId": rawBotID,
-            "action": ["op": "close", "threadId": chatID],
+            "action": ["op": "close", "threadId": trimmedChatID],
         ]
         let raw = try await performCanonicalRPC(
             environmentID: target.environmentId,
@@ -168,7 +180,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             clientRequestID: UUID().uuidString
         )
         if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
-           let updatedBot = root["bot"] as? [String: Any] {
+           let updatedBot = root["bot"] as? [String: Any],
+           (updatedBot["botId"] as? String) == rawBotID {
             frames.botSettings.upsertBotProfileObject(environmentID: target.environmentId, botObject: updatedBot)
             notifyWorkspaceChanged()
         }
@@ -176,11 +189,16 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
 
     func goatBotReopenChat(botID: String, chatID: String? = nil) async throws -> GoatBotChat {
         let env = try liveBotEnvironmentID(botID: botID)
+        _ = try requireOperableBotSettingsEnvironment(env, message: "Permission required to reopen a bot chat tab.")
         let rawBotID = HostScopedThreadID.rawThreadID(from: botID)
         _ = try confirmedBot(botID, thread: nil)
         var action: [String: Any] = ["op": "reopen"]
-        if let chatID, !chatID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            action["threadId"] = chatID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let chatID {
+            let trimmed = chatID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.contains("::") else {
+                throw GoatCoreError.rpcFailure(message: "Invalid bot chat tab ID.")
+            }
+            action["threadId"] = trimmed
         }
         let params: [String: Any] = ["botId": rawBotID, "action": action]
         let raw = try await performCanonicalRPC(
@@ -190,13 +208,14 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        if let updatedBot = root?["bot"] as? [String: Any] {
+        if let updatedBot = root?["bot"] as? [String: Any],
+           (updatedBot["botId"] as? String) == rawBotID {
             frames.botSettings.upsertBotProfileObject(environmentID: env, botObject: updatedBot)
             notifyWorkspaceChanged()
         }
         guard let threadID = (root?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !threadID.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Host did not return a thread ID for the reopened bot chat tab.")
+              !threadID.isEmpty, !threadID.contains("::") else {
+            throw GoatCoreError.rpcFailure(message: "Host did not return a valid thread ID for the reopened bot chat tab.")
         }
         let title = frames.liveThreads(environmentID: env)
             .first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == threadID })?.title

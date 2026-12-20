@@ -694,13 +694,170 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
         vm.selectChat("thr-tab-64")
         XCTAssertEqual(vm.chatID, "thr-tab-64")
 
-        // 2. openFleetPair passes intent=add-server so pairing a 2nd machine never overwrites the 1st.
+        // 2. openFleetPair and AccountMenu .pairMachine pass intent=add-server when machines exist.
         let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
+        await workspace.refresh()
         GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
         workspace.navigator.selectSettingsTab()
         GoatAppDestinations.openFleetPair(in: workspace.navigator)
         let lastRoute = try XCTUnwrap(workspace.navigator.path.last)
         XCTAssertEqual(lastRoute.name, .settingsEnvironmentNew)
         XCTAssertEqual(lastRoute.pairingParams?.values["intent"], "add-server")
+
+        workspace.selectedTab = .threads
+        workspace.presentAccountMenu()
+        workspace.selectAccountMenuItem(.pairMachine)
+        let menuRoute = try XCTUnwrap(workspace.navigator.path.last)
+        XCTAssertEqual(menuRoute.name, .settingsEnvironmentNew)
+        XCTAssertEqual(menuRoute.pairingParams?.values["intent"], "add-server")
+    }
+
+    // MARK: - C-Gate R1 P1/P2 Regression Coverage
+
+    func testCGateP1Fixes_CloudLineageFleetPeerSelectionPoolInvalidationAndDualFeedOrder() async throws {
+        // P1-1: Cloud admit refuses mismatched lineage/key and deletePhoneNoiseKey clears memoryCache.
+        let bridge = FakeNativeClientBridge()
+        let keychain = InMemoryKeychainForRealHub()
+        let store = NativePairedMachineStore(backend: keychain)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        bridge.rpcResponder = { _, _ in (false, nil, "local_ui_only") }
+
+        let (_, hubSock) = try await Self.pairAndConnect(
+            client: client, bridge: bridge, environmentID: "env-qr", label: "QR Hub", nodeByte: 0x21, pubByte: 0x31
+        )
+        let cloudKey = try bridge.newPhoneIdentity().noiseKeyB64
+        let cloudRef = "goat.native.cloud.identity.p1-test"
+        XCTAssertThrowsError(try client.admitCloudAccountMachine(
+            environmentID: "env-qr",
+            nodeID: "node-qr",
+            displayName: "Hijack",
+            remoteNoisePubB64: "other-pub",
+            relays: ["wss://r.example"],
+            phoneKey: cloudKey,
+            keyRef: cloudRef
+        ), "Must refuse overwriting a direct QR-paired host with a cloud keyRef")
+
+        XCTAssertTrue(store.savePhoneNoiseKeyB64(cloudKey, forKeyRef: cloudRef))
+        XCTAssertEqual(store.loadPhoneNoiseKeyB64(forKeyRef: cloudRef), cloudKey)
+        XCTAssertTrue(store.deletePhoneNoiseKey(forKeyRef: cloudRef))
+        XCTAssertNil(store.loadPhoneNoiseKeyB64(forKeyRef: cloudRef), "deletePhoneNoiseKey must clear both Keychain and memoryCache")
+
+        // P1-2: Selecting a fleet peer keeps Keychain activeMachineID on paired host and unscoped resolveEnvironmentID safe.
+        bridge.emitInboundFrame(
+            environmentID: "env-qr",
+            socketID: hubSock,
+            rawJSON: """
+            {"type":"fleet_summary","subId":"fs","seq":1,"machines":[
+              {"machine":{"nodeId":"node-peer-1","name":"Studio Peer"},"state":"online","running":1,"waiting":0}
+            ]}
+            """
+        )
+        await client.waitForDrainIdle()
+        _ = try await client.selectMachine(id: "node-peer-1")
+        XCTAssertEqual(store.loadActiveMachineID(), "env-qr", "Keychain activeMachineID must stay on a directly paired host")
+        XCTAssertEqual(try client.resolveEnvironmentID(explicit: nil), "env-qr", "Unscoped RPC must not resolve to non-socket fleet peer")
+
+        // P1-4: Once fleet_summary answered, independent `fleet` frame must not clobber it; delta applies updated before removed.
+        bridge.emitInboundFrame(
+            environmentID: "env-qr",
+            socketID: hubSock,
+            rawJSON: #"{"type":"fleet","subId":"f","snapshot":{"machines":[]}}"#
+        )
+        await client.waitForDrainIdle()
+        var snap = try await client.loadWorkspaceSnapshot()
+        XCTAssertTrue(snap.machines.contains(where: { $0.id == "node-peer-1" }), "fleet frame must not clobber authoritative fleet_summary")
+
+        bridge.emitInboundFrame(
+            environmentID: "env-qr",
+            socketID: hubSock,
+            rawJSON: """
+            {"type":"fleet_delta","subId":"fs","seq":2,
+             "updated":[{"machine":{"nodeId":"node-peer-1","name":"Studio Peer"},"state":"online"}],
+             "removed":["node-peer-1"]}
+            """
+        )
+        await client.waitForDrainIdle()
+        snap = try await client.loadWorkspaceSnapshot()
+        XCTAssertFalse(snap.machines.contains(where: { $0.id == "node-peer-1" }), "fleet_delta must apply updated before removed")
+    }
+
+    func testCGateP1P2Fixes_PoolRevisionRefreshClearanceCrossHostMainSortAndCloseSessionGuard() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+
+        final class RevisionBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var label = "Hub Bot v1"
+            func set(_ next: String) { lock.withLock { label = next } }
+            func get() -> String { lock.withLock { label } }
+        }
+        let revBox = RevisionBox()
+        bridge.rpcResponder = { method, paramsJSON in
+            if method == "list_bots",
+               let obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON),
+               let machine = obj["machine"] as? [String: Any],
+               (machine["nodeId"] as? String) == "node-hub-remote" {
+                return (
+                    true,
+                    #"{"bots":[{"botId":"goat","role":"main","name":"\#(revBox.get())","sessionThreadId":"thr-hub-main"}]}"#,
+                    nil
+                )
+            }
+            return (false, nil, "local_ui_only")
+        }
+
+        let (_, sock) = try await Self.pairAndConnect(
+            client: client, bridge: bridge, environmentID: "env-sec", label: "Secondary", nodeByte: 0x45, pubByte: 0x55
+        )
+        // Secondary has a local member bot only; remote Pool Hub owns the main bot.
+        bridge.emitInboundFrame(
+            environmentID: "env-sec",
+            socketID: sock,
+            rawJSON: #"{"type":"bot_changed","subId":"c","bot":{"botId":"local-helper","role":"member","name":"Helper","sessionThreadId":"thr-helper"}}"#
+        )
+        bridge.emitInboundFrame(
+            environmentID: "env-sec",
+            socketID: sock,
+            rawJSON: """
+            {"type":"host_status","subId":"hs","remoteBotRevision":1,
+             "poolOwner":{"v":1,"phase":"ready","nodeId":"node-hub-remote","clusterId":"c1","generation":1,"rosterRevision":1,"roster":{"main":"goat"}},
+             "poolMain":{"nodeId":"node-hub-remote","botId":"goat"}}
+            """
+        )
+        await client.waitForDrainIdle()
+
+        var snap = try await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(snap.bots.first?.id, "goat", "Main bot from remote Pool Hub must be promoted to index 0 across multi-host roster")
+        XCTAssertEqual(snap.bots.first?.name, "Hub Bot v1")
+
+        // Bumping remoteBotRevision must re-fetch remote Pool Hub bots.
+        revBox.set("Hub Bot v2")
+        bridge.emitInboundFrame(
+            environmentID: "env-sec",
+            socketID: sock,
+            rawJSON: """
+            {"type":"host_status","subId":"hs","remoteBotRevision":2,
+             "poolOwner":{"v":1,"phase":"ready","nodeId":"node-hub-remote","clusterId":"c1","generation":1,"rosterRevision":1,"roster":{"main":"goat"}},
+             "poolMain":{"nodeId":"node-hub-remote","botId":"goat"}}
+            """
+        )
+        await client.waitForDrainIdle()
+        snap = try await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(snap.bots.first?.name, "Hub Bot v2")
+
+        // Clearing poolOwner must immediately drop phantom remote Pool Hub bots.
+        bridge.emitInboundFrame(environmentID: "env-sec", socketID: sock, rawJSON: #"{"type":"host_status","subId":"hs"}"#)
+        await client.waitForDrainIdle()
+        snap = try await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(snap.bots.map(\.id), ["local-helper"], "Cleared poolOwner must purge remote Pool Hub bots")
+
+        // P2-3: Closing the bot's main sessionThreadId must be refused locally without sending bot_chat_tab.
+        do {
+            try await client.goatBotCloseChat(botID: "env-sec::local-helper", chatID: "thr-helper")
+            XCTFail("Expected refusal when closing sessionThreadId")
+        } catch {
+            XCTAssertFalse(bridge.recordedRPCs.contains(where: { $0.method == "bot_chat_tab" }))
+        }
     }
 }

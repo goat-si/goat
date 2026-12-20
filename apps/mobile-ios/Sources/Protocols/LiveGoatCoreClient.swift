@@ -42,7 +42,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
     var maxSeqByScopedThread: [String: UInt64] = [:]
     var cachedBotsRawJSONByEnv: [String: String] = [:]
-    var cachedRemotePoolBotsByHub: [String: String] = [:]
+    var cachedRemotePoolBotsByHub: [String: (revisionKey: String, rawJSON: String)] = [:]
     var botsCacheGenerationByEnv: [String: UInt64] = [:]
     var composerConfigByScopedThread: [String: ComposerConfiguration] = [:]
     var outboxScopeByEntryID: [String: (environmentID: String, threadID: String, clientRequestID: String, payloadJSON: String)] = [:]
@@ -102,7 +102,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             machineOrder.append(record.environmentID)
             connectionStatusByEnv[record.environmentID] = .offline
         }
-        activeMachineID = hydrated.activeMachineID ?? machineOrder.first
+        activeMachineID = hydrated.activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } ?? machineOrder.first
 
         self.wakeToken = try? bridge.subscribeWake { [weak self] in
             self?.scheduleDrain()
@@ -209,18 +209,22 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     public func selectMachine(id: String) async throws -> WorkspaceSnapshot {
-        let machineToConnect: PersistedPairedMachineRecord? = try lock.withLock { () -> PersistedPairedMachineRecord? in
+        let (machineToConnect, shouldPersistActive): (PersistedPairedMachineRecord?, Bool) = try lock.withLock {
             if let found = pairedMachines[id] {
                 activeMachineID = id
-                return found
+                return (found, true)
             }
-            if let peer = frames.catalog.fleetPeer(nodeID: id) {
+            let connected = Set(socketIDByEnv.keys)
+            if let peer = frames.catalog.fleetPeer(nodeID: id, connectedTransports: connected) {
                 activeMachineID = peer.nodeID
-                return pairedMachines[peer.transportEnvironmentID]
+                // Never persist a transient fleet peer ID into Keychain activeMachineID.
+                return (pairedMachines[peer.transportEnvironmentID], false)
             }
             throw GoatCoreError.rpcFailure(message: "Machine '\(id)' is not paired.")
         }
-        machineStore.saveActiveMachineID(id)
+        if shouldPersistActive {
+            machineStore.saveActiveMachineID(id)
+        }
         if let machine = machineToConnect, lock.withLock({
             socketIDByEnv[machine.environmentID] == nil
                 && pendingSocketIDByEnv[machine.environmentID] == nil
@@ -250,7 +254,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     public func removeMachine(id: String) async throws -> WorkspaceSnapshot {
-        let oldSocket = lock.withLock { () -> String? in
+        let oldSockets: [String] = lock.withLock {
             pairedMachines.removeValue(forKey: id)
             machineOrder.removeAll { $0 == id }
             connectionStatusByEnv.removeValue(forKey: id)
@@ -267,15 +271,27 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             revokedEnvIDs.remove(id)
             if activeMachineID == id { activeMachineID = machineOrder.first }
             if lastConnectorsEnvironmentID == id { lastConnectorsEnvironmentID = nil }
-            return socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id)
+            var socks: [String] = []
+            if let activeSock = socketIDByEnv.removeValue(forKey: id) { socks.append(activeSock) }
+            if let pendingSock = pendingSocketIDByEnv.removeValue(forKey: id) { socks.append(pendingSock) }
+            return socks
         }
-        if let oldSocket {
+        for oldSocket in oldSockets {
             bridge.closeManagedSocket(socketID: oldSocket, reason: "removed")
         }
         frames.clearEnvironment(id)
+        lock.withLock {
+            // If activeMachineID pointed to a fleet peer whose only transport was the removed hub, reset it.
+            if let active = activeMachineID, pairedMachines[active] == nil,
+               frames.catalog.fleetPeer(nodeID: active, connectedTransports: Set(socketIDByEnv.keys)) == nil {
+                activeMachineID = machineOrder.first
+            }
+        }
+        pruneStaleRemotePoolBots()
         failPendingRPCs(for: id, error: GoatCoreError.environmentOffline(environmentID: id))
         persistMachinesSnapshot()
-        machineStore.saveActiveMachineID(lock.withLock { activeMachineID })
+        let persistedActive = lock.withLock { activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } }
+        machineStore.saveActiveMachineID(persistedActive)
         return try await loadWorkspaceSnapshot()
     }
 
@@ -445,15 +461,12 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                     reconnectTokenByEnv.removeValue(forKey: oldEnv)
                     reconnectAttemptByEnv.removeValue(forKey: oldEnv)
                     revokedEnvIDs.remove(oldEnv)
-                    if let oldSock = socketIDByEnv.removeValue(forKey: oldEnv) ?? pendingSocketIDByEnv.removeValue(forKey: oldEnv) {
-                        closedSockets.append(oldSock)
-                    }
+                    if let oldActive = socketIDByEnv.removeValue(forKey: oldEnv) { closedSockets.append(oldActive) }
+                    if let oldPending = pendingSocketIDByEnv.removeValue(forKey: oldEnv) { closedSockets.append(oldPending) }
                 }
-                let previousSameEnvSocket: String? = (pairedMachines[record.environmentID] != nil)
-                    ? (socketIDByEnv.removeValue(forKey: record.environmentID) ?? pendingSocketIDByEnv.removeValue(forKey: record.environmentID))
-                    : nil
-                if let previousSameEnvSocket {
-                    closedSockets.append(previousSameEnvSocket)
+                if pairedMachines[record.environmentID] != nil {
+                    if let oldActive = socketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldActive) }
+                    if let oldPending = pendingSocketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldPending) }
                 }
                 pairedMachines[record.environmentID] = record
                 if !machineOrder.contains(record.environmentID) {

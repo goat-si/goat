@@ -83,11 +83,18 @@ struct LiveFleetPeerRecord: Sendable, Equatable {
     }
 }
 
-/// Remote Pool Hub ownership parsed from `HostFrame::HostStatus` (`poolOwner` + `poolMain`,
-/// `crates/goat2-host-ws/src/ws/phone_roster.rs:116-127`).
+/// Remote Pool Hub ownership parsed from `HostFrame::HostStatus` (`poolOwner` + `poolMain` + `remoteBotRevision`,
+/// `crates/goat2-host-ws/src/ws/phone_roster.rs:116-127`, `host_frame_status.rs:209,715`).
 struct LivePoolOwnerRecord: Sendable, Equatable {
     let nodeID: String
     let mainBotID: String?
+    let generation: UInt64
+    let rosterRevision: UInt64
+    let remoteBotRevision: UInt64
+
+    var cacheRevisionKey: String {
+        "\(generation):\(rosterRevision):\(remoteBotRevision)"
+    }
 }
 
 /// Thread-safe host catalog store for projects, provider models, fleet peers, and Pool Hub ownership
@@ -100,6 +107,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private var providerInstanceByEnvAndModel: [String: [String: String]] = [:]
     private var fleetPeersByTransport: [String: [String: LiveFleetPeerRecord]] = [:]
     private var fleetSummarySeqByTransport: [String: UInt64] = [:]
+    private var hasFleetSummaryByTransport: Set<String> = []
     private var fleetHomeNodeIDByTransport: [String: String] = [:]
     private var localNodeIDByTransport: [String: String] = [:]
     private var poolOwnerByEnv: [String: LivePoolOwnerRecord] = [:]
@@ -114,6 +122,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             providerInstanceByEnvAndModel.removeValue(forKey: environmentID)
             fleetPeersByTransport.removeValue(forKey: environmentID)
             fleetSummarySeqByTransport.removeValue(forKey: environmentID)
+            hasFleetSummaryByTransport.remove(environmentID)
             fleetHomeNodeIDByTransport.removeValue(forKey: environmentID)
             localNodeIDByTransport.removeValue(forKey: environmentID)
             poolOwnerByEnv.removeValue(forKey: environmentID)
@@ -159,7 +168,10 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
         let record = LivePoolOwnerRecord(
             nodeID: ownerNodeID,
-            mainBotID: Self.nonEmpty(mainObj["botId"])
+            mainBotID: Self.nonEmpty(mainObj["botId"]),
+            generation: LiveGoatCoreClientProjections.uint64Value(ownerObj["generation"]) ?? 0,
+            rosterRevision: LiveGoatCoreClientProjections.uint64Value(ownerObj["rosterRevision"]) ?? 0,
+            remoteBotRevision: LiveGoatCoreClientProjections.uint64Value(root["remoteBotRevision"]) ?? 0
         )
         lock.withLock {
             poolOwnerByEnv[environmentID] = record
@@ -168,6 +180,10 @@ final class LiveHostCatalogStore: @unchecked Sendable {
 
     func poolOwner(for environmentID: String) -> LivePoolOwnerRecord? {
         lock.withLock { poolOwnerByEnv[environmentID] }
+    }
+
+    func clearPoolOwner(for environmentID: String) {
+        lock.withLock { _ = poolOwnerByEnv.removeValue(forKey: environmentID) }
     }
 
     func updateProjects(from root: [String: Any], environmentID: String) {
@@ -353,6 +369,10 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             if let detectedLocalNodeID {
                 localNodeIDByTransport[transportEnvironmentID] = detectedLocalNodeID
             }
+            // Once `fleet_summary` + `fleet_delta` have answered for this transport, keep the
+            // monotonic compact feed authoritative so independent `subscribe_fleet` frames never
+            // clobber delta state or seq ordering.
+            guard !hasFleetSummaryByTransport.contains(transportEnvironmentID) else { return }
             if let homeNodeID {
                 fleetHomeNodeIDByTransport[transportEnvironmentID] = homeNodeID
             } else {
@@ -376,6 +396,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             discovered[record.nodeID] = record
         }
         lock.withLock {
+            hasFleetSummaryByTransport.insert(transportEnvironmentID)
             if seq > 0 {
                 fleetSummarySeqByTransport[transportEnvironmentID] = seq
             } else {
@@ -400,6 +421,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             if seq > 0, let lastSeq = fleetSummarySeqByTransport[transportEnvironmentID], seq <= lastSeq {
                 return
             }
+            hasFleetSummaryByTransport.insert(transportEnvironmentID)
             if seq > 0 {
                 fleetSummarySeqByTransport[transportEnvironmentID] = seq
             }
@@ -412,12 +434,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             }
             let activeHome = fleetHomeNodeIDByTransport[transportEnvironmentID]
             var peers = fleetPeersByTransport[transportEnvironmentID] ?? [:]
-            for nodeID in removed {
-                let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    peers.removeValue(forKey: trimmed)
-                }
-            }
+            // Spec/RN order: apply `updated` before `removed`.
             for entry in updated {
                 guard let machineObj = entry["machine"] as? [String: Any],
                       let nodeID = Self.nonEmpty(machineObj["nodeId"]) else { continue }
@@ -431,6 +448,12 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     homeNodeID: activeHome
                 ) {
                     peers[nodeID] = record
+                }
+            }
+            for nodeID in removed {
+                let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    peers.removeValue(forKey: trimmed)
                 }
             }
             if hasHomeKey {
@@ -467,17 +490,19 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
     }
 
-    func liveFleetPeers() -> [LiveFleetPeerRecord] {
+    func liveFleetPeers(connectedTransports: Set<String>? = nil) -> [LiveFleetPeerRecord] {
         lock.withLock {
             var merged: [String: LiveFleetPeerRecord] = [:]
-            for (transportEnv, peers) in fleetPeersByTransport {
+            for transportEnv in fleetPeersByTransport.keys.sorted() {
+                guard let peers = fleetPeersByTransport[transportEnv] else { continue }
                 let localNodeID = localNodeIDByTransport[transportEnv]
-                for (nodeID, peer) in peers {
-                    if nodeID == transportEnv || nodeID == localNodeID || peer.isHidden { continue }
+                for nodeID in peers.keys.sorted() {
+                    guard let peer = peers[nodeID],
+                          nodeID != transportEnv,
+                          nodeID != localNodeID,
+                          !peer.isHidden else { continue }
                     if let existing = merged[nodeID] {
-                        if !existing.isOnline && peer.isOnline {
-                            merged[nodeID] = peer
-                        } else if existing.isOnline == peer.isOnline, existing.waitingCount == nil, peer.waitingCount != nil {
+                        if Self.shouldPreferFleetPeer(peer, over: existing, connectedTransports: connectedTransports) {
                             merged[nodeID] = peer
                         }
                     } else {
@@ -494,14 +519,15 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
     }
 
-    func fleetPeer(nodeID: String) -> LiveFleetPeerRecord? {
+    func fleetPeer(nodeID: String, connectedTransports: Set<String>? = nil) -> LiveFleetPeerRecord? {
         lock.withLock {
             var best: LiveFleetPeerRecord?
-            for (transportEnv, peers) in fleetPeersByTransport {
+            for transportEnv in fleetPeersByTransport.keys.sorted() {
+                guard let peers = fleetPeersByTransport[transportEnv] else { continue }
                 let localNodeID = localNodeIDByTransport[transportEnv]
                 guard nodeID != transportEnv, nodeID != localNodeID, let peer = peers[nodeID], !peer.isHidden else { continue }
                 if let current = best {
-                    if !current.isOnline && peer.isOnline {
+                    if Self.shouldPreferFleetPeer(peer, over: current, connectedTransports: connectedTransports) {
                         best = peer
                     }
                 } else {
@@ -510,6 +536,21 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             }
             return best
         }
+    }
+
+    private static func shouldPreferFleetPeer(
+        _ candidate: LiveFleetPeerRecord,
+        over current: LiveFleetPeerRecord,
+        connectedTransports: Set<String>?
+    ) -> Bool {
+        if let connectedTransports {
+            let candConnected = connectedTransports.contains(candidate.transportEnvironmentID)
+            let currConnected = connectedTransports.contains(current.transportEnvironmentID)
+            if candConnected != currConnected { return candConnected }
+        }
+        if candidate.isOnline != current.isOnline { return candidate.isOnline }
+        if current.waitingCount == nil && candidate.waitingCount != nil { return true }
+        return false
     }
 
     func dependentFleetPeerLabels(

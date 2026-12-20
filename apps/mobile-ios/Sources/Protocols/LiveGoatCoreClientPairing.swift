@@ -120,7 +120,6 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         let trimmedKey = noiseKeyB64.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedRef = keyRef.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty, !trimmedRef.isEmpty else { return false }
-        cacheLock.withLock { memoryCache[trimmedRef] = trimmedKey }
         let item = NativeKeychainWriteItem(
             service: service,
             logicalKey: trimmedRef,
@@ -129,10 +128,22 @@ public final class NativePairedMachineStore: @unchecked Sendable {
             accessibility: accessibility
         )
         let status = backend.upsert(item)
-        if status != errSecSuccess {
-            GoatCoreLog.warning("Keychain upsert for \(trimmedRef) returned OSStatus=\(status); retained in memory cache for session")
+        if status == errSecSuccess {
+            cacheLock.withLock { memoryCache[trimmedRef] = trimmedKey }
+            return true
         }
-        return status == errSecSuccess
+        GoatCoreLog.warning("Keychain upsert for \(trimmedRef) returned OSStatus=\(status)")
+        return false
+    }
+
+    @discardableResult
+    public func deletePhoneNoiseKey(forKeyRef keyRef: String) -> Bool {
+        let trimmedRef = keyRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRef.isEmpty else { return false }
+        cacheLock.withLock { _ = memoryCache.removeValue(forKey: trimmedRef) }
+        let query = LegacyKeychainLookupQuery(service: service, logicalKey: trimmedRef, accessGroup: accessGroup)
+        let status = backend.delete(query)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     public func readMigratedString(forKey key: String) -> String? {
@@ -521,7 +532,8 @@ enum LiveGoatCoreClientPairing {
 
 extension LiveGoatCoreClient {
     /// Admits or updates a Google/Cloud Account-approved host into `pairedMachines` without
-    /// overwriting or disconnecting other paired machines. Used by `LiveCloudAccountClient`.
+    /// overwriting or disconnecting other paired machines. Fails closed on Keychain write failure,
+    /// invalid phone identity, or cross-lineage/TOFU key mismatch.
     func admitCloudAccountMachine(
         environmentID: String,
         nodeID: String,
@@ -531,10 +543,13 @@ extension LiveGoatCoreClient {
         phoneKey: String,
         keyRef: String
     ) throws {
-        guard keyRef.hasPrefix("goat.native.cloud.identity.") else {
-            throw GoatCoreError.rpcFailure(message: "Invalid cloud identity key reference.")
+        guard keyRef.hasPrefix("goat.native.cloud.identity."),
+              !environmentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !nodeID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !remoteNoisePubB64.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Invalid cloud machine identity.")
         }
-        _ = machineStore.savePhoneNoiseKeyB64(phoneKey, forKeyRef: keyRef, accessibility: .whenUnlockedThisDeviceOnly)
+        _ = try bridge.phoneIdentity(fromNoiseKeyB64: phoneKey)
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let record = PersistedPairedMachineRecord(
             environmentID: environmentID,
@@ -547,11 +562,50 @@ extension LiveGoatCoreClient {
             routeKindRaw: ConnectionRouteKind.penRelay.rawValue,
             phoneKeyRef: keyRef
         )
-        let (evictedEnvIDs, evictedSockets) = lock.withLock { () -> ([String], [String]) in
+        // Verify lineage & TOFU pinning before persisting the key or mutating state.
+        try lock.withLock {
+            if let existing = pairedMachines[environmentID] {
+                guard existing.phoneKeyRef == keyRef && existing.remoteNoisePubB64 == remoteNoisePubB64 else {
+                    throw GoatCoreError.rpcFailure(message: "Refused cloud host update with mismatched lineage or key.")
+                }
+            }
+            for existing in pairedMachines.values where existing.nodeID == nodeID && existing.environmentID != environmentID {
+                guard existing.phoneKeyRef == keyRef && existing.remoteNoisePubB64 == remoteNoisePubB64 else {
+                    throw GoatCoreError.rpcFailure(message: "Refused cloud host replacement with mismatched lineage or key.")
+                }
+            }
+        }
+        guard machineStore.savePhoneNoiseKeyB64(phoneKey, forKeyRef: keyRef, accessibility: .whenUnlockedThisDeviceOnly) else {
+            throw GoatCoreError.rpcFailure(message: "Could not persist cloud phone Noise key to Keychain.")
+        }
+        struct RollbackState {
+            let pairedMachines: [String: PersistedPairedMachineRecord]
+            let machineOrder: [String]
+            let activeMachineID: String?
+            let connectionStatus: MachineConnectionStatus?
+        }
+        let (rollback, evictedEnvIDs, evictedSockets) = try lock.withLock { () -> (RollbackState, [String], [String]) in
+            if let existing = pairedMachines[environmentID] {
+                guard existing.phoneKeyRef == keyRef && existing.remoteNoisePubB64 == remoteNoisePubB64 else {
+                    throw GoatCoreError.rpcFailure(message: "Refused cloud host update with mismatched lineage or key.")
+                }
+            }
+            let snapshot = RollbackState(
+                pairedMachines: pairedMachines,
+                machineOrder: machineOrder,
+                activeMachineID: activeMachineID,
+                connectionStatus: connectionStatusByEnv[environmentID]
+            )
             var closedSockets: [String] = []
             let stale = pairedMachines.values
                 .filter { $0.nodeID == nodeID && $0.environmentID != environmentID }
                 .map(\.environmentID)
+            for oldEnv in stale {
+                guard let existing = pairedMachines[oldEnv],
+                      existing.phoneKeyRef == keyRef && existing.remoteNoisePubB64 == remoteNoisePubB64 else {
+                    throw GoatCoreError.rpcFailure(message: "Refused cloud host replacement with mismatched lineage or key.")
+                }
+            }
             for oldEnv in stale {
                 pairedMachines.removeValue(forKey: oldEnv)
                 machineOrder.removeAll { $0 == oldEnv }
@@ -562,13 +616,12 @@ extension LiveGoatCoreClient {
                 reconnectTokenByEnv.removeValue(forKey: oldEnv)
                 reconnectAttemptByEnv.removeValue(forKey: oldEnv)
                 revokedEnvIDs.remove(oldEnv)
-                if let oldSock = socketIDByEnv.removeValue(forKey: oldEnv) ?? pendingSocketIDByEnv.removeValue(forKey: oldEnv) {
-                    closedSockets.append(oldSock)
-                }
+                if let oldActive = socketIDByEnv.removeValue(forKey: oldEnv) { closedSockets.append(oldActive) }
+                if let oldPending = pendingSocketIDByEnv.removeValue(forKey: oldEnv) { closedSockets.append(oldPending) }
             }
-            if pairedMachines[environmentID] != nil,
-               let oldSock = socketIDByEnv.removeValue(forKey: environmentID) ?? pendingSocketIDByEnv.removeValue(forKey: environmentID) {
-                closedSockets.append(oldSock)
+            if pairedMachines[environmentID] != nil {
+                if let oldActive = socketIDByEnv.removeValue(forKey: environmentID) { closedSockets.append(oldActive) }
+                if let oldPending = pendingSocketIDByEnv.removeValue(forKey: environmentID) { closedSockets.append(oldPending) }
             }
             pairedMachines[environmentID] = record
             if !machineOrder.contains(environmentID) {
@@ -582,7 +635,22 @@ extension LiveGoatCoreClient {
             reconnectTokenByEnv.removeValue(forKey: environmentID)
             reconnectAttemptByEnv.removeValue(forKey: environmentID)
             revokedEnvIDs.remove(environmentID)
-            return (stale, closedSockets)
+            return (snapshot, stale, closedSockets)
+        }
+        do {
+            try connectMachineSocket(record)
+        } catch {
+            lock.withLock {
+                pairedMachines = rollback.pairedMachines
+                machineOrder = rollback.machineOrder
+                activeMachineID = rollback.activeMachineID
+                if let prevStatus = rollback.connectionStatus {
+                    connectionStatusByEnv[environmentID] = prevStatus
+                } else {
+                    connectionStatusByEnv.removeValue(forKey: environmentID)
+                }
+            }
+            throw error
         }
         for oldSock in evictedSockets {
             bridge.closeManagedSocket(socketID: oldSock, reason: "replaced")
@@ -591,8 +659,9 @@ extension LiveGoatCoreClient {
             frames.clearEnvironment(oldEnv)
         }
         persistMachinesSnapshot()
-        machineStore.saveActiveMachineID(lock.withLock { activeMachineID })
-        try connectMachineSocket(record)
+        if let active = lock.withLock({ activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } }) {
+            machineStore.saveActiveMachineID(active)
+        }
         notifyWorkspaceChanged()
     }
 

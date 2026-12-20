@@ -65,7 +65,10 @@ public struct AddEnvironmentView: View {
             }
             if !pairingModel.pairingReady { await pairingModel.load() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
+        .onReceive(
+            NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
+                .debounce(for: .milliseconds(150), scheduler: DispatchQueue.main)
+        ) { _ in
             guard viewModel.pairingReady else { return }
             Task { await viewModel.refreshPairedMachines() }
         }

@@ -305,9 +305,7 @@ extension LiveGoatCoreClient {
         guard keyRef.hasPrefix("goat.native.cloud.identity.") else { throw MobileLoginError.refused }
         let hosts = lock.withLock { pairedMachines.values.filter { $0.phoneKeyRef == keyRef }.map(\.environmentID) }
         for id in hosts { _ = try await removeMachine(id: id) }
-        let result = SecurityFrameworkKeychainBackend().delete(LegacyKeychainLookupQuery(
-            service: LegacyExpoSecureStoreReader.defaultNativeService, logicalKey: keyRef, accessGroup: identity.keychainAccessGroup))
-        guard result == errSecSuccess || result == errSecItemNotFound else { throw MobileLoginError.refused }
+        guard machineStore.deletePhoneNoiseKey(forKeyRef: keyRef) else { throw MobileLoginError.refused }
     }
 }
 #endif

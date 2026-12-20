@@ -45,9 +45,10 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             return (options, seenIDs, activeMachineID)
         }
 
-        let fleetPeers = frames.catalog.liveFleetPeers().compactMap { peer -> NewTaskEnvironmentOption? in
+        let connectedTransports = lock.withLock { Set(socketIDByEnv.keys) }
+        let fleetPeers = frames.catalog.liveFleetPeers(connectedTransports: connectedTransports).compactMap { peer -> NewTaskEnvironmentOption? in
             guard !peer.isHidden, peer.isEnabled, !pairedIDsAndNodes.contains(peer.nodeID) else { return nil }
-            let transportOnline = lock.withLock { socketIDByEnv[peer.transportEnvironmentID] != nil }
+            let transportOnline = connectedTransports.contains(peer.transportEnvironmentID)
             let connected = transportOnline && peer.isEnabled && peer.isOnline
             return NewTaskEnvironmentOption(
                 id: peer.nodeID,
@@ -89,7 +90,9 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
 
     public func openScratchLocation(environmentId: String) async throws -> NewTaskStartLocation {
         let envID = try requireExplicitEnvironmentID(environmentId)
-        let known = lock.withLock { pairedMachines[envID] != nil } || frames.catalog.fleetPeer(nodeID: envID) != nil
+        let connected = lock.withLock { Set(socketIDByEnv.keys) }
+        let known = lock.withLock { pairedMachines[envID] != nil }
+            || frames.catalog.fleetPeer(nodeID: envID, connectedTransports: connected) != nil
         guard known else {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
@@ -283,7 +286,9 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
 
     public func fleetTarget(environmentId: String) -> NewTaskFleetTarget? {
         let trimmed = environmentId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let peer = frames.catalog.fleetPeer(nodeID: trimmed) else { return nil }
+        let connected = lock.withLock { Set(socketIDByEnv.keys) }
+        guard !trimmed.isEmpty,
+              let peer = frames.catalog.fleetPeer(nodeID: trimmed, connectedTransports: connected) else { return nil }
         return NewTaskFleetTarget(
             environmentId: peer.nodeID,
             machineLabel: peer.label,
@@ -294,7 +299,8 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     public func startFleetThread(_ request: NewTaskFleetStartRequest) async throws -> GoatThreadRef {
         let transportEnvID = try requireExplicitEnvironmentID(request.transportEnvironmentId)
         let remoteNodeID = try requireExplicitEnvironmentID(request.environmentId)
-        let peerLabel = frames.catalog.fleetPeer(nodeID: remoteNodeID)?.label
+        let connected = lock.withLock { Set(socketIDByEnv.keys) }
+        let peerLabel = frames.catalog.fleetPeer(nodeID: remoteNodeID, connectedTransports: connected)?.label
         let reqLabel = request.machineLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let remoteLabel = peerLabel ?? (reqLabel.isEmpty ? remoteNodeID : reqLabel)
         let remoteMachine = RemoteMachineWireTarget(nodeID: remoteNodeID, name: remoteLabel)
@@ -355,10 +361,11 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
 
     func resolveNewTaskTransport(for environmentID: String) throws -> (transportEnvironmentID: String, remoteMachine: RemoteMachineWireTarget?) {
         let envID = try requireExplicitEnvironmentID(environmentID)
-        if lock.withLock({ pairedMachines[envID] != nil }) {
+        let (isPaired, connected) = lock.withLock { (pairedMachines[envID] != nil, Set(socketIDByEnv.keys)) }
+        if isPaired {
             return (envID, nil)
         }
-        if let peer = frames.catalog.fleetPeer(nodeID: envID) {
+        if let peer = frames.catalog.fleetPeer(nodeID: envID, connectedTransports: connected) {
             return (peer.transportEnvironmentID, RemoteMachineWireTarget(nodeID: peer.nodeID, name: peer.label))
         }
         throw GoatCoreError.environmentOffline(environmentID: envID)
