@@ -619,6 +619,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
+    /// Coalesced burst workspace change callback for high-frequency `card_changed`/`cards_changed`/`card_removed`
+    /// frames; falls back to `onWorkspaceChanged` when unset.
+    var onWorkspaceChangedBurst: (@Sendable () -> Void)?
+    /// Optional predicate gating per-card `.goatLiveThreadDidChange` emission so initial multi-host
+    /// card bursts do not post thousands of notifications for unopened threads.
+    var shouldNotifyCardThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Bool)?
     var onThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Void)?
     var onCardsCaughtUp: (@Sendable (_ environmentID: String) -> Void)?
     var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
@@ -1062,7 +1068,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
             livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
         }
-        var workspaceChanged = botSettings.handleFrame(frameType, root: root, environmentID: environmentID)
+        var workspaceChangedImmediate = botSettings.handleFrame(frameType, root: root, environmentID: environmentID)
+        var workspaceChangedBurst = false
         var changedThreadsToNotify: [(environmentID: String, rawThreadID: String)] = []
         var cardsCaughtUpEnv: String?
         switch frameType {
@@ -1097,12 +1104,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
             livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
             memory.notifyAccessChanged(environmentID)
-            workspaceChanged = true
+            workspaceChangedImmediate = true
 
         case "projects":
             handleProjectsFrame(root, environmentID: environmentID)
             catalog.updateProjects(from: root, environmentID: environmentID)
-            workspaceChanged = true
+            workspaceChangedImmediate = true
 
         case "providers":
             catalog.updateProviders(from: root, environmentID: environmentID)
@@ -1110,40 +1117,40 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 backPatchProviderDrivers(for: environmentID)
             }
             receiveProviderAccounts(root, environmentID: environmentID, socketID: socketID, label: machineNameLookup(environmentID))
-            workspaceChanged = true
+            workspaceChangedImmediate = true
 
         case "fleet":
             catalog.updateFleet(from: root, transportEnvironmentID: environmentID)
-            workspaceChanged = true
+            workspaceChangedImmediate = true
 
         case "fleet_summary":
             catalog.updateFleetSummary(from: root, transportEnvironmentID: environmentID)
-            workspaceChanged = true
+            workspaceChangedImmediate = true
 
         case "fleet_delta":
             catalog.updateFleetDelta(from: root, transportEnvironmentID: environmentID)
-            workspaceChanged = true
+            workspaceChangedImmediate = true
 
         case "bot_upsert":
             if botSettings.handleFrame("bot_changed", root: root, environmentID: environmentID) {
-                workspaceChanged = true
+                workspaceChangedImmediate = true
             }
 
         case "bot_delete":
             if botSettings.handleFrame("bot_removed", root: root, environmentID: environmentID) {
-                workspaceChanged = true
+                workspaceChangedImmediate = true
             }
 
         case "bot_profiles":
             let list = (root["bots"] as? [[String: Any]]) ?? (root["profiles"] as? [[String: Any]]) ?? []
             for botObj in list { botSettings.upsertBotProfileObject(environmentID: environmentID, botObject: botObj) }
-            if !list.isEmpty { workspaceChanged = true }
+            if !list.isEmpty { workspaceChangedImmediate = true }
 
         case "host_status":
             threadList.updateHostStatus(from: root, environmentID: environmentID)
             catalog.updatePoolOwner(from: root, environmentID: environmentID)
             catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
-            workspaceChanged = true
+            workspaceChangedImmediate = true
 
         case "cards_reset":
             let rawRemoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
@@ -1180,18 +1187,18 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             for item in surviving {
                 threadList.recordLifecycle(item.record, forScopedID: item.scopedID)
             }
-            workspaceChanged = true
+            workspaceChangedBurst = true
 
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
                 changedThreadsToNotify = upsertCards([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
-                workspaceChanged = true
+                workspaceChangedBurst = true
             }
 
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
                 changedThreadsToNotify = upsertCards(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
-                workspaceChanged = true
+                workspaceChangedBurst = true
             }
 
         case "card_removed":
@@ -1219,7 +1226,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     threadList.removeLifecycle(forScopedID: scoped)
                     catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
                 }
-                workspaceChanged = true
+                workspaceChangedBurst = true
             }
 
         case "cards_caught_up":
@@ -1228,12 +1235,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 return cardsByEnv[environmentID]?.count ?? 0
             }
             GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
-            workspaceChanged = true
+            workspaceChangedImmediate = true
             cardsCaughtUpEnv = environmentID
 
         case "inbox":
             handleInboxFrame(root, environmentID: environmentID, machineNameLookup: machineNameLookup)
-            workspaceChanged = true
+            workspaceChangedImmediate = true
 
         case "thread_event", "thread_event_batch", "thread_reset", "thread_caught_up", "item_started":
             if let (targetEnv, rawThreadID) = Self.extractThreadFrameTarget(from: root, environmentID: environmentID) {
@@ -1282,14 +1289,22 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         default:
             break
         }
-        if workspaceChanged {
+        if workspaceChangedImmediate {
             onWorkspaceChanged?()
+        } else if workspaceChangedBurst {
+            if let burst = onWorkspaceChangedBurst {
+                burst()
+            } else {
+                onWorkspaceChanged?()
+            }
         }
         if let cardsCaughtUpEnv {
             onCardsCaughtUp?(cardsCaughtUpEnv)
         }
         for changed in changedThreadsToNotify {
-            onThreadChanged?(changed.environmentID, changed.rawThreadID)
+            if shouldNotifyCardThreadChanged?(changed.environmentID, changed.rawThreadID) ?? true {
+                onThreadChanged?(changed.environmentID, changed.rawThreadID)
+            }
         }
     }
 

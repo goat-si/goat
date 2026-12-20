@@ -1431,16 +1431,89 @@ extension LiveGoatCoreClient {
     }
 
     func notifyWorkspaceChanged() {
-        let shouldPostNow = lock.withLock { () -> Bool in
+        let (shouldPostNow, cancelledBurst) = lock.withLock { () -> (Bool, DispatchWorkItem?) in
+            let pendingBurst = workspaceBurstWorkItem
+            workspaceBurstWorkItem = nil
             if drainBatchActive {
                 drainPendingWorkspaceNotification = true
-                return false
+                return (false, pendingBurst)
             }
             perfWorkspaceNotificationCount &+= 1
-            return true
+            return (true, pendingBurst)
         }
+        cancelledBurst?.cancel()
         if shouldPostNow {
             NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
+        }
+    }
+
+    /// Coalesces high-frequency `card_changed`/`cards_changed`/`card_removed` frames within a short
+    /// burst window (default 60ms) so 20-host initial card streams trigger a handful of UI refreshes
+    /// instead of hundreds/thousands of synchronous `NotificationCenter.post` storms.
+    func notifyWorkspaceChangedCoalesced() {
+        let workToSchedule: (item: DispatchWorkItem, delayNs: UInt64)? = lock.withLock {
+            if drainBatchActive {
+                drainPendingWorkspaceNotification = true
+                return nil
+            }
+            if workspaceBurstWorkItem != nil {
+                return nil
+            }
+            let delay = workspaceBurstCoalesceNanoseconds
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let shouldPost = self.lock.withLock { () -> Bool in
+                    guard self.workspaceBurstWorkItem != nil else { return false }
+                    self.workspaceBurstWorkItem = nil
+                    if self.drainBatchActive {
+                        self.drainPendingWorkspaceNotification = true
+                        return false
+                    }
+                    self.perfWorkspaceNotificationCount &+= 1
+                    return true
+                }
+                if shouldPost {
+                    NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
+                }
+            }
+            workspaceBurstWorkItem = item
+            return (item, delay)
+        }
+        if let work = workToSchedule {
+            workspaceNotifyQueue.asyncAfter(
+                deadline: .now() + .nanoseconds(Int(min(work.delayNs, UInt64(Int.max)))),
+                execute: work.item
+            )
+        }
+    }
+
+    /// Returns true only when `rawThreadID` on `environmentID` is currently focused or actively
+    /// subscribed so initial multi-host `card_changed` bursts never spam `.goatLiveThreadDidChange`
+    /// for hundreds of unopened threads.
+    func isThreadObservedForCardNotifications(environmentID: String, rawThreadID: String) -> Bool {
+        let matchesFocused = surfaceLock.withLock { () -> Bool in
+            guard case .thread(let focusedEnv, let focusedRaw) = focusedThreadSurface else {
+                return false
+            }
+            if focusedRaw == rawThreadID && (focusedEnv == environmentID || focusedEnv.isEmpty) {
+                return true
+            }
+            if let remote = Self.parseRemoteThreadPrefix(focusedRaw),
+               remote.rawThreadID == rawThreadID && remote.nodeID == environmentID {
+                return true
+            }
+            return false
+        }
+        if matchesFocused { return true }
+        return lock.withLock {
+            if let subs = subscribedThreadsByEnv[environmentID], subs.contains(rawThreadID) {
+                return true
+            }
+            let remoteKey = "\(environmentID)::\(rawThreadID)"
+            for subs in subscribedThreadsByEnv.values where subs.contains(remoteKey) {
+                return true
+            }
+            return false
         }
     }
 
@@ -1497,6 +1570,7 @@ extension LiveGoatCoreClient {
                 uploadedAttachmentsByKey.removeAll()
             }
             outboxEmptyConfirmedEnvs.removeAll()
+            cachedOfflineShellSummary = nil
             let allKeys = Set(machineOrder).union(outboxGenerationByEnv.keys)
             for envID in allKeys {
                 outboxGenerationByEnv[envID] = (outboxGenerationByEnv[envID] ?? 0) &+ 1
@@ -1551,6 +1625,7 @@ extension LiveGoatCoreClient {
             let previous = socketIDByEnv[environmentID]
             socketIDByEnv[environmentID] = candidate
             connectionStatusByEnv[environmentID] = .online
+            cachedOfflineShellSummary = nil
             reconnectWorkItemByEnv.removeValue(forKey: environmentID)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: environmentID)
             reconnectAttemptByEnv.removeValue(forKey: environmentID)
@@ -1564,6 +1639,7 @@ extension LiveGoatCoreClient {
         emitInitialHostSubscriptions(environmentID: environmentID, socketID: sock)
         resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
         _ = enqueueBotHydration(envIDs: [environmentID], fromConnect: true)
+        scheduleOutboxDrainOnReconnect(environmentID: environmentID, socketID: sock)
         return true
     }
 
@@ -1657,11 +1733,14 @@ extension LiveGoatCoreClient {
         }
     }
 
-    /// Waits for all queued wake/drain work currently scheduled on `drainQueue` to finish (used by deterministic tests).
+    /// Waits for all queued reconnect and wake/drain work currently scheduled on `reconnectQueue` and
+    /// `drainQueue` to finish (used by deterministic tests).
     func waitForDrainIdle() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            drainQueue.async {
-                continuation.resume()
+            reconnectQueue.async {
+                self.drainQueue.async {
+                    continuation.resume()
+                }
             }
         }
     }
@@ -1743,11 +1822,13 @@ extension LiveGoatCoreClient {
                     if activeMatch {
                         socketIDByEnv.removeValue(forKey: envID)
                         subscribedThreadsByEnv.removeValue(forKey: envID)
+                        lastDrainedSocketIDByEnv.removeValue(forKey: envID)
                     }
                     guard activeMatch || pendingMatch else {
                         return (false, false, false)
                     }
                     connectionStatusByEnv[envID] = isRevoked ? .authExpired : .offline
+                    cachedOfflineShellSummary = nil
                     if isRevoked {
                         revokedEnvIDs.insert(envID)
                         reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
@@ -2012,14 +2093,26 @@ extension LiveGoatCoreClient {
             return !(transportOnline && peer.isEnabled && peer.isOnline)
         }
         // R7-06: cached per-machine waiting/running counts from Rust `shell_summary` apply strictly
-        // to non-live machines (`useFleetMachines.ts:317-366`), so skip the FFI query when all machines are online.
+        // to non-live machines (`useFleetMachines.ts:317-366`), so skip the FFI query when all machines
+        // are online and cache with a 5s TTL (invalidated on socket state changes) so a single offline
+        // host in a 20/21 fleet never triggers 22x SQLite reads on every workspace refresh.
         let cachedCountsByMachine: [String: NativeShellMachineCountRecord]
         if anyPairedOffline || anyFleetOffline {
-            lock.withLock { perfShellSummaryQueryCount &+= 1 }
-            cachedCountsByMachine = Dictionary(
-                (bridge.shellSummary()?.machines ?? []).map { ($0.machineID, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
+            let now = Date()
+            if let cached = lock.withLock({ cachedOfflineShellSummary }),
+               now.timeIntervalSince(cached.fetchedAt) < Self.offlineShellSummaryTTLSeconds {
+                cachedCountsByMachine = cached.byMachine
+            } else {
+                lock.withLock { perfShellSummaryQueryCount &+= 1 }
+                let fetched = Dictionary(
+                    (bridge.shellSummary()?.machines ?? []).map { ($0.machineID, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                lock.withLock {
+                    cachedOfflineShellSummary = (fetchedAt: now, byMachine: fetched)
+                }
+                cachedCountsByMachine = fetched
+            }
         } else {
             cachedCountsByMachine = [:]
         }

@@ -17,10 +17,36 @@ extension LiveGoatCoreClient {
     public func loadHostMemorySnapshot(environmentID: String) async throws -> GoatCoreMemorySnapshot {
         guard let session = memoryAttachment(environmentID) else { throw HostMemoryLocalError.notConnected }
         guard session.readable else { return .init(status: nil, files: [], available: false) }
-        // RN hostMemoryClient.ts:165-197: status is optional. A list failure is not an empty library.
-        let status = try? await firstMemoryStatus(session)
-        try checkMemorySession(session)
+        // RN hostMemoryClient.ts:165-197: status is optional, while a list failure is not an empty library.
+        // Run `subscribe_memory` and `memory_list_files` concurrently so a slow/stalled status stream
+        // never blocks listing files for 3s; once files arrive, allow a brief grace window for status
+        // before cancelling the status subscription cleanly.
+        let statusTask = Task<GoatCoreMemoryStatus?, Never> { [weak self] in
+            guard let self else { return nil }
+            return try? await self.firstMemoryStatus(session)
+        }
+        defer { statusTask.cancel() }
         let files = try await listMemoryFiles(environmentID: environmentID, includeConflicts: true)
+        try checkMemorySession(session)
+        let graceNs = lock.withLock { memoryStatusGraceAfterFilesNanoseconds }
+        let status: GoatCoreMemoryStatus? = await withTaskGroup(of: GoatCoreMemoryStatus?.self) { group in
+            group.addTask {
+                await withTaskCancellationHandler {
+                    await statusTask.value
+                } onCancel: {
+                    statusTask.cancel()
+                }
+            }
+            group.addTask {
+                if graceNs > 0 { try? await Task.sleep(nanoseconds: graceNs) }
+                return nil
+            }
+            let first = await group.next() ?? nil
+            statusTask.cancel()
+            group.cancelAll()
+            return first
+        }
+        statusTask.cancel()
         try checkMemorySession(session)
         return .init(status: status, files: files, available: true)
     }

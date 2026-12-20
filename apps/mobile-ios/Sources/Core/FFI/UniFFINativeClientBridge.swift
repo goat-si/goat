@@ -100,6 +100,152 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         return (archived, running, needsYou)
     }
 
+    /// Priority lane for inbound Pen WebSocket frames so latency-critical RPC responses
+    /// (`read_page`, `artifact_list`, `memory_list_files`, `list_bots`, `error`), `phone_hello`,
+    /// `memory_status`, and live thread stream events NEVER queue behind initial multi-host
+    /// `card_changed` bursts on the 2-thread `"goat-pen-rs"` Tokio runtime.
+    enum InboundFrameLane: Equatable, Sendable {
+        case ping
+        case urgent
+        case bulk
+    }
+
+    /// Zero-`JSONSerialization` fast classifier running on the Pen Tokio callback thread to route
+    /// inbound JSON text into `.ping`, `.urgent`, or `.bulk` in microseconds.
+    enum InboundFrameLaneClassifier {
+        private static let urgentFrameTypes: Set<String> = [
+            "phone_hello",
+            "command_result",
+            "page",
+            "error",
+            "memory_status",
+            "thread_event",
+            "thread_event_batch",
+            "thread_reset",
+            "thread_caught_up",
+            "item_started",
+            "artifact_updated",
+            "artifact_changed",
+            "phone_alert",
+            "notification_dismissed",
+            "temporary_web_session_alert",
+            "thread_find_matches",
+            "vcs_commits",
+            "vcs_diff",
+            "vcs_patch",
+            "vcs_diff_file_contents",
+            "checkpoint_restore",
+            "checkpoint_redo",
+            "card_page",
+            "git_action_progress",
+        ]
+
+        static func classify(rawJSON: String) -> InboundFrameLane {
+            if let frameType = extractFrameType(from: rawJSON) {
+                if frameType == "ping" {
+                    return .ping
+                }
+                if urgentFrameTypes.contains(frameType) {
+                    return .urgent
+                }
+                // Keep `cards_reset`, `card_changed`, `cards_changed`, `card_removed`, `bot_changed`,
+                // `bot_removed`, and `cards_caught_up` on the same serial bulk lane so `cards_reset`
+                // can never overtake `bot_changed` / `cards_caught_up`.
+                if frameType == "card_changed"
+                    || frameType == "cards_changed"
+                    || frameType == "cards_reset"
+                    || frameType == "card_removed"
+                    || frameType == "bot_changed"
+                    || frameType == "bot_removed"
+                    || frameType == "cards_caught_up" {
+                    return .bulk
+                }
+            }
+            // Any HostWs reply carrying `"reqId"` (even future read reply types) bypasses bulk queues.
+            if rawJSON.contains("\"reqId\"") {
+                return .urgent
+            }
+            return .bulk
+        }
+
+        /// Extracts the top-level `"type"` string value using pure UTF-8 scanning (zero JSON allocation).
+        static func extractFrameType(from rawJSON: String) -> String? {
+            let needle = Array("\"type\"".utf8)
+            var copy = rawJSON
+            return copy.withUTF8 { bytes -> String? in
+                let count = bytes.count
+                guard count >= 12 else { return nil }
+                // Scan a bounded prefix (1 KiB covers envelope `"type"` on every HostFrame; fall back if needed).
+                let limit = min(count, 1024)
+                var i = 0
+                while i + needle.count < limit {
+                    if bytes[i] == needle[0] {
+                        var match = true
+                        for j in 1..<needle.count where bytes[i + j] != needle[j] {
+                            match = false
+                            break
+                        }
+                        if match {
+                            var k = i + needle.count
+                            while k < count && isWhitespace(bytes[k]) { k += 1 }
+                            guard k < count, bytes[k] == 0x3A else { // ':'
+                                i += 1
+                                continue
+                            }
+                            k += 1
+                            while k < count && isWhitespace(bytes[k]) { k += 1 }
+                            guard k < count, bytes[k] == 0x22 else { // '"'
+                                return nil
+                            }
+                            k += 1
+                            let start = k
+                            while k < count && bytes[k] != 0x22 && bytes[k] != 0x5C { k += 1 }
+                            guard k < count, bytes[k] == 0x22, k > start else { return nil }
+                            return String(decoding: bytes[start..<k], as: UTF8.self)
+                        }
+                    }
+                    i += 1
+                }
+                return nil
+            }
+        }
+
+        private static func isWhitespace(_ b: UInt8) -> Bool {
+            b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
+        }
+    }
+
+    /// Dual-lane asynchronous inbound frame dispatcher moving JSON parsing, Rust `ingestRawFrame`,
+    /// and Swift frame projection completely OFF the 2-thread `"goat-pen-rs"` Tokio runtime.
+    final class InboundFrameDispatcher: @unchecked Sendable {
+        let urgentQueue: DispatchQueue
+        let bulkQueue: DispatchQueue
+
+        init(labelPrefix: String = "si.goat.native.bridge.inbound") {
+            self.urgentQueue = DispatchQueue(label: "\(labelPrefix).urgent", qos: .userInitiated)
+            self.bulkQueue = DispatchQueue(label: "\(labelPrefix).bulk", qos: .utility)
+        }
+
+        func enqueue(lane: InboundFrameLane, work: @escaping @Sendable () -> Void) {
+            switch lane {
+            case .ping, .urgent:
+                urgentQueue.async(execute: work)
+            case .bulk:
+                bulkQueue.async(execute: work)
+            }
+        }
+
+        func waitUntilIdle() async {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                urgentQueue.async {
+                    self.bulkQueue.async {
+                        cont.resume()
+                    }
+                }
+            }
+        }
+    }
+
     #if canImport(GoatClientCore)
     private final class WakeListenerAdapter: NativeClientWakeListener, @unchecked Sendable {
         private let onWake: @Sendable () -> Void
@@ -172,29 +318,40 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         private func handleFrame(socketId: String, text: String) {
             guard let bridge, !text.isEmpty else { return }
             guard !bridge.isStaleSocket(environmentID: environmentID, socketID: socketId) else { return }
-            // Parse JSON ONCE outside all locks; reuse `parsedRoot` across pong, RPC error extraction,
-            // and downstream `LiveGoatCoreClientFrames`.
-            let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(text)
-            if let parsedRoot, let pong = LiveGoatCoreClientFrames.buildPongReplyIfPing(root: parsedRoot) {
-                try? bridge.sendRawText(socketID: socketId, text: pong)
+            let lane = UniFFINativeClientBridge.InboundFrameLaneClassifier.classify(rawJSON: text)
+            // Keepalives reply inline so host ping deadlines never stall.
+            if lane == .ping {
+                if let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(text),
+                   let pong = LiveGoatCoreClientFrames.buildPongReplyIfPing(root: parsedRoot) {
+                    try? bridge.sendRawText(socketID: socketId, text: pong)
+                }
+                return
             }
+            // Capture attachment epoch synchronously and return immediately to the 2-thread Tokio worker.
             let epoch = lock.withLock { attachmentEpoch }
-            if let parsedRoot {
-                bridge.recordInboundRpcErrorIfPresent(parsedRoot)
+            let envID = environmentID
+            bridge.inboundFrameDispatcher.enqueue(lane: lane) { [weak bridge] in
+                guard let bridge else { return }
+                guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId) else { return }
+                // Parse JSON ONCE off Tokio and outside all locks; reuse across RPC error extraction & frames.
+                let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(text)
+                if let parsedRoot {
+                    bridge.recordInboundRpcErrorIfPresent(parsedRoot)
+                }
+                _ = try? bridge.handle.ingestRawFrame(
+                    environmentId: envID,
+                    socketId: socketId,
+                    attachmentEpoch: epoch,
+                    rawJson: text,
+                    nowMs: UniFFINativeClientBridge.nowMs()
+                )
+                bridge.notifyInboundFrame(
+                    environmentID: envID,
+                    socketID: socketId,
+                    rawJSON: text,
+                    preParsed: parsedRoot.map(PreParsedJSONObject.init)
+                )
             }
-            _ = try? bridge.handle.ingestRawFrame(
-                environmentId: environmentID,
-                socketId: socketId,
-                attachmentEpoch: epoch,
-                rawJson: text,
-                nowMs: UniFFINativeClientBridge.nowMs()
-            )
-            bridge.notifyInboundFrame(
-                environmentID: environmentID,
-                socketID: socketId,
-                rawJSON: text,
-                preParsed: parsedRoot.map(PreParsedJSONObject.init)
-            )
         }
     }
 
@@ -202,11 +359,15 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     let pairingService: GoatClientCore.PenPairingService
     let penChannel: GoatPenChannel
     let lock = NSLock()
+    let inboundFrameDispatcher = InboundFrameDispatcher()
     var penHttpMediaStorage: PenHttpMedia?
     private var wakeListeners: [UInt64: WakeListenerAdapter] = [:]
     private var attachmentEpochsBySocket: [String: UInt64] = [:]
     private var latestAttachmentEpochByEnv: [String: UInt64] = [:]
     private var activeSocketByEnv: [String: String] = [:]
+    private var closedSocketIDs: Set<String> = []
+    private var closedSocketOrder: [String] = []
+    private static let maxTrackedClosedSockets = 256
     private var outboxEnvByClientRequestID: [String: String] = [:]
     private var rpcErrorDetailByRequestID: [String: ExtractedRpcErrorDetail] = [:]
     private var rpcErrorDetailOrder: [String] = []
@@ -374,6 +535,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
 
     private func recordAttachmentEpoch(environmentID: String, socketID: String, epoch: UInt64) {
         lock.withLock {
+            closedSocketIDs.remove(socketID)
             let currentLatest = latestAttachmentEpochByEnv[environmentID] ?? 0
             guard epoch >= currentLatest else { return }
             attachmentEpochsBySocket[socketID] = epoch
@@ -388,11 +550,19 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
             if activeSocketByEnv[environmentID] == socketID {
                 activeSocketByEnv.removeValue(forKey: environmentID)
             }
+            if closedSocketIDs.insert(socketID).inserted {
+                closedSocketOrder.append(socketID)
+                if closedSocketOrder.count > Self.maxTrackedClosedSockets {
+                    let evicted = closedSocketOrder.removeFirst()
+                    closedSocketIDs.remove(evicted)
+                }
+            }
         }
     }
 
     private func isStaleSocket(environmentID: String, socketID: String) -> Bool {
         lock.withLock {
+            if closedSocketIDs.contains(socketID) { return true }
             guard let active = activeSocketByEnv[environmentID] else { return false }
             return active != socketID
         }

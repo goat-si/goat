@@ -39,9 +39,16 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     let lock = NSLock()
     let drainQueue = DispatchQueue(label: "si.goat.native.live-client.drain", qos: .userInitiated)
+    let reconnectQueue = DispatchQueue(label: "si.goat.native.live-client.reconnect", qos: .utility)
+    let workspaceNotifyQueue = DispatchQueue(label: "si.goat.native.live-client.workspace-notify", qos: .utility)
     var wakeToken: UInt64?
     var isDraining = false
     var drainPending = false
+    var workspaceBurstWorkItem: DispatchWorkItem?
+    var workspaceBurstCoalesceNanoseconds: UInt64 = 60_000_000
+    var cachedOfflineShellSummary: (fetchedAt: Date, byMachine: [String: NativeShellMachineCountRecord])?
+    static let offlineShellSummaryTTLSeconds: TimeInterval = 5.0
+    var memoryStatusGraceAfterFilesNanoseconds: UInt64 = 250_000_000
 
     var pairedMachines: [String: PersistedPairedMachineRecord] = [:]
     var machineOrder: [String] = []
@@ -196,9 +203,6 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
         self.wakeToken = try? bridge.subscribeWake { [weak self] in
             self?.scheduleDrain()
-            self?.drainQueue.async { [weak self] in
-                self?.scheduleOutboxDrainForNewlyConnectedEnvironments()
-            }
         }
         frames.onPhoneHello = { [weak self] envID, socketID in
             self?.handlePhoneHelloConnected(environmentID: envID, socketID: socketID)
@@ -206,6 +210,12 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.onWorkspaceChanged = { [weak self] in
             self?.notifyWorkspaceChanged()
+        }
+        frames.onWorkspaceChangedBurst = { [weak self] in
+            self?.notifyWorkspaceChangedCoalesced()
+        }
+        frames.shouldNotifyCardThreadChanged = { [weak self] envID, rawThreadID in
+            self?.isThreadObservedForCardNotifications(environmentID: envID, rawThreadID: rawThreadID) ?? false
         }
         frames.onThreadChanged = { [weak self] envID, rawThreadID in
             self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawThreadID)
@@ -228,7 +238,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             uniFFI.setParsedInboundFrameHandler { [weak self] envID, socketID, rawJSON, preParsed in
                 guard let self else { return }
                 guard self.isCurrentSocket(environmentID: envID, socketID: socketID) else { return }
-                self.forwardExtendedRuntimeFrames(environmentID: envID, rawJSON: rawJSON)
+                self.forwardExtendedRuntimeFrames(environmentID: envID, rawJSON: rawJSON, preParsedRoot: preParsed?.dict)
                 self.frames.handleInboundFrame(
                     environmentID: envID,
                     socketID: socketID,
@@ -241,11 +251,13 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             bridge.setInboundFrameHandler { [weak self] envID, socketID, rawJSON in
                 guard let self else { return }
                 guard self.isCurrentSocket(environmentID: envID, socketID: socketID) else { return }
-                self.forwardExtendedRuntimeFrames(environmentID: envID, rawJSON: rawJSON)
+                let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(rawJSON)
+                self.forwardExtendedRuntimeFrames(environmentID: envID, rawJSON: rawJSON, preParsedRoot: parsedRoot)
                 self.frames.handleInboundFrame(
                     environmentID: envID,
                     socketID: socketID,
                     rawJSON: rawJSON,
+                    preParsedRoot: parsedRoot,
                     machineNameLookup: { self.machineDisplayName(for: $0) }
                 )
             }
@@ -258,14 +270,17 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     deinit {
         frames.botSettings.cancelAllHostStatusWaiters()
         stopReconnectAndNetworkMonitoring()
-        let (openPairingHandle, pendingBotSignals) = lock.withLock { () -> (String?, [SingleShotSignal]) in
+        let (openPairingHandle, pendingBotSignals, pendingBurstWork) = lock.withLock { () -> (String?, [SingleShotSignal], DispatchWorkItem?) in
             let handle = activePairingHandleID
             activePairingHandleID = nil
             activePairingHandleGeneration = 0
             let signals = botRefreshPendingQueue.flatMap(\.completions)
             botRefreshPendingQueue.removeAll()
-            return (handle, signals)
+            let burst = workspaceBurstWorkItem
+            workspaceBurstWorkItem = nil
+            return (handle, signals, burst)
         }
+        pendingBurstWork?.cancel()
         for sig in pendingBotSignals {
             sig.signal()
         }
@@ -416,9 +431,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         guard !filtered.isEmpty else { return false }
 
         let (startedItems, didEnqueue): ([BotRefreshQueueItem], Bool) = lock.withLock {
+            let activeID = activeMachineID
             var enqueuedOrAttached = false
             for envID in filtered {
                 guard socketIDByEnv[envID] != nil else { continue }
+                let isActiveHost = (envID == activeID)
                 if fromConnect {
                     guard !connectBotsRefreshInFlightByEnv.contains(envID),
                           !botsRefreshInFlightByEnv.contains(envID) else { continue }
@@ -433,6 +450,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                         if let completionSignal {
                             botRefreshPendingQueue[queuedIdx].completions.append(completionSignal)
                         }
+                        if isActiveHost && queuedIdx > 0 {
+                            let prioritized = botRefreshPendingQueue.remove(at: queuedIdx)
+                            botRefreshPendingQueue.insert(prioritized, at: 0)
+                        }
                         enqueuedOrAttached = true
                         continue
                     }
@@ -446,14 +467,17 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                 }
                 let nextGen = (botsCacheGenerationByEnv[envID] ?? 0) &+ 1
                 botsCacheGenerationByEnv[envID] = nextGen
-                botRefreshPendingQueue.append(
-                    BotRefreshQueueItem(
-                        envID: envID,
-                        gen: nextGen,
-                        fromConnect: fromConnect,
-                        completions: completionSignal.map { [$0] } ?? []
-                    )
+                let item = BotRefreshQueueItem(
+                    envID: envID,
+                    gen: nextGen,
+                    fromConnect: fromConnect,
+                    completions: completionSignal.map { [$0] } ?? []
                 )
+                if isActiveHost {
+                    botRefreshPendingQueue.insert(item, at: 0)
+                } else {
+                    botRefreshPendingQueue.append(item)
+                }
                 enqueuedOrAttached = true
             }
             guard enqueuedOrAttached else { return ([], false) }
@@ -576,8 +600,12 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     // MARK: - Extended Runtime Frame Forwarding (`P0-10`, `P0-11`)
 
-    private func forwardExtendedRuntimeFrames(environmentID: String, rawJSON: String) {
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
+    private func forwardExtendedRuntimeFrames(
+        environmentID: String,
+        rawJSON: String,
+        preParsedRoot: [String: Any]? = nil
+    ) {
+        guard let root = preParsedRoot ?? LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
               let frameType = root["type"] as? String else {
             return
         }
@@ -609,32 +637,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     // MARK: - Automatic Offline Outbox Auto-Drain on Host Reconnect (`IOS-P0-7`)
 
-    private func scheduleOutboxDrainForNewlyConnectedEnvironments() {
-        let envsToDrain: [String] = lock.withLock {
-            // Clear drained socket records for any disconnected hosts so their next reconnect always drains.
-            for envID in Array(lastDrainedSocketIDByEnv.keys) where socketIDByEnv[envID] == nil {
-                lastDrainedSocketIDByEnv.removeValue(forKey: envID)
-            }
-            var ready: [String] = []
-            for (envID, sockID) in socketIDByEnv {
-                guard !revokedEnvIDs.contains(envID) else { continue }
-                guard lastDrainedSocketIDByEnv[envID] != sockID else { continue }
-                lastDrainedSocketIDByEnv[envID] = sockID
-                // Always check SQLite outbox once per fresh socket connection (offline approvals may
-                // have been enqueued while disconnected without clearing `outboxEmptyConfirmedEnvs`).
-                outboxEmptyConfirmedEnvs.remove(envID)
-                ready.append(envID)
-            }
-            return ready
-        }
-        for envID in envsToDrain {
-            Task.detached(priority: .userInitiated) { [weak self] in
-                await self?.drainPendingOutbox(environmentID: envID)
-            }
-        }
-    }
-
-    private func scheduleOutboxDrainOnReconnect(environmentID envID: String, socketID: String) {
+    func scheduleOutboxDrainOnReconnect(environmentID envID: String, socketID: String) {
         let shouldLaunch: Bool = lock.withLock {
             let resolvedSocket = socketID.isEmpty ? (socketIDByEnv[envID] ?? "") : socketID
             guard !resolvedSocket.isEmpty,
@@ -775,6 +778,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         let (machineToConnect, shouldPersistActive): (PersistedPairedMachineRecord?, Bool) = try lock.withLock {
             if let found = pairedMachines[id] {
                 activeMachineID = id
+                if let queuedIdx = botRefreshPendingQueue.firstIndex(where: { $0.envID == id }), queuedIdx > 0 {
+                    let prioritized = botRefreshPendingQueue.remove(at: queuedIdx)
+                    botRefreshPendingQueue.insert(prioritized, at: 0)
+                }
                 return (found, true)
             }
             let connected = Set(socketIDByEnv.keys)
@@ -834,6 +841,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             revokedEnvIDs.remove(id)
             outboxEmptyConfirmedEnvs.remove(id)
             outboxGenerationByEnv[id] = (outboxGenerationByEnv[id] ?? 0) &+ 1
+            cachedOfflineShellSummary = nil
             if activeMachineID == id { activeMachineID = machineOrder.first }
             if lastConnectorsEnvironmentID == id { lastConnectorsEnvironmentID = nil }
             var socks: [String] = []

@@ -74,7 +74,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         GoatCoreLog.info(
             "Scheduling Pen reconnect env=\(environmentID) attempt=\(scheduled.attempt) delay=\(String(format: "%.2f", scheduled.delay))s"
         )
-        drainQueue.asyncAfter(deadline: .now() + scheduled.delay, execute: scheduled.workItem)
+        reconnectQueue.asyncAfter(deadline: .now() + scheduled.delay, execute: scheduled.workItem)
     }
 
     private func attemptScheduledReconnect(environmentID: String, token: UUID) {
@@ -144,12 +144,12 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             }
         }
         for entry in scheduled {
-            drainQueue.asyncAfter(deadline: .now() + entry.delay, execute: entry.item)
+            reconnectQueue.asyncAfter(deadline: .now() + entry.delay, execute: entry.item)
         }
     }
 
     func retryOfflineMachinesImmediately(reason: String) {
-        drainQueue.async { [weak self] in
+        reconnectQueue.async { [weak self] in
             guard let self else { return }
             let machines: [PersistedPairedMachineRecord] = self.lock.withLock {
                 var targets: [PersistedPairedMachineRecord] = []

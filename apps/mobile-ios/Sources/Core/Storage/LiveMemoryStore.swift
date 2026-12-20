@@ -66,7 +66,7 @@ final class LiveMemoryStore: @unchecked Sendable {
     }
 
     func handle(_ type: String, root: [String: Any], environmentID: String, socketID: String) {
-        guard root["machine"] == nil else { return }
+        guard root["machine"] == nil || root["machine"] is NSNull else { return }
         if type == "phone_hello" {
             let hello = root["hello"] as? [String: Any]
             let capabilities = (hello?["capabilities"] ?? root["capabilities"]) as? [String] ?? []
