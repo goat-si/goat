@@ -257,4 +257,102 @@ describe("coordinator host quiet hours & turnCompleteMode policy", () => {
     expect(sounds).toEqual(["completion"]);
     stop();
   });
+
+  it("redacts sensitive notification body text when hidePreviews is enabled and preserves previews when disabled", () => {
+    const listeners = new Set<() => void>();
+    let snapshot = {
+      connection: "open",
+      fromCache: false,
+      state: { cards: {} as Record<string, ThreadCard>, bots: {}, cardsCaughtUp: true },
+    };
+    const shown: Array<{ title: string; body: string | undefined; threadId: string | undefined; onClick: () => void }> = [];
+    let hidePreviews = true;
+    const opened: string[] = [];
+
+    const stop = startThreadNotifications({
+      kit: {
+        ...v1Notifications,
+        mode: () => "notifications-and-sound",
+        subscribe: () => () => {},
+        playSound: async () => {},
+      },
+      source: {
+        getSnapshot: () => snapshot,
+        subscribe: (l) => {
+          listeners.add(l);
+          return () => listeners.delete(l);
+        },
+      },
+      env: {
+        now: () => Date.parse(T0),
+        focused: () => false,
+        windows: () => false,
+        permission: () => "granted",
+        show: (title, options, onClick) => {
+          shown.push({ title, body: options.body, threadId: options.threadId, onClick });
+          return { close: () => {} };
+        },
+        reveal: () => {},
+        onFocus: () => () => {},
+      },
+      threadAlerts: () => "needs_you_and_results",
+      botAlerts: () => "needs_you_and_results",
+      hostNotifications: () => ({
+        turnCompleteMode: "unfocused",
+        phoneOnlyWhenAway: true,
+        awayAfterSecs: 60,
+        heldEscalationSecs: 30,
+        muteExemptNeedsYou: true,
+        hidePreviews,
+      }),
+      openThreadIds: () => [],
+      inboxFocused: () => false,
+      open: (id) => opened.push(id),
+      announce: () => {},
+    });
+
+    const push = (...cards: ThreadCard[]) => {
+      const next = { ...snapshot.state.cards };
+      for (const c of cards) next[c.id] = c;
+      snapshot = { ...snapshot, state: { ...snapshot.state, cards: next } };
+      for (const l of listeners) l();
+    };
+
+    // Baseline.
+    push(card("priv-1", { status: "running", title: "Secret M&A Memo" }), card("priv-2", { status: "running", title: "Payroll Export" }));
+
+    // Enabled: body text is replaced by calm generic placeholder while thread routing & delivery remain intact.
+    push(
+      card("priv-1", {
+        status: "needs_you",
+        title: "Secret M&A Memo",
+        openAsks: 1,
+        needsYouAt: at(1),
+        needsYou: { kind: "approval", summary: "Approve wiring $1.2M to vendor" },
+      }),
+    );
+    expect(shown).toHaveLength(1);
+    expect(shown[0]?.body).toBe("New update from GOAT");
+    expect(shown[0]?.body).not.toContain("Secret M&A");
+    expect(shown[0]?.body).not.toContain("$1.2M");
+    expect(shown[0]?.threadId).toBe("priv-1");
+    shown[0]?.onClick();
+    expect(opened).toEqual(["priv-1"]);
+
+    // Disabled (default): normal preview summary + title are preserved.
+    hidePreviews = false;
+    push(
+      card("priv-2", {
+        status: "needs_you",
+        title: "Payroll Export",
+        openAsks: 1,
+        needsYouAt: at(2),
+        needsYou: { kind: "approval", summary: "Run Q4 payroll export" },
+      }),
+    );
+    expect(shown).toHaveLength(2);
+    expect(shown[1]?.body).toBe("Run Q4 payroll export · Payroll Export");
+    expect(shown[1]?.threadId).toBe("priv-2");
+    stop();
+  });
 });

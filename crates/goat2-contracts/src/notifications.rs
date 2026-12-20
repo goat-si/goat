@@ -17,6 +17,10 @@ pub const DEFAULT_HELD_ESCALATION_SECS: u32 = 30;
 /// Maximum allowed `held_escalation_secs` (5 minutes).
 pub const MAX_HELD_ESCALATION_SECS: u32 = 300;
 
+/// Calm neutral placeholder used in place of sensitive message/ask previews when
+/// `HostNotificationSettings::hide_previews` is enabled.
+pub const REDACTED_NOTIFICATION_PREVIEW: &str = "New update from GOAT";
+
 /// When finished turns notify across surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -123,6 +127,12 @@ pub struct HostNotificationSettings {
     /// When `true` (default), `needs_you` asks bypass quiet hours.
     #[serde(default = "default_true")]
     pub mute_exempt_needs_you: bool,
+    /// When `true`, redact sensitive message body/snippet previews from outbound push alerts and
+    /// desktop notification banners, replacing them with a generic calm placeholder while keeping
+    /// thread routing and notification delivery intact (default `false`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub hide_previews: bool,
 }
 
 fn default_true() -> bool {
@@ -147,6 +157,7 @@ impl Default for HostNotificationSettings {
             away_after_secs: DEFAULT_AWAY_AFTER_SECS,
             held_escalation_secs: DEFAULT_HELD_ESCALATION_SECS,
             mute_exempt_needs_you: true,
+            hide_previews: false,
         }
     }
 }
@@ -208,6 +219,20 @@ mod agent_scope_tests {
             serde_json::to_value(settings).unwrap()["agentScope"],
             "owned_agents_only"
         );
+    }
+
+    #[test]
+    fn hide_previews_defaults_false_omits_when_false_and_round_trips_true() {
+        let old: HostNotificationSettings = serde_json::from_str("{}").unwrap();
+        assert!(!old.hide_previews);
+        let serialized_default = serde_json::to_value(&old).unwrap();
+        assert!(serialized_default.get("hidePreviews").is_none());
+
+        let enabled: HostNotificationSettings =
+            serde_json::from_str(r#"{"hidePreviews":true}"#).unwrap();
+        assert!(enabled.hide_previews);
+        let serialized_enabled = serde_json::to_value(&enabled).unwrap();
+        assert_eq!(serialized_enabled["hidePreviews"], true);
     }
 }
 

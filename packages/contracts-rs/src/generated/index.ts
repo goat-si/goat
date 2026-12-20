@@ -1220,6 +1220,7 @@ export type * from "./RemoteCardCursor.ts";
 export type * from "./RemoteCardsTruncated.ts";
 export type * from "./RemoteLiveAccess.ts";
 export type * from "./RemoteLiveAccessPatch.ts";
+export type * from "./ReplayGap.ts";
 export type * from "./ReplyAddress.ts";
 export type * from "./ReplyModelOverride.ts";
 export type * from "./RepositoryIdentity.ts";

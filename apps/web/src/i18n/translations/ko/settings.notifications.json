@@ -14,6 +14,8 @@
   "settings.notifications.heldEscalationAria": "모바일 에스컬레이션 대기 시간",
   "settings.notifications.heldEscalationDescription": "데스크톱이 활성 상태일 때 확인 요청을 모바일로 보내기 전 대기할 시간입니다.",
   "settings.notifications.heldEscalationTitle": "모바일 에스컬레이션 대기 시간",
+  "settings.notifications.hidePreviewsDescription": "푸시 및 데스크톱 알림에서 메시지 내용을 숨기고 일반 업데이트 문구로 표시합니다.",
+  "settings.notifications.hidePreviewsTitle": "알림 미리보기 숨기기",
   "settings.notifications.hostSectionTitle": "전달 및 방해 금지 시간",
   "settings.notifications.immediate": "즉시",
   "settings.notifications.mode.both": "알림 및 소리",

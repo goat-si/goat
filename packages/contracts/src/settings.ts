@@ -139,6 +139,7 @@ import { SnoozeSettingsFields, SnoozeSettingsPatchFields } from "./snoozePresets
 import { BuiltInSkillProjectOverrideFields } from "./builtinSkills.ts";
 import * as AllowedModelProviders from "./allowedModelProviders.ts";
 import * as BlockedBrowser from "./blockedBrowserHosts.ts";
+import * as NotificationSettings from "./notificationSettings.ts";
 import {
   SecretProviderId,
   SecretProviderSlug,
@@ -1222,6 +1223,7 @@ export const ServerSettings = Schema.Struct({
   ...Restart.CodexAppServerSettingsFields,
   ...BlockedBrowser.BlockedBrowserSettingsFields,
   ...AllowedModelProviders.AllowedModelProvidersSettingsFields,
+  ...NotificationSettings.NotificationSettingsFields,
   projectAgentBrowserAccessOverrides: Schema.Record(ProjectId, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -1691,6 +1693,7 @@ const ServerSettingsPatchFields = Schema.Struct({
   automaticServerUpdates: Schema.optionalKey(Schema.Boolean),
   ...BlockedBrowser.BlockedBrowserSettingsPatchFields,
   ...AllowedModelProviders.AllowedModelProvidersSettingsPatchFields,
+  ...NotificationSettings.NotificationSettingsPatchFields,
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
   ),

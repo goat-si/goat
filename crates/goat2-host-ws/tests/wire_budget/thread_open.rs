@@ -368,6 +368,7 @@ fn caught_up_frame(
         card: None,
         fold: None,
         folded_turns: folded,
+        replay_gap: None,
     }
 }
 

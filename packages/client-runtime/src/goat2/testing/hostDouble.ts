@@ -198,6 +198,7 @@ export function makeHostDouble(options: Options = {}) {
         }
       } else if (
         frame.type === "read_page" ||
+        frame.type === "history_backfill" ||
         frame.type === "vcs_commits" ||
         frame.type === "vcs_diff" ||
         frame.type === "vcs_patch" ||

@@ -1,4 +1,4 @@
-export { DEFAULT_HOST_NOTIFICATION_SETTINGS, isMutedByQuietHours, isQuietWindowActive, parseQuietHoursTime } from "../quietHours.ts";
+export { DEFAULT_HOST_NOTIFICATION_SETTINGS, REDACTED_NOTIFICATION_PREVIEW, isMutedByQuietHours, isQuietWindowActive, parseQuietHoursTime } from "../quietHours.ts";
 export {
   BUILT_IN_SKILLS,
   isBuiltInSkillName,

@@ -47,6 +47,7 @@ mod remote_thread_promote;
 mod replay;
 mod replay_branch;
 mod replay_fold;
+mod replay_gap;
 mod storage_compact;
 mod storage_measure;
 mod streams;

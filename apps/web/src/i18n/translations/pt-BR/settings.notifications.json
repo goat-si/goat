@@ -14,6 +14,8 @@
   "settings.notifications.heldEscalationAria": "Tempo de espera no desktop antes de escalar ao celular",
   "settings.notifications.heldEscalationDescription": "Tempo de espera com o desktop ativo antes de escalar um pedido ao celular.",
   "settings.notifications.heldEscalationTitle": "Espera no desktop antes do celular",
+  "settings.notifications.hidePreviewsDescription": "Oculta trechos de mensagens em notificações push e no desktop, exibindo um aviso genérico.",
+  "settings.notifications.hidePreviewsTitle": "Ocultar prévias de notificações",
   "settings.notifications.hostSectionTitle": "Entrega e horário silencioso",
   "settings.notifications.immediate": "Imediato",
   "settings.notifications.mode.both": "Notificação e som",

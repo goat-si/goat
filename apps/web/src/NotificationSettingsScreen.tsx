@@ -716,6 +716,21 @@ function HostDeliverySection({
         }
       />
       <SettingsRow
+        id="hide-notification-previews"
+        title={t("settings.notifications.hidePreviewsTitle")}
+        description={t("settings.notifications.hidePreviewsDescription")}
+        control={
+          <Switch
+            checked={value.hidePreviews === true}
+            disabled={saving}
+            aria-label={t("settings.notifications.hidePreviewsTitle")}
+            onCheckedChange={(hidePreviews) => {
+              onChange({ ...value, hidePreviews });
+            }}
+          />
+        }
+      />
+      <SettingsRow
         id="held-escalation-delay"
         title={t("settings.notifications.heldEscalationTitle")}
         description={t("settings.notifications.heldEscalationDescription")}

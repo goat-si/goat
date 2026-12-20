@@ -124,4 +124,8 @@ describe("settings access", () => {
     expect(SETTINGS_ACCESS.memoryExternalSources.access).toBe("person");
     expect(Object.keys(ServerSettingsPatch.fields)).not.toContain("memoryExternalSources");
   });
+
+  it("classifies cross-surface notification settings (including hidePreviews) as person-only", () => {
+    expect(SETTINGS_ACCESS.notifications.access).toBe("person");
+  });
 });

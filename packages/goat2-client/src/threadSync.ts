@@ -8,6 +8,7 @@ import {
   type FoldedTurnDigest,
   type LogLine,
   type MachineRef,
+  type ReplayGap,
   type ThreadCursor,
   type TurnItem,
 } from "@goat2/contracts-rs";
@@ -441,4 +442,32 @@ export function recordResolvedGapBefore(
   const prev = idx > 0 ? merged[idx - 1] : undefined;
   if (prev && prev.seq === beforeSeq - 1) return cleared;
   return [...(cleared ?? []), beforeSeq];
+}
+
+/**
+ * Advances a `ReplayGap` descriptor after applying a bounded `history_backfill` slice.
+ * Returns `null` once the gap is completely filled (`!hasMore`, empty slice, or cursor reached `fromSeq`).
+ */
+export function advanceReplayGap(
+  gap: ReplayGap | null | undefined,
+  lines: ReadonlyArray<{ readonly seq: number }>,
+  hasMore: boolean,
+  nextBeforeSeq?: number | undefined,
+): ReplayGap | null {
+  if (!gap || !hasMore) return null;
+  let upperExclusive = nextBeforeSeq;
+  if (upperExclusive === undefined) {
+    let lowest = Infinity;
+    for (const line of lines) lowest = Math.min(lowest, line.seq);
+    if (!Number.isFinite(lowest)) return null;
+    upperExclusive = lowest;
+  }
+  const nextTo = upperExclusive - 1;
+  if (nextTo < gap.fromSeq) return null;
+  return {
+    fromSeq: gap.fromSeq,
+    toSeq: nextTo,
+    omittedCount: nextTo - gap.fromSeq + 1,
+    cursor: { epoch: gap.cursor.epoch, seq: nextTo },
+  };
 }

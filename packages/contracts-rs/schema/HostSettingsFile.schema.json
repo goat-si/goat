@@ -86,6 +86,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "hidePreviews": {
+          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners, replacing them with a generic calm placeholder while keeping\nthread routing and notification delivery intact (default `false`).",
+          "type": "boolean"
+        },
         "muteExemptNeedsYou": {
           "default": true,
           "description": "When `true` (default), `needs_you` asks bypass quiet hours.",

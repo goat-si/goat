@@ -536,6 +536,17 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional, as = "Option<Vec<crate::FoldedTurnDigest>>")]
                 #[schemars(length(max = 50))]
                 folded_turns: Vec<crate::FoldedTurnDigest>,
+                /// Omitted sequence boundary when an over-budget replay delivered the latest window first.
+                /// Clients can fetch older slices inside `fromSeq..=toSeq` via `history_backfill`.
+                /// Absent when no gap was introduced (older hosts and clients ignore it).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ReplayGap")]
+                replay_gap: Option<ReplayGap>,
             },
             /// Live desktop tab ownership, never logged.
             BrowserTabOwner {
@@ -746,6 +757,32 @@ macro_rules! host_frame_cards_threads {
                 #[ts(as = "u64")]
                 #[schemars(with = "u64")]
                 scanned_through_seq: u64,
+            },
+            /// Answer to [ClientFrame::HistoryBackfill], oldest line first within `[fromSeq, beforeSeq)`.
+            HistoryBackfill {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                req_id: String,
+                thread_id: ThreadId,
+                lines: Vec<LogLine>,
+                has_more: bool,
+                /// Next exclusive upper sequence bound (`beforeSeq`) to continue filling the gap,
+                /// absent when the requested `[fromSeq, beforeSeq)` range is exhausted.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    with = "crate::serde_util::safe_u64_nonnull"
+                )]
+                #[ts(optional, as = "Option<u64>")]
+                #[schemars(with = "u64")]
+                next_before_seq: Option<u64>,
             },
         }
     };

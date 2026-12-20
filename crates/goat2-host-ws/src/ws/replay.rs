@@ -19,6 +19,8 @@ pub(super) struct Replay {
     /// True when a branched fresh replay exceeded `budget.max_bytes` and returned a sparse view.
     /// Live `branch.switched` events reset sparse subscribers so every client gets the new branch.
     pub(super) sparse_branch: bool,
+    /// Structured gap descriptor when an over-budget replay delivered the latest window first.
+    pub(super) replay_gap: Option<goat2_contracts::ReplayGap>,
 }
 
 pub(super) fn local_page(
@@ -355,65 +357,7 @@ pub(super) const COMPACT_FRESH_MAX_BYTES: usize = limits::COMPACT_REPLAY_MAX_BYT
 pub(super) const MAX_REQUESTED_TURNS: usize = 50;
 pub(super) const MIN_REQUESTED_BYTES: usize = 4096;
 
-/// Fresh replay tail window policy derived from `ClientFrame::SubscribeThread`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct TailBudget {
-    pub(super) compact: bool,
-    pub(super) max_turns: usize,
-    pub(super) max_bytes: usize,
-    /// `subscribe_thread.foldSettledTurns`: a fresh or reset replay folds the settled turns before
-    /// the latest ([fold_settled_turns]). A cursor resume never folds.
-    pub(super) fold_settled: bool,
-}
-
-impl Default for TailBudget {
-    fn default() -> Self {
-        Self {
-            compact: false,
-            max_turns: FRESH_TURNS,
-            max_bytes: FRESH_MAX_BYTES,
-            fold_settled: false,
-        }
-    }
-}
-
-impl TailBudget {
-    pub(super) fn from_subscribe(
-        compact_window: Option<bool>,
-        max_turns: Option<u32>,
-        max_bytes: Option<u32>,
-    ) -> Self {
-        let compact = compact_window == Some(true);
-        let default_turns = if compact {
-            COMPACT_FRESH_TURNS
-        } else {
-            FRESH_TURNS
-        };
-        let default_bytes = if compact {
-            COMPACT_FRESH_MAX_BYTES
-        } else {
-            FRESH_MAX_BYTES
-        };
-        Self {
-            compact,
-            max_turns: max_turns
-                .map(|v| (v as usize).clamp(1, MAX_REQUESTED_TURNS))
-                .unwrap_or(default_turns),
-            max_bytes: max_bytes
-                .map(|v| (v as usize).clamp(MIN_REQUESTED_BYTES, limits::REPLAY_MAX_BYTES))
-                .unwrap_or(default_bytes),
-            fold_settled: false,
-        }
-    }
-
-    /// Turns settled-turn folding on when the subscription asked for it (`Some(true)` only).
-    pub(super) fn with_fold_settled(self, fold_settled_turns: Option<bool>) -> Self {
-        Self {
-            fold_settled: fold_settled_turns == Some(true),
-            ..self
-        }
-    }
-}
+pub(super) use super::replay_gap::TailBudget;
 
 /// Single bounded backward scan for a fresh replay (G28 + compact mobile tail).
 ///
@@ -702,8 +646,23 @@ pub(super) fn replay_once(
             id,
             seq,
             limits::REPLAY_MAX_EVENTS,
-            limits::REPLAY_MAX_BYTES,
+            budget.max_bytes,
         )? {
+            None if budget.allow_replay_gap && !is_branched => {
+                if let Some(gap_replay) = super::replay_gap::resume_latest_with_gap(
+                    store,
+                    id,
+                    &epoch,
+                    seq,
+                    last,
+                    card_fold.as_ref(),
+                    budget,
+                )? {
+                    return Ok(gap_replay);
+                }
+                is_branched = true;
+                reset = Some(ResetReason::TooFarBehind);
+            }
             None => {
                 reset = Some(ResetReason::TooFarBehind);
             }
@@ -736,14 +695,21 @@ pub(super) fn replay_once(
                     // Cursor resumes cannot prove the client holds the full un-compacted prefix;
                     // mark branched resumes sparse so subsequent live switches reset cleanly.
                     sparse_branch: is_branched,
+                    replay_gap: None,
                 });
             }
         }
     }
-    let (lines, sparse_branch) = if is_branched {
+    let (mut lines, sparse_branch) = if is_branched {
         super::replay_branch::scan_branched_fresh_tail(store, id, last, budget)?
     } else {
         (scan_fresh_tail(store, id, last, budget)?, false)
+    };
+    let replay_gap = if !is_branched && !sparse_branch && reset == Some(ResetReason::TooFarBehind) {
+        lines = super::replay_gap::trim_to_latest_budget(lines, budget.max_bytes);
+        super::replay_gap::gap_before_window(&epoch, 1, &lines)
+    } else {
+        None
     };
     let upto = lines.last().map_or(last, |(line, _)| line.seq.max(last));
     let has_base_line = lines.iter().any(|(line, _)| {
@@ -791,6 +757,7 @@ pub(super) fn replay_once(
         snapshot_fold,
         folded,
         sparse_branch,
+        replay_gap,
     })
 }
 // discipline-allow: suppression-reason moved unchanged from ws/mod.rs (PART_HOT W3 slice 4); the arguments are the feed inputs.
@@ -966,6 +933,7 @@ pub(super) async fn do_replay(
             card,
             fold: replay.snapshot_fold,
             folded_turns: replay.folded,
+            replay_gap: replay.replay_gap,
         },
     );
     Some((cursor, reset_on_branch_switch))

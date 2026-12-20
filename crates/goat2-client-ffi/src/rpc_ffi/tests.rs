@@ -206,6 +206,7 @@ fn host_ws_structured_cursors_and_resume_after_round_trip_all_four_contract_fram
                 card: None,
                 fold: None,
                 folded_turns: Vec::new(),
+                replay_gap: None,
             })
             .unwrap(),
         )

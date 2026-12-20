@@ -6,6 +6,17 @@ pub const PREVIEW_MAX_CHARS: usize = 160;
 /// Only the start of a reply is read, so a long answer costs the same as a short one.
 const SCAN_BYTES: usize = 512;
 
+/// Applies `HostNotificationSettings::hide_previews`: when `true`, replaces any sensitive
+/// message/ask snippet (or absent preview) with the calm neutral placeholder
+/// [`goat2_contracts::REDACTED_NOTIFICATION_PREVIEW`]; when `false`, preserves `preview` as-is.
+pub fn redact_alert_preview(preview: Option<&str>, hide_previews: bool) -> Option<String> {
+    if hide_previews {
+        Some(goat2_contracts::REDACTED_NOTIFICATION_PREVIEW.to_owned())
+    } else {
+        preview.map(str::to_owned)
+    }
+}
+
 /// The first meaningful line of `text` as plain text: fenced code, empty lines and rules skipped, list, heading and
 /// quote markers, emphasis, inline code and link targets removed, whitespace and control characters collapsed, at
 /// most [PREVIEW_MAX_CHARS] characters. `None` when the start of the text holds nothing to show.
@@ -174,5 +185,22 @@ mod tests {
         let preview = alert_preview(&cut).unwrap();
         assert!(preview.ends_with('…'));
         assert!(preview.chars().count() <= PREVIEW_MAX_CHARS);
+    }
+
+    #[test]
+    fn redact_alert_preview_hides_body_when_enabled_and_preserves_when_disabled() {
+        assert_eq!(
+            redact_alert_preview(Some("Deploy secret token ABC-123"), true).as_deref(),
+            Some(goat2_contracts::REDACTED_NOTIFICATION_PREVIEW)
+        );
+        assert_eq!(
+            redact_alert_preview(None, true).as_deref(),
+            Some(goat2_contracts::REDACTED_NOTIFICATION_PREVIEW)
+        );
+        assert_eq!(
+            redact_alert_preview(Some("Deploy secret token ABC-123"), false).as_deref(),
+            Some("Deploy secret token ABC-123")
+        );
+        assert_eq!(redact_alert_preview(None, false), None);
     }
 }

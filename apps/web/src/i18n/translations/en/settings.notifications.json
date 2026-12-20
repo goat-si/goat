@@ -14,6 +14,8 @@
   "settings.notifications.heldEscalationAria": "Desktop grace period before escalating to mobile",
   "settings.notifications.heldEscalationDescription": "Wait this long while desktop is active before escalating a needs-you ask to mobile.",
   "settings.notifications.heldEscalationTitle": "Desktop grace before phone alert",
+  "settings.notifications.hidePreviewsDescription": "Hide message snippets in push and desktop notifications, showing a generic update instead.",
+  "settings.notifications.hidePreviewsTitle": "Hide notification previews",
   "settings.notifications.hostSectionTitle": "Delivery & quiet hours",
   "settings.notifications.immediate": "Immediate",
   "settings.notifications.mode.both": "Notification and sound",

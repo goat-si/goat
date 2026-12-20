@@ -324,6 +324,7 @@ impl Session {
             accept_batches: None,
             include_inherited: None,
             fold_settled_turns: None,
+            allow_replay_gap: None,
         })
     }
     /// Read frames until pred holds or the deadline passes.

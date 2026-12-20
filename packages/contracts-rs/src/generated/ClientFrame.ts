@@ -972,7 +972,13 @@ acceptBatches?: boolean, includeInherited?: boolean,
  * lines across restarts keeps the digests with them, or drops those lines and subscribes
  * again without a cursor.
  */
-foldSettledTurns?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId,
+foldSettledTurns?: boolean,
+/**
+ * `true`: an over-budget cursor resume delivers the latest window immediately with
+ * `thread_caught_up.replayGap` instead of `thread_reset(too_far_behind)`. Absent or
+ * `false` preserves legacy reset semantics; older hosts ignore it. Absent-only.
+ */
+allowReplayGap?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId,
 /**
  * Destination machine; omitted for this host.
  */
@@ -1634,7 +1640,23 @@ held?: boolean,
 /**
  * Optimistic CAS revision from the caller's latest queue snapshot.
  */
-expectedQueueRevision?: number, } | { "type": "list_queued", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "create_side_chat", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, title?: string, prompt?: string, modelSelection?: ModelSelection, contextRecords?: Array<ComposerContextRecord>, } | { "type": "pre_compact_fork", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, force?: boolean, title?: string, } | { "type": "subscribe_board", reqId: string, boardId: BoardId, afterSeq?: number,
+expectedQueueRevision?: number, } | { "type": "list_queued", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "create_side_chat", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, title?: string, prompt?: string, modelSelection?: ModelSelection, contextRecords?: Array<ComposerContextRecord>, } | { "type": "pre_compact_fork", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, force?: boolean, title?: string, } | { "type": "history_backfill", reqId: string, threadId: ThreadId,
+/**
+ * Destination machine; omitted for this host.
+ */
+machine?: MachineRef,
+/**
+ * Inclusive lower sequence bound (>= 1).
+ */
+fromSeq: number,
+/**
+ * Exclusive upper sequence bound (> `from_seq`).
+ */
+beforeSeq: number, limit: number,
+/**
+ * Optional raw byte cap for this backfill slice (clamped by host; always admits >= 1 line).
+ */
+maxBytes?: number, } | { "type": "subscribe_board", reqId: string, boardId: BoardId, afterSeq?: number,
 /**
  * The epoch `afterSeq` belongs to; required with `afterSeq`.
  */

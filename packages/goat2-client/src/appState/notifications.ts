@@ -20,6 +20,7 @@ export const DEFAULT_HOST_NOTIFICATION_SETTINGS: HostNotificationSettings = {
   awayAfterSecs: 60,
   heldEscalationSecs: 30,
   muteExemptNeedsYou: true,
+  hidePreviews: false,
 };
 
 export interface NotificationFatigueConfig {
