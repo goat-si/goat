@@ -12,6 +12,7 @@ import si.goat.mobile.features.richcontent.code.codeFenceRenderer
 import si.goat.mobile.features.richcontent.genui.card.GenUiCardHost
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualFenceMeta
+import si.goat.mobile.features.richcontent.livehtml.parseFenceMetaLinear
 import si.goat.mobile.features.richcontent.livehtml.parseLiveVisualFenceMeta
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
 import si.goat.mobile.features.richcontent.mermaid.MermaidCodeBlock
@@ -33,7 +34,10 @@ internal fun resolveRichFenceRouteAndMeta(
         mathEnabled = mathRenderingEnabled,
         genUiBudgeted = fence.budgetedGenUi,
     )?.let { routed ->
-        return routed.route to routed.meta
+        val mergedMeta = routed.meta.copy(
+            compact = routed.meta.compact || parseFenceMetaLinear(fence.meta).compact,
+        )
+        return routed.route to mergedMeta
     }
     val meta = parseLiveVisualFenceMeta(fence.meta)
     val route = when (fence.language) {

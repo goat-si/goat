@@ -159,12 +159,13 @@ object RustWave2RichContentAdapter {
 
     fun extractSegmentsOrNull(markdown: String): Wave2RichSegmentsExtraction? {
         val api = bindings ?: return null
-        val data = decodeOkData(api.richExtractSegmentsJson(markdown)) ?: return null
-        val rawSegments = (data.entries["segments"] as? GenUiJsonValue.Arr)?.items ?: return null
-        val endsOpen = (data.entries["endsInsideOpenFence"] as? GenUiJsonValue.Bool)?.value ?: return null
+        val failClosed = Wave2RichSegmentsExtraction(segments = emptyList(), endsInsideOpenFence = false)
+        val data = decodeOkData(api.richExtractSegmentsJson(markdown)) ?: return failClosed
+        val rawSegments = (data.entries["segments"] as? GenUiJsonValue.Arr)?.items ?: return failClosed
+        val endsOpen = (data.entries["endsInsideOpenFence"] as? GenUiJsonValue.Bool)?.value ?: return failClosed
         val out = ArrayList<Wave2RichDocumentSegment>(rawSegments.size)
         for (item in rawSegments) {
-            val obj = item as? GenUiJsonValue.Obj ?: return null
+            val obj = item as? GenUiJsonValue.Obj ?: return failClosed
             when (obj.str("type")) {
                 "markdown" -> out += Wave2RichDocumentSegment.Markdown(
                     id = obj.str("id").orEmpty(),
@@ -177,11 +178,11 @@ object RustWave2RichContentAdapter {
                     meta = decodeMeta(obj.entries["meta"] as? GenUiJsonValue.Obj),
                     rawContent = obj.str("rawContent").orEmpty(),
                     isClosed = (obj.entries["isClosed"] as? GenUiJsonValue.Bool)?.value ?: false,
-                    startLine = obj.int("startLine") ?: 0,
-                    endLine = obj.int("endLine") ?: 0,
-                    sourceByteOffset = obj.int("sourceByteOffset") ?: 0,
+                    startLine = (obj.int("startLine") ?: 0).coerceAtLeast(0),
+                    endLine = (obj.int("endLine") ?: 0).coerceAtLeast(0),
+                    sourceByteOffset = (obj.int("sourceByteOffset") ?: 0).coerceAtLeast(0),
                 )
-                else -> return null
+                else -> return failClosed
             }
         }
         return Wave2RichSegmentsExtraction(segments = out, endsInsideOpenFence = endsOpen)
@@ -238,7 +239,7 @@ object RustWave2RichContentAdapter {
                 "mode" to request.mode.wire,
                 "theme" to linkedMapOf(
                     "mode" to if (request.darkTheme) "dark" else "light",
-                    "fontScale" to request.fontScale.toDouble(),
+                    "fontScale" to (request.fontScale.takeIf { it.isFinite() } ?: 1f).toDouble(),
                     "tokens" to request.themeTokens,
                 ),
                 "bridgeNonce" to request.bridgeNonce,
@@ -402,7 +403,7 @@ object RustWave2RichContentAdapter {
                 values = values,
                 points = points,
                 color = sObj.str("color"),
-                colorIndex = (sObj.int("colorIndex") ?: idx) % CHART_COLOR_TOKENS.size,
+                colorIndex = Math.floorMod(sObj.int("colorIndex") ?: idx, CHART_COLOR_TOKENS.size),
                 valuePrefix = sObj.str("valuePrefix"),
                 valueSuffix = sObj.str("valueSuffix"),
             )

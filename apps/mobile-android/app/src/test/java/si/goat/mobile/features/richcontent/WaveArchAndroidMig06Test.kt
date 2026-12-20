@@ -166,6 +166,17 @@ class WaveArchAndroidMig06Test {
         assertEquals("Rust Latency", ok.spec.title)
         assertEquals("#2563eb", ok.spec.series[0].color)
 
+        // Negative colorIndex uses floorMod safely (never negative index)
+        RustWave2RichContentAdapter.bind(
+            stubBindings(
+                parseChart = { _, _ ->
+                    """{"schemaVersion":1,"ok":true,"data":{"repaired":false,"spec":{"chartType":"bar","orientation":"vertical","showValues":false,"showLegend":false,"labels":["A"],"series":[{"name":"S","values":[1.0],"colorIndex":-1}]}}}"""
+                },
+            ),
+        )
+        val negColor = parseChartJson("""{"type":"bar","labels":["A"],"values":[1]}""", streaming = false) as ChartJsonParseResult.Ok
+        assertTrue(negColor.spec.series[0].colorIndex >= 0)
+
         // Rust error MUST NOT fall back to Kotlin parser!
         RustWave2RichContentAdapter.bind(
             stubBindings(
@@ -245,6 +256,86 @@ class WaveArchAndroidMig06Test {
         // Malformed live-html document envelope MUST fail closed to null when Rust is bound.
         RustWave2RichContentAdapter.bind(stubBindings(buildLiveHtml = { _, _ -> "{corrupt" }))
         assertNull(buildLiveVisualDocument("<p>unsafe</p>"))
+
+        // Non-finite fontScale sanitizes to 1.0 instead of JSON null.
+        var capturedOpts = ""
+        RustWave2RichContentAdapter.bind(
+            stubBindings(
+                buildLiveHtml = { _, opts ->
+                    capturedOpts = opts
+                    """{"schemaVersion":1,"ok":true,"data":{"html":"<!doctype html>","csp":"default-src 'none'"}}"""
+                },
+            ),
+        )
+        assertNotNull(
+            buildLiveVisualDocument(
+                "<p>ok</p>",
+                Wave2LiveHtmlDocumentRequest(fontScale = Float.NaN),
+            ),
+        )
+        assertTrue(capturedOpts.contains(""""fontScale":1"""))
+
+        // Unbound buildLiveVisualDocument MUST fail closed to null (never emit unsanitized HTML).
+        RustWave2RichContentAdapter.resetForTests()
+        assertNull(buildLiveVisualDocument("<script>alert(1)</script>"))
+
+        // Unbound navigation decision matches Rust is_safe_external_https_url (https only, no userinfo).
+        assertEquals(
+            Wave2NavigationDecision.OpenExternal("https://docs.goat.si/guide"),
+            evaluateLiveVisualNavigationDecision("https://docs.goat.si/guide", isMainFrame = true, isUserLinkActivated = true),
+        )
+        assertEquals(
+            Wave2NavigationDecision.Block,
+            evaluateLiveVisualNavigationDecision("http://insecure.example", isMainFrame = true, isUserLinkActivated = true),
+        )
+        assertEquals(
+            Wave2NavigationDecision.Block,
+            evaluateLiveVisualNavigationDecision("https://user:pass@docs.goat.si", isMainFrame = true, isUserLinkActivated = true),
+        )
+    }
+
+    @Test
+    fun extractSegmentsFailsClosedOnCorruptEnvelopeAndPreservesDensityCompactAndAliases() {
+        // P1-1: Bound + corrupt / schemaVersion != 1 MUST fail closed to plain Markdown (no Kotlin fallback!).
+        val liveMd = "```live-html\n<div>should-not-promote</div>\n```"
+        RustWave2RichContentAdapter.bind(stubBindings(extractSegments = { "{corrupt-json" }))
+        assertEquals(
+            listOf(LiveVisualBlockSegment.Markdown(liveMd, 0)),
+            splitLiveVisualBlocks(liveMd, streaming = false),
+        )
+        RustWave2RichContentAdapter.bind(
+            stubBindings(
+                extractSegments = { """{"schemaVersion":2,"ok":true,"data":{"segments":[],"endsInsideOpenFence":false}}""" },
+            ),
+        )
+        assertEquals(
+            listOf(LiveVisualBlockSegment.Markdown(liveMd, 0)),
+            splitLiveVisualBlocks(liveMd, streaming = false),
+        )
+
+        // P1-2 & P1-3: `density=compact` preserved when Rust returns `compact: false`, and aliases (`livehtml`, `chart`) pass quick-check!
+        val aliasMd = "```livehtml density=compact\n<p>hi</p>\n```"
+        RustWave2RichContentAdapter.bind(
+            stubBindings(
+                extractSegments = {
+                    """{"schemaVersion":1,"ok":true,"data":{"endsInsideOpenFence":false,"segments":[{"type":"richBlock","id":"rb-0","kind":"live-html","languageTag":"livehtml","meta":{"displayMode":"inline","compact":false,"title":null},"rawContent":"<p>hi</p>","isClosed":true,"startLine":0,"endLine":2,"sourceByteOffset":0}]}}"""
+                },
+                routeFence = { _, _, _, _ ->
+                    """{"schemaVersion":1,"ok":true,"data":{"route":"live-html","kind":"live-html","language":"livehtml","meta":{"displayMode":"inline","compact":false,"title":null}}}"""
+                },
+            ),
+        )
+        val segs = splitLiveVisualBlocks(aliasMd, streaming = false)
+        assertEquals(1, segs.size)
+        val liveSeg = segs[0] as LiveVisualBlockSegment.LiveHtml
+        assertTrue("density=compact must survive Rust Wave-2 binding", liveSeg.compact)
+
+        val (_, routedMeta) = resolveRichFenceRouteAndMeta(
+            fence = RichBlock.Fence("livehtml density=compact", "<p>hi</p>", closed = true, sourceOffset = 0),
+            isFinal = true,
+            mathRenderingEnabled = true,
+        )
+        assertTrue("resolveRichFenceRouteAndMeta must preserve density=compact", routedMeta.compact)
     }
 
     @Test
@@ -258,8 +349,13 @@ class WaveArchAndroidMig06Test {
                     assertTrue(genUiBudgeted)
                     """{"schemaVersion":1,"ok":true,"data":{"route":"gen-ui","kind":"gen-ui","language":"genui","meta":{"displayMode":"inline","compact":false,"title":"Card"}}}"""
                 },
-                extractSegments = {
-                    """{"schemaVersion":1,"ok":true,"data":{"endsInsideOpenFence":true,"segments":[{"type":"richBlock","id":"rb-0","kind":"code","languageTag":"kotlin","meta":{"displayMode":"inline","compact":false,"title":null},"rawContent":"val x = 1","isClosed":false,"startLine":0,"endLine":1,"sourceByteOffset":0}]}}"""
+                extractSegments = { md ->
+                    if (md.contains("mermaid")) {
+                        """{"schemaVersion":1,"ok":true,"data":{"endsInsideOpenFence":true,"segments":[{"type":"richBlock","id":"rb-0","kind":"mermaid","languageTag":"mermaid","meta":{"displayMode":"inline","compact":false,"title":null},"rawContent":"graph TD\n  A-->B","isClosed":false,"startLine":0,"endLine":2,"sourceByteOffset":0}]}}"""
+                    } else {
+                        // Rust keeps ordinary code fences inside markdown segments with endsInsideOpenFence=true.
+                        """{"schemaVersion":1,"ok":true,"data":{"endsInsideOpenFence":true,"segments":[{"type":"markdown","id":"md-0","text":${serializeScriptValue(md)}}]}}"""
+                    }
                 },
             ),
         )
@@ -276,6 +372,7 @@ class WaveArchAndroidMig06Test {
         )
         assertEquals(Wave2RichFenceRoute.GEN_UI, route)
         assertEquals("Card", meta.title)
+        assertEquals("graph TD\n  A-->B", openFenceCode("```mermaid\ngraph TD\n  A-->B"))
         assertEquals("val x = 1", openFenceCode("```kotlin\nval x = 1"))
     }
 

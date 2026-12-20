@@ -3,7 +3,6 @@ package si.goat.mobile.features.richcontent.livehtml
 import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
 import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentOutput
 import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentRequest
-import si.goat.mobile.features.richcontent.Wave2LiveHtmlRenderMode
 
 data class MobileLiveVisualShellOptions(
     val compact: Boolean = false,
@@ -44,40 +43,16 @@ private fun buildInitialThemeCss(theme: GoatVizThemePayload?): String =
     if (theme == null) ":root{color-scheme:dark;}" else buildRootThemeCss(theme.mode, theme.tokens)
 
 /**
- * Builds a CSP-hardened LiveHTML/SVG document via Rust Wave-2 `rich_build_live_html_document_json`
- * when bound, with a fail-closed local CSP wrapper fallback when running unbound in JVM tests.
+ * Builds a CSP-hardened, sanitized LiveHTML/SVG document via Rust Wave-2
+ * `rich_build_live_html_document_json`. Fails closed (`null`) when Rust Wave-2 is unbound so
+ * callers never emit unsanitized HTML without page-world egress lockdown; Android's live-visual
+ * WebView uses [buildLiveVisualBootstrapShell] with its hardened patch runtime until Beta .7 binds.
  */
 fun buildLiveVisualDocument(
     fragment: String,
     request: Wave2LiveHtmlDocumentRequest = Wave2LiveHtmlDocumentRequest(),
-): Wave2LiveHtmlDocumentOutput? {
-    if (RustWave2RichContentAdapter.isBound()) {
-        return RustWave2RichContentAdapter.buildLiveHtmlDocumentOrNull(fragment, request)
-    }
-    val modeClass = if (request.darkTheme) "dark" else "light"
-    val csp = if (request.mode == Wave2LiveHtmlRenderMode.SVG) {
-        LIVE_VISUAL_STATIC_SVG_CSP
-    } else {
-        LIVE_VISUAL_CSP
-    }
-    val themeCss = buildRootThemeCss(modeClass, request.themeTokens)
-    val densityAttr = if (request.compact) """ data-density="compact"""" else ""
-    val bodyClass = if (request.fullscreen) """ class="goat-fullscreen"""" else ""
-    val content = if (request.mode == Wave2LiveHtmlRenderMode.SVG) {
-        """<div class="goat-svg-stage">$fragment</div>"""
-    } else {
-        fragment
-    }
-    val html = "<!doctype html>" +
-        """<html class="$modeClass" data-theme="$modeClass" data-goat-live-visual="1">""" +
-        "<head><meta charset=\"utf-8\">" +
-        """<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">""" +
-        """<meta http-equiv="x-dns-prefetch-control" content="off">""" +
-        """<meta http-equiv="Content-Security-Policy" content="$csp">""" +
-        """<style id="goat-theme">$themeCss$LIVE_VISUAL_KIT_CSS</style></head>""" +
-        """<body$bodyClass><div id="goat-viz-root"$densityAttr>$content</div></body></html>"""
-    return Wave2LiveHtmlDocumentOutput(html = html, csp = csp)
-}
+): Wave2LiveHtmlDocumentOutput? =
+    RustWave2RichContentAdapter.buildLiveHtmlDocumentOrNull(fragment, request)
 
 /**
  * Builds the 1-time static bootstrap shell loaded into the WebView at `about:blank`.

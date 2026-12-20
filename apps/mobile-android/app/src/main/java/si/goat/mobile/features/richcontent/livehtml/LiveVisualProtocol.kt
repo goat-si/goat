@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.livehtml
 
+import java.net.URI
 import java.security.SecureRandom
 import kotlin.math.ceil
 import kotlin.math.max
@@ -146,10 +147,19 @@ fun evaluateLiveVisualNavigationDecision(
     if (!isBlockedSandboxEgressUrl(url) && url.substringBefore('#').equals(LIVE_VISUAL_BASE_URL, ignoreCase = true)) {
         return Wave2NavigationDecision.Allow
     }
-    if (isMainFrame && isUserLinkActivated && isAllowedExternalHttpUrl(url)) {
+    if (isMainFrame && isUserLinkActivated && isSafeExternalHttpsUrl(url)) {
         return Wave2NavigationDecision.OpenExternal(url)
     }
     return Wave2NavigationDecision.Block
+}
+
+/** Matches Rust `live_html::is_safe_external_https_url`: clean `https://`, non-empty host, no userinfo. */
+private fun isSafeExternalHttpsUrl(url: String): Boolean {
+    if (url.isEmpty() || CONTROL_CHAR_REGEX.containsMatchIn(url)) return false
+    val parsed = runCatching { URI(url) }.getOrNull() ?: return false
+    return parsed.scheme.equals("https", ignoreCase = true) &&
+        !parsed.host.isNullOrEmpty() &&
+        parsed.rawUserInfo == null
 }
 
 /**

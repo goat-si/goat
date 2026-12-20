@@ -9,15 +9,15 @@ import si.goat.mobile.features.richcontent.genui.parseStrictGenUiJson
  * O(n) streaming partial-JSON repairer ported from `packages/shared/src/chartJson.ts`.
  */
 
-private const val CHART_MAX_JSON_DEPTH = 32
+internal const val CHART_MAX_JSON_DEPTH = 32
 
 internal sealed interface RawJsonReadResult {
     data class Ok(val value: GenUiJsonValue) : RawJsonReadResult
     data class Error(val message: String) : RawJsonReadResult
 }
 
-internal fun safeReadJson(raw: String): RawJsonReadResult = try {
-    RawJsonReadResult.Ok(parseStrictGenUiJson(raw, maxBytes = CHART_JSON_MAX_BYTES, maxDepth = CHART_MAX_JSON_DEPTH))
+internal fun safeReadJson(raw: String, maxBytes: Int = CHART_JSON_MAX_BYTES): RawJsonReadResult = try {
+    RawJsonReadResult.Ok(parseStrictGenUiJson(raw, maxBytes = maxBytes, maxDepth = CHART_MAX_JSON_DEPTH))
 } catch (e: GenUiValidationException) {
     RawJsonReadResult.Error(e.message)
 }

@@ -41,7 +41,7 @@ fun parseChartJson(
     if (streaming) {
         val repairedStr = tryRepairPartialJson(trimmed)
         if (repairedStr != null) {
-            val repaired = safeReadJson(repairedStr)
+            val repaired = safeReadJson(repairedStr, maxBytes = CHART_JSON_MAX_BYTES + CHART_MAX_JSON_DEPTH + 4)
             if (repaired is RawJsonReadResult.Ok) {
                 val normalized = normalizeParsedSpec(repaired.value)
                 if (normalized is ChartJsonParseResult.Ok) return normalized.copy(repaired = true)

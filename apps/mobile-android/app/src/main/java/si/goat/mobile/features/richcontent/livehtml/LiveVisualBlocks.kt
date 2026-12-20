@@ -122,7 +122,8 @@ fun genUiBudgetAfter(
 
 private val BACKTICK_RUN_REGEX = Regex("`+")
 private val FENCE_INFO_STRIP_REGEX = Regex("[`\\r\\n]")
-private val LIVE_VISUAL_QUICK_CHECK = Regex("""live-html|chart-json|genui|interactive-card""", RegexOption.IGNORE_CASE)
+private val LIVE_VISUAL_QUICK_CHECK =
+    Regex("""live[-_]?html|chart(?:[-_]?json)?|genui|interactive[-_]card""", RegexOption.IGNORE_CASE)
 private val TRAILING_NEWLINE_REGEX = Regex("""\r?\n$""")
 
 /**
@@ -394,17 +395,24 @@ private fun projectRustSegmentsToLiveVisualBlocks(
                     sourceOffset = blockStart,
                 ),
             )
-            Wave2RichBlockKind.LIVE_HTML -> segments.add(
-                LiveVisualBlockSegment.LiveHtml(
-                    html = block.rawContent,
-                    mode = block.meta.mode,
-                    compact = block.meta.compact,
-                    title = block.meta.title,
-                    closed = block.isClosed,
-                    isFinal = isFinal,
-                    sourceOffset = blockStart,
-                ),
-            )
+            Wave2RichBlockKind.LIVE_HTML -> {
+                val openerEnd = markdown.indexOf('\n', blockStart).let { if (it < 0) markdown.length else it }
+                val openerLine = markdown.substring(blockStart, openerEnd).removeSuffix("\r")
+                val openerCompact = MARKDOWN_FENCE_OPEN.matchEntire(openerLine)
+                    ?.groupValues?.getOrNull(2)
+                    ?.let { parseFenceMetaLinear(fenceInfoMeta(it)).compact } == true
+                segments.add(
+                    LiveVisualBlockSegment.LiveHtml(
+                        html = block.rawContent,
+                        mode = block.meta.mode,
+                        compact = block.meta.compact || openerCompact,
+                        title = block.meta.title,
+                        closed = block.isClosed,
+                        isFinal = isFinal,
+                        sourceOffset = blockStart,
+                    ),
+                )
+            }
             else -> Unit
         }
         markdownStart = blockEnd
