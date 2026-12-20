@@ -445,6 +445,12 @@ impl Goat2PhoneAdapter {
         let observe_started = probe_unknown_started.unwrap_or_else(Instant::now);
         let mut transition_attempt = 0usize;
         let (fresh_obs, probe_peer) = loop {
+            if self.privacy_curtain.is_active(device_id) {
+                return Err(refused(
+                    "privacy_curtain_active",
+                    "privacy curtain active before mutating action",
+                ));
+            }
             match self.sidecar.observe_background_with_identity(target).await {
                 Ok((r, peer)) if r.verdict == CommandVerdict::Confirmed => break (r, peer),
                 Ok((mut r, _)) => {

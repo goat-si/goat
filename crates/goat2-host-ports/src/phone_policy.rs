@@ -157,6 +157,12 @@ impl PhoneEngineBridge for DevicePhoneBridge {
         }
     }
 
+    fn record_operator_pause(&self, device_id: &str) {
+        if let Some(engine) = self.engine.upgrade() {
+            engine.record_operator_pause(device_id);
+        }
+    }
+
     async fn clear_ephemeral_pause(&self, device_id: &str) {
         if let Some(engine) = self.engine.upgrade() {
             engine.clear_ephemeral_pause(device_id).await;
@@ -261,7 +267,7 @@ async fn sync_state_to_engine(
     for device in &state.devices {
         if device.paused == Some(true) {
             next_paused.insert(device.id.clone());
-            if !prev.paused_ids.contains(&device.id) && !engine.is_device_stopped(&device.id) {
+            if !prev.paused_ids.contains(&device.id) {
                 engine.pause_device(&device.id).await;
             }
         } else {

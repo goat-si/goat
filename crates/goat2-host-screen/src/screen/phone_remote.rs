@@ -317,6 +317,12 @@ impl PhoneEngine for RoutingPhoneEngine {
         }
     }
 
+    fn record_operator_pause(&self, device_id: &str) {
+        if let Some(local) = self.local.as_ref() {
+            local.record_operator_pause(device_id);
+        }
+    }
+
     async fn clear_ephemeral_pause(&self, device_id: &str) {
         if let Some(local) = self.local.as_ref() {
             local.clear_ephemeral_pause(device_id).await;

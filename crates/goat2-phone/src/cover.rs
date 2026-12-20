@@ -334,6 +334,17 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
     }
 }
 
+fn is_secure_role(role: &str) -> bool {
+    role.contains("secure") || role.contains("password")
+}
+
+fn is_editable_text_role(role: &str) -> bool {
+    matches!(
+        role,
+        "textfield" | "textarea" | "searchfield" | "edittext" | "textbox" | "combobox" | "textview"
+    )
+}
+
 /// Finds a safe text-area focus point inside `target_ref` that avoids interactive child controls
 /// (such as inline attachment chips inside a composer, #6590), keyboard bands, modals, and
 /// secure elements.
@@ -354,7 +365,11 @@ pub(crate) fn find_safe_fill_focus_point(
         return None;
     }
     let target_role = norm(&target.role);
-    if is_keyboard(&target_role) || is_modal(&target_role) {
+    if is_keyboard(&target_role)
+        || is_modal(&target_role)
+        || is_secure_role(&target_role)
+        || !is_editable_text_role(&target_role)
+    {
         return None;
     }
     let others: Vec<(usize, &CoverElement)> = elements
@@ -409,10 +424,10 @@ pub(crate) fn find_safe_fill_focus_point(
             if !contains_point(&o.bounds, px, py) {
                 continue;
             }
-            if o.is_secure {
+            let role = norm(&o.role);
+            if o.is_secure || is_secure_role(&role) {
                 return false;
             }
-            let role = norm(&o.role);
             if is_scroll_bar_indicator(&role, &o.label, o.is_secure) {
                 continue;
             }

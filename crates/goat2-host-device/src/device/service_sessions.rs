@@ -650,9 +650,31 @@ impl DeviceService {
                                     && d.physical
                             })
                             || self.is_known_physical_ios(&session.host_id, &session.device_id);
-                        let operator_paused = paused_snapshot
-                            .contains(&(session.host_id.clone(), session.device_id.clone()));
-                        if !is_physical
+                        // Fail-closed virtual-device check (#6793): a disconnected physical
+                        // Android phone disappears from `devices`, so require positive virtual
+                        // identity (emulator serial or simulator UUID/virtual entry) on this host.
+                        let is_local_virtual =
+                            session.host_id == LOCAL_DEVICE_HOST_ID
+                                && !is_physical
+                                && match session.platform {
+                                    DevicePlatform::Android => {
+                                        operations::is_android_emulator_serial(&session.device_id)
+                                    }
+                                    DevicePlatform::Ios => {
+                                        state.devices.iter().chain(next_state.devices.iter()).any(
+                                            |d| {
+                                                d.host_id == session.host_id
+                                                    && d.id.eq_ignore_ascii_case(&session.device_id)
+                                                    && !d.physical
+                                            },
+                                        ) || operations::validate_simulator_uuid(&session.device_id)
+                                            .is_ok()
+                                    }
+                                };
+                        let operator_paused = paused_snapshot.iter().any(|(h, id)| {
+                            h == &session.host_id && id.eq_ignore_ascii_case(&session.device_id)
+                        });
+                        if is_local_virtual
                             && !operator_paused
                             && !ephemeral_pause_clear_ids.contains(&session.device_id)
                         {

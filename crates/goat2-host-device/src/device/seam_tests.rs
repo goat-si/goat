@@ -574,6 +574,11 @@ async fn issue_6793_close_clears_ephemeral_pause_for_unpaused_emulator_only() {
         physical: true,
         ..emu_unpaused.clone()
     };
+    let disconnected_physical_android = DeviceSummary {
+        id: "R5CR999999".to_owned(),
+        physical: true,
+        ..emu_unpaused.clone()
+    };
 
     let fake = FakeDeviceHost::new(Vec::new());
     let tmp = tempfile::tempdir().unwrap();
@@ -584,7 +589,8 @@ async fn issue_6793_close_clears_ephemeral_pause_for_unpaused_emulator_only() {
     svc.attach_phone_bridge(bridge.clone());
     enable_device_support(&svc, false).await;
 
-    // Seed devices and open sessions directly via register_session.
+    // Seed devices (deliberately omitting disconnected_physical_android from `devices` to verify
+    // fail-closed physical exclusion when a USB phone unplugs before session close).
     svc.publish(false, |cur, _| {
         let mut next = cur.clone();
         next.devices = vec![
@@ -594,7 +600,12 @@ async fn issue_6793_close_clears_ephemeral_pause_for_unpaused_emulator_only() {
         ];
         next
     });
-    for dev in [&emu_unpaused, &emu_paused, &physical_android] {
+    for dev in [
+        &emu_unpaused,
+        &emu_paused,
+        &physical_android,
+        &disconnected_physical_android,
+    ] {
         svc.register_session(
             LOCAL_DEVICE_HOST_ID,
             DeviceSession {

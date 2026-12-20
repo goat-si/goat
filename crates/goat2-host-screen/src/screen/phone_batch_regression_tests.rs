@@ -202,6 +202,19 @@ async fn issue_6793_observe_and_describe_report_pause_truthfully_and_clear_ephem
         .expect("tap after ephemeral clear must succeed");
     assert_eq!(tap_ok.value["tapped"], true);
 
+    // 6) Explicit operator pause upgrades provenance and blocks clear_ephemeral_pause.
+    engine.record_operator_pause("emulator-5554");
+    engine.clear_ephemeral_pause("emulator-5554").await;
+    assert!(
+        engine.is_device_stopped("emulator-5554"),
+        "clear_ephemeral_pause must never clear an operator pause"
+    );
+    assert_eq!(
+        resume_count.load(Ordering::SeqCst),
+        1,
+        "clear_ephemeral_pause must not call sidecar resume over an operator pause"
+    );
+
     server.abort();
 }
 

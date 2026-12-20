@@ -20,6 +20,7 @@ pub(super) fn is_cache_evicting_refusal(code: Option<&str>) -> bool {
                 | "recents_sensitive_preview"
                 | "sensitive_notification_shade"
                 | "secure_overlay_detected"
+                | "protected_surface"
                 | "emergency_stopped"
                 | "control_paused"
                 | "device_paused"
@@ -37,6 +38,9 @@ impl Goat2PhoneEngine {
     /// Never triggers unsolicited sidecar provisioning or spawning when no sidecar is active.
     pub async fn sync_device_paused(&self, device_id: &str) {
         self.screenshot_cache.evict_device(device_id);
+        // Record operator pause provenance unconditionally (no sidecar spawn) so pre-sidecar or
+        // post-SidecarTransition operator pauses immediately upgrade to `PauseSource::Operator`.
+        self.adapter.record_operator_pause(device_id);
         if !self.adapter.has_local_device(device_id).await
             && !self.adapter.has_active_sidecar().await
         {

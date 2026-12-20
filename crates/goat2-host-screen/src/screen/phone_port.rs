@@ -540,6 +540,9 @@ pub trait PhoneEngine: Send + Sync {
     /// Propagates a host-side control-disabled / read-only toggle (revoking control).
     async fn revoke_device_control(&self, _device_id: &str) {}
 
+    /// Records an explicit operator pause synchronously without spawning any sidecar (#6793).
+    fn record_operator_pause(&self, _device_id: &str) {}
+
     /// Clears only ephemeral transition pause state after an emulator/simulator session closes or
     /// shuts down (#6793), never clearing operator pause, human takeover, or emergency stop.
     async fn clear_ephemeral_pause(&self, _device_id: &str) {}

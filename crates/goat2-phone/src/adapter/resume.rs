@@ -210,22 +210,24 @@ impl Goat2PhoneAdapter {
     /// `resume(device_id)` when a sidecar is already active so a reused emulator serial does not
     /// inherit a stale sidecar lock pause.
     pub async fn clear_ephemeral_pause(&self, device_id: &str) -> bool {
-        if self.is_emergency_stopped() {
-            return false;
-        }
-        if self
-            .sidecar_stopped_devices
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|id| id.eq_ignore_ascii_case(device_id))
-        {
-            return false;
-        }
-        if matches!(
-            self.pause_source(device_id),
-            Some(PauseSource::Operator | PauseSource::EmergencyStop | PauseSource::HumanTakeover)
-        ) {
+        let protected_pause = || {
+            self.is_emergency_stopped()
+                || self
+                    .sidecar_stopped_devices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(device_id))
+                || matches!(
+                    self.pause_source(device_id),
+                    Some(
+                        PauseSource::Operator
+                            | PauseSource::EmergencyStop
+                            | PauseSource::HumanTakeover
+                    )
+                )
+        };
+        if protected_pause() {
             return false;
         }
         let was_stopped = self.is_device_stopped(device_id);
@@ -260,6 +262,11 @@ impl Goat2PhoneAdapter {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|id, _| !id.eq_ignore_ascii_case(device_id));
         if self.has_active_sidecar().await {
+            // Re-check after awaiting in case an operator pause or emergency stop landed
+            // concurrently during teardown.
+            if protected_pause() {
+                return false;
+            }
             let _ = self.sidecar.resume(device_id).await;
         }
         if was_stopped != self.is_device_stopped(device_id) {

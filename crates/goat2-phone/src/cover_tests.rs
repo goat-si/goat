@@ -459,4 +459,15 @@ fn issue_6590_safe_fill_focus_point_avoids_inline_attachment_chip_at_composer_ce
     });
     let modal_els = parse_cover_elements(&modal_detail).unwrap();
     assert_eq!(find_safe_fill_focus_point(&modal_els, "@e2"), None);
+
+    // Secure text role with omitted/false isSecure MUST stay refused, as must non-editable roles.
+    let secure_role_detail = json!({
+        "elements": [
+            { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "secureTextField", "label": "PIN", "bounds": { "x": 16.0, "y": 680.0, "width": 360.0, "height": 80.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e4" }, "role": "button", "label": "Submit", "bounds": { "x": 16.0, "y": 560.0, "width": 200.0, "height": 44.0 }, "enabled": true, "isSecure": false }
+        ]
+    });
+    let secure_role_els = parse_cover_elements(&secure_role_detail).unwrap();
+    assert_eq!(find_safe_fill_focus_point(&secure_role_els, "@e2"), None);
+    assert_eq!(find_safe_fill_focus_point(&secure_role_els, "@e4"), None);
 }

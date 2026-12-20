@@ -306,9 +306,17 @@ impl Goat2PhoneEngine {
                     PhoneAccessDecision::Denied { code, .. } if is_paused_denial_code(code)
                 );
                 let pause_source = (device_stopped || policy_paused).then(|| {
-                    self.adapter
-                        .pause_source(&binding.device_id)
-                        .unwrap_or(goat2_phone::PauseSource::Operator)
+                    let adapter_src = self.adapter.pause_source(&binding.device_id);
+                    match (adapter_src, policy_paused) {
+                        (Some(a), true)
+                            if a.priority() >= goat2_phone::PauseSource::Operator.priority() =>
+                        {
+                            a
+                        }
+                        (_, true) => goat2_phone::PauseSource::Operator,
+                        (Some(a), false) => a,
+                        (None, false) => goat2_phone::PauseSource::Operator,
+                    }
                 });
                 if let Some(obj) = summary.as_object_mut() {
                     obj.insert("collabState".into(), json!(collab.as_str()));

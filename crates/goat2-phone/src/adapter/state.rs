@@ -174,13 +174,18 @@ impl Goat2PhoneAdapter {
 
     /// Finds a safe text-area focus point inside `ref_id` that avoids interactive child controls
     /// (such as inline attachment chips inside a composer, #6590), keyboard bands, modals, and
-    /// secure elements on the cached snapshot `expected`.
+    /// secure elements on the cached snapshot `expected`. Only applies to same-layer cover
+    /// refusals (`is_same_layer_cover_refusal`) so higher-window-layer overlays keep the refusal.
     pub fn safe_fill_focus_point(
         &self,
         device_id: &str,
         ref_id: &str,
         expected: Option<&SnapshotId>,
+        refusal_detail: &Value,
     ) -> Option<(f64, f64)> {
+        if !crate::cover::is_same_layer_cover_refusal(refusal_detail) {
+            return None;
+        }
         if self.is_adapter_tainted(device_id) || self.privacy_curtain.is_active(device_id) {
             return None;
         }

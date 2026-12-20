@@ -266,6 +266,9 @@ pub trait PhoneEngineBridge: Send + Sync {
     /// control off for a physical Android phone. The access policy already denies the next
     /// mutation; this also ends a lease the engine still holds.
     async fn revoke_device_control(&self, _device_id: &str) {}
+    /// Records an explicit operator pause synchronously without spawning any sidecar so an
+    /// active `SidecarTransition` latch upgrades immediately to `Operator` provenance (#6793).
+    fn record_operator_pause(&self, _device_id: &str) {}
     /// Clears only ephemeral transition pause state (never operator pause, human takeover, or
     /// emergency stop) after an emulator/simulator session closes or shuts down (#6793).
     async fn clear_ephemeral_pause(&self, _device_id: &str) {}

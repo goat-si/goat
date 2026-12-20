@@ -47,6 +47,11 @@ impl DeviceService {
                     return Err(DeviceError::not_found(&host, device_id));
                 }
                 guard.paused_devices.insert(key);
+                if host == LOCAL_DEVICE_HOST_ID
+                    && let Some(bridge) = self.phone_bridge()
+                {
+                    bridge.record_operator_pause(device_id);
+                }
                 for d in &mut guard.state.devices {
                     if d.host_id == host && d.id == device_id {
                         d.paused = Some(true);
@@ -58,6 +63,11 @@ impl DeviceService {
             }
         };
         let (canonical_ios_udid, phys) = physical_ios_target.expect("physical iOS branch");
+        if host == LOCAL_DEVICE_HOST_ID
+            && let Some(bridge) = self.phone_bridge()
+        {
+            bridge.record_operator_pause(&canonical_ios_udid);
+        }
         if let Some(phys) = phys {
             let res = phys.pause(&canonical_ios_udid).await;
             if res.is_ok() {

@@ -116,11 +116,11 @@ impl PauseSource {
             if lower.contains("emergency") || lower.contains("e-stop") {
                 return Self::EmergencyStop;
             }
-            if lower.contains("human") || lower.contains("takeover") || lower.contains("user") {
-                return Self::HumanTakeover;
-            }
             if lower.contains("operator") {
                 return Self::Operator;
+            }
+            if lower.contains("human") || lower.contains("takeover") || lower.contains("user") {
+                return Self::HumanTakeover;
             }
         }
         Self::SidecarTransition
@@ -301,6 +301,12 @@ impl Goat2PhoneAdapter {
 
     pub(crate) fn latch_sidecar_paused(&self, device_id: &str) {
         self.latch_sidecar_paused_with_source(device_id, PauseSource::SidecarTransition);
+    }
+
+    /// Records an explicit operator pause synchronously without spawning or probing any sidecar,
+    /// upgrading any weaker `SidecarTransition` latch to `PauseSource::Operator` (#6793).
+    pub fn record_operator_pause(&self, device_id: &str) {
+        self.latch_sidecar_paused_with_source(device_id, PauseSource::Operator);
     }
 
     /// Returns the highest-priority pause provenance currently known for `device_id`, if paused.

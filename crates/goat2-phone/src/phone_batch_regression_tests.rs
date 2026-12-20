@@ -315,3 +315,70 @@ async fn issue_6587_read_only_observe_recovers_from_single_transient_transport_e
 
     server.abort();
 }
+
+#[tokio::test]
+async fn issue_6590_safe_fill_focus_point_rejects_higher_window_layer_cover_refusal() {
+    let (_tmp, sock, server) = spawn_mock_sidecar(move |method, id, _params| {
+        if method == "observe" {
+            return Some(json!({
+                "id": id,
+                "ok": true,
+                "result": {
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": "snap-6590-layer",
+                    "nothingSent": false,
+                    "detail": {
+                        "snapshotId": "snap-6590-layer",
+                        "foregroundBundle": "com.goat.mobile",
+                        "platform": "ios_simulator",
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "surfaceAttested": true,
+                        "elements": [
+                            {
+                                "elementRef": { "snapshotId": "snap-6590-layer", "refId": "@e2" },
+                                "role": "textField",
+                                "label": "Message",
+                                "bounds": { "x": 16.0, "y": 680.0, "width": 360.0, "height": 80.0 },
+                                "enabled": true,
+                                "isSecure": false
+                            }
+                        ]
+                    }
+                }
+            }));
+        }
+        Some(json!({ "id": id, "ok": true, "result": {} }))
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let obs = adapter.observe(CommandTarget::new("ios-sim-layer")).await;
+    assert_eq!(obs.verdict, CommandVerdict::Confirmed);
+    let snap = obs.snapshot_id.as_ref();
+
+    // Higher-window-layer overlay refusal MUST return None (never tap through another window).
+    assert_eq!(
+        adapter.safe_fill_focus_point(
+            "ios-sim-layer",
+            "@e2",
+            snap,
+            &json!({ "reason": "target is obscured by a higher window layer" }),
+        ),
+        None
+    );
+    // Same-layer overlap refusal returns a safe point.
+    assert!(
+        adapter
+            .safe_fill_focus_point(
+                "ios-sim-layer",
+                "@e2",
+                snap,
+                &json!({ "reason": "target center point is obscured by an overlapping UI element" }),
+            )
+            .is_some()
+    );
+
+    server.abort();
+}
