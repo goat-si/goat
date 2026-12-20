@@ -40,6 +40,12 @@ An independent `antigravity/gemini-4-neon` (high reasoning) A-Gate review surfac
 3. **Send-buffer-full liveness & single in-flight probe:** Rust anchors `LivenessClock::on_probe_sent` *before* writing Ping and runs a single pinned probe future concurrently with the tick loop so a wedged send buffer cannot stall dead-link detection.
 4. **Node-only Stage 1 ordering, duplicate-header rejection & Stage 3 renewal bypass:** Placed Stage 1 exclusively on `/v1/node/<nodeId>` after entitlement/Upgrade/JWT checks and before `reserve()`, rejected duplicate/whitespace-padded `X-GOAT-Route-Token` headers, pinned a cross-language golden SHA-256 vector (`c3ed7bead30021651257863bdba4f17e546f840cbcadfe64c2edbd77b844e72e`), and blocked unbound uplinks from adopting or bound uplinks from stripping `routeTokenHash` via in-band renewal.
 
+## C-Gate Review Fixes Applied
+
+An independent `antigravity/gemini-4-neon` (high reasoning) C-Gate review found 1 P0 and 1 P1 bug in Item 1's direct-link `pinger` teardown paths, both fixed with regression tests:
+1. **P0 — Rust `DirectConn::pinger()` self-deadlock under backpressured TCP send buffer:** Scoped `tokio::pin!(probe)` inside a block returning `ProbeOutcome` so `probe` (and any `WsWriter::sink` mutex guard held by a stalled `writer.send(Ping)`) is dropped *before* calling `self.abort_dead(close_code::TIMEOUT).await` -> `writer.cut().await`. Verified with `direct_liveness_stalled_send_buffer_does_not_deadlock_and_aborts_with_rst`.
+2. **P1 — Peer graceful `Close` during in-flight Ping race (Go & Rust):** Both Go (`isPingConnClosed` + `<-c.done`) and Rust (`self.done.cancelled()` + deferring write errors to `read_loop` while `LivenessClock` bounds any wedged socket) preserve unread buffered frames and the peer's true close code (`1000`) instead of overwriting with `4408` + TCP `RST`. Verified with `TestDirectLivenessPeerGracefulCloseDuringInFlightPingPreservesDataAndCode` and `direct_liveness_peer_graceful_close_during_in_flight_ping_preserves_data_and_code`.
+
 ## Verification
 
 - `cargo fmt --check` — pass
@@ -47,14 +53,14 @@ An independent `antigravity/gemini-4-neon` (high reasoning) A-Gate review surfac
 - `cargo test --locked -p goat2-pen-net --lib liveness` — 3 passed
 - `cargo test --locked -p goat2-pen-net --lib limits` — 3 passed (all Go `path:line` citations match)
 - `cargo test --locked -p goat2-pen-net --test net_conformance every_exported_go_constant_is_in_the_table_with_go_s_value` — 1 passed
-- `cargo test --locked -p goat2-pen-net --test direct_liveness_rst` — 2 passed (stall exemption, 3–4 s cutoff, `ConnectionReset` TCP RST, RFC 6455 peer compat)
+- `cargo test --locked -p goat2-pen-net --test direct_liveness_rst` — 4 passed (stall exemption, 3–4 s cutoff, `ConnectionReset` TCP RST, RFC 6455 peer compat, backpressured send-buffer RST without deadlock, graceful Close during in-flight Ping)
 - `cargo test --locked -p goat2-pen-net --test net_timers direct` — 6 passed
 - `cargo test --locked -p goat2-pen-relay --lib route_auth` — 2 passed
-- `cargo test --locked -p goat2-pen-relay --lib transport::server::tests` — pass
+- `cargo test --locked -p goat2-pen-relay --lib transport::server::tests` — 7 passed
 - `cargo test --locked -p goat2-pen-relay --test route_preimage_auth` — 4 passed
 - `cargo test --locked -p goat2-pen-relay --test p3c_admission` — 7 passed
-- `cd pen && go test -race ./internal/relay -run 'TestLivenessClock|TestDirectLiveness|TestDirectKeepalive'` — pass
-- `cd pen && go test -race ./internal/relayserver -run 'TestRouteToken|TestRoutePreimage|TestAuthRefresh'` — pass
-- `cd pen && go test ./conformance-vectors/host -run TestNet` — pass
+- `cd pen && go test -count=1 -race ./internal/relay -run 'TestLivenessClock|TestDirectLiveness|TestDirectKeepalive'` — pass
+- `cd pen && go test -count=1 -race ./internal/relayserver -run 'TestRouteToken|TestRoutePreimage|TestAuthRefresh'` — pass
+- `cd pen && go test -count=1 ./conformance-vectors/host -run TestNet` — pass
 - `pnpm check:ratchets` — pass (0 ratchet ceiling raises; `room/state.rs` unchanged at 982 lines)
 - `node scripts/check-discipline.ts origin/goat2 HEAD` — pass (0 findings)

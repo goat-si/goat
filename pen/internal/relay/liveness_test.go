@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
@@ -427,5 +428,82 @@ func TestDirectLivenessVirtualClockStallExemptionAndTCPRSTTeardown(t *testing.T)
 	}
 	if p, a := ds.Counts(); p != 0 || a != 0 {
 		t.Fatalf("counts after teardown = (%d,%d), want (0,0)", p, a)
+	}
+}
+
+func TestDirectLivenessPeerGracefulCloseDuringInFlightPingPreservesDataAndCode(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	clk := newFakeLivenessClock()
+	accept := make(chan Conn, 8)
+	ds := &DirectServer{
+		NodeID:       directTestNode,
+		Accept:       accept,
+		Ctx:          ctx,
+		Logf:         t.Logf,
+		livenessTime: clk,
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := ds.Server()
+	go srv.Serve(ds.Listen(ln))
+	t.Cleanup(func() { srv.Close() })
+
+	wsURL := "ws://" + ln.Addr().String() + "/v1/client/" + directTestNode
+	ws, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	if err := ws.Write(ctx, websocket.MessageBinary, []byte("m1")); err != nil {
+		t.Fatal(err)
+	}
+	var session Conn
+	select {
+	case session = <-accept:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for direct session")
+	}
+	rctx, rcancel := context.WithTimeout(ctx, 5*time.Second)
+	defer rcancel()
+	if p, err := session.Recv(rctx); err != nil || string(p) != "m1" {
+		t.Fatalf("first message = (%q, %v), want m1", p, err)
+	}
+	if err := session.Send([]byte("m2")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Arm and fire an in-flight keepalive Ping while the client is NOT reading pongs.
+	clk.waitNext(t, DirectPingInterval)
+	clk.advance(DirectPingInterval, DirectPingInterval)
+	clk.waitNext(t, DirectLivenessTick)
+
+	// While the Ping is still in flight, the peer sends a final data frame and a graceful Close(1000).
+	if err := ws.Write(ctx, websocket.MessageBinary, []byte("final-msg")); err != nil {
+		t.Fatal(err)
+	}
+	_ = ws.Close(websocket.StatusNormalClosure, "bye")
+
+	// The unread final message MUST be preserved and followed by the peer's true 1000 close code (never 4408).
+	if p, err := session.Recv(rctx); err != nil || string(p) != "final-msg" {
+		t.Fatalf("unread final message = (%q, %v), want final-msg", p, err)
+	}
+	if _, err := session.Recv(rctx); CodeOf(err) != 1000 {
+		t.Fatalf("graceful close during in-flight ping ended with %v, want 1000", err)
+	}
+
+	cancel()
+	waitDone := make(chan struct{})
+	go func() {
+		ds.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("DirectServer.Wait hung after graceful close during ping")
 	}
 }

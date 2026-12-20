@@ -22,6 +22,8 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 fn direct_server(clock: &Arc<ManualClock>) -> (Arc<DirectServer>, Arc<AcceptQueue>, Cancel) {
     let accept = AcceptQueue::new();
@@ -241,6 +243,146 @@ async fn direct_liveness_keeps_older_rfc6455_peer_alive_under_normal_latency() {
     assert_eq!(s.counts(), (0, 1));
 
     session.close(close_code::NORMAL).await;
+    life.cancel();
+    tokio::time::timeout(Duration::from_secs(5), s.wait())
+        .await
+        .expect("clean wait");
+}
+
+/// Regression test for C-Gate P0: when the TCP send buffer is full/backpressured so `WsWriter::send(Ping)`
+/// suspends while holding `WsWriter::sink`'s mutex, `LivenessClock` cutoff must drop the pinned probe
+/// BEFORE calling `abort_dead()` -> `writer.cut().await`, avoiding self-deadlock, emitting TCP RST, and
+/// allowing `DirectServer::wait()` to finish cleanly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_liveness_stalled_send_buffer_does_not_deadlock_and_aborts_with_rst() {
+    let clock = ManualClock::new();
+    let (s, accept, life) = direct_server(&clock);
+    let addr = serve(&s).await;
+    let node_id = identity(77).node_id();
+
+    // Connect raw TCP with a small SO_RCVBUF so the server's TCP send buffer fills quickly.
+    let mut raw = raw_ws_upgrade(addr, &format!("/v1/client/{node_id}")).await;
+    let _ = socket2::SockRef::from(&raw).set_recv_buffer_size(16 * 1024);
+    write_masked_binary(&mut raw, b"\x01hi").await;
+
+    let session = tokio::time::timeout(Duration::from_secs(10), accept.accept())
+        .await
+        .expect("handoff")
+        .expect("conn");
+    assert_eq!(recv(&session).await.expect("hi"), b"\x01hi");
+    session.send(b"m2").await.expect("answer");
+
+    // Flood outbound binary messages without the peer reading until a send blocks on the full TCP buffer
+    // (or holds the writer lock), then fire the liveness probe while the TCP write path is backpressured.
+    let chunk = vec![0xABu8; 64 * 1024];
+    let sess_flood = session.clone();
+    let flood = tokio::spawn(async move {
+        for _ in 0..256 {
+            if sess_flood.send(&chunk).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    // Wait for the 1 s ping interval and fire the probe while writes are backpressured on the full buffer.
+    eventually("ping interval armed", || {
+        clock.next_sleep() == Some(DIRECT_PING_INTERVAL)
+    })
+    .await;
+    clock.advance(DIRECT_PING_INTERVAL);
+
+    // Advance 6 x 500 ms ticks = 3.0 s cutoff; pinger MUST drop `probe` before `abort_dead` -> `writer.cut()`.
+    let ticks = (DIRECT_PONG_TIMEOUT.as_millis() / DIRECT_LIVENESS_TICK.as_millis()) as usize;
+    for _ in 0..ticks {
+        eventually("liveness tick armed under backpressure", || {
+            clock.next_sleep() == Some(DIRECT_LIVENESS_TICK)
+        })
+        .await;
+        clock.advance(DIRECT_LIVENESS_TICK);
+    }
+
+    assert_eq!(
+        recv(&session).await,
+        Err(LinkError::closed(close_code::TIMEOUT))
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(5), flood)
+        .await
+        .expect("flood task unblocked");
+    eventually(
+        "slot and tcp connection released after backpressured RST",
+        || s.counts() == (0, 0) && s.connections() == 0,
+    )
+    .await;
+
+    let mut buf = [0u8; 4096];
+    let peer_err = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match raw.read(&mut buf).await {
+                Ok(0) => panic!("peer saw EOF (FIN), expected TCP RST (ConnectionReset)"),
+                Ok(_) => continue,
+                Err(e) => return e,
+            }
+        }
+    })
+    .await
+    .expect("peer read finished");
+    assert_eq!(peer_err.kind(), ErrorKind::ConnectionReset);
+
+    life.cancel();
+    tokio::time::timeout(Duration::from_secs(5), s.wait())
+        .await
+        .expect("DirectServer::wait must not deadlock after backpressured abort_dead");
+}
+
+/// Regression test for C-Gate P1: a peer that sends final data and a graceful Close(1000) while a
+/// keepalive Ping is in flight preserves unread data and reports 1000 (never overwritten with 4408/RST).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_liveness_peer_graceful_close_during_in_flight_ping_preserves_data_and_code() {
+    let clock = ManualClock::new();
+    let (s, accept, life) = direct_server(&clock);
+    let addr = serve(&s).await;
+    let node_id = identity(77).node_id();
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/v1/client/{node_id}"))
+        .await
+        .expect("ws connect");
+    ws.send(Message::binary(b"\x01hi".to_vec()))
+        .await
+        .expect("first");
+    let session = tokio::time::timeout(Duration::from_secs(10), accept.accept())
+        .await
+        .expect("handoff")
+        .expect("conn");
+    assert_eq!(recv(&session).await.expect("hi"), b"\x01hi");
+    session.send(b"m2").await.expect("answer");
+
+    // Fire keepalive Ping while peer is not answering pongs yet.
+    eventually("ping interval armed", || {
+        clock.next_sleep() == Some(DIRECT_PING_INTERVAL)
+    })
+    .await;
+    clock.advance(DIRECT_PING_INTERVAL);
+    eventually("liveness tick armed", || {
+        clock.next_sleep() == Some(DIRECT_LIVENESS_TICK)
+    })
+    .await;
+
+    // Peer sends final binary message followed by graceful Close(1000).
+    ws.send(Message::binary(b"final-msg".to_vec()))
+        .await
+        .expect("send final");
+    ws.close(Some(CloseFrame {
+        code: CloseCode::Normal,
+        reason: "".into(),
+    }))
+    .await
+    .expect("graceful close");
+
+    assert_eq!(recv(&session).await.expect("final msg"), b"final-msg");
+    assert_eq!(
+        recv(&session).await,
+        Err(LinkError::closed(close_code::NORMAL))
+    );
+
     life.cancel();
     tokio::time::timeout(Duration::from_secs(5), s.wait())
         .await

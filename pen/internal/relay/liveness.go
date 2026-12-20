@@ -1,8 +1,11 @@
 package relay
 
 import (
+	"errors"
 	"net"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 // LivenessClock tracks direct-link liveness anchored on the first unanswered probe with
@@ -132,6 +135,12 @@ func (s *systemLivenessTime) After(d time.Duration) (<-chan struct{}, func()) {
 		}
 	})
 	return ch, func() { t.Stop() }
+}
+
+// isPingConnClosed reports whether a Ping error came from a connection coder/websocket already closed
+// (for example, a peer's graceful Close frame arriving concurrently with an in-flight Ping).
+func isPingConnClosed(err error) bool {
+	return errors.Is(err, net.ErrClosed) || websocket.CloseStatus(err) != -1
 }
 
 type lingerSetter interface {

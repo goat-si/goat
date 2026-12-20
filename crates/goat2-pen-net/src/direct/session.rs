@@ -331,6 +331,12 @@ impl DirectConn {
     /// anchors on the first unanswered probe before sending (so a full send buffer cannot stall detection),
     /// ticks while ignoring local stalls >= 1 s, and aborts a confirmed dead link with TCP RST (4408).
     async fn pinger(self: Arc<Self>) {
+        enum ProbeOutcome {
+            Pong,
+            Stopped,
+            TimedOut,
+        }
+
         let Some(s) = self.s.upgrade() else { return };
         let (every, wait) = s.keepalive();
         drop(s);
@@ -353,67 +359,73 @@ impl DirectConn {
                 .ping_wait
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((payload.clone(), tx));
-            let probe = async {
-                if self
-                    .writer
-                    .send(Message::Ping(Bytes::from(payload)), &self.life)
-                    .await
-                    .is_err()
-                {
-                    return false;
-                }
-                tokio::select! {
-                    r = rx => r.is_ok(),
-                    () = self.timers.cancelled() => false,
-                    () = self.life.cancelled() => false,
+
+            // Scope `probe` inside a block so it (and any `WsWriter::sink` mutex guard held by a
+            // backpressured `writer.send`) is dropped BEFORE `abort_dead()` calls `writer.cut().await`.
+            let outcome = {
+                let probe = async {
+                    if self
+                        .writer
+                        .send(Message::Ping(Bytes::from(payload)), &self.life)
+                        .await
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    tokio::select! {
+                        r = rx => r.is_ok(),
+                        () = self.timers.cancelled() => false,
+                        () = self.life.cancelled() => false,
+                    }
+                };
+                tokio::pin!(probe);
+                let mut probe_failed = false;
+
+                loop {
+                    let tick_sleep = self.env.clock.sleep(tick);
+                    tokio::select! {
+                        () = self.done.cancelled() => break ProbeOutcome::Stopped,
+                        () = self.timers.cancelled() => break ProbeOutcome::Stopped,
+                        () = self.life.cancelled() => break ProbeOutcome::Stopped,
+                        ok = &mut probe, if !probe_failed => {
+                            if ok {
+                                lc.on_pong(self.env.clock.now(), self.env.clock.wall());
+                                break ProbeOutcome::Pong;
+                            }
+                            // If a ping write fails because the peer already sent a graceful Close frame,
+                            // let `read_loop` finish delivering buffered frames and the true close code
+                            // rather than clobbering it with 4408/RST; LivenessClock still bounds any
+                            // truly wedged socket until `done` or cutoff.
+                            probe_failed = true;
+                        }
+                        () = tick_sleep => {
+                            let out = lc.tick(self.env.clock.now(), self.env.clock.wall());
+                            if out.dead {
+                                break ProbeOutcome::TimedOut;
+                            }
+                        }
+                    }
                 }
             };
-            tokio::pin!(probe);
+            self.clear_ping_wait();
 
-            loop {
-                let tick_sleep = self.env.clock.sleep(tick);
-                tokio::select! {
-                    () = self.timers.cancelled() => {
-                        self.clear_ping_wait();
-                        return;
-                    }
-                    () = self.life.cancelled() => {
-                        self.clear_ping_wait();
-                        return;
-                    }
-                    ok = &mut probe => {
-                        self.clear_ping_wait();
-                        if ok {
-                            lc.on_pong(self.env.clock.now(), self.env.clock.wall());
-                            break;
+            match outcome {
+                ProbeOutcome::Pong => continue,
+                ProbeOutcome::Stopped => return,
+                ProbeOutcome::TimedOut => {
+                    if !self.timers.is_cancelled()
+                        && !self.life.is_cancelled()
+                        && !self.done.is_cancelled()
+                    {
+                        if let Some(s) = self.s.upgrade() {
+                            s.logf(&format!(
+                                "direct: a session from {} did not answer a ping within {wait:?}; aborting with RST",
+                                self.key
+                            ));
                         }
-                        if !self.timers.is_cancelled() && !self.life.is_cancelled() {
-                            if let Some(s) = self.s.upgrade() {
-                                s.logf(&format!(
-                                    "direct: a session from {} failed keepalive ping; aborting with RST",
-                                    self.key
-                                ));
-                            }
-                            self.abort_dead(close_code::TIMEOUT).await;
-                        }
-                        return;
+                        self.abort_dead(close_code::TIMEOUT).await;
                     }
-                    () = tick_sleep => {
-                        let out = lc.tick(self.env.clock.now(), self.env.clock.wall());
-                        if out.dead {
-                            self.clear_ping_wait();
-                            if !self.timers.is_cancelled() && !self.life.is_cancelled() {
-                                if let Some(s) = self.s.upgrade() {
-                                    s.logf(&format!(
-                                        "direct: a session from {} did not answer a ping within {wait:?}; aborting with RST",
-                                        self.key
-                                    ));
-                                }
-                                self.abort_dead(close_code::TIMEOUT).await;
-                            }
-                            return;
-                        }
-                    }
+                    return;
                 }
             }
         }
