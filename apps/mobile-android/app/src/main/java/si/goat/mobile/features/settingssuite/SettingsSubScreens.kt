@@ -62,12 +62,28 @@ fun SettingsSubScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
+    val lifecycleOwner = LocalLifecycleOwner.current
+    if (route == SettingsRoute.NOTIFICATIONS) {
+        DisposableEffect(lifecycleOwner, viewModel) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME && viewModel.uiState.value.loadState is SettingsSuiteLoadState.Loaded) {
+                    viewModel.load(preserveStatus = true)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+    }
     val local = if (route == SettingsRoute.NOTIFICATIONS && viewModel.useDeviceAlertPreferences) {
         rememberLocalNotifications()
     } else null
     LaunchedEffect(viewModel) { if (viewModel.uiState.value.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
     val notificationsCopy = if (route == SettingsRoute.NOTIFICATIONS) rememberSettingsNotificationsCopy() else SettingsNotificationsCopy.ENGLISH
     val page = if (route == SettingsRoute.ACCOUNT_DELETE) null else state.page(route, environmentId, notificationsCopy)
+    val loadedSnapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+    val suppressTopError = route == SettingsRoute.ACCOUNT_DELETE
+    val suppressTopStatus = (route == SettingsRoute.ACCOUNT && loadedSnapshot?.account?.deleted == true) ||
+        (route == SettingsRoute.NOTIFICATIONS && state.testNotificationSent)
     val title = when (route) {
         SettingsRoute.ACCOUNT_DELETE -> {
             val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
@@ -95,7 +111,7 @@ fun SettingsSubScreen(
         SettingsScopeSubHeaderHint(route, state)
         // A refusal without a message reads as RN's not-saved text, never as an empty banner (N17-302).
         val notSaved = stringResource(R.string.settings_host_setting_not_saved)
-        state.actionErrorMessage?.let { message ->
+        if (!suppressTopError) state.actionErrorMessage?.let { message ->
             Surface(color = colors.dangerSurface) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(message.ifBlank { notSaved }, Modifier.weight(1f).padding(16.dp), color = colors.danger)
@@ -103,7 +119,7 @@ fun SettingsSubScreen(
                 }
             }
         }
-        state.statusBannerMessage?.let { message ->
+        if (!suppressTopStatus) state.statusBannerMessage?.let { message ->
             Surface(color = colors.groupedCard) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(message, Modifier.weight(1f).padding(16.dp), color = colors.foreground)

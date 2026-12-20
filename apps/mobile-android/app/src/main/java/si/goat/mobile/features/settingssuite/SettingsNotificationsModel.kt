@@ -10,6 +10,21 @@ import si.goat.mobile.features.settings.M4CServiceError
  * - apps/mobile/src/features/settings/GoatBotLocalNotificationsSettings.tsx:19-112
  * - apps/mobile/src/features/settings/HostNotificationSettingsSection.tsx:24-232
  */
+enum class SettingsAgentAlertScope(val label: String, val description: String) {
+    ALL_AGENTS("All agents", "Your threads, your bots and agents others share with you."),
+    ONLY_MY_AGENTS("Only my agents", "Only your own threads and your own bots."),
+}
+
+enum class SettingsReturnKeyBehavior(val label: String, val description: String) {
+    SEND_MESSAGE("Send message", "Return sends the message. Shift-Return inserts a new line."),
+    INSERT_NEW_LINE("Insert new line", "Return inserts a new line. Command-Return sends the message."),
+}
+
+data class SettingsKeyboardPrefs(
+    val returnKey: SettingsReturnKeyBehavior = SettingsReturnKeyBehavior.SEND_MESSAGE,
+    val promptSuggestions: Boolean = true,
+)
+
 data class SettingsQuietWindowPreset(
     val start: String,
     val end: String,

@@ -11,6 +11,7 @@ enum class SettingsRoute(val title: String) {
     PAIRED_HOSTS("Machines"),
     NOTIFICATIONS("Notifications"),
     APPEARANCE("Appearance"),
+    KEYBOARD("Keyboard"),
     LANGUAGE("Language"),
     NAVIGATION_TABS("Navigation tabs"),
     MICROPHONE("Microphone"),

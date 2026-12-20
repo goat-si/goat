@@ -137,6 +137,8 @@ enum class SettingsDesktopGrace(val label: String) {
 
 data class SettingsNotificationPrefs(
     val botAlertsOnDevice: Boolean = true,
+    val lockScreenHideContent: Boolean = true,
+    val agentAlertScope: SettingsAgentAlertScope = SettingsAgentAlertScope.ALL_AGENTS,
     val permission: SettingsNotificationPermission = SettingsNotificationPermission.NOT_ASKED,
     val quietHoursEnabled: Boolean = false,
     val quietStart: String = "22:00",
@@ -566,6 +568,7 @@ data class SettingsSuiteSnapshot(
     val appearance: SettingsAppearancePrefs = SettingsAppearancePrefs(),
     val dynamicColorAvailable: Boolean = false,
     val locale: SettingsLocale = SettingsLocale.SYSTEM,
+    val keyboard: SettingsKeyboardPrefs = SettingsKeyboardPrefs(),
     val notifications: SettingsNotificationPrefs = SettingsNotificationPrefs(),
     val decisions: List<SettingsDecisionItem> = emptyList(),
     val grouping: SettingsProjectGrouping = SettingsProjectGrouping.REPOSITORY,

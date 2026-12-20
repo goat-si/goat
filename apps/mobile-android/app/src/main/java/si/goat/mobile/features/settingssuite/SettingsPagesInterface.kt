@@ -203,6 +203,40 @@ internal fun appearance(snapshot: SettingsSuiteSnapshot): SettingsPage {
     return page(SettingsRoute.APPEARANCE, sections)
 }
 
+internal fun keyboard(snapshot: SettingsSuiteSnapshot): SettingsPage {
+    val prefs = snapshot.keyboard
+    val sections = buildList {
+        add(
+            section(
+                SettingsControl.Choice(
+                    id = SettingsControlIds.KEYBOARD_RETURN_KEY,
+                    label = "Return key",
+                    options = SettingsReturnKeyBehavior.entries.map { it.label },
+                    selectedIndex = selected(SettingsReturnKeyBehavior.entries, prefs.returnKey),
+                    optionDescriptions = SettingsReturnKeyBehavior.entries.map { it.description },
+                ),
+                title = "Return key",
+                footer = "Applies to the composer when a hardware keyboard is connected.",
+            ),
+        )
+        if (snapshot.environments.any { it.connected }) {
+            add(
+                section(
+                    toggle(
+                        SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS,
+                        "Prompt suggestions",
+                        prefs.promptSuggestions,
+                        "After a reply, show a likely next prompt above the empty composer. Tap it to fill the composer; it is never sent for you.",
+                    ),
+                    title = "Composer",
+                ),
+            )
+        }
+    }
+    return page(SettingsRoute.KEYBOARD, sections)
+}
+
+
 /**
  * Language page (RN `SettingsLanguageRouteScreen.tsx:18,43`).
  * Selection is a device preference overlaid from [SettingsAppLocaleStore] and intercepted in [SettingsSuiteViewModel.apply].
