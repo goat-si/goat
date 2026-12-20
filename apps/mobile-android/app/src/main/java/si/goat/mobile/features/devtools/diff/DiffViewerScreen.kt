@@ -1,5 +1,8 @@
 package si.goat.mobile.features.devtools.diff
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
@@ -122,6 +125,9 @@ private fun compactReviewGitStatus(status: GitThreadStatusSnapshot?): String {
 
 private fun buildReviewGitControlsMenuItems(
     status: GitThreadStatusSnapshot?,
+    commitLabel: String,
+    reviewChangesLabel: String,
+    moreLabel: String,
     onRefreshReview: () -> Unit,
     onOpenGitOverview: (() -> Unit)?,
 ): List<GoatMenuItem> {
@@ -148,7 +154,7 @@ private fun buildReviewGitControlsMenuItems(
             canWrite && onOpenGitOverview != null,
         )
         hasChanges -> Quadruple(
-            "Commit",
+            commitLabel,
             if (canWrite) "${status?.workingTreeFiles?.size ?: 0} changed" else "This connection cannot change source control.",
             Icons.Rounded.CheckCircleOutline,
             canWrite && onOpenGitOverview != null,
@@ -192,7 +198,7 @@ private fun buildReviewGitControlsMenuItems(
         ),
         GoatMenuAction(
             id = "git-review",
-            title = "Review changes",
+            title = reviewChangesLabel,
             subtitle = "Turn diffs and worktree changes",
             icon = Icons.Rounded.RateReview,
             enabled = isRepo,
@@ -200,7 +206,7 @@ private fun buildReviewGitControlsMenuItems(
         ),
         GoatMenuAction(
             id = "git-more",
-            title = "More",
+            title = moreLabel,
             subtitle = "Commit, files, branches",
             icon = Icons.Rounded.MoreHoriz,
             enabled = onOpenGitOverview != null,
@@ -290,15 +296,17 @@ fun DiffViewerScreen(
         }
     }
 
+    val commitLabel = stringResource(R.string.gitwrite_commit)
+    val reviewChangesLabel = stringResource(R.string.palette_review_changes)
+    val moreLabel = stringResource(R.string.bot_roster_more)
+    val filesGroupTitle = stringResource(R.string.library_rn_cba3e832ece50257)
+    val searchFilesLabel = stringResource(R.string.library_bot_67e51fb7f3d0c0c0)
+    val addCommentLabel = stringResource(R.string.review_inline_add_comment)
+    val refreshLabel = stringResource(R.string.library_rn_eaa6c91a05d95ce7)
     val sectionMenuItems = remember(
-        state.selectedScope,
-        state.selectedRunId,
-        state.selectedCommitSha,
-        state.commits,
-        state.reviewFilter,
-        searchVisible,
-        snap?.turns,
-        state.selectedFilePath,
+        state.selectedScope, state.selectedRunId, state.selectedCommitSha, state.commits,
+        state.reviewFilter, searchVisible, snap?.turns, state.selectedFilePath,
+        filesGroupTitle, searchFilesLabel, addCommentLabel, refreshLabel,
     ) {
         buildList<GoatMenuItem> {
             add(
@@ -359,7 +367,7 @@ fun DiffViewerScreen(
             add(
                 GoatMenuGroup(
                     id = "review-filter",
-                    title = "Files",
+                    title = filesGroupTitle,
                     inline = true,
                     items = DiffReviewFilter.entries.map { filter ->
                         GoatMenuAction(
@@ -374,7 +382,7 @@ fun DiffViewerScreen(
             add(
                 GoatMenuAction(
                     id = "search-files",
-                    title = if (searchVisible) "Hide file search" else "Search files",
+                    title = if (searchVisible) "Hide file search" else searchFilesLabel,
                     icon = Icons.Rounded.Search,
                     onClick = {
                         if (searchVisible) viewModel.updateSearchQuery("")
@@ -385,7 +393,7 @@ fun DiffViewerScreen(
             add(
                 GoatMenuAction(
                     id = "add-comment",
-                    title = "Add Comment",
+                    title = addCommentLabel,
                     icon = Icons.Rounded.RateReview,
                     onClick = {
                         commentTarget = null
@@ -405,7 +413,7 @@ fun DiffViewerScreen(
             add(
                 GoatMenuAction(
                     id = "refresh",
-                    title = "Refresh",
+                    title = refreshLabel,
                     icon = Icons.Rounded.Refresh,
                     onClick = viewModel::load,
                 ),
@@ -413,9 +421,12 @@ fun DiffViewerScreen(
         }
     }
 
-    val gitMenuItems = remember(gitStatus, onOpenGitOverview) {
+    val gitMenuItems = remember(gitStatus, onOpenGitOverview, commitLabel, reviewChangesLabel, moreLabel) {
         buildReviewGitControlsMenuItems(
             status = gitStatus,
+            commitLabel = commitLabel,
+            reviewChangesLabel = reviewChangesLabel,
+            moreLabel = moreLabel,
             onRefreshReview = viewModel::load,
             onOpenGitOverview = onOpenGitOverview,
         )
@@ -476,7 +487,7 @@ fun DiffViewerScreen(
                         icon = Icons.Rounded.Warning,
                         headline = "Review unavailable",
                         detail = snapState.message,
-                        primaryLabel = "Retry",
+                        primaryLabel = stringResource(R.string.library_rn_1c79d42e902ff431),
                         onPrimaryClick = viewModel::load,
                     )
                 }
@@ -614,7 +625,7 @@ fun DiffViewerScreen(
                                             modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                                         ) {
                                             Text(
-                                                text = if (state.areAllHunksCollapsed) "Expand" else "Collapse",
+                                                text = if (state.areAllHunksCollapsed) stringResource(R.string.rich_details_expand) else stringResource(R.string.rich_details_collapse),
                                                 color = if (hasInteractiveHunks) colors.foreground else colors.foregroundTertiary,
                                             )
                                         }
@@ -630,7 +641,7 @@ fun DiffViewerScreen(
                                             modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                                         ) {
                                             Text(
-                                                text = "Copy",
+                                                text = stringResource(R.string.library_rn_4d9a7f5bf6e64c38),
                                                 color = if (hasInteractiveHunks) colors.foreground else colors.foregroundTertiary,
                                             )
                                         }
@@ -656,7 +667,7 @@ fun DiffViewerScreen(
                                             icon = Icons.Rounded.Warning,
                                             headline = "Could not load file diff",
                                             detail = fState.message,
-                                            primaryLabel = "Retry",
+                                            primaryLabel = stringResource(R.string.library_rn_1c79d42e902ff431),
                                             onPrimaryClick = { state.selectedFilePath?.let(viewModel::loadFile) },
                                         )
                                     }

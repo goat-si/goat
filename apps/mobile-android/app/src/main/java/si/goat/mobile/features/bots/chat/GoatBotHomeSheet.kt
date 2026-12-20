@@ -1,5 +1,8 @@
 package si.goat.mobile.features.bots.chat
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -361,7 +364,7 @@ internal fun GoatBotHomeSheet(
         AlertDialog(
             onDismissRequest = viewModel::dismissActionError,
             text = { Text(message) },
-            confirmButton = { TextButton(onClick = viewModel::dismissActionError) { Text("OK") } },
+            confirmButton = { TextButton(onClick = viewModel::dismissActionError) { Text(stringResource(R.string.a8_composer_ok)) } },
             containerColor = colors.card,
         )
     }
@@ -386,7 +389,7 @@ private fun GoatBotHomeSheetHeader(
             modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
         ) {
             Text(
-                text = "Close",
+                text = stringResource(R.string.fleet_close),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foreground,
             )
@@ -467,7 +470,7 @@ private fun GoatBotLibraryTabBody(
     val connected = snapshot?.isOnline == true
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            text = "Files",
+            text = stringResource(R.string.library_rn_cba3e832ece50257),
             style = MaterialTheme.typography.titleMedium,
             color = colors.foreground,
         )
@@ -496,7 +499,7 @@ private fun GoatBotLibraryTabBody(
                     )
                     snapshot.libraryFiles.isEmpty() -> {
                         Text(
-                            text = "No files yet",
+                            text = stringResource(R.string.library_bot_65e18832d84eaf2e),
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.foreground,
                         )
@@ -506,7 +509,7 @@ private fun GoatBotLibraryTabBody(
                             color = colors.foregroundMuted,
                         )
                         Text(
-                            text = "Files every bot saved on this computer. They aren't kept apart per bot.",
+                            text = stringResource(R.string.library_bot_2ace85ed1f3c5564),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                         )
@@ -557,7 +560,7 @@ private fun GoatBotLibraryTabBody(
         }
 
         Text(
-            text = "Memory",
+            text = stringResource(R.string.library_rn_2f890e1e55af5ae5),
             style = MaterialTheme.typography.titleMedium,
             color = colors.foreground,
         )
@@ -580,13 +583,13 @@ private fun GoatBotLibraryTabBody(
                         color = colors.foregroundMuted,
                     )
                     snapshot.notesSupported.not() -> Text(
-                        text = "Notes need a newer GOAT server.",
+                        text = stringResource(R.string.library_rn_825e89138d612163),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
                     snapshot.memoryNotes.isEmpty() -> {
                         Text(
-                            text = "No notes yet",
+                            text = stringResource(R.string.library_rn_540a4e91346c1781),
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.foreground,
                         )

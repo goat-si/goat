@@ -121,6 +121,101 @@ internal object UniFFIPenSocketProxy {
         else -> false
     }
 
+    /**
+     * Zero-reflection callback dispatcher shared by compile-time `DirectNativeClientListenersUniFfi`
+     * (`uniffiDirect`) and the test-compat [build] shim. Copies pure JVM values and dispatches
+     * strictly off the JNA/Tokio thread in FIFO order.
+     */
+    internal class Dispatcher(
+        private val environmentId: String,
+        private val callbackExecutor: Executor,
+        private val onAttach: (socketId: String, nowMs: Long) -> Long,
+        private val onIngest: (socketId: String, epoch: Long, text: String, nowMs: Long) -> Unit,
+        private val onSendRaw: (socketId: String, payloadJson: String) -> Unit,
+        private val onClosed: (socketId: String, epoch: Long, code: Int, reason: String, refusalReason: String?, nowMs: Long) -> Unit,
+        private val onInboundFrame: (socketId: String, text: String) -> Unit,
+    ) {
+        private val attachmentEpoch = AtomicLong(0L)
+        private val closedSockets = ConcurrentHashMap.newKeySet<String>()
+
+        fun onOpen(socketId: String, path: String) {
+            val nowMs = System.currentTimeMillis()
+            if (socketId.isNotBlank()) closedSockets.remove(socketId)
+            dispatchOffJnaThread(callbackExecutor, bulk = false) {
+                runCatching {
+                    val epoch = onAttach(socketId, nowMs)
+                    attachmentEpoch.set(epoch)
+                    GoatCoreLog.i("Pen socket opened env=$environmentId socketId=$socketId epoch=$epoch path=$path")
+                }.onFailure { err ->
+                    GoatCoreLog.e("Pen socket onOpen attach failed env=$environmentId socketId=$socketId", err)
+                }
+            }
+        }
+
+        fun onTextFrame(socketId: String, text: String) {
+            if (text.isBlank() || (socketId.isNotBlank() && closedSockets.contains(socketId))) return
+            val topType = extractTopLevelFrameType(text)
+            val bulk = isBulkInboundFrameType(topType)
+            dispatchOffJnaThread(callbackExecutor, bulk = bulk) {
+                if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
+                handleFrame(
+                    environmentId = environmentId,
+                    socketId = socketId,
+                    epoch = attachmentEpoch.get(),
+                    text = text,
+                    preScannedTopType = topType,
+                    onIngest = onIngest,
+                    onSendRaw = onSendRaw,
+                    onInboundFrame = onInboundFrame,
+                )
+            }
+        }
+
+        fun onBinaryFrame(socketId: String, data: ByteArray?) {
+            if (data == null || data.isEmpty() || (socketId.isNotBlank() && closedSockets.contains(socketId))) return
+            val text = String(data, StandardCharsets.UTF_8)
+            if (text.isBlank()) return
+            val topType = extractTopLevelFrameType(text)
+            val bulk = isBulkInboundFrameType(topType)
+            dispatchOffJnaThread(callbackExecutor, bulk = bulk) {
+                if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
+                handleFrame(
+                    environmentId = environmentId,
+                    socketId = socketId,
+                    epoch = attachmentEpoch.get(),
+                    text = text,
+                    preScannedTopType = topType,
+                    onIngest = onIngest,
+                    onSendRaw = onSendRaw,
+                    onInboundFrame = onInboundFrame,
+                )
+            }
+        }
+
+        fun onClose(
+            socketId: String,
+            code: Int,
+            reason: String,
+            clean: Boolean,
+            refusalReason: String?,
+            error: String?,
+        ) {
+            val nowMs = System.currentTimeMillis()
+            if (socketId.isNotBlank()) closedSockets.add(socketId)
+            dispatchOffJnaThread(callbackExecutor, bulk = false) {
+                GoatCoreLog.w(
+                    "Pen socket closed env=$environmentId socketId=$socketId code=$code " +
+                        "clean=$clean refusalReason=$refusalReason reason=$reason error=$error",
+                )
+                runCatching {
+                    onClosed(socketId, attachmentEpoch.get(), code, reason, refusalReason, nowMs)
+                }.onFailure { err ->
+                    GoatCoreLog.e("Pen socket onClose dispatch failed env=$environmentId socketId=$socketId", err)
+                }
+            }
+        }
+    }
+
     fun build(
         listenerInterface: Class<*>,
         environmentId: String,
@@ -131,8 +226,15 @@ internal object UniFFIPenSocketProxy {
         onClosed: (socketId: String, epoch: Long, code: Int, reason: String, refusalReason: String?, nowMs: Long) -> Unit,
         onInboundFrame: (socketId: String, text: String) -> Unit,
     ): Any {
-        val attachmentEpoch = AtomicLong(0L)
-        val closedSockets = ConcurrentHashMap.newKeySet<String>()
+        val dispatcher = Dispatcher(
+            environmentId = environmentId,
+            callbackExecutor = callbackExecutor,
+            onAttach = onAttach,
+            onIngest = onIngest,
+            onSendRaw = onSendRaw,
+            onClosed = onClosed,
+            onInboundFrame = onInboundFrame,
+        )
         return Proxy.newProxyInstance(
             listenerInterface.classLoader,
             arrayOf(listenerInterface),
@@ -143,90 +245,37 @@ internal object UniFFIPenSocketProxy {
                 name == "hashCode" -> System.identityHashCode(proxyInstance)
                 name == "toString" -> "UniFFIPenSocketProxy($environmentId)@${System.identityHashCode(proxyInstance)}"
                 name == "onOpen" || name.startsWith("onOpen-") -> {
-                    val socketId = args?.getOrNull(0)?.toString().orEmpty()
-                    val path = args?.getOrNull(2)?.toString().orEmpty()
-                    val nowMs = System.currentTimeMillis()
-                    if (socketId.isNotBlank()) closedSockets.remove(socketId)
-                    dispatchOffJnaThread(callbackExecutor, bulk = false) {
-                        runCatching {
-                            val epoch = onAttach(socketId, nowMs)
-                            attachmentEpoch.set(epoch)
-                            GoatCoreLog.i("Pen socket opened env=$environmentId socketId=$socketId epoch=$epoch path=$path")
-                        }.onFailure { err ->
-                            GoatCoreLog.e("Pen socket onOpen attach failed env=$environmentId socketId=$socketId", err)
-                        }
-                    }
+                    dispatcher.onOpen(
+                        socketId = args?.getOrNull(0)?.toString().orEmpty(),
+                        path = args?.getOrNull(2)?.toString().orEmpty(),
+                    )
                     Unit
                 }
                 name == "onTextFrame" || name.startsWith("onTextFrame-") -> {
-                    val socketId = args?.getOrNull(0)?.toString().orEmpty()
-                    val text = args?.getOrNull(2)?.toString().orEmpty()
-                    if (text.isNotBlank() && (socketId.isBlank() || !closedSockets.contains(socketId))) {
-                        val topType = extractTopLevelFrameType(text)
-                        val bulk = isBulkInboundFrameType(topType)
-                        dispatchOffJnaThread(callbackExecutor, bulk = bulk) {
-                            if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
-                            handleFrame(
-                                environmentId = environmentId,
-                                socketId = socketId,
-                                epoch = attachmentEpoch.get(),
-                                text = text,
-                                preScannedTopType = topType,
-                                onIngest = onIngest,
-                                onSendRaw = onSendRaw,
-                                onInboundFrame = onInboundFrame,
-                            )
-                        }
-                    }
+                    dispatcher.onTextFrame(
+                        socketId = args?.getOrNull(0)?.toString().orEmpty(),
+                        text = args?.getOrNull(2)?.toString().orEmpty(),
+                    )
                     Unit
                 }
                 name == "onBinaryFrame" || name.startsWith("onBinaryFrame-") -> {
-                    val socketId = args?.getOrNull(0)?.toString().orEmpty()
-                    val data = args?.getOrNull(2) as? ByteArray
-                    if (data != null && data.isNotEmpty() && (socketId.isBlank() || !closedSockets.contains(socketId))) {
-                        val text = String(data, StandardCharsets.UTF_8)
-                        if (text.isNotBlank()) {
-                            val topType = extractTopLevelFrameType(text)
-                            val bulk = isBulkInboundFrameType(topType)
-                            dispatchOffJnaThread(callbackExecutor, bulk = bulk) {
-                                if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
-                                handleFrame(
-                                    environmentId = environmentId,
-                                    socketId = socketId,
-                                    epoch = attachmentEpoch.get(),
-                                    text = text,
-                                    preScannedTopType = topType,
-                                    onIngest = onIngest,
-                                    onSendRaw = onSendRaw,
-                                    onInboundFrame = onInboundFrame,
-                                )
-                            }
-                        }
-                    }
+                    dispatcher.onBinaryFrame(
+                        socketId = args?.getOrNull(0)?.toString().orEmpty(),
+                        data = args?.getOrNull(2) as? ByteArray,
+                    )
                     Unit
                 }
                 name == "onClose" || name.startsWith("onClose-") -> {
                     val event = args?.getOrNull(0)
                     if (event != null) {
-                        val socketId = readString(event, "socketId")
-                        val code = readInt(event, "code", 1006)
-                        val reason = readString(event, "reason")
-                        val clean = readBoolean(event, "clean", false)
-                        val refusalReason = readNullableString(event, "refusalReason")
-                        val error = readNullableString(event, "error")
-                        val nowMs = System.currentTimeMillis()
-                        if (socketId.isNotBlank()) closedSockets.add(socketId)
-                        dispatchOffJnaThread(callbackExecutor, bulk = false) {
-                            GoatCoreLog.w(
-                                "Pen socket closed env=$environmentId socketId=$socketId code=$code " +
-                                    "clean=$clean refusalReason=$refusalReason reason=$reason error=$error",
-                            )
-                            runCatching {
-                                onClosed(socketId, attachmentEpoch.get(), code, reason, refusalReason, nowMs)
-                            }.onFailure { err ->
-                                GoatCoreLog.e("Pen socket onClose dispatch failed env=$environmentId socketId=$socketId", err)
-                            }
-                        }
+                        dispatcher.onClose(
+                            socketId = readString(event, "socketId"),
+                            code = readInt(event, "code", 1006),
+                            reason = readString(event, "reason"),
+                            clean = readBoolean(event, "clean", false),
+                            refusalReason = readNullableString(event, "refusalReason"),
+                            error = readNullableString(event, "error"),
+                        )
                     }
                     Unit
                 }

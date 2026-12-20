@@ -2,7 +2,6 @@ package si.goat.mobile.core.ffi
 
 import java.io.File
 import java.lang.ref.WeakReference
-import java.lang.reflect.Proxy
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -20,10 +19,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.constructRecord
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.enumConstant
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.invokeInstance
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.invokeStatic
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.media.LiveMediaHostCalls
 import si.goat.mobile.core.transport.PenChannel
@@ -608,46 +603,42 @@ private class PenMediaProxyRouteRegistry {
     }
 }
 
+/** Compile-time typed seam over UniFFI `PenHttpMedia` (implemented in `uniffiDirect`/`uniffiStub`). */
+internal interface DirectPenHttpMediaHandle {
+    fun fetchToSink(requestJson: String, onSuccess: (String) -> Unit, onFailure: (String) -> Unit)
+    fun uploadBytes(requestJson: String, body: ByteArray, onSuccess: (String) -> Unit, onFailure: (String) -> Unit)
+    fun registerMediaProxyRoute(requestJson: String, onSuccess: (String) -> Unit, onFailure: (String) -> Unit)
+    fun unregisterMediaProxyRoute(routeUrl: String)
+    fun cancel(requestId: String)
+}
+
 private class PenMediaService(
     private val channel: PenChannel,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private val pkg = UniFFINativeClientBridge.PKG
     private val asyncScope = CoroutineScope(SupervisorJob() + ioDispatcher)
-    private val service by lazy {
-        val config = invokeStatic(
-            Class.forName("$pkg.Goat_client_coreKt"),
-            "defaultPenHttpMediaConfig",
-            enumConstant("$pkg.PenChannel", channel.name),
-        )
-        constructRecord(Class.forName("$pkg.PenHttpMedia"), config)
-    }
+    private val service: DirectPenHttpMediaHandle by lazy { DirectPenHttpMediaUniFfi.open(channel) }
 
     suspend fun execute(request: JSONObject, body: ByteArray?): JSONObject {
-        val completion = Class.forName("$pkg.PenHttpCompletion")
         val transport = service
         val requestId = request.getString("requestId")
         val json = suspendCancellableCoroutine<String> { continuation ->
             val finished = AtomicBoolean(false)
-            val callback = Proxy.newProxyInstance(completion.classLoader, arrayOf(completion)) { proxy, method, args ->
-                when (method.name) {
-                    "hashCode" -> System.identityHashCode(proxy)
-                    "equals" -> proxy === args?.firstOrNull()
-                    "toString" -> "PenHttpCompletion"
-                    "onSuccess" -> if (finished.compareAndSet(false, true)) {
-                        continuation.resume(args!![0] as String)
-                    }
-                    "onFailure" -> if (finished.compareAndSet(false, true)) {
-                        continuation.resumeWithException(IllegalStateException("Pen transfer failed."))
-                    }
-                    else -> null
+            val onSuccess: (String) -> Unit = { resultJson ->
+                if (finished.compareAndSet(false, true)) {
+                    continuation.resume(resultJson)
                 }
             }
-            if (body == null) invokeInstance(transport, "fetchToSink", request.toString(), callback)
-            else invokeInstance(transport, "uploadBytes", request.toString(), body, null, callback)
+            val onFailure: (String) -> Unit = { _ ->
+                if (finished.compareAndSet(false, true)) {
+                    continuation.resumeWithException(IllegalStateException("Pen transfer failed."))
+                }
+            }
+            if (body == null) transport.fetchToSink(request.toString(), onSuccess, onFailure)
+            else transport.uploadBytes(request.toString(), body, onSuccess, onFailure)
             continuation.invokeOnCancellation {
                 finished.set(true)
-                runCatching { invokeInstance(transport, "cancel", requestId) }
+                runCatching { transport.cancel(requestId) }
             }
         }
         return JSONObject(json)
@@ -658,45 +649,40 @@ private class PenMediaService(
         request: JSONObject,
         onCanceledLateUrl: (String) -> Unit,
     ): String {
-        val completion = Class.forName("$pkg.PenHttpCompletion")
         val transport = service
         return suspendCancellableCoroutine { continuation ->
             val finished = AtomicBoolean(false)
-            val callback = Proxy.newProxyInstance(completion.classLoader, arrayOf(completion)) { proxy, method, args ->
-                when (method.name) {
-                    "hashCode" -> System.identityHashCode(proxy)
-                    "equals" -> proxy === args?.firstOrNull()
-                    "toString" -> "PenHttpProxyRouteCompletion"
-                    "onSuccess" -> {
-                        handlePenProxyCompletionSuccess(
-                            rawResultJson = args!![0] as String,
-                            finished = finished,
-                            asyncScope = asyncScope,
-                            onResume = { rawUrl, onCancel ->
-                                continuation.resume(rawUrl) { _, _, _ -> onCancel() }
-                            },
-                            onMalformed = {
-                                continuation.resumeWithException(
-                                    IllegalStateException("Malformed Pen media proxy route response."),
-                                )
-                            },
-                            onCanceledLateUrl = onCanceledLateUrl,
-                        )
-                    }
-                    "onFailure" -> if (finished.compareAndSet(false, true)) {
+            transport.registerMediaProxyRoute(
+                requestJson = request.toString(),
+                onSuccess = { rawResultJson ->
+                    handlePenProxyCompletionSuccess(
+                        rawResultJson = rawResultJson,
+                        finished = finished,
+                        asyncScope = asyncScope,
+                        onResume = { rawUrl, onCancel ->
+                            continuation.resume(rawUrl) { _, _, _ -> onCancel() }
+                        },
+                        onMalformed = {
+                            continuation.resumeWithException(
+                                IllegalStateException("Malformed Pen media proxy route response."),
+                            )
+                        },
+                        onCanceledLateUrl = onCanceledLateUrl,
+                    )
+                },
+                onFailure = { _ ->
+                    if (finished.compareAndSet(false, true)) {
                         continuation.resumeWithException(IllegalStateException("Pen media proxy route failed."))
                     }
-                    else -> null
-                }
-            }
-            invokeInstance(transport, "registerMediaProxyRoute", request.toString(), callback)
+                },
+            )
             continuation.invokeOnCancellation { finished.set(true) }
         }
     }
 
     fun unregisterMediaProxyRoute(routeUrl: String) {
         dispatchPenProxyUnregisterAsync(asyncScope) {
-            invokeInstance(service, "unregisterMediaProxyRoute", routeUrl)
+            service.unregisterMediaProxyRoute(routeUrl)
         }
     }
 }
