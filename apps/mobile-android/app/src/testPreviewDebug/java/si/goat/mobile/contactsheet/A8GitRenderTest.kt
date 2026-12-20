@@ -26,13 +26,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GitBranchPage
-import si.goat.mobile.core.GitRefKind
-import si.goat.mobile.core.GitThreadStatusSnapshot
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGitHostCalls
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.git.GitBranchPage
+import si.goat.mobile.features.git.GitRefKind
+import si.goat.mobile.features.git.GitThreadStatusSnapshot
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.git.PreviewGitHostCalls
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.git.GitActionNotification
 import si.goat.mobile.features.git.GitActionProgressOverlay
 import si.goat.mobile.features.git.GitActionStateStore
@@ -47,8 +47,8 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
 import java.io.File
 import java.time.Duration
 

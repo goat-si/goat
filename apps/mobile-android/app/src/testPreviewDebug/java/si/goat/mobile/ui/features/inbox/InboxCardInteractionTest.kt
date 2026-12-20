@@ -14,16 +14,19 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.contactsheet.ComposeWindowDriver
-import si.goat.mobile.core.FleetSelectionStore
-import si.goat.mobile.core.InMemoryFleetKeyValueStore
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.components.fleet.LocalFleetSelectionStore
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.inbox.InboxScreen
+import si.goat.mobile.features.inbox.SplitDecisionInboxEntry
+import si.goat.mobile.features.inbox.registerInboxDestinations
 
 /** Exercise the production composition and queue through accessible taps, without rendering captures. */
 @RunWith(RobolectricTestRunner::class)

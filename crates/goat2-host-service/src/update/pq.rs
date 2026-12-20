@@ -119,21 +119,31 @@ pub fn decode_signature_file(raw: &[u8]) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Verifies an ML-DSA-65 signature file over the exact `SHA256SUMS` bytes with the release context.
-pub fn verify_sums(sums: &[u8], signature_file: &[u8], key: &ReleaseKey) -> Result<(), String> {
+/// Verifies an ML-DSA-65 signature file over `payload` using FIPS 204 domain `context`.
+pub fn verify_with_context(
+    payload: &[u8],
+    context: &[u8],
+    signature_file: &[u8],
+    key: &ReleaseKey,
+) -> Result<(), String> {
+    if context.len() > 255 {
+        return Err("invalid ML-DSA-65 context length".into());
+    }
     let bytes = decode_signature_file(signature_file)?;
     let encoded = EncodedSignature::<MlDsa65>::try_from(bytes.as_slice())
         .map_err(|_| "invalid ML-DSA-65 release signature".to_owned())?;
     let signature =
         Signature::<MlDsa65>::decode(&encoded).ok_or("invalid ML-DSA-65 release signature")?;
-    if key
-        .0
-        .verify_with_context(sums, SHA256SUMS_CONTEXT, &signature)
-    {
+    if key.0.verify_with_context(payload, context, &signature) {
         Ok(())
     } else {
         Err("release ML-DSA-65 signature verification failed".into())
     }
+}
+
+/// Verifies an ML-DSA-65 signature file over the exact `SHA256SUMS` bytes with the release context.
+pub fn verify_sums(sums: &[u8], signature_file: &[u8], key: &ReleaseKey) -> Result<(), String> {
+    verify_with_context(sums, SHA256SUMS_CONTEXT, signature_file, key)
 }
 
 /// How much an update relies on ML-DSA-65 next to Ed25519 (see the module table).
@@ -267,20 +277,45 @@ pub enum Outcome {
     Ed25519Only,
 }
 
+/// Enforces [Trust] over `payload` with FIPS 204 domain `context`. Fails closed if
+/// `trust.policy == Policy::Require` and either the key or signature is absent.
+pub fn check_with_context(
+    trust: &Trust,
+    payload: &[u8],
+    context: &[u8],
+    signature_file: Option<&[u8]>,
+    missing_label: &str,
+) -> Result<Outcome, String> {
+    let Some(key) = &trust.key else {
+        if trust.policy == Policy::Require {
+            return Err(format!(
+                "this host requires {missing_label}, and this build has no ML-DSA-65 release key"
+            ));
+        }
+        return Ok(Outcome::Ed25519Only);
+    };
+    match (signature_file, trust.policy) {
+        (Some(raw), _) => {
+            verify_with_context(payload, context, raw, key).map(|()| Outcome::Verified)
+        }
+        (None, Policy::Prefer) => Ok(Outcome::Ed25519Only),
+        (None, Policy::Require) => Err(format!(
+            "this host requires the ML-DSA-65 release signature ({missing_label}) and the release has none"
+        )),
+    }
+}
+
 /// The ML-DSA-65 decision for one update, run after Ed25519 passed over the same in-memory
 /// `sums`. `signature_file` is None only when the signature is truly absent (HTTP 404, or nothing at
 /// the sibling path); a file that is there is always verified, whatever the policy.
 pub fn check(trust: &Trust, sums: &[u8], signature_file: Option<&[u8]>) -> Result<Outcome, String> {
-    let Some(key) = &trust.key else {
-        return Ok(Outcome::Ed25519Only);
-    };
-    match (signature_file, trust.policy) {
-        (Some(raw), _) => verify_sums(sums, raw, key).map(|()| Outcome::Verified),
-        (None, Policy::Prefer) => Ok(Outcome::Ed25519Only),
-        (None, Policy::Require) => Err(format!(
-            "this host requires the ML-DSA-65 release signature ({SIGNATURE_FILE}) and the release has none"
-        )),
-    }
+    check_with_context(
+        trust,
+        sums,
+        SHA256SUMS_CONTEXT,
+        signature_file,
+        SIGNATURE_FILE,
+    )
 }
 
 #[cfg(test)]

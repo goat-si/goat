@@ -6,7 +6,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.ui.workspace.WorkspaceTab
 
 /** RN link parsing and the Android link actions (lib/appLinking.ts, App.tsx:231-257). */
 class GoatDeepLinkTest {

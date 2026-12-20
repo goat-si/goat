@@ -52,9 +52,9 @@ import si.goat.mobile.features.richcontent.genui.GenUiNode
 import si.goat.mobile.features.richcontent.genui.GenUiSpacing
 import si.goat.mobile.features.richcontent.genui.GenUiStateValue
 import si.goat.mobile.features.richcontent.genui.GenUiTone
-import si.goat.mobile.ui.theme.GoatColorTokens
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 internal fun gapDp(spacing: GenUiSpacing?): Dp = when (spacing) {
     GenUiSpacing.COMPACT -> 6.dp

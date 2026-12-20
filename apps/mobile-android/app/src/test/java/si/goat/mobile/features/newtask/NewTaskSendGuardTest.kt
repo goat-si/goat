@@ -6,19 +6,25 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.ComposerSelection
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.NewTaskModelCatalog
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.NewTaskStartRequest
-import si.goat.mobile.core.NewTaskStarted
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskModelCatalog
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskStartRequest
+import si.goat.mobile.core.models.NewTaskStarted
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.features.threads.newtask.NEW_TASK_MAX_ATTACHMENTS
+import si.goat.mobile.features.threads.newtask.NewTaskDraftController
+import si.goat.mobile.features.threads.newtask.NewTaskDraftState
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.NewTaskStartOutcome
+import si.goat.mobile.features.threads.newtask.startNewTask
 
 /** Review finding 8: RN handleStart's guards (NewTaskDraftScreen.tsx:780-877); a blocked send makes no request. */
 @OptIn(ExperimentalCoroutinesApi::class)

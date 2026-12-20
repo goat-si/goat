@@ -39,6 +39,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         GoatAppBootstrap.configureSharedURLCache()
+        _ = bootstrap.crashCaptureManager.start()
         bootstrap.suspensionDriver.handleDidFinishLaunching(
             inBackground: application.applicationState == .background
         )

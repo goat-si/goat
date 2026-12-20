@@ -9,6 +9,7 @@ pub mod attachments;
 pub mod auth;
 mod auth_callback;
 pub mod capabilities;
+pub mod compaction;
 pub mod context;
 pub mod contract;
 pub mod detail;

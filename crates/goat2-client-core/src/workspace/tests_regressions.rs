@@ -463,3 +463,44 @@ fn hidden_close_session_does_not_leak_deferred_dirty_key() {
     assert!(core.close_session(k2).expect("close hidden k2"));
     assert_eq!(core.stats().deferred_dirty_scopes, 0);
 }
+
+#[test]
+fn thread_upserted_changes_coalesce_by_env_and_thread_preserving_monotonic_revisions() {
+    let mut core = WorkspaceCore::new();
+
+    core.upsert_thread(sample_thread("env-1", "t-1", "p1", "v1"))
+        .expect("upsert 1");
+    core.upsert_thread(sample_thread("env-1", "t-2", "p1", "other"))
+        .expect("upsert 2");
+    core.upsert_thread(sample_thread("env-2", "t-1", "p1", "env2-v1"))
+        .expect("upsert 3");
+    core.upsert_thread(sample_thread("env-1", "t-1", "p1", "v2"))
+        .expect("upsert 4");
+
+    assert_eq!(core.pending_changes(), 3);
+    let batch = core.drain_changes(0);
+    assert_eq!(batch.changes.len(), 3);
+    assert!(batch.changes[0].revision() < batch.changes[1].revision());
+    assert!(batch.changes[1].revision() < batch.changes[2].revision());
+    match &batch.changes[2] {
+        WorkspaceChange::ThreadUpserted { thread, .. } => {
+            assert_eq!(thread.environment_id, "env-1");
+            assert_eq!(thread.thread_id, "t-1");
+            assert_eq!(thread.title, "v2");
+        }
+        other => panic!("expected coalesced ThreadUpserted at tail, got {other:?}"),
+    }
+
+    // 5,000 repeated upserts of the same thread must stay coalesced at 1 change (no ListInvalidated).
+    for i in 0..(MAX_PENDING_CHANGES + 904) {
+        core.upsert_thread(sample_thread("env-1", "t-hot", "p1", &format!("Title {i}")))
+            .expect("hot upsert");
+    }
+    assert_eq!(core.pending_changes(), 1);
+    let hot_batch = core.drain_changes(0);
+    assert_eq!(hot_batch.changes.len(), 1);
+    assert!(matches!(
+        &hot_batch.changes[0],
+        WorkspaceChange::ThreadUpserted { thread, .. } if thread.thread_id == "t-hot"
+    ));
+}

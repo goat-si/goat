@@ -9,7 +9,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.list.ThreadListV2Entry
+import si.goat.mobile.features.threads.list.ThreadListV2ShelfKind
+import si.goat.mobile.features.threads.list.ThreadsViewModel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

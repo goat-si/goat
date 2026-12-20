@@ -86,7 +86,7 @@ final class S8SlashCommandCatalogTests: XCTestCase {
         let fixtures = try String(
             contentsOf: URL(fileURLWithPath: #filePath)
                 .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("Sources/Protocols/PreviewGoatCoreFixtures.swift"),
+                .appendingPathComponent("Sources/Preview/PreviewGoatCoreFixtures.swift"),
             encoding: .utf8
         )
         for fixture in ["@reviewer", "@GoatTokens.swift", "@goat\"", "sampleAutocompleteItems"] {

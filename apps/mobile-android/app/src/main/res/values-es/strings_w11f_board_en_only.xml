@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_board_unavailable">El tablero no está disponible.</string>
+    <string name="w11f_board_conflicting_machine">El hilo y el tablero deben estar en el mismo equipo.</string>
+</resources>

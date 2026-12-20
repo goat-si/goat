@@ -5,6 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
+import si.goat.mobile.core.transport.PersistedPairedHost
 
 class ResumeReconnectTest {
     @Test fun wakeSupersedesAPendingDialAndSkipsRevokedAndDisconnectedHosts() {

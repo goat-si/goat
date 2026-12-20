@@ -11,10 +11,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.newtask.startNewTask
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.newtask.startNewTask
 import si.goat.mobile.navigation.GoatRoute
 
 /**

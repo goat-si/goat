@@ -389,6 +389,7 @@ pub(super) struct PaneControl {
     pub(super) lease: Arc<Mutex<PaneLeaseState>>,
     pub(super) input_order: Arc<tokio::sync::Mutex<()>>,
     pub(super) program_state: Arc<Mutex<ProgramStateStore>>,
+    pub(super) dec9001: Arc<Mutex<super::conpty_dec9001::Dec9001Tracker>>,
 }
 
 impl PaneControl {
@@ -397,6 +398,7 @@ impl PaneControl {
             lease: Arc::new(Mutex::new(PaneLeaseState::new(initial_lease_epoch))),
             input_order: Arc::new(tokio::sync::Mutex::new(())),
             program_state: Arc::new(Mutex::new(ProgramStateStore::new())),
+            dec9001: Arc::new(Mutex::new(super::conpty_dec9001::Dec9001Tracker::new())),
         }
     }
 }

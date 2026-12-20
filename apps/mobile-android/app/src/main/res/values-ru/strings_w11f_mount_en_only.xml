@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_mount_thread_actions">Действия с тредом</string>
+    <string name="w11f_mount_copy_thread">Копировать тред</string>
+    <string name="w11f_mount_open_side_chat">Открыть боковой чат</string>
+    <string name="w11f_mount_computer_use_history">История управления компьютером</string>
+    <string name="w11f_mount_view_device">Просмотреть устройство</string>
+    <string name="w11f_mount_view_browser">Просмотреть браузер</string>
+    <string name="w11f_mount_view_prefix">Просмотр</string>
+    <string name="w11f_mount_devices_word">устройства</string>
+    <string name="w11f_mount_browser_tabs_words">вкладки браузера</string>
+</resources>

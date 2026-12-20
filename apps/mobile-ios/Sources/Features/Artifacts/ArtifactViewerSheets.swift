@@ -118,14 +118,31 @@ struct ArtifactSourceTextView: View {
     }
 }
 
-/// A file for "Save file" (RN `saveArtifactFile`, `ArtifactsBrowser.tsx:109-118`).
+/// A multi-format file for "Save file" (RN `saveArtifactFile`, `ArtifactsBrowser.tsx:109-118`)
+/// supporting all 6 canonical formats (`html`, `markdown`, `svg`, `mermaid`, `chart_json`, `code`).
 struct ArtifactExportFile: Transferable {
-    let name: String
-    let text: String
+    let descriptor: ArtifactExportDescriptor
+
+    init(descriptor: ArtifactExportDescriptor) {
+        self.descriptor = descriptor
+    }
+
+    init(title: String, kind: String, text: String) {
+        self.descriptor = ArtifactsModel.exportDescriptor(title: title, kind: kind, text: text)
+    }
 
     static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .plainText) { file in Data(file.text.utf8) }
-            .suggestedFileName { $0.name }
+        DataRepresentation(exportedContentType: .html) { $0.descriptor.data }
+            .suggestedFileName { $0.descriptor.fileName }
+            .exportingCondition { $0.descriptor.format == .html }
+        DataRepresentation(exportedContentType: .svg) { $0.descriptor.data }
+            .suggestedFileName { $0.descriptor.fileName }
+            .exportingCondition { $0.descriptor.format == .svg }
+        DataRepresentation(exportedContentType: .json) { $0.descriptor.data }
+            .suggestedFileName { $0.descriptor.fileName }
+            .exportingCondition { $0.descriptor.format == .chartJSON }
+        DataRepresentation(exportedContentType: .plainText) { $0.descriptor.data }
+            .suggestedFileName { $0.descriptor.fileName }
     }
 }
 
@@ -202,7 +219,8 @@ struct ArtifactViewerSheet: View {
                 .accessibilityIdentifier("artifact-copy")
             ShareLink(
                 item: ArtifactExportFile(
-                    name: ArtifactsModel.exportFileName(title: model.artifact?.title ?? "", kind: model.artifact?.kind ?? ""),
+                    title: model.artifact?.title ?? "",
+                    kind: model.artifact?.kind ?? "",
                     text: text
                 ),
                 preview: SharePreview(model.artifact?.title ?? "Artifact")

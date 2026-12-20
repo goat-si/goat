@@ -17,43 +17,43 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.features.conversationfind.HistoryHitSource
-import si.goat.mobile.features.conversationfind.HistorySearchRequest
-import si.goat.mobile.features.conversationfind.HistorySearchScope
-import si.goat.mobile.features.devicepreview.DeviceHardwareButton
-import si.goat.mobile.features.devicepreview.DeviceHostStatus
-import si.goat.mobile.features.devicepreview.DeviceInput
-import si.goat.mobile.features.devicepreview.DevicePlatform
-import si.goat.mobile.features.devicepreview.DevicePreviewKind
-import si.goat.mobile.features.devicepreview.DevicePreviewViewModel
-import si.goat.mobile.features.devicepreview.threadDevicePreviews
-import si.goat.mobile.features.remotebrowser.AutomationStripViewModel
-import si.goat.mobile.features.remotebrowser.RemoteBrowserControlState
-import si.goat.mobile.features.remotebrowser.RemoteBrowserController
-import si.goat.mobile.features.remotebrowser.RemoteBrowserInput
-import si.goat.mobile.features.remotebrowser.RemoteBrowserSurface
-import si.goat.mobile.features.remotebrowser.RemoteBrowserViewModel
-import si.goat.mobile.features.remotebrowser.findActiveThreadAutomation
-import si.goat.mobile.features.threadboard.BOARD_PLAN_CONFLICT_CODE
-import si.goat.mobile.features.threadboard.BoardAuthor
-import si.goat.mobile.features.threadboard.BoardEventKind
-import si.goat.mobile.features.threadboard.BoardPostInput
-import si.goat.mobile.features.threadboard.BoardPostKind
-import si.goat.mobile.features.threadboard.BoardReceiptState
-import si.goat.mobile.features.threadboard.BoardRescueResult
-import si.goat.mobile.features.threadboard.BoardWriteResult
-import si.goat.mobile.features.threadboard.ThreadBoardViewModel
-import si.goat.mobile.features.threadboard.boardPlanWithOutcome
-import si.goat.mobile.features.voiceinput.GlobalVoiceInputRegistry
-import si.goat.mobile.features.voiceinput.VoiceDraftBinding
-import si.goat.mobile.features.voiceinput.VoiceDraftSnapshot
-import si.goat.mobile.features.voiceinput.VoiceInputViewModel
-import si.goat.mobile.features.voiceinput.VoicePhase
-import si.goat.mobile.features.wave11f.Wave11FServices
-import si.goat.mobile.features.wave11f.preview.previewWave11FServices
-import si.goat.mobile.features.wave11f.wave11fServicesFor
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.threads.find.HistoryHitSource
+import si.goat.mobile.features.threads.find.HistorySearchRequest
+import si.goat.mobile.features.threads.find.HistorySearchScope
+import si.goat.mobile.features.liveview.devicepreview.DeviceHardwareButton
+import si.goat.mobile.features.liveview.devicepreview.DeviceHostStatus
+import si.goat.mobile.features.liveview.devicepreview.DeviceInput
+import si.goat.mobile.features.liveview.devicepreview.DevicePlatform
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewKind
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewViewModel
+import si.goat.mobile.features.liveview.devicepreview.threadDevicePreviews
+import si.goat.mobile.features.liveview.remotebrowser.AutomationStripViewModel
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserInput
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
+import si.goat.mobile.features.liveview.remotebrowser.findActiveThreadAutomation
+import si.goat.mobile.features.threads.board.BOARD_PLAN_CONFLICT_CODE
+import si.goat.mobile.features.threads.board.BoardAuthor
+import si.goat.mobile.features.threads.board.BoardEventKind
+import si.goat.mobile.features.threads.board.BoardPostInput
+import si.goat.mobile.features.threads.board.BoardPostKind
+import si.goat.mobile.features.threads.board.BoardReceiptState
+import si.goat.mobile.features.threads.board.BoardRescueResult
+import si.goat.mobile.features.threads.board.BoardWriteResult
+import si.goat.mobile.features.threads.board.ThreadBoardViewModel
+import si.goat.mobile.features.threads.board.boardPlanWithOutcome
+import si.goat.mobile.features.voice.GlobalVoiceInputRegistry
+import si.goat.mobile.features.voice.VoiceDraftBinding
+import si.goat.mobile.features.voice.VoiceDraftSnapshot
+import si.goat.mobile.features.voice.VoiceInputViewModel
+import si.goat.mobile.features.voice.VoicePhase
+import si.goat.mobile.features.liveview.overlay.Wave11FServices
+import si.goat.mobile.preview.liveview.previewWave11FServices
+import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave11FPreviewServicesTest {
@@ -68,7 +68,7 @@ class Wave11FPreviewServicesTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        si.goat.mobile.features.wave11f.Wave11FShowcase.dictation = false
+        si.goat.mobile.features.liveview.overlay.Wave11FShowcase.dictation = false
     }
 
     @Test
@@ -422,13 +422,13 @@ class Wave11FPreviewServicesTest {
 
         // Review r2 P2: only user and assistant messages are indexed, so every hit in this thread is one Find can
         // jump to (RN conversationFindMatches.ts:98-106); tool, diff, approval and ask rows are not messages.
-        val demoItems = requireNotNull(si.goat.mobile.core.PreviewFixtures.initialThreadDetails()[DEMO_THREAD_ID]).items
+        val demoItems = requireNotNull(si.goat.mobile.preview.PreviewFixtures.initialThreadDetails()[DEMO_THREAD_ID]).items
         for (query in listOf("Gradle", "unsigned", "adaptive", "preview")) {
             historySearch.search(HistorySearchRequest(query, HistorySearchScope.THREAD, DEMO_THREAD_ID)).hits.forEach { hit ->
                 val id = hit.messageId ?: return@forEach
                 assertTrue(
                     "hit ${hit.messageId} for '$query' must be a message Find can reveal",
-                    si.goat.mobile.features.wave11f.wave11fFindScrollIndex(demoItems, id) >= 0,
+                    si.goat.mobile.features.liveview.overlay.wave11fFindScrollIndex(demoItems, id) >= 0,
                 )
             }
         }
@@ -447,7 +447,7 @@ class Wave11FPreviewServicesTest {
     @Test
     fun demoVoiceTranscriberCompletesFullDictationFlow() = runTest {
         // N13-201: the demo transcriber is served only to the render and showcase harness.
-        si.goat.mobile.features.wave11f.Wave11FShowcase.dictation = true
+        si.goat.mobile.features.liveview.overlay.Wave11FShowcase.dictation = true
         val services = previewWave11FServices()
         val transcriber = requireNotNull(services.thread?.voiceTranscriber)
 

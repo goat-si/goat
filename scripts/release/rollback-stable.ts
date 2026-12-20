@@ -740,7 +740,7 @@ export function createLiveRollbackPorts(input: {
       }
       if (!releasesClient) throw new RollbackError("GOAT_RELEASES_TOKEN is required to patch GitHub releases.");
       const rel = toReleaseRecord(ghApi(`repos/${input.releasesRepo}/releases/tags/${encodeURIComponent(tag)}`));
-      await releasesClient.publishDraft({ id: rel.id, prerelease, name: rel.name, body });
+      await releasesClient.publishDraft({ id: rel.id, tag: rel.tagName, prerelease, makeLatest, name: rel.name, body });
     },
     syncRepoFile: async (repoPath, bytes, tag) => {
       if (!releasesClient) throw new RollbackError("GOAT_RELEASES_TOKEN is required to sync channel feeds.");

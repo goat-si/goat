@@ -84,7 +84,8 @@
       "required": [
         "path",
         "version"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -101,13 +102,12 @@
   {
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "annotations": {
       "idempotentHint": false,
       "openWorldHint": false
     },
     "path": "workspace.list",
-    "hostRoutable": true,
     "name": "goat_workspace_list",
     "summary": "List live workspace entries within a registered project or thread.",
     "description": "List one workspace directory. GOAT threads may target their own workspace, a direct child, or their own project. Paths stay inside that workspace. Pass nextCursor with the same target to continue. Connect directly to the destination MCP; host forwarding is unsupported.",
@@ -115,7 +115,9 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "host": { "type": "string" },
+        "host": {
+          "type": "string"
+        },
         "projectId": {
           "type": "string"
         },
@@ -164,7 +166,8 @@
             "required": [
               "path",
               "kind"
-            ]
+            ],
+            "additionalProperties": false
           }
         },
         "nextCursor": {
@@ -181,7 +184,8 @@
         "entries",
         "nextCursor",
         "truncated"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -198,13 +202,12 @@
   {
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "annotations": {
       "idempotentHint": false,
       "openWorldHint": false
     },
     "path": "workspace.read",
-    "hostRoutable": true,
     "name": "goat_workspace_read",
     "summary": "Read bounded UTF-8 text from a live workspace file.",
     "description": "Read live UTF-8 workspace text from your own thread, direct child, or own project. Pass a relative path and optional byte offset/maxBytes (default 8192, max 32768). Continue at nextOffset until eof. A version is returned only for a complete file read from offset zero. Paths cannot escape the workspace or enter .git.",
@@ -212,7 +215,9 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "host": { "type": "string" },
+        "host": {
+          "type": "string"
+        },
         "projectId": {
           "type": "string"
         },
@@ -280,7 +285,8 @@
             "encoding",
             "bom",
             "lineEnding"
-          ]
+          ],
+          "additionalProperties": false
         },
         "version": {
           "type": "string"
@@ -294,7 +300,8 @@
         "nextOffset",
         "eof",
         "exists"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -312,13 +319,12 @@
   {
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "annotations": {
       "idempotentHint": false,
       "openWorldHint": false
     },
     "path": "workspace.search",
-    "hostRoutable": true,
     "name": "goat_workspace_search",
     "summary": "Search live workspace file names, paths or contents.",
     "description": "Search live workspace file names and paths, or file contents. GOAT threads may target their own workspace, a direct child, or their own project. Results are bounded; truncated means more may exist. Connect directly to the destination MCP; host forwarding is unsupported.",
@@ -326,7 +332,9 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "host": { "type": "string" },
+        "host": {
+          "type": "string"
+        },
         "projectId": {
           "type": "string"
         },
@@ -392,7 +400,8 @@
             "required": [
               "path",
               "kind"
-            ]
+            ],
+            "additionalProperties": false
           }
         },
         "matches": {
@@ -424,7 +433,8 @@
                   "required": [
                     "start",
                     "end"
-                  ]
+                  ],
+                  "additionalProperties": false
                 }
               }
             },
@@ -433,7 +443,8 @@
               "lineNumber",
               "lineContent",
               "matchRanges"
-            ]
+            ],
+            "additionalProperties": false
           }
         },
         "truncated": {
@@ -445,7 +456,8 @@
       },
       "required": [
         "truncated"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {

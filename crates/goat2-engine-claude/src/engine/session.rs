@@ -571,6 +571,10 @@ impl EngineSession for ClaudeSession {
                 }),
                 _ => json!({"action": "cancel"}),
             },
+            Pending::UiRequest { kind, _timeout } => {
+                drop(_timeout);
+                encode_ui_request_answer(&kind, &answer)
+            }
         };
         match inner
             .deliver(&protocol::control_success(key, response))

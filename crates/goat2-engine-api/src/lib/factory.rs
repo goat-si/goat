@@ -18,12 +18,85 @@ pub trait SignInEnvironmentStore: Send + Sync {
     fn forget(&self, instance_id: &str) -> Result<Vec<String>, String>;
 }
 
+/// Whether an interactive CLI `ui_request` control prompt may be bridged to the host UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractiveUiEligibility {
+    /// Eligible owner-operated interactive thread with a live UI client.
+    Allowed,
+    /// Thread does not exist or its ownership cannot be verified.
+    UnknownThread,
+    /// Non-owner thread (bot, worker, subagent, side chat, or remotely launched thread).
+    NonOwnerThread,
+    /// Restricted capability ceiling or external/untrusted channel lineage.
+    RestrictedOrExternal,
+    /// Headless or non-interactive host with no live interactive UI surface.
+    Headless,
+}
+
+impl InteractiveUiEligibility {
+    pub fn is_allowed(self) -> bool {
+        matches!(self, Self::Allowed)
+    }
+
+    pub fn reason_code(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::UnknownThread => "unknown_thread",
+            Self::NonOwnerThread => "non_owner_thread",
+            Self::RestrictedOrExternal => "restricted_or_external",
+            Self::Headless => "headless",
+        }
+    }
+
+    pub fn evaluate(
+        is_owner_user_thread: bool,
+        is_personal_unrestricted: bool,
+        has_live_ui_client: bool,
+    ) -> Self {
+        if !is_owner_user_thread {
+            Self::NonOwnerThread
+        } else if !is_personal_unrestricted {
+            Self::RestrictedOrExternal
+        } else if !has_live_ui_client {
+            Self::Headless
+        } else {
+            Self::Allowed
+        }
+    }
+
+    pub fn evaluate_card(
+        card: Option<&goat2_contracts::ThreadCard>,
+        is_personal_unrestricted: bool,
+        has_live_ui_client: bool,
+    ) -> Self {
+        let Some(c) = card else {
+            return Self::UnknownThread;
+        };
+        let owner = c.kind == goat2_contracts::ThreadKind::User
+            && c.parent.is_none()
+            && c.launched_by.is_none()
+            && c.bot_id.is_none()
+            && c.side_chat_of.is_none();
+        Self::evaluate(owner, is_personal_unrestricted, has_live_ui_client)
+    }
+}
+
+/// Host-backed live eligibility policy for interactive CLI `ui_request` prompts.
+///
+/// Drivers default to fail-closed when no policy is attached.
+pub trait InteractiveUiPolicy: Send + Sync {
+    fn check_thread(&self, thread_id: &ThreadId) -> InteractiveUiEligibility;
+}
+
 /// Starts engine processes. One process per thread.
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
     /// Attach the host's private sign-in environment store for drivers that support in-app
     /// credential/token methods (Claude, Cursor, etc.). Default is a no-op.
     fn set_sign_in_environment_store(&self, _store: std::sync::Arc<dyn SignInEnvironmentStore>) {}
+    /// Attach the host's live interactive UI eligibility policy for drivers that bridge CLI
+    /// `ui_request` control prompts. Default is a no-op (fail-closed).
+    fn set_interactive_ui_policy(&self, _policy: std::sync::Arc<dyn InteractiveUiPolicy>) {}
     /// Optional single-start factory. Only an admitted new user thread may overlap a
     /// bare process launch with session preparation. No protocol writes before start.
     fn prewarm_new_thread(&self, _spec: &SessionSpec) -> Option<std::sync::Arc<dyn EngineFactory>> {

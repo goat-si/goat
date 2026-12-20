@@ -5,13 +5,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.BotRosterEntry
-import si.goat.mobile.core.InboxQueueItem
-import si.goat.mobile.core.InboxQueueKind
-import si.goat.mobile.core.botStatusLine
-import si.goat.mobile.ui.features.inbox.InboxQueueState
-import si.goat.mobile.ui.features.inbox.inboxVisibleKinds
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.features.inbox.InboxQueueItem
+import si.goat.mobile.features.inbox.InboxQueueKind
+import si.goat.mobile.features.bots.botStatusLine
+import si.goat.mobile.features.inbox.InboxQueueState
+import si.goat.mobile.features.inbox.inboxVisibleKinds
+import si.goat.mobile.designsystem.theme.GoatTokens
 import java.io.File
 
 /** Visual quality checks for the core tabs. */
@@ -21,19 +21,19 @@ class Wave7CCoreTabsPresentationTest {
     @Test
     fun p1_typographyEnforces12spFloorAndNoSubFloorLabelSmallInOwnedUi() {
         val ownedFiles = listOf(
-            "ui/components/GoatCommonComponents.kt",
-            "ui/workspace/WorkspaceShell.kt",
-            "ui/workspace/WorkspaceTabHeader.kt",
-            "ui/workspace/WorkspaceMuseDock.kt",
-            "ui/features/bots/BotsScreen.kt",
-            "ui/features/bots/BotsRosterContent.kt",
-            "ui/features/threads/ThreadsScreen.kt",
-            "ui/features/threads/ThreadsComponents.kt",
-            "ui/features/inbox/InboxScreen.kt",
-            "ui/components/GoatInboxGroup.kt",
-            "ui/components/GoatInboxControls.kt",
-            "ui/features/library/LibraryScreen.kt",
-            "ui/components/GoatLibraryComponents.kt",
+            "designsystem/components/GoatCommonComponents.kt",
+            "navigation/WorkspaceShell.kt",
+            "navigation/WorkspaceTabHeader.kt",
+            "navigation/WorkspaceMuseDock.kt",
+            "features/bots/tab/BotsScreen.kt",
+            "features/bots/tab/BotsRosterContent.kt",
+            "features/threads/list/ThreadsScreen.kt",
+            "features/threads/list/ThreadsComponents.kt",
+            "features/inbox/InboxScreen.kt",
+            "designsystem/components/GoatInboxGroup.kt",
+            "designsystem/components/GoatInboxControls.kt",
+            "features/library/memory/LibraryScreen.kt",
+            "designsystem/components/GoatLibraryComponents.kt",
         )
         ownedFiles.forEach { path ->
             val content = source(path)
@@ -83,12 +83,12 @@ class Wave7CCoreTabsPresentationTest {
             inboxVisibleKinds(listOf(InboxQueueItem("a1", InboxQueueKind.APPROVAL, "m1", "Mac", "Thread", "Approve"))),
         )
 
-        val botsComponents = source("ui/features/bots/BotsRosterContent.kt")
-        val threadsComponents = source("ui/features/threads/ThreadsComponents.kt")
-        val inboxScreen = source("ui/features/inbox/InboxScreen.kt")
-        val inboxGroup = source("ui/components/GoatInboxGroup.kt")
-        val inboxControls = source("ui/components/GoatInboxControls.kt")
-        val libraryComponents = source("ui/components/GoatLibraryComponents.kt")
+        val botsComponents = source("features/bots/tab/BotsRosterContent.kt")
+        val threadsComponents = source("features/threads/list/ThreadsComponents.kt")
+        val inboxScreen = source("features/inbox/InboxScreen.kt")
+        val inboxGroup = source("designsystem/components/GoatInboxGroup.kt")
+        val inboxControls = source("designsystem/components/GoatInboxControls.kt")
+        val libraryComponents = source("designsystem/components/GoatLibraryComponents.kt")
 
         assertFalse("P1/PHIL-02: BotsRosterContent must not render 'Online' badge", botsComponents.contains("\"Online\""))
         assertFalse("P1/PHIL-02: BotsRosterContent must not render 'Idle' badge", botsComponents.contains("\"Idle\""))
@@ -110,10 +110,10 @@ class Wave7CCoreTabsPresentationTest {
 
     @Test
     fun p1_noNestedCardBordersOrTripleMarkedSelectionsAndAccessibilityIntact() {
-        val libraryComponents = source("ui/components/GoatLibraryComponents.kt")
-        val inboxControls = source("ui/components/GoatInboxControls.kt")
-        val header = source("ui/workspace/WorkspaceTabHeader.kt")
-        val goatHeader = source("ui/components/GoatHeader.kt")
+        val libraryComponents = source("designsystem/components/GoatLibraryComponents.kt")
+        val inboxControls = source("designsystem/components/GoatInboxControls.kt")
+        val header = source("navigation/WorkspaceTabHeader.kt")
+        val goatHeader = source("designsystem/components/GoatHeader.kt")
 
         // Library rows use one shared card, without another nested surface.
         val libraryRowBlock = functionBody(libraryComponents, "fun GoatLibraryRow(")

@@ -99,7 +99,8 @@ pub fn expire_trash(trash_root: &Path, now: i64) {
             continue;
         };
         if now - moved_at > TRASH_DAYS_MS.max(HOUR_MS)
-            && let Err(e) = std::fs::remove_dir_all(&path)
+            && let Err(e) =
+                goat2_host_kit::safe_delete::safe_remove_dir_all(&path, Some(trash_root))
         {
             tracing::warn!(path = %path.display(), error = %e, "could not remove expired worktree trash");
         }

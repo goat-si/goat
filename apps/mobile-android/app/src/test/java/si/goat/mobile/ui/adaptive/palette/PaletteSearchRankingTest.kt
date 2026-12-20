@@ -5,6 +5,26 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.adaptive.palette.RankableSearchMatch
+import si.goat.mobile.features.adaptive.palette.SEARCH_RECENCY_HALF_LIFE_MS
+import si.goat.mobile.features.adaptive.palette.SearchGroupInput
+import si.goat.mobile.features.adaptive.palette.SearchRange
+import si.goat.mobile.features.adaptive.palette.SearchScoreOptions
+import si.goat.mobile.features.adaptive.palette.SearchTextPart
+import si.goat.mobile.features.adaptive.palette.ThreadOpenStats
+import si.goat.mobile.features.adaptive.palette.ThreadSearchOptions
+import si.goat.mobile.features.adaptive.palette.ThreadSearchPick
+import si.goat.mobile.features.adaptive.palette.ThreadSearchPullRequest
+import si.goat.mobile.features.adaptive.palette.ThreadSearchSubject
+import si.goat.mobile.features.adaptive.palette.foldSearchQuery
+import si.goat.mobile.features.adaptive.palette.pickedQuery
+import si.goat.mobile.features.adaptive.palette.rankSearchGroups
+import si.goat.mobile.features.adaptive.palette.rankSearchItems
+import si.goat.mobile.features.adaptive.palette.recordThreadOpen
+import si.goat.mobile.features.adaptive.palette.scoreSearchTerms
+import si.goat.mobile.features.adaptive.palette.scoreThreadSearch
+import si.goat.mobile.features.adaptive.palette.splitSearchText
+import si.goat.mobile.features.adaptive.palette.threadRecentUse
 
 /**
  * Unit tests for joined words, emoji/CJK/references, `rankSearchGroups`, `scoreSearchTerms`,

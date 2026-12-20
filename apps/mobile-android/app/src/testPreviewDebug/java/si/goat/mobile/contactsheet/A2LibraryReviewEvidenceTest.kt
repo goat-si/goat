@@ -16,14 +16,16 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.*
-import si.goat.mobile.cutover.SecureSecretStore
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.navigation.*
-import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
-import si.goat.mobile.ui.features.library.*
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.workspace.GoatWorkspaceApp
+import si.goat.mobile.designsystem.components.fleet.LocalFleetSelectionStore
+import si.goat.mobile.features.library.memory.*
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.navigation.GoatWorkspaceApp
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")

@@ -69,6 +69,7 @@ pub(crate) struct RawNode {
     pub fence_offset: usize,
     pub fence_closed: bool,
     pub info: Option<Seg>,
+    pub delimiter: Option<Seg>,
     pub aligns: Vec<Alignment>,
 }
 
@@ -95,6 +96,7 @@ impl RawNode {
             fence_offset: 0,
             fence_closed: false,
             info: None,
+            delimiter: None,
             aligns: Vec::new(),
         }
     }
@@ -785,6 +787,13 @@ impl BlockParser {
             self.nodes[parent].children.push(id);
             id
         };
+        let delim_start = self.line_start + self.next_nonspace.min(ln.len());
+        let delim_end = self.line_start + ln.len();
+        self.nodes[table].delimiter = Some(Seg {
+            start: delim_start,
+            end: delim_end,
+            pad: 0,
+        });
         self.nodes[table].aligns = aligns;
         let end = self.line_end(ln);
         self.touch(table, end);

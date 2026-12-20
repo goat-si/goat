@@ -9,7 +9,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.*
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.features.threads.OutboxStatus
+import si.goat.mobile.core.transport.PenChannel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

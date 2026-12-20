@@ -4,10 +4,10 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.InboxQuestionAnswer
-import si.goat.mobile.core.InboxRequestRef
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.inbox.InboxQuestionAnswer
+import si.goat.mobile.features.inbox.InboxRequestRef
 
 class PreviewInboxActionsTest {
     private fun ref(item: String, request: String = item) =

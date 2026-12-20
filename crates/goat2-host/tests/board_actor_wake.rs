@@ -1914,3 +1914,78 @@ async fn host_board_status_and_operator_wake_work_end_to_end() {
     assert_eq!(wake_res.thread_key, owner);
     eventually("owner started by operator wake", || turns(&t, &owner) == 1).await;
 }
+
+#[tokio::test]
+async fn an_urgent_board_wake_does_not_race_ahead_of_a_pending_followup() {
+    let (t, owner, member, member_id) = wake_fixture(false, "turn-1").await;
+    // Queue an explicit person Followup turn while turn 1 is still active.
+    t.host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r-person-followup-1".into(),
+            client_request_id: "person-followup-1".into(),
+            thread_id: member.clone(),
+            text: "queued-followup-turn".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            expected_pool_owner: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+    let person_followup = accepted(&t, &member, "person-followup-1")
+        .into_iter()
+        .next()
+        .expect("person followup accepted");
+    assert_eq!(person_followup.mode, InputMode::Followup);
+
+    // Deliver an urgent board wake while the person Followup is pending, then tick item/usage.
+    post_wake(
+        &t,
+        &owner,
+        &member,
+        &member_id,
+        "urgent-behind-followup",
+        true,
+    )
+    .await;
+    item_tick(&t, &member, 1);
+    usage_tick(&t, &member);
+    wake_goal(&t, &member, "paused", "barrier").await;
+
+    // Ordering barrier: urgent board wake must NOT steer ahead of the pending Followup turn.
+    assert_eq!(
+        steers(&t, &member),
+        0,
+        "urgent board wake raced ahead of pending Followup"
+    );
+    let queued = queued_wakes(&t, &member);
+    assert_eq!(queued.len(), 2);
+    assert_eq!(queued[0].input_id, person_followup.input_id);
+    assert_eq!(queued[1].mode, InputMode::Followup);
+    let urgent_wake_id = queued[1].input_id.clone();
+    assert_eq!(turns(&t, &member), 1);
+
+    // Finishing turn 1 must run the person's Followup as turn 2 FIRST.
+    t.fake.finish_turn(&member, "done-1");
+    eventually("turn 2 runs person Followup first", || {
+        t.fake.calls().into_iter().any(|c| {
+            matches!(c, FakeCall::Turn { thread_id, input_ids, .. }
+                if thread_id == member
+                    && input_ids.contains(&person_followup.input_id.to_string())
+                    && !input_ids.contains(&urgent_wake_id.to_string()))
+        })
+    })
+    .await;
+
+    // Once the Followup barrier has left the pending queue (turn 2 started), the urgent board wake
+    // may steer at the next item tick.
+    item_tick(&t, &member, 2);
+    eventually(
+        "urgent board wake delivers after Followup barrier clears",
+        || steers(&t, &member) == 1 && queued_wakes(&t, &member).is_empty(),
+    )
+    .await;
+}

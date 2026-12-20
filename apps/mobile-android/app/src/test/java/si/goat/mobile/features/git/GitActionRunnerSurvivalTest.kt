@@ -20,21 +20,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GitBranchMutationOutcome
-import si.goat.mobile.core.GitBranchPage
-import si.goat.mobile.core.GitBranchRef
-import si.goat.mobile.core.GitChangedFile
-import si.goat.mobile.core.GitHostCalls
-import si.goat.mobile.core.GitPullOutcome
-import si.goat.mobile.core.GitPullOutcomeStatus
-import si.goat.mobile.core.GitRefKind
-import si.goat.mobile.core.GitStackedAction
-import si.goat.mobile.core.GitStackedActionOutcome
-import si.goat.mobile.core.GitStackedActionRequest
-import si.goat.mobile.core.GitThreadCapabilities
-import si.goat.mobile.core.GitThreadStatusSnapshot
-import si.goat.mobile.core.GitWorktreeMutationOutcome
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.navigation.GoatThreadRef
 
 @OptIn(ExperimentalCoroutinesApi::class)

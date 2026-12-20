@@ -9,43 +9,43 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.BotRosterEntry
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.InboxBucket
-import si.goat.mobile.core.InboxItemKind
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadListActionCall
-import si.goat.mobile.core.ThreadListItemMetadata
-import si.goat.mobile.core.ThreadListStatus
-import si.goat.mobile.core.ThreadSummary
-import si.goat.mobile.core.botStatusLine
-import si.goat.mobile.core.rosterSections
-import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
-import si.goat.mobile.ui.features.inbox.InboxBiometricOutcome
-import si.goat.mobile.ui.features.inbox.InboxKindFilter
-import si.goat.mobile.ui.features.inbox.InboxViewMode
-import si.goat.mobile.ui.features.inbox.InboxViewModel
-import si.goat.mobile.ui.features.inbox.filterInboxWaitingItems
-import si.goat.mobile.ui.features.inbox.groupInboxItemsByMachine
-import si.goat.mobile.ui.features.inbox.inboxItemKindDisplayLabel
-import si.goat.mobile.ui.features.inbox.resolveFocusInboxItem
-import si.goat.mobile.ui.features.threads.SCRATCH_PROJECT_KEY
-import si.goat.mobile.ui.features.threads.ThreadListV2Entry
-import si.goat.mobile.ui.features.threads.ThreadListV2RowVariant
-import si.goat.mobile.ui.features.threads.ThreadRowAction
-import si.goat.mobile.ui.features.threads.ThreadRowActionContext
-import si.goat.mobile.ui.features.threads.ThreadRowActionResolver
-import si.goat.mobile.ui.features.threads.ThreadStatusTone
-import si.goat.mobile.ui.features.threads.ThreadsViewModel
-import si.goat.mobile.ui.features.threads.threadMatchesProject
-import si.goat.mobile.ui.features.threads.resolveDefaultSnoozePresets
-import si.goat.mobile.ui.features.threads.resolveThreadStatusWord
-import si.goat.mobile.ui.workspace.AccountMenuEntryId
-import si.goat.mobile.ui.workspace.AccountMenuRow
-import si.goat.mobile.ui.workspace.accountMenuRows
-import si.goat.mobile.ui.workspace.buildAccountMenuEntries
-import si.goat.mobile.ui.workspace.formatMachinePillLabel
-import si.goat.mobile.ui.workspace.formatPairedHostsStatus
+import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.InboxBucket
+import si.goat.mobile.core.models.InboxItemKind
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.ThreadListActionCall
+import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.bots.botStatusLine
+import si.goat.mobile.features.bots.rosterSections
+import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
+import si.goat.mobile.features.inbox.InboxBiometricOutcome
+import si.goat.mobile.features.inbox.InboxKindFilter
+import si.goat.mobile.features.inbox.InboxViewMode
+import si.goat.mobile.features.inbox.InboxViewModel
+import si.goat.mobile.features.inbox.filterInboxWaitingItems
+import si.goat.mobile.features.inbox.groupInboxItemsByMachine
+import si.goat.mobile.features.inbox.inboxItemKindDisplayLabel
+import si.goat.mobile.features.inbox.resolveFocusInboxItem
+import si.goat.mobile.features.threads.list.SCRATCH_PROJECT_KEY
+import si.goat.mobile.features.threads.list.ThreadListV2Entry
+import si.goat.mobile.features.threads.list.ThreadListV2RowVariant
+import si.goat.mobile.features.threads.list.ThreadRowAction
+import si.goat.mobile.features.threads.list.ThreadRowActionContext
+import si.goat.mobile.features.threads.list.ThreadRowActionResolver
+import si.goat.mobile.features.threads.list.ThreadStatusTone
+import si.goat.mobile.features.threads.list.ThreadsViewModel
+import si.goat.mobile.features.threads.list.threadMatchesProject
+import si.goat.mobile.features.threads.list.resolveDefaultSnoozePresets
+import si.goat.mobile.features.threads.list.resolveThreadStatusWord
+import si.goat.mobile.navigation.AccountMenuEntryId
+import si.goat.mobile.navigation.AccountMenuRow
+import si.goat.mobile.navigation.accountMenuRows
+import si.goat.mobile.navigation.buildAccountMenuEntries
+import si.goat.mobile.navigation.formatMachinePillLabel
+import si.goat.mobile.navigation.formatPairedHostsStatus
 import java.io.File
 
 /**
@@ -479,18 +479,18 @@ class HomeTabsParityTest {
 
     @Test
     fun newHomeChromeFilesRespectOpaqueOverlays12spFloorAndDockWiring() {
-        val accountSrc = source("ui/workspace/AccountMenuPopover.kt")
-        val chromeSrc = source("ui/workspace/HomeChromeParts.kt")
-        val shellSrc = source("ui/workspace/WorkspaceShell.kt")
-        val swipeSrc = source("ui/components/GoatRowInteractionComponents.kt")
-        val inboxGroupSrc = source("ui/components/GoatInboxGroup.kt")
-        val botsRosterSrc = source("ui/features/bots/BotsRosterContent.kt")
-        val inboxVmSrc = source("ui/features/inbox/InboxViewModel.kt")
+        val accountSrc = source("navigation/AccountMenuPopover.kt")
+        val chromeSrc = source("navigation/HomeChromeParts.kt")
+        val shellSrc = source("navigation/WorkspaceShell.kt")
+        val swipeSrc = source("designsystem/components/GoatRowInteractionComponents.kt")
+        val inboxGroupSrc = source("designsystem/components/GoatInboxGroup.kt")
+        val botsRosterSrc = source("features/bots/tab/BotsRosterContent.kt")
+        val inboxVmSrc = source("features/inbox/InboxViewModel.kt")
 
         // 12sp hard floor on AccountMenuPopover and HomeChromeParts
         listOf(
-            "ui/workspace/AccountMenuPopover.kt" to accountSrc,
-            "ui/workspace/HomeChromeParts.kt" to chromeSrc,
+            "navigation/AccountMenuPopover.kt" to accountSrc,
+            "navigation/HomeChromeParts.kt" to chromeSrc,
         ).forEach { (path, content) ->
             assertFalse("$path must not use labelSmall", content.contains("labelSmall"))
             val subFloor = Regex("""\b([0-9]|10|11)\.sp\b""").find(content)

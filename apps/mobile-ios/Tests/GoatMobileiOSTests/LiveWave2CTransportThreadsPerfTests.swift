@@ -1008,18 +1008,7 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         XCTAssertEqual(frames.perfFallbackJSONParseCount, 0, "Pre-parsed inbound frame must not re-parse JSON")
         XCTAssertEqual(frames.liveThreads().count, 1)
 
-        // Verify pre-parsed root overloads on UniFFINativeClientBridge work without raw JSON re-parsing
-        let appendRoot: [String: Any] = [
-            "type": "text_append",
-            "threadId": "thr-stream",
-            "itemId": "item-1",
-            "streamKind": "assistant_text",
-            "isFinal": false,
-        ]
-        let intent = UniFFINativeClientBridge.resolveActiveMarkdownScopeIntent(environmentID: "env-1", root: appendRoot)
-        let nextScope = UniFFINativeClientBridge.applyActiveMarkdownScopeIntent(intent, to: nil)
-        XCTAssertEqual(nextScope, UniFFINativeClientBridge.ActiveMarkdownScope(environmentID: "env-1", threadID: "thr-stream"))
-
+        // Verify pre-parsed root overload on UniFFINativeClientBridge works without raw JSON re-parsing
         let errRoot: [String: Any] = [
             "type": "command_result",
             "reqId": "req-9",

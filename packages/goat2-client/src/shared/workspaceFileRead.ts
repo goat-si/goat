@@ -1,4 +1,10 @@
 import { decodeFilePreviewText, FILE_TEXT_PREVIEW_MAX_BYTES } from "./filePreview.ts";
+import {
+  trimEndChars,
+  trimStartChars,
+  trailingRunStart,
+  type LinearScanMeter,
+} from "./linearText.ts";
 
 const RAW_TAG_PATTERN = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
 const GENERIC_READ_ERROR_PREFIX = "Failed to read workspace file ";
@@ -132,12 +138,19 @@ export function formatWorkspaceFileReadError(
   return "This file could not be read on this computer.";
 }
 
-function trimTrailingSlashes(path: string): string {
+function replaceTrailingRunWithOne(path: string, char: string, meter?: LinearScanMeter): string {
+  const start = trailingRunStart(path, char, meter);
+  return start === path.length ? path : `${path.slice(0, start)}${char}`;
+}
+
+export function trimTrailingSlashes(path: string, meter?: LinearScanMeter): string {
   if (/^\/+$/.test(path)) return "/";
   if (/^[A-Za-z]:[\\/]+$/.test(path)) {
-    return path.replace(/\\+$/, "\\").replace(/\/+$/, "/");
+    // Preserve the ordered `\\+$` then `/+$` replacements, including mixed roots.
+    return replaceTrailingRunWithOne(replaceTrailingRunWithOne(path, "\\", meter), "/", meter);
   }
-  return path.replace(/[\\/]+$/, "");
+  // One backward pass replaces the unanchored trailing-separator regex.
+  return trimEndChars(path, "/\\");
 }
 
 /** Returns true when a path starts with a POSIX root, Windows drive root, or UNC prefix. */
@@ -148,7 +161,8 @@ export function isAbsoluteWorkspacePath(path: string): boolean {
 /** Joins a tree base directory (relative or absolute host path) with a child directory path. */
 export function joinWorkspaceDirectoryPath(baseDir: string, childDir: string): string {
   const cleanBase = trimTrailingSlashes(baseDir.trim());
-  const cleanChild = childDir.replace(/^[/\\]+/, "").replace(/[/\\]+$/, "");
+  // Each edge is visited once, replacing the anchored separator-run regexes.
+  const cleanChild = trimEndChars(trimStartChars(childDir, "/\\"), "/\\");
   if (cleanBase.length === 0) return cleanChild;
   if (cleanChild.length === 0) return cleanBase;
   const separator = cleanBase.includes("\\") && !cleanBase.includes("/") ? "\\" : "/";

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="review_decisions_title">Boîte des décisions</string>
+    <string name="review_decisions_history_a11y">Historique des décisions</string>
+    <string name="review_decisions_back">Retour</string>
+    <string name="review_decisions_intro">Décisions demandées par vos agents. Répondez à celles en attente dans l’onglet Inbox.</string>
+    <string name="review_decisions_show_open_only">Afficher seulement les ouvertes</string>
+    <string name="review_decisions_show_answered_expired">Afficher les répondues et expirées</string>
+    <string name="review_decisions_pair_prompt">Associez une machine pour voir les décisions que ses agents demandent.</string>
+    <string name="review_decisions_pair_action">Appairer une machine</string>
+    <string name="review_decisions_connect_prompt">Les décisions apparaissent ici quand une machine associée est connectée.</string>
+    <string name="review_decisions_filter_a11y">Filtrer les environnements et projets des réglages</string>
+    <string name="review_decisions_all_connected">Tous les environnements connectés</string>
+    <string name="review_decisions_refresh">Actualiser</string>
+    <string name="review_decisions_loading">Chargement des décisions…</string>
+    <string name="review_decisions_some_hidden">Certaines décisions ne sont pas affichées.</string>
+    <string name="review_decisions_empty_all_title">Aucune décision pour l’instant.</string>
+    <string name="review_decisions_empty_open_title">Aucune décision en attente.</string>
+    <string name="review_decisions_empty_all_body">Les décisions demandées par les agents sur cette machine apparaîtront ici.</string>
+    <string name="review_decisions_empty_open_body">Lorsqu\'un agent a besoin d\'un choix ou d\'une approbation, cela apparaît ici et dans l\'onglet Boîte de réception.</string>
+    <string name="review_decisions_status_open">Ouverte</string>
+    <string name="review_decisions_status_answered">Répondu</string>
+    <string name="review_decisions_status_expired">Expiré</string>
+    <string name="review_decisions_status_withdrawn">Retiré</string>
+    <string name="review_inline_ok">OK</string>
+    <string name="review_inline_close">Fermer</string>
+    <string name="review_inline_add_comment">Ajouter un commentaire</string>
+    <string name="review_inline_select_range_end">Sélectionner la fin de la plage</string>
+    <string name="review_inline_no_selection">Aucune sélection</string>
+    <string name="review_inline_select_line_first">Sélectionnez d’abord une ligne ou une plage du diff.</string>
+    <string name="review_inline_comment">Commenter</string>
+    <string name="review_inline_comment_placeholder">Laisser un commentaire…</string>
+</resources>

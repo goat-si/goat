@@ -11,7 +11,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.R
-import si.goat.mobile.core.MessageAttachmentRef
+import si.goat.mobile.core.media.MessageAttachmentRef
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

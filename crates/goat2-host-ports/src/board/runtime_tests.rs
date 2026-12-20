@@ -589,6 +589,127 @@ async fn a_remote_child_is_enrolled_once_on_its_launchers_board_and_never_after_
 }
 
 #[tokio::test]
+async fn prepare_remote_join_auto_creates_only_when_valid_and_enrol_if_exists_never_creates() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = runtime(&dir.path().join("threads"));
+    let (owner, child) = (
+        ThreadId::new("thr_owner_join"),
+        ThreadId::new("thr_child_join"),
+    );
+    let board = BoardId::for_owner(&owner);
+    let personal = BoardTrustPartition::Personal;
+    let external = BoardTrustPartition::External;
+
+    // enrol_remote_child_if_board_exists must NOT create a missing board.
+    runtime
+        .enrol_remote_child_if_board_exists(owner.clone(), child.clone(), (personal, personal))
+        .await
+        .unwrap();
+    assert!(
+        runtime
+            .store()
+            .members(
+                &goat2_board::AuthenticatedPrincipal::System,
+                &goat2_contracts::BoardMembersInput {
+                    board_id: board.clone(),
+                    include_inactive: true,
+                },
+            )
+            .is_err()
+    );
+
+    // Refused join (external alias disabled) must NOT create an unused board.
+    let bad = goat2_contracts::BoardJoinInput {
+        board_id: board.clone(),
+        alias: Some("worker".into()),
+        channels: Vec::new(),
+    };
+    assert!(
+        runtime
+            .prepare_remote_join(owner.clone(), bad, (external, personal))
+            .await
+            .is_err()
+    );
+    assert!(
+        runtime
+            .store()
+            .members(
+                &goat2_board::AuthenticatedPrincipal::System,
+                &goat2_contracts::BoardMembersInput {
+                    board_id: board.clone(),
+                    include_inactive: true,
+                },
+            )
+            .is_err()
+    );
+
+    // Refused partition (personal member on external board) must NOT create an unused board.
+    let ok_input = goat2_contracts::BoardJoinInput {
+        board_id: board.clone(),
+        alias: None,
+        channels: Vec::new(),
+    };
+    assert!(
+        runtime
+            .prepare_remote_join(owner.clone(), ok_input.clone(), (personal, external))
+            .await
+            .is_err()
+    );
+    assert!(
+        runtime
+            .store()
+            .members(
+                &goat2_board::AuthenticatedPrincipal::System,
+                &goat2_contracts::BoardMembersInput {
+                    board_id: board.clone(),
+                    include_inactive: true,
+                },
+            )
+            .is_err()
+    );
+
+    // Valid remote join creates the board (without ImplicitChild) so service.join performs ExplicitJoin.
+    runtime
+        .prepare_remote_join(owner.clone(), ok_input, (personal, personal))
+        .await
+        .unwrap();
+    let roster = runtime
+        .store()
+        .members(
+            &goat2_board::AuthenticatedPrincipal::System,
+            &goat2_contracts::BoardMembersInput {
+                board_id: board.clone(),
+                include_inactive: true,
+            },
+        )
+        .unwrap();
+    assert!(!roster.members.iter().any(|m| m.thread_key == child));
+
+    // Once the board exists, enrol_remote_child_if_board_exists enrolls a new remote child.
+    let child2 = ThreadId::new("thr_child_existing");
+    runtime
+        .enrol_remote_child_if_board_exists(owner, child2.clone(), (personal, personal))
+        .await
+        .unwrap();
+    let roster2 = runtime
+        .store()
+        .members(
+            &goat2_board::AuthenticatedPrincipal::System,
+            &goat2_contracts::BoardMembersInput {
+                board_id: board,
+                include_inactive: true,
+            },
+        )
+        .unwrap();
+    assert!(
+        roster2
+            .members
+            .iter()
+            .any(|m| m.thread_key == child2 && m.active)
+    );
+}
+
+#[tokio::test]
 async fn only_channel_writes_notify_listeners() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = runtime(dir.path());

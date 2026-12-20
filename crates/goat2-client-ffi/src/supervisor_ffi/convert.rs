@@ -222,6 +222,7 @@ impl From<SocketEvictionReason> for FfiSupervisorEvictionReason {
             SocketEvictionReason::RaceLost => Self::RaceLost,
             SocketEvictionReason::HostRemoved => Self::HostRemoved,
             SocketEvictionReason::Revoked => Self::Revoked,
+            SocketEvictionReason::KeepaliveTimeout => Self::KeepaliveTimeout,
         }
     }
 }

@@ -1,0 +1,280 @@
+import SwiftUI
+
+/// Non-ScrollView content body for `PullRequestsView` so headless `ImageRenderer` snapshot tests
+/// can render the full PR list chrome, filter strip, error banner, rows, footer, and empty states
+/// cleanly in Light and Dark modes.
+public struct PullRequestsListContentView: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
+    @Bindable public var viewModel: PullRequestsViewModel
+    public let onSelectEntry: ((PullRequestListEntry) -> Void)?
+    public let onOpenFilterSearch: ((GoatPullRequestFilterSearchParams) -> Void)?
+
+    public init(
+        viewModel: PullRequestsViewModel,
+        onSelectEntry: ((PullRequestListEntry) -> Void)? = nil,
+        onOpenFilterSearch: ((GoatPullRequestFilterSearchParams) -> Void)? = nil
+    ) {
+        self.viewModel = viewModel
+        self.onSelectEntry = onSelectEntry
+        self.onOpenFilterSearch = onOpenFilterSearch
+    }
+
+    private var entries: [PullRequestListEntry] {
+        viewModel.filteredEntries
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            PullRequestsListFiltersView(
+                viewModel: viewModel,
+                onOpenFilterSearch: onOpenFilterSearch
+            )
+            .padding(.top, 2)
+            .padding(.bottom, 10)
+
+            if !viewModel.listErrors.isEmpty && !entries.isEmpty {
+                PullRequestListErrorsBannerView(messages: viewModel.listErrors)
+            }
+
+            if viewModel.loadState == .loading && !viewModel.hasLoadedOnce {
+                loadingBody
+            } else if entries.isEmpty {
+                emptyBody
+            } else {
+                rowsBody
+                footerBody
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.screen.color)
+    }
+
+    private var loadingBody: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .tint(palette.primary.color)
+                .accessibilityLabel("Loading pull requests")
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
+    }
+
+    private var emptyBody: some View {
+        let reason = viewModel.emptyReason
+        return VStack(spacing: 8) {
+            Text(reason.title)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(palette.foreground.color)
+                .multilineTextAlignment(.center)
+            Text(reason.detail)
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.center)
+                .lineSpacing(2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 32)
+        .padding(.top, 56)
+        .padding(.bottom, 32)
+    }
+
+    private var rowsBody: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                PullRequestListRowView(
+                    entry: entry,
+                    canMutate: viewModel.canMutateEntry(entry),
+                    isBusy: viewModel.busyEntryKey == entry.id,
+                    showSeparator: index < entries.count - 1,
+                    onSelect: { handleOpen(entry) },
+                    onRequestReview: { handleRequestReview(entry) },
+                    onRequestMutation: { mutation in
+                        viewModel.requestMutationConfirmation(for: entry, mutation: mutation)
+                    }
+                )
+            }
+        }
+        .background(palette.card.color)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(palette.hairlineColor)
+                .frame(height: GoatTokens.Layout.hairlineWidth)
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.hairlineColor)
+                .frame(height: GoatTokens.Layout.hairlineWidth)
+        }
+    }
+
+    @ViewBuilder
+    private var footerBody: some View {
+        if viewModel.isLoadingMore {
+            HStack {
+                Spacer()
+                ProgressView()
+                    .tint(palette.primary.color)
+                    .accessibilityLabel("Loading more pull requests")
+                Spacer()
+            }
+            .padding(.vertical, 20)
+        } else if let loadMoreError = viewModel.loadMoreError {
+            VStack(spacing: 8) {
+                Text(loadMoreError)
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.center)
+                GoatSecondaryButton("Try again") {
+                    Task { await viewModel.loadMore(retry: true) }
+                }
+                .accessibilityLabel("Retry loading more pull requests")
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+        } else if viewModel.hasMore {
+            HStack {
+                Spacer()
+                GoatSecondaryButton("Load more") {
+                    Task { await viewModel.loadMore() }
+                }
+                .accessibilityLabel("Load more pull requests")
+                Spacer()
+            }
+            .padding(.vertical, 16)
+        }
+    }
+
+    private func handleOpen(_ entry: PullRequestListEntry) {
+        if let onSelectEntry {
+            onSelectEntry(entry)
+            return
+        }
+        navigator?.navigate(
+            .pullRequest(
+                environmentId: entry.environmentId,
+                projectId: entry.projectId,
+                repository: entry.repository,
+                number: entry.number,
+                host: entry.host,
+                threadId: nil,
+                navigationUrl: entry.url
+            )
+        )
+    }
+
+    private func handleRequestReview(_ entry: PullRequestListEntry) {
+        Task {
+            if let target = await viewModel.prepareRequestReview(for: entry) {
+                navigator?.navigate(.pullRequestReviewers(target))
+            }
+        }
+    }
+}
+
+/// RN-parity pushed Pull Requests list screen (`PullRequestsScreen.tsx`).
+/// Participates directly in the host navigation stack without adding modal chrome or legacy controls.
+public struct PullRequestsView: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable public var viewModel: PullRequestsViewModel
+    public let onJumpToDiff: ((PrDetailItem) -> Void)?
+
+    public init(
+        viewModel: PullRequestsViewModel,
+        onJumpToDiff: ((PrDetailItem) -> Void)? = nil
+    ) {
+        self.viewModel = viewModel
+        self.onJumpToDiff = onJumpToDiff
+    }
+
+    public var body: some View {
+        ScrollView {
+            PullRequestsListContentView(viewModel: viewModel)
+        }
+        .background(palette.screen.color.ignoresSafeArea())
+        .refreshable {
+            await viewModel.pullToRefresh()
+        }
+        #if os(iOS)
+        .searchable(
+            text: $viewModel.searchQuery,
+            placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: "Search pull requests"
+        )
+        .navigationBarTitleDisplayMode(.inline)
+        #else
+        .searchable(text: $viewModel.searchQuery, prompt: "Search pull requests")
+        #endif
+        .navigationTitle("Pull requests")
+        .task(id: ObjectIdentifier(viewModel)) {
+            if viewModel.loadState == .idle {
+                await viewModel.load()
+            }
+        }
+        .task(id: viewModel.preferences.filtersDocument.environmentId) {
+            await viewModel.observeLiveRefreshes()
+        }
+        .task(id: viewModel.searchQuery) {
+            let query = viewModel.searchQuery
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if query == viewModel.lastExecutedSearchQuery && viewModel.hasLoadedOnce {
+                return
+            }
+            if !trimmed.isEmpty {
+                do {
+                    try await Task.sleep(for: .milliseconds(180))
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            if query == viewModel.lastExecutedSearchQuery && viewModel.hasLoadedOnce {
+                return
+            }
+            await viewModel.load()
+        }
+        .onChange(of: viewModel.coordinator.listRefreshNonce) { _, _ in
+            Task { await viewModel.load(refresh: false) }
+        }
+        .onChange(of: viewModel.preferences.filtersDocument) { _, nextDocument in
+            guard nextDocument != viewModel.lastLoadedFiltersDocument else { return }
+            Task { await viewModel.load(refresh: false) }
+        }
+        .confirmationDialog(
+            viewModel.pendingConfirmation?.dialogTitle ?? "",
+            isPresented: Binding(
+                get: { viewModel.pendingConfirmation != nil },
+                set: { if !$0 { viewModel.cancelConfirmation() } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let pending = viewModel.pendingConfirmation {
+                Button(
+                    pending.actionTitle,
+                    role: pending.isDestructive ? .destructive : nil
+                ) {
+                    Task { await viewModel.confirmPendingAction() }
+                }
+                Button("Cancel", role: .cancel) {
+                    viewModel.cancelConfirmation()
+                }
+            }
+        } message: {
+            if let pending = viewModel.pendingConfirmation {
+                Text(pending.dialogMessage)
+            }
+        }
+        .alert(
+            viewModel.activeAlert?.title ?? "",
+            isPresented: Binding(
+                get: { viewModel.activeAlert != nil },
+                set: { if !$0 { viewModel.activeAlert = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { viewModel.activeAlert = nil }
+        } message: {
+            Text(viewModel.activeAlert?.message ?? "")
+        }
+    }
+}

@@ -229,7 +229,7 @@ public struct GoatBrandChannelPill: View {
             let surface = isDark ? GoatHexColor(hex: 0x1D2A3A).color : GoatHexColor(hex: 0xE4EEF9).color
             let ink = isDark ? GoatHexColor(hex: 0x83C1FF).color : GoatHexColor(hex: 0x115EA6).color
             Text(label)
-                .font(.system(size: 10, weight: .bold))
+                .goatFont(.badge, emphasized: true)
                 .tracking(0.9)
                 .foregroundStyle(ink)
                 .padding(.horizontal, 6)

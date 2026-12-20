@@ -9,7 +9,7 @@ enum ComposerSourceScan {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Thread")
+            .appendingPathComponent("Sources/Features/Threads/Detail")
         let names = try FileManager.default.contentsOfDirectory(atPath: threadDir.path)
             .filter { ($0.hasPrefix("Composer") || $0.hasPrefix("ThreadComposer")) && $0.hasSuffix(".swift") }
             .sorted()

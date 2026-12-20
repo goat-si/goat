@@ -10,9 +10,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.*
-import si.goat.mobile.cutover.CutoverPairedMachineStore
-import si.goat.mobile.cutover.SecureSecretStore
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreLog
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.storage.CutoverPairedMachineStore
+import si.goat.mobile.core.storage.SecureSecretStore
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

@@ -4,7 +4,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.*
+import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedAnswerPhase
+import si.goat.mobile.features.threads.ThreadFeedInputIntent
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.ThreadFeedLifecycle
+import si.goat.mobile.features.threads.ThreadFeedMessage
+import si.goat.mobile.features.threads.ThreadFeedRun
+import si.goat.mobile.features.threads.ThreadFeedRunStatus
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.detail.ThreadFeedActivityGroup
+import si.goat.mobile.features.threads.detail.ThreadFeedGroupedEntry
+import si.goat.mobile.features.threads.detail.deriveRunFolds
 
 class ThreadRunFoldTest {
     private fun work(kind: ThreadFeedItemKind = ThreadFeedItemKind.COMMAND_EXECUTION) = ThreadFeedGroupedEntry.Group(

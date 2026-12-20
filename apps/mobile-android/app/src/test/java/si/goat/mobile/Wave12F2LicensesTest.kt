@@ -18,14 +18,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.settingssuite.AssetLicenseManifestSource
-import si.goat.mobile.features.settingssuite.SettingsLicenseCatalog
-import si.goat.mobile.features.settingssuite.SettingsLicenseEntry
-import si.goat.mobile.features.settingssuite.SettingsLicenseManifestSource
-import si.goat.mobile.features.settingssuite.SettingsLicensesLoadState
-import si.goat.mobile.features.settingssuite.SettingsLicensesUiState
-import si.goat.mobile.features.settingssuite.SettingsLicensesViewModel
-import si.goat.mobile.features.settingssuite.decodeLicenseManifest
+import si.goat.mobile.features.settings.about.AssetLicenseManifestSource
+import si.goat.mobile.features.settings.about.SettingsLicenseCatalog
+import si.goat.mobile.features.settings.about.SettingsLicenseEntry
+import si.goat.mobile.features.settings.about.SettingsLicenseManifestSource
+import si.goat.mobile.features.settings.about.SettingsLicensesLoadState
+import si.goat.mobile.features.settings.about.SettingsLicensesUiState
+import si.goat.mobile.features.settings.about.SettingsLicensesViewModel
+import si.goat.mobile.features.settings.about.decodeLicenseManifest
 import java.io.File
 
 /** N5-307 tests: bundled Android license manifest decoding, flat catalog, ViewModel, and committed asset. */

@@ -29,12 +29,12 @@ final class S8P11FeedTapRegionTests: XCTestCase {
     func testTheFloatingPiecesAndTheCardSlotAreMarked() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         func source(_ path: String) throws -> String { try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
-        let detail = try source("Sources/Features/Thread/ThreadDetailView.swift")
+        let detail = try source("Sources/Features/Threads/Detail/ThreadDetailView.swift")
         XCTAssertGreaterThanOrEqual(detail.components(separatedBy: ".threadFeedTapExcluded()").count - 1, 2, "find bar and floating control")
-        XCTAssertTrue(try source("Sources/Features/Thread/ComposerFloatingMenus.swift").contains(".threadFeedTapExcluded()"))
-        XCTAssertEqual(try source("Sources/Features/Thread/ThreadPendingRequestsView.swift")
+        XCTAssertTrue(try source("Sources/Features/Threads/Detail/ComposerFloatingMenus.swift").contains(".threadFeedTapExcluded()"))
+        XCTAssertEqual(try source("Sources/Features/Threads/Detail/ThreadPendingRequestsView.swift")
             .components(separatedBy: ".threadFeedTapExcluded()").count - 1, 2, "the approval and the question card")
-        let regions = try source("Sources/Features/Thread/ThreadFeedTapRegions.swift")
+        let regions = try source("Sources/Features/Threads/Detail/ThreadFeedTapRegions.swift")
         XCTAssertTrue(regions.contains("ThreadFeedTapRegionMarker"), "the markers report their frames to the recognizer")
     }
 }

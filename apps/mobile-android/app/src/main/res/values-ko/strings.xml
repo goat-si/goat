@@ -397,11 +397,11 @@
     <string name="palette_hint_project">프로젝트</string>
     <string name="palette_hint_environment">환경</string>
     <string name="palette_hint_branch">브랜치</string>
-    <string name="adaptive_copy_thread_success">Thread copied</string>
-    <string name="adaptive_copy_thread_failure">Failed to copy thread</string>
-    <string name="adaptive_copy_pr_success">PR link copied</string>
-    <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
-    <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="adaptive_copy_thread_success">스레드 복사됨</string>
+    <string name="adaptive_copy_thread_failure">스레드를 복사하지 못했습니다</string>
+    <string name="adaptive_copy_pr_success">PR 링크 복사됨</string>
+    <string name="adaptive_copy_pr_failure">PR 링크를 복사하지 못했습니다</string>
+    <string name="adaptive_copy_try_again">다시 시도해 주세요.</string>
 
     <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
     <string name="scheduled_tasks_webhook_signing_secret_title">웹훅 서명 비밀값</string>

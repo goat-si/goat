@@ -7,23 +7,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.UsageContractMismatchDirection
-import si.goat.mobile.core.UsageDayBucket
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsageExternalLink
-import si.goat.mobile.core.UsageHourlyBucket
-import si.goat.mobile.core.UsageLimitAccount
-import si.goat.mobile.core.UsageLimitGroup
-import si.goat.mobile.core.UsageLimitOriginKind
-import si.goat.mobile.core.UsageLimitWindow
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsageMetric
-import si.goat.mobile.core.UsageModelSummary
-import si.goat.mobile.core.UsageProviderKind
-import si.goat.mobile.core.UsageProviderSlice
-import si.goat.mobile.core.UsageRange
-import si.goat.mobile.core.UsageResolution
-import si.goat.mobile.core.UsageWindowRequest
 
 class UsageChartMathTest {
 

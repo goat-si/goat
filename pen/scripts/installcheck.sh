@@ -35,9 +35,50 @@ port="$(freeport)"
 relay="http://127.0.0.1:$port"
 port2="$(freeport)"
 relay2="http://127.0.0.1:$port2"
+# Generate an ephemeral Ed25519 keypair for scratch builds (OpenSSL 3+ or Python cryptography) and patch only scratch install.sh copies.
+prod_pin="$(sed -n '2p' "$here/../apps/desktop/resources/release-public-key.pem")"
+if command -v openssl >/dev/null 2>&1 && openssl version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9])\.'; then
+	openssl genpkey -algorithm Ed25519 -out "$work/sign-key.pem" 2>/dev/null
+	test_pin="$(openssl pkey -in "$work/sign-key.pem" -pubout 2>/dev/null | sed -n '2p')"
+else
+	test_pin="$(python3 -I - "$work/sign-key.pem" <<'PYTHON'
+import pathlib, sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
+key = Ed25519PrivateKey.generate()
+pathlib.Path(sys.argv[1]).write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+pub_lines = key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode("ascii").strip().splitlines()
+print(pub_lines[1])
+PYTHON
+)"
+fi
+export GOAT2_PEN_SIGNING_KEY_FILE="$work/sign-key.pem"
+sign_sums() {
+	if command -v openssl >/dev/null 2>&1 && openssl version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9])\.'; then
+		openssl pkeyutl -sign -rawin -inkey "$work/sign-key.pem" -in "$1" -out "$work/tmp.sig"
+		openssl base64 -A -in "$work/tmp.sig" >"$1.sig"
+		printf '\n' >>"$1.sig"
+		rm -f "$work/tmp.sig"
+	else
+		python3 -I - "$work/sign-key.pem" "$1" "$1.sig" <<'PYTHON'
+import base64, pathlib, sys
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
+key = load_pem_private_key(pathlib.Path(sys.argv[1]).read_bytes(), password=None)
+sig = key.sign(pathlib.Path(sys.argv[2]).read_bytes())
+pathlib.Path(sys.argv[3]).write_text(base64.b64encode(sig).decode("ascii") + "\n", encoding="ascii")
+PYTHON
+	fi
+}
+patch_scratch_installer() {
+	sed "s|$prod_pin|$test_pin|g" "$1" >"$1.patched"
+	mv "$1.patched" "$1"
+	chmod 0755 "$1"
+}
+
 # Build into the scratch folder: infra/pen-relay/public is what a deploy publishes.
 mkdir -p "$work/public"
 GO="$GO" GOAT2_PEN_PUBLIC="$work/public" "$here/scripts/build.sh" 0.0.0-check "$relay" "$relay2" >/dev/null
+patch_scratch_installer "$work/public/install.sh"
 
 mkfifo "$work/relay.out"
 "$work/relaytest" -addr "127.0.0.1:$port" -public "$work/public" >"$work/relay.out" &
@@ -160,6 +201,7 @@ mkdir -p "$work/public-dev"
 port3="$(freeport)"
 relay3="http://127.0.0.1:$port3"
 GO="$GO" GOAT2_PEN_CHANNEL=dev GOAT2_PEN_PUBLIC="$work/public-dev" "$here/scripts/build.sh" 0.0.0-check "$relay3" >/dev/null
+patch_scratch_installer "$work/public-dev/install.sh"
 if GO="$GO" GOAT2_PEN_CHANNEL=dev "$here/scripts/build.sh" 0.0.0-check "$relay" >/dev/null 2>&1; then
 	echo "FAIL: build.sh built Dev into the release public folder"
 	exit 1
@@ -286,11 +328,20 @@ echo "ok: Dev and release Pen 2 keep their publications, state folders and meshe
 sums="$work/public/dl/0.0.0-check/SHA256SUMS"
 sed 's/\.gz$/Xgz/; s/^[0-9a-f]*/0000000000000000000000000000000000000000000000000000000000000000/' "$sums" >"$work/decoys"
 cat "$work/decoys" >>"$sums"
+# Unsigned tampering must fail before installation.
+if inst tampered --name tampered 2>"$work/tampered.err"; then
+	echo "FAIL: install.sh accepted tampered SHA256SUMS without re-signing"
+	exit 1
+fi
+grep -q "SHA256SUMS signature verification failed" "$work/tampered.err"
+[ ! -e "$work/tampered/.local/bin/goat2-pen" ] || { echo "FAIL: a binary was installed despite invalid signature"; exit 1; }
+sign_sums "$sums"
 inst d --name d 2>"$work/d.err" || { echo "FAIL: install.sh refused a SHA256SUMS whose extra lines name other files:"; cat "$work/d.err"; exit 1; }
 [ -x "$work/d/.local/bin/goat2-pen" ] || { echo "FAIL: install.sh installed nothing"; exit 1; }
-echo "ok: install.sh reads only the SHA256SUMS line that names its archive"
+echo "ok: install.sh verifies SHA256SUMS.sig and reads only the SHA256SUMS line that names its archive"
 
 printf '0000000000000000000000000000000000000000000000000000000000000000  goat2-pen-darwin-arm64.gz\n0000000000000000000000000000000000000000000000000000000000000000  goat2-pen-darwin-amd64.gz\n0000000000000000000000000000000000000000000000000000000000000000  goat2-pen-linux-arm64.gz\n0000000000000000000000000000000000000000000000000000000000000000  goat2-pen-linux-amd64.gz\n' >"$work/public/dl/0.0.0-check/SHA256SUMS"
+sign_sums "$work/public/dl/0.0.0-check/SHA256SUMS"
 if inst c --name c 2>"$work/c.err"; then
 	echo "FAIL: install.sh accepted a bad checksum"
 	exit 1

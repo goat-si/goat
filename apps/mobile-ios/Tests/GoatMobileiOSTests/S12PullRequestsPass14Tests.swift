@@ -17,11 +17,11 @@ final class S12PullRequestsPass14Tests: XCTestCase {
     func testPullRequestAndLinkedRowContextMenusUseTargetSubtitle() throws {
         let root = sourcesRoot()
         let listComponents = try String(
-            contentsOf: root.appendingPathComponent("Features/PullRequests/PullRequestsComponents.swift"),
+            contentsOf: root.appendingPathComponent("Features/PRs/PullRequestsComponents.swift"),
             encoding: .utf8
         )
         let linkedSheet = try String(
-            contentsOf: root.appendingPathComponent("Features/PullRequests/ThreadPullRequestsSheetView.swift"),
+            contentsOf: root.appendingPathComponent("Features/PRs/ThreadPullRequestsSheetView.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(
@@ -47,7 +47,7 @@ final class S12PullRequestsPass14Tests: XCTestCase {
             "#6528 \u{00B7} 2 of 3"
         )
         let overview = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Features/PullRequests/PullRequestOverviewContentView.swift"),
+            contentsOf: sourcesRoot().appendingPathComponent("Features/PRs/PullRequestOverviewContentView.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(overview.contains("PullRequestNumberFormatting.stackLayerPrimaryTitle(title: layer.title, headBranch: layer.headBranch)"))
@@ -105,7 +105,7 @@ final class S12PullRequestsPass14Tests: XCTestCase {
 
         let root = sourcesRoot()
         let overview = try String(
-            contentsOf: root.appendingPathComponent("Features/PullRequests/PullRequestOverviewContentView.swift"),
+            contentsOf: root.appendingPathComponent("Features/PRs/PullRequestOverviewContentView.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(overview.contains(".accessibilityLabel(PullRequestNumberFormatting.stackHeaderAccessibilityLabel("))
@@ -119,7 +119,7 @@ final class S12PullRequestsPass14Tests: XCTestCase {
         XCTAssertTrue(overview.contains("\"chevron.right\").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)"))
 
         let shared = try String(
-            contentsOf: root.appendingPathComponent("Features/PullRequests/PullRequestsSharedComponents.swift"),
+            contentsOf: root.appendingPathComponent("Features/PRs/PullRequestsSharedComponents.swift"),
             encoding: .utf8
         )
         let glyphStart = try XCTUnwrap(shared.range(of: "public struct PullRequestStatusGlyphView"))

@@ -5,6 +5,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.adaptive.AdaptiveWorkspaceInput
+import si.goat.mobile.features.adaptive.FoldAxis
+import si.goat.mobile.features.adaptive.FoldPosture
+import si.goat.mobile.features.adaptive.FoldRect
+import si.goat.mobile.features.adaptive.WindowFold
+import si.goat.mobile.features.adaptive.deriveAdaptiveWorkspacePanes
+import si.goat.mobile.features.adaptive.foldBand
 
 /** RN useAdaptiveWorkspaceCore and ColumnsAdaptiveWorkspaceLayout (features/layout/AdaptiveWorkspaceLayout.tsx). */
 class AdaptiveWorkspacePanesTest {

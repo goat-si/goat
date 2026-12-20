@@ -40,9 +40,11 @@ if hasLocalGoatClientCore {
 
 var coreExcludes: [String] = [
     "Configs",
+    "Extensions",
     "README.md",
     "Resources/Assets.xcassets",
     "Sources/AppEntry",
+    "Sources/Resources/Localizable.xcstrings",
     "SupportingFiles",
     "Tests",
     "project.yml",

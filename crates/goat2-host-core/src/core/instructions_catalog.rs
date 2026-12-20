@@ -17,7 +17,7 @@ pub fn mcp_catalog_with_options(
 ) -> Option<String> {
     let mut cell_tools: Vec<&str> = Vec::new();
     if include_code_mode && listed("code.run") {
-        cell_tools.push("`code.run` (`goat_run`)");
+        cell_tools.push("`code.run` (`goat_run`) for >=2 calls/fan-out");
     }
     if include_screen && listed("screen.run") {
         cell_tools.push("`screen.run` (`goat_screen_run`)");

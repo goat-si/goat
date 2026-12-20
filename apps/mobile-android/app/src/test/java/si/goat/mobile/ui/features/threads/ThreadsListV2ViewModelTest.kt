@@ -11,23 +11,25 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.InMemoryFleetKeyValueStore
-import si.goat.mobile.core.PendingThreadDraft
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadListItemMetadata
-import si.goat.mobile.core.ThreadListStatus
-import si.goat.mobile.core.ThreadPageCursor
-import si.goat.mobile.core.ThreadSummary
-import si.goat.mobile.core.ThreadsFilterStore
-import si.goat.mobile.core.ThreadsIndexPageRequest
-import si.goat.mobile.core.ThreadsIndexPageResult
-import si.goat.mobile.core.ThreadsListClient
-import si.goat.mobile.core.ThreadsShellMachineCounts
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.features.threads.PendingThreadDraft
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.core.models.ThreadPageCursor
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.core.storage.ThreadsFilterStore
+import si.goat.mobile.features.threads.ThreadsIndexPageRequest
+import si.goat.mobile.features.threads.ThreadsIndexPageResult
+import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.ThreadsShellMachineCounts
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.threads.list.ThreadListV2Entry
+import si.goat.mobile.features.threads.list.ThreadsViewModel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThreadsListV2ViewModelTest {

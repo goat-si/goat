@@ -18,11 +18,11 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowTrace
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.AppThemeMode
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.auth.AppThemeMode
 
 /**
- * Headless Light and Dark PNG evidence for [si.goat.mobile.ui.features.thread.ThreadHeaderBar]
+ * Headless Light and Dark PNG evidence for [si.goat.mobile.features.threads.detail.ThreadHeaderBar]
  * launched through the real app shell ([MainActivity] with preview demo fixtures):
  * - `header-plain-{light,dark}.png`: plain thread header
  * - `header-menu-open-{light,dark}.png`: header with the "Thread actions" menu panel visible

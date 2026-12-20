@@ -119,6 +119,7 @@ async fn request_fork(conn: &Connection, spec: &NativeForkSpec) -> Result<Engine
         cwd: Some(spec.target_engine.cwd.clone()),
         model: (!model.trim().is_empty()).then(|| model.clone()),
         exclude_turns: true,
+        ..Default::default()
     };
     match conn
         .request::<_, ThreadOpenResponse>(methods::THREAD_FORK, &params)

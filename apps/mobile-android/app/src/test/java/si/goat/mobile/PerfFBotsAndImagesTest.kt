@@ -42,34 +42,34 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.BotRosterEntry
-import si.goat.mobile.core.ConnectionRouteKind
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.HostMediaPayload
-import si.goat.mobile.core.LiveBotRosterFrames
-import si.goat.mobile.core.LiveGoatCoreClient
-import si.goat.mobile.core.LivePenHttp
-import si.goat.mobile.core.MessageAttachmentRef
-import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PenPhoneIdentityRecord
-import si.goat.mobile.core.PersistedPairedHost
-import si.goat.mobile.core.WorkspaceSnapshot
-import si.goat.mobile.core.botPlainLine
-import si.goat.mobile.features.goatbotfull.GoatBotDelivery
-import si.goat.mobile.features.goatbotfull.GoatBotEntry
-import si.goat.mobile.features.goatbotfull.GoatBotFullSnapshot
-import si.goat.mobile.features.goatbotfull.GoatBotFullViewModel
-import si.goat.mobile.features.goatbotfull.GoatBotProposal
-import si.goat.mobile.features.goatbotfull.GoatBotProposalStatus
-import si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService
-import si.goat.mobile.features.media.MediaDiskLruCache
-import si.goat.mobile.features.media.UnifiedMediaCache
-import si.goat.mobile.features.media.botAvatarBitmapCacheKey
-import si.goat.mobile.features.media.decodeBoundedAndroidBitmapFromFile
+import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.HostMediaPayload
+import si.goat.mobile.features.bots.LiveBotRosterFrames
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.ffi.LivePenHttp
+import si.goat.mobile.core.media.MessageAttachmentRef
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.bots.botPlainLine
+import si.goat.mobile.features.bots.chat.GoatBotDelivery
+import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
+import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.GoatBotProposal
+import si.goat.mobile.features.bots.chat.GoatBotProposalStatus
+import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
+import si.goat.mobile.features.media.studio.MediaDiskLruCache
+import si.goat.mobile.features.media.studio.UnifiedMediaCache
+import si.goat.mobile.features.media.studio.botAvatarBitmapCacheKey
+import si.goat.mobile.features.media.studio.decodeBoundedAndroidBitmapFromFile
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.media.DecodedMedia
@@ -79,8 +79,8 @@ import si.goat.mobile.features.richcontent.media.MessageAttachmentList
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
 import si.goat.mobile.features.richcontent.media.loadAndDecodeMedia
 import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.features.wave11f.decodeBase64Strict
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.liveview.overlay.decodeBase64Strict
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Duration
@@ -171,7 +171,7 @@ class PerfFBotsAndImagesTest {
         val streamingSnap2 = streamingSnap1.copy(
             entries = seedEntries + GoatBotEntry.Bot("streaming-thr-1", "Hello world", nowMs + 200L),
         )
-        val streamSvc = object : si.goat.mobile.features.goatbotfull.GoatBotFullService by PreviewGoatBotFullService(streamingSnap1) {
+        val streamSvc = object : si.goat.mobile.features.bots.chat.GoatBotFullService by PreviewGoatBotFullService(streamingSnap1) {
             var current = streamingSnap1
             override suspend fun loadSnapshot() = M4CResult.Success(current)
             override suspend fun refreshFromLocalState() = M4CResult.Success(current)
@@ -194,7 +194,7 @@ class PerfFBotsAndImagesTest {
             streamVm.transcriptState.value,
         )
 
-        val chatSrc = mainSource("features/goatbotfull/GoatBotChatScreen.kt")
+        val chatSrc = mainSource("features/bots/chat/GoatBotChatScreen.kt")
         assertFalse(
             "GoatBotTranscript must not take the entire GoatBotFullUiState (leaks composer/streaming/nowMillis)",
             Regex("""private\s+fun\s+GoatBotTranscript\s*\([^)]*\bstate:\s*GoatBotFullUiState\b""").containsMatchIn(chatSrc),
@@ -400,7 +400,7 @@ class PerfFBotsAndImagesTest {
         assertEquals(50, workspace.value.bots.size)
         assertEquals(1, emissions.get())
 
-        val rosterSrc = mainSource("core/LiveBotRoster.kt")
+        val rosterSrc = mainSource("features/bots/LiveBotRoster.kt")
         assertTrue(
             "LiveBotRoster.botRoster must use SharingStarted.WhileSubscribed",
             rosterSrc.contains("SharingStarted.WhileSubscribed"),
@@ -418,14 +418,14 @@ class PerfFBotsAndImagesTest {
         assertEquals("Quoted line", botPlainLine("> Quoted line"))
         assertEquals("Item one", botPlainLine("- Item one"))
 
-        val modelsSrc = mainSource("core/BotRosterModels.kt")
+        val modelsSrc = mainSource("features/bots/BotRosterModels.kt")
         val botPlainBody = modelsSrc.substringAfter("fun botPlainLine(").substringBefore("fun generatedBotName(")
         assertFalse(
             "botPlainLine must hoist all 5 Regex instances instead of compiling Regex(...) per call",
             botPlainBody.contains("Regex("),
         )
 
-        val botsScreenSrc = mainSource("ui/features/bots/BotsScreen.kt")
+        val botsScreenSrc = mainSource("features/bots/tab/BotsScreen.kt")
         assertTrue(
             "BotsScreen must virtualize roster with LazyColumn",
             botsScreenSrc.contains("LazyColumn("),
@@ -439,9 +439,9 @@ class PerfFBotsAndImagesTest {
     @Test
     fun perfF_5_noSyncMainThreadBitmapFactoryOnPreviewBrowserOrLibrary() {
         val files = listOf(
-            "features/devicepreview/DevicePreviewFrame.kt",
-            "features/remotebrowser/RemoteBrowserScreen.kt",
-            "ui/features/library/BotLibrary.kt",
+            "features/liveview/devicepreview/DevicePreviewFrame.kt",
+            "features/liveview/remotebrowser/RemoteBrowserScreen.kt",
+            "features/library/memory/BotLibrary.kt",
         )
         val syncDecodeInRemember = Regex("""remember\s*\([^)]*\)\s*\{[^}]*BitmapFactory\.decodeByteArray""", RegexOption.DOT_MATCHES_ALL)
         for (path in files) {
@@ -534,7 +534,7 @@ class PerfFBotsAndImagesTest {
         val smallKey = botAvatarBitmapCacheKey("env-1", "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png", 64)
         val largeKey = botAvatarBitmapCacheKey("env-1", "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png", 192)
         assertFalse("Small and large avatar sizes must not share one L1 cache key", smallKey == largeKey)
-        val sheetSrc = mainSource("features/goatbotfull/GoatBotHomeSheet.kt")
+        val sheetSrc = mainSource("features/bots/chat/GoatBotHomeSheet.kt")
         assertTrue(
             "GoatBotFaceMark must scope cache key by loader identity (not FunctionReference.hashCode)",
             sheetSrc.contains("System.identityHashCode(loadAvatarImage)"),
@@ -549,7 +549,7 @@ class PerfFBotsAndImagesTest {
         )
 
         // Verify LivePenHttp.fetchToFile writes directly into the destination sink file with zero temp-file double I/O.
-        val penHttpSrc = mainSource("core/LivePenHttp.kt")
+        val penHttpSrc = mainSource("core/ffi/LivePenHttp.kt")
         assertTrue(
             "LivePenHttp must support direct fetchToFile without temp-file double I/O",
             penHttpSrc.contains("fun fetchToFile("),
@@ -610,7 +610,7 @@ class PerfFBotsAndImagesTest {
 
     @Test
     fun perfF_7_mediaStudioDrawPhaseShimmerAndOnStopPollPause() {
-        val tilesSrc = mainSource("features/media/MediaStudioTiles.kt")
+        val tilesSrc = mainSource("features/media/studio/MediaStudioTiles.kt")
         assertTrue(
             "MediaStudioTiles shimmer must read animated alpha in draw phase (drawBehind / graphicsLayer)",
             tilesSrc.contains("drawBehind"),
@@ -620,7 +620,7 @@ class PerfFBotsAndImagesTest {
             tilesSrc.contains("private fun rememberShimmerAlpha(): Float"),
         )
 
-        val screenSrc = mainSource("features/media/MediaStudioScreen.kt")
+        val screenSrc = mainSource("features/media/studio/MediaStudioScreen.kt")
         assertTrue(
             "MediaStudioScreen polling must pause on ON_STOP via repeatOnLifecycle(Lifecycle.State.STARTED)",
             screenSrc.contains("repeatOnLifecycle(Lifecycle.State.STARTED)"),
@@ -629,7 +629,7 @@ class PerfFBotsAndImagesTest {
 
     @Test
     fun perfF_8_decodeBase64StrictHoistsLookupTable() {
-        val waveSrc = mainSource("features/wave11f/LiveWave11FServices.kt")
+        val waveSrc = mainSource("features/liveview/overlay/LiveWave11FServices.kt")
         val fnBody = waveSrc.substringAfter("fun decodeBase64Strict(").substringBefore("private class LiveWave11FThreadServices")
         assertFalse(
             "decodeBase64Strict must not allocate IntArray(128) on every preview frame",

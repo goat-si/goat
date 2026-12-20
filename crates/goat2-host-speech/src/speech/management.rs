@@ -179,6 +179,9 @@ impl SpeechService {
         source: Arc<dyn ModelByteSource>,
     ) -> Result<(), &'static str> {
         let model = self.model(id).ok_or("unknown_model")?;
+        if !model.compatible_with_engine(super::worker::native::ENGINE_VERSION) {
+            return Err("engine_upgrade_required");
+        }
         if self.is_shutting_down() {
             return Err("speech_busy");
         }

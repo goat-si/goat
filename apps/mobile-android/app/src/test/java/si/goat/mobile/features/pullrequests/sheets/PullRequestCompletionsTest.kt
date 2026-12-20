@@ -11,12 +11,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestActor
-import si.goat.mobile.features.pullrequests.data.PullRequestFilterOptionKind
-import si.goat.mobile.features.pullrequests.data.PullRequestFilterOptions
-import si.goat.mobile.features.pullrequests.data.PullRequestFilterOptionsInput
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestActor
+import si.goat.mobile.features.prs.data.PullRequestFilterOptionKind
+import si.goat.mobile.features.prs.data.PullRequestFilterOptions
+import si.goat.mobile.features.prs.data.PullRequestFilterOptionsInput
+import si.goat.mobile.features.prs.sheets.PullRequestMentionTrigger
+import si.goat.mobile.features.prs.sheets.PullRequestMentionsStateHolder
+import si.goat.mobile.features.prs.sheets.detectPullRequestMentionTrigger
+import si.goat.mobile.features.prs.sheets.insertPullRequestMention
+import si.goat.mobile.features.prs.sheets.narrowPullRequestMentions
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestCompletionsTest {

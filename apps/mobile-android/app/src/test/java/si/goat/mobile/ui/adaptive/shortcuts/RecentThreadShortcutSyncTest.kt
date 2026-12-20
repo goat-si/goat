@@ -7,6 +7,13 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.adaptive.shortcuts.LauncherShortcutAction
+import si.goat.mobile.features.adaptive.shortcuts.LauncherShortcutPublisher
+import si.goat.mobile.features.adaptive.shortcuts.LauncherShortcutSyncState
+import si.goat.mobile.features.adaptive.shortcuts.NEW_TASK_SHORTCUT_ID
+import si.goat.mobile.features.adaptive.shortcuts.RecentThreadShortcut
+import si.goat.mobile.features.adaptive.shortcuts.RecentThreadShortcutStore
+import si.goat.mobile.features.adaptive.shortcuts.RecentThreadShortcutSync
 
 /**
  * Pure JVM tests for [RecentThreadShortcutSync] mirroring

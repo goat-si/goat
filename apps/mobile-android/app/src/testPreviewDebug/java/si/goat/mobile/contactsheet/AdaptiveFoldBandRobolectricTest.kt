@@ -11,11 +11,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.ui.adaptive.FoldAxis
-import si.goat.mobile.ui.adaptive.FoldRect
-import si.goat.mobile.ui.adaptive.WindowFold
-import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.adaptive.FoldAxis
+import si.goat.mobile.features.adaptive.FoldRect
+import si.goat.mobile.features.adaptive.WindowFold
+import si.goat.mobile.navigation.WorkspaceTab
 
 /**
  * Pass-4 N5-108: a separating horizontal fold keeps the workspace in one half on compact and split windows, its

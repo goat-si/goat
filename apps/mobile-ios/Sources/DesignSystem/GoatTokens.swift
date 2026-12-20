@@ -178,9 +178,67 @@ public struct GoatColorPalette: Sendable, Equatable {
         colorScheme == .dark ? .dark : .light
     }
 
+    /// True for dark color palettes (obsidian floor luminance `< 0.2`), covering both base `.dark`
+    /// and all 6 curated dark palettes (`GoatThemePaletteID.*.darkPalette`).
+    public var isDark: Bool {
+        screen.relativeLuminance < 0.2
+    }
+
     /// Hairline divider: the border at 70% (RN `--color-border-subtle`), for real boundaries only (`PHIL-01`).
     public var hairlineColor: Color {
         border.color.opacity(0.7)
+    }
+
+    /// Opaque WCAG 2.2 AA (`>= 4.5:1`) foreground & surface colors for Pull Request status badges
+    /// across all 6 curated light/dark palettes and base `.light`/`.dark` (`P0-16`).
+    public func prStatusBadgeColors(
+        state: PrState,
+        isDraft: Bool
+    ) -> (foreground: GoatHexColor, background: GoatHexColor) {
+        let effectiveDraft = state == .draft || (state == .open && isDraft)
+        if isDark {
+            if effectiveDraft {
+                return (foreground: GoatHexColor(hex: 0xBCC2CF), background: GoatHexColor(hex: 0x23262D))
+            }
+            switch state {
+            case .merged:
+                return (foreground: prMerged, background: GoatHexColor(hex: 0x27213A))
+            case .closed:
+                return (foreground: prClosed, background: GoatHexColor(hex: 0x3A1E22))
+            case .draft:
+                return (foreground: GoatHexColor(hex: 0xBCC2CF), background: GoatHexColor(hex: 0x23262D))
+            case .open:
+                return (foreground: prOpen, background: GoatHexColor(hex: 0x132A22))
+            }
+        } else {
+            if effectiveDraft {
+                return (foreground: prDraft, background: GoatHexColor(hex: 0xEBEEF2))
+            }
+            switch state {
+            case .merged:
+                return (foreground: prMerged, background: GoatHexColor(hex: 0xF1ECFA))
+            case .closed:
+                return (foreground: prClosed, background: GoatHexColor(hex: 0xFBECEF))
+            case .draft:
+                return (foreground: prDraft, background: GoatHexColor(hex: 0xEBEEF2))
+            case .open:
+                return (foreground: prOpen, background: GoatHexColor(hex: 0xE6F5EE))
+            }
+        }
+    }
+
+    /// Opaque WCAG 2.2 AA (`>= 4.5:1`) background fill for a Pull Request label pill.
+    /// Applies a subtle 12% opaque blend of `dotHex` over `groupedCard` when contrast stays `>= 4.5:1`,
+    /// otherwise falls back cleanly to `groupedCard`.
+    public func prLabelBadgeBackground(dotHex: GoatHexColor?) -> GoatHexColor {
+        guard let dotHex else { return groupedCard }
+        let alpha = isDark ? 0.10 : 0.12
+        let inv = 1.0 - alpha
+        let r = UInt8(min(255, max(0, Int((Double(dotHex.red) * alpha + Double(groupedCard.red) * inv).rounded()))))
+        let g = UInt8(min(255, max(0, Int((Double(dotHex.green) * alpha + Double(groupedCard.green) * inv).rounded()))))
+        let b = UInt8(min(255, max(0, Int((Double(dotHex.blue) * alpha + Double(groupedCard.blue) * inv).rounded()))))
+        let blended = GoatHexColor(red: r, green: g, blue: b)
+        return foreground.contrastRatio(against: blended) >= 4.5 ? blended : groupedCard
     }
 }
 
@@ -229,14 +287,29 @@ public enum GoatTokens {
     }
 
     public enum Typography {
-        public static let headerTitle = Font.system(size: 18, weight: .semibold, design: .default)
-        public static let sectionTitle = Font.system(size: 15, weight: .semibold, design: .default)
-        public static let rowTitle = Font.system(size: 16, weight: .medium, design: .default)
-        public static let body = Font.system(size: 15, weight: .regular, design: .default)
-        public static let caption = Font.system(size: 13, weight: .regular, design: .default)
-        public static let badge = Font.system(size: 12, weight: .semibold, design: .default)
-        public static let pill = Font.system(size: 13, weight: .medium, design: .default)
-        public static let mono = Font.system(size: 13, weight: .regular, design: .monospaced)
+        public static let headerTitle = Font.system(.headline, design: .default, weight: .semibold)
+        public static let sectionTitle = Font.system(.subheadline, design: .default, weight: .semibold)
+        public static let rowTitle = Font.system(.callout, design: .default, weight: .medium)
+        public static let body = Font.system(.subheadline, design: .default, weight: .regular)
+        public static let caption = Font.system(.footnote, design: .default, weight: .regular)
+        public static let badge = Font.system(.caption, design: .default, weight: .semibold)
+        public static let pill = Font.system(.footnote, design: .default, weight: .medium)
+        public static let mono = Font.system(.footnote, design: .monospaced, weight: .regular)
+
+        /// Dynamic Type-safe role resolver clamped strictly to `>= 12pt` (`INV-07`) with Korean `>= 600` emphasis.
+        public static func font(
+            for role: GoatTypographyRole,
+            dynamicTypeSize: DynamicTypeSize,
+            locale: Locale = GoatL10n.activeLocale,
+            isEmphasized: Bool = false
+        ) -> Font {
+            GoatTypography.font(
+                for: role,
+                dynamicTypeSize: dynamicTypeSize,
+                locale: locale,
+                isEmphasized: isEmphasized
+            )
+        }
     }
 }
 

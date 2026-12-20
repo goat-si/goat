@@ -285,3 +285,226 @@ fn editing_reservation_blocks_dispatch_and_fifo_followers_until_committed_or_can
     assert_eq!(dispatched[0].entry_id, "e1");
     assert_eq!(dispatched[0].payload_json, "{\"text\":\"v2\"}");
 }
+
+#[test]
+fn take_ready_reaps_40s_in_flight_lease_and_older_gen_and_filters_retry_deadlines_by_fifo_head() {
+    let mut engine = OutboxDeliveryEngine::default();
+    engine
+        .enqueue(
+            req(
+                "e1",
+                "req-1",
+                "env-1",
+                "scope-a",
+                OutboxEntryKind::ThreadMessage,
+                "first",
+            ),
+            1_000,
+        )
+        .unwrap();
+
+    // Dispatch on gen 1 at t=1_000.
+    let d1 = engine
+        .take_ready_for_dispatch("env-1", 1, 1_000, 4)
+        .unwrap();
+    assert_eq!(d1.len(), 1);
+    assert_eq!(d1[0].attempt_count, 1);
+
+    // Before 40s lease expiry (t=40_999), entry remains InFlight and is not re-dispatched.
+    assert!(
+        engine
+            .take_ready_for_dispatch("env-1", 1, 40_999, 4)
+            .unwrap()
+            .is_empty()
+    );
+
+    // At t=41_000 (40s elapsed), lease reaper reconciles & re-dispatches e1 cleanly.
+    let d2 = engine
+        .take_ready_for_dispatch("env-1", 1, 41_000, 4)
+        .unwrap();
+    assert_eq!(d2.len(), 1);
+    assert_eq!(d2[0].entry_id, "e1");
+    assert_eq!(d2[0].attempt_count, 2);
+
+    // Advancing directly to gen 2 inside take_ready_for_dispatch reconciles gen-1 InFlight entry.
+    let d3 = engine
+        .take_ready_for_dispatch("env-1", 2, 41_100, 4)
+        .unwrap();
+    assert_eq!(d3.len(), 1);
+    assert_eq!(d3[0].entry_id, "e1");
+    assert_eq!(d3[0].attempt_count, 3);
+    assert_eq!(d3[0].in_flight_socket_generation, Some(2));
+
+    // Next retry deadline must ignore non-head-of-line and is_editing entries.
+    let mut fifo = OutboxDeliveryEngine::default();
+    fifo.enqueue(
+        req(
+            "head-edit",
+            "req-he",
+            "env-1",
+            "scope-1",
+            OutboxEntryKind::ThreadMessage,
+            "editing head",
+        ),
+        1_000,
+    )
+    .unwrap();
+    fifo.enqueue(
+        req(
+            "behind-retry",
+            "req-br",
+            "env-1",
+            "scope-1",
+            OutboxEntryKind::ThreadMessage,
+            "behind",
+        ),
+        1_010,
+    )
+    .unwrap();
+    // Simulate head-of-line InFlight blocking behind-retry, plus another scope with a real retry.
+    let mut head_in_flight = OutboxDeliveryEngine::default();
+    head_in_flight
+        .enqueue(
+            req(
+                "s1-e1",
+                "req-s1-1",
+                "env-1",
+                "scope-1",
+                OutboxEntryKind::ThreadMessage,
+                "first",
+            ),
+            1_000,
+        )
+        .unwrap();
+    head_in_flight
+        .take_ready_for_dispatch("env-1", 1, 1_100, 4)
+        .unwrap();
+    head_in_flight
+        .record_transient_failure("req-s1-1", 1, "temp".into(), 1_200)
+        .unwrap();
+    // Now s1-e1 is RetryScheduled at 2_200; enqueue s1-e0? Wait: test with a snapshot or
+    // editing head on scope-2 and head-of-line RetryScheduled on scope-3.
+    let mut snap = head_in_flight.to_snapshot();
+    // Prepend an earlier sequence_order Queued+editing entry ahead of s1-e1 in scope-1.
+    let mut blocker = snap.entries[0].clone();
+    blocker.entry_id = "s1-blocker".into();
+    blocker.client_request_id = "req-s1-blocker".into();
+    blocker.status = OutboxEntryStatus::Queued;
+    blocker.attempt_count = 0;
+    blocker.lifetime_attempts = 0;
+    blocker.next_retry_at_ms = None;
+    blocker.sequence_order = 0;
+    snap.entries.insert(0, blocker);
+    let (mut restored, _) =
+        OutboxDeliveryEngine::from_snapshot(snap, crate::outbox_delivery::RetryPolicy::default())
+            .unwrap();
+    // Reserve the head entry for editing; s1-e1 behind it is RetryScheduled at 2_200.
+    restored
+        .begin_editing_entry("s1-blocker", "env-1", "scope-1", 1_300)
+        .unwrap();
+    assert_eq!(restored.next_retry_deadline_ms(Some("env-1")), None);
+
+    // Another scope with a head-of-line non-editing RetryScheduled entry still reports its deadline.
+    restored
+        .enqueue(
+            req(
+                "s2-e1",
+                "req-s2-1",
+                "env-1",
+                "scope-2",
+                OutboxEntryKind::ThreadMessage,
+                "scope 2 msg",
+            ),
+            1_310,
+        )
+        .unwrap();
+    restored
+        .take_ready_for_dispatch("env-1", 1, 1_320, 4)
+        .unwrap();
+    restored
+        .record_transient_failure("req-s2-1", 1, "temp".into(), 1_400)
+        .unwrap();
+    assert_eq!(restored.next_retry_deadline_ms(Some("env-1")), Some(2_400));
+}
+
+#[test]
+fn on_socket_disconnected_and_requeue_cancelled_in_flight_recover_and_fence_stale_gens() {
+    let mut engine = OutboxDeliveryEngine::default();
+    engine
+        .enqueue(
+            req(
+                "e1",
+                "req-1",
+                "env-1",
+                "scope-a",
+                OutboxEntryKind::ThreadMessage,
+                "hello",
+            ),
+            1_000,
+        )
+        .unwrap();
+    engine
+        .enqueue(
+            req(
+                "e2",
+                "req-2",
+                "env-1",
+                "scope-b",
+                OutboxEntryKind::ThreadMessage,
+                "world",
+            ),
+            1_010,
+        )
+        .unwrap();
+
+    let dispatched = engine
+        .take_ready_for_dispatch("env-1", 1, 1_100, 4)
+        .unwrap();
+    assert_eq!(dispatched.len(), 2);
+
+    // Local cancellation of e1 moves ONLY e1 back to RetryScheduled (ready at now_ms).
+    let requeued = engine
+        .requeue_cancelled_in_flight("req-1", 1, 1_150)
+        .unwrap();
+    assert_eq!(requeued.status, OutboxEntryStatus::RetryScheduled);
+    assert_eq!(requeued.next_retry_at_ms, Some(1_150));
+    assert_eq!(requeued.in_flight_socket_generation, None);
+    assert_eq!(
+        requeued.wait_reason,
+        Some(crate::outbox_delivery::OutboxWaitReason::DeliveryUncertain)
+    );
+    assert_eq!(
+        engine.get_entry("e2").unwrap().status,
+        OutboxEntryStatus::InFlight
+    );
+
+    // Disconnecting gen 1 moves remaining InFlight e2 -> RetryScheduled so it can be cancelled or retried.
+    let disconnected = engine.on_socket_disconnected("env-1", 1, 1_200).unwrap();
+    assert_eq!(disconnected.len(), 1);
+    assert_eq!(disconnected[0].entry_id, "e2");
+    assert_eq!(disconnected[0].status, OutboxEntryStatus::RetryScheduled);
+    assert_eq!(disconnected[0].next_retry_at_ms, Some(1_200));
+
+    // User can now cancel e2 cleanly while offline (retiring its attempted client_request_id).
+    engine.cancel_entry("e2", 1_210).unwrap();
+
+    // Re-dispatch e1 on gen 2, then ensure stale gen-1 disconnect and gen-1 requeue are ignored.
+    let d2 = engine
+        .take_ready_for_dispatch("env-1", 2, 1_300, 4)
+        .unwrap();
+    assert_eq!(d2.len(), 1);
+    assert_eq!(d2[0].entry_id, "e1");
+    assert_eq!(d2[0].in_flight_socket_generation, Some(2));
+
+    assert!(
+        engine
+            .on_socket_disconnected("env-1", 1, 1_310)
+            .unwrap()
+            .is_empty()
+    );
+    let stale_requeue = engine
+        .requeue_cancelled_in_flight("req-1", 1, 1_320)
+        .unwrap();
+    assert_eq!(stale_requeue.status, OutboxEntryStatus::InFlight);
+    assert_eq!(stale_requeue.in_flight_socket_generation, Some(2));
+}

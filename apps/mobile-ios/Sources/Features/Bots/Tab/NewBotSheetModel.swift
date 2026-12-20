@@ -1,0 +1,163 @@
+import Foundation
+import Observation
+
+/// Create-sheet state from MobileBotProfileSheet.tsx and MobileBotCreationForm.tsx.
+@Observable
+@MainActor
+public final class NewBotSheetModel: Identifiable {
+    public struct MachineChoice: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+
+    public let id: String
+    public let openedOnMachineID: String
+    public var machineID: String
+    public var machineName: String
+    public var onlineMachines: [MachineChoice]
+    public var name: String
+    public var purpose: String
+    public var shapeIndex: Int
+    public var colorHex: String
+    public var moreOpen: Bool
+    public var choosingMachine = false
+    public var busy = false
+    public var errorText: String?
+    /// RN `manage.canCreate` (MobileBotCreationForm.tsx:47): false while the client has no create-bot call, so
+    /// Create stays disabled instead of failing after the tap.
+    public let canCreate: Bool
+    public private(set) var nameTyped = false
+    public private(set) var nameChecked = false
+    private var inFlight: Task<BotCreateResult, any Error>?
+
+    public init(
+        openedOnMachineID: String,
+        machineName: String,
+        onlineMachines: [MachineChoice],
+        takenNames: [String],
+        seed: String = "new-bot",
+        moreOpen: Bool = false,
+        canCreate: Bool = true
+    ) {
+        self.id = openedOnMachineID
+        self.openedOnMachineID = openedOnMachineID
+        self.machineID = openedOnMachineID
+        self.machineName = machineName
+        self.onlineMachines = onlineMachines
+        self.name = NewBotNaming.generatedName(taken: takenNames)
+        self.purpose = ""
+        let face = BotFaceContractBridge.deriveBotFace(botID: seed)
+        self.shapeIndex = face.shapeIndex
+        self.colorHex = face.colorHex
+        self.moreOpen = moreOpen
+        self.canCreate = canCreate
+    }
+
+    public var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var nameMissing: Bool {
+        trimmedName.isEmpty && nameChecked
+    }
+
+    public var machinePickerEnabled: Bool {
+        onlineMachines.count >= 2 && !busy
+    }
+
+    public var unavailableReason: String? {
+        guard !machineID.isEmpty else { return nil }
+        if onlineMachines.contains(where: { $0.id == machineID }) { return nil }
+        let label = machineName.isEmpty ? "its computer" : machineName
+        return "Unavailable while " + label + " is offline"
+    }
+
+    public var noTargetNotice: String? {
+        guard machineID.isEmpty else { return nil }
+        let label = machineName.isEmpty ? "this computer" : machineName
+        return "Bots on " + label + " are created from a computer, or pair this phone with it."
+    }
+
+    public var canSubmit: Bool {
+        canCreate && !busy && !trimmedName.isEmpty && !machineID.isEmpty && unavailableReason == nil
+    }
+
+    public var createLabel: String {
+        busy ? "Creating…" : "Create"
+    }
+
+    public var preset: BotFacePreset {
+        let index = min(max(shapeIndex, 0), max(BotFacePresets.shapes.count - 1, 0))
+        return BotFacePresets.shapes[index]
+    }
+
+    public func noteNameChange(_ next: String) {
+        name = String(next.prefix(64))
+        nameTyped = true
+    }
+
+    public func noteNameBlur() {
+        if nameTyped { nameChecked = true }
+    }
+
+    public func notePurpose(_ next: String) {
+        purpose = String(next.prefix(4000))
+    }
+
+    public func selectShape(_ index: Int) {
+        guard BotFacePresets.shapes.indices.contains(index) else { return }
+        shapeIndex = index
+    }
+
+    public func shuffle(seed: String) {
+        let face = BotFaceContractBridge.deriveBotFace(botID: seed)
+        shapeIndex = face.shapeIndex
+        colorHex = face.colorHex
+    }
+
+    public func selectMachine(_ choice: MachineChoice) {
+        machineID = choice.id
+        machineName = choice.name
+        choosingMachine = false
+    }
+
+    public func submit(
+        using create: @escaping (NewBotRequest) async throws -> BotCreateResult
+    ) async -> Result<BotCreateResult, any Error>? {
+        if trimmedName.isEmpty {
+            nameChecked = true
+            return nil
+        }
+        guard canSubmit else { return nil }
+        if let inFlight {
+            do { return .success(try await inFlight.value) }
+            catch { return .failure(error) }
+        }
+        let request = NewBotRequest(
+            machineID: machineID,
+            name: trimmedName,
+            purpose: purpose.trimmingCharacters(in: .whitespacesAndNewlines),
+            shapeID: preset.id,
+            colorHex: nil
+        )
+        busy = true
+        errorText = nil
+        let task = Task { try await create(request) }
+        inFlight = task
+        do {
+            let result = try await task.value
+            inFlight = nil
+            busy = false
+            return .success(result)
+        } catch {
+            inFlight = nil
+            busy = false
+            errorText = error.localizedDescription
+            return .failure(error)
+        }
+    }
+}
