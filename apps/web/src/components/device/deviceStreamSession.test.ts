@@ -107,7 +107,7 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
     const drawImage = vi.fn();
     const getContextSpy = vi
       .spyOn(HTMLCanvasElement.prototype, "getContext")
-      .mockReturnValue({ drawImage } as unknown as GPUCanvasContext);
+      .mockReturnValue({ drawImage } as unknown as RenderingContext);
 
     const registry = AtomRegistry.make();
     const viewId = "view-reclaim-test";
@@ -165,7 +165,7 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
 
     const getContextSpy = vi
       .spyOn(HTMLCanvasElement.prototype, "getContext")
-      .mockReturnValue({ drawImage: vi.fn() } as unknown as GPUCanvasContext);
+      .mockReturnValue({ drawImage: vi.fn() } as unknown as RenderingContext);
 
     const access = {
       httpBase: "http://127.0.0.1:49201/api/device-hub",
@@ -287,7 +287,7 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
 
     const getContextSpy = vi
       .spyOn(HTMLCanvasElement.prototype, "getContext")
-      .mockReturnValue({ drawImage: vi.fn() } as unknown as GPUCanvasContext);
+      .mockReturnValue({ drawImage: vi.fn() } as unknown as RenderingContext);
 
     const envId = EnvironmentId.make("goat2-local");
     const registry = AtomRegistry.make();
@@ -449,7 +449,7 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
 
     const getContextSpy = vi
       .spyOn(HTMLCanvasElement.prototype, "getContext")
-      .mockReturnValue({ drawImage: vi.fn() } as unknown as GPUCanvasContext);
+      .mockReturnValue({ drawImage: vi.fn() } as unknown as RenderingContext);
 
     try {
       const registry = AtomRegistry.make();
@@ -674,7 +674,7 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
     });
     const getContextSpy = vi
       .spyOn(HTMLCanvasElement.prototype, "getContext")
-      .mockReturnValue({ drawImage: vi.fn() } as unknown as GPUCanvasContext);
+      .mockReturnValue({ drawImage: vi.fn() } as unknown as RenderingContext);
 
     try {
       const registry = AtomRegistry.make();
@@ -766,7 +766,7 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
 
     const getContextSpy = vi
       .spyOn(HTMLCanvasElement.prototype, "getContext")
-      .mockReturnValue({ drawImage: vi.fn() } as unknown as GPUCanvasContext);
+      .mockReturnValue({ drawImage: vi.fn() } as unknown as RenderingContext);
 
     try {
       const envId = EnvironmentId.make("goat2-local");
@@ -850,7 +850,7 @@ describe("deviceStreamSessionAtom secure screen (M13)", () => {
     const drawImage = vi.fn();
     const getContextSpy = vi
       .spyOn(HTMLCanvasElement.prototype, "getContext")
-      .mockReturnValue({ drawImage } as unknown as GPUCanvasContext);
+      .mockReturnValue({ drawImage } as unknown as RenderingContext);
     try {
       const registry = AtomRegistry.make();
       const atom = deviceStreamSessionAtom({

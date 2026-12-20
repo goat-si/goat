@@ -89,14 +89,13 @@ async fn handle(req: Request<hyper::body::Incoming>) -> Result<Response<Full<Byt
 /// A loopback HTTPS server; returns its address and the CA that signed it.
 async fn server() -> (SocketAddr, CertificateDer<'static>) {
     let (ca, cert, key) = test_pki();
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(vec![cert], key)
-    .unwrap();
+    let mut config =
+        rustls::ServerConfig::builder_with_provider(goat2_pen_relay::serve::tls::provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

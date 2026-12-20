@@ -145,13 +145,14 @@ fn rustls_client_config() -> Result<std::sync::Arc<rustls::ClientConfig>, HttpsE
     TLS.get_or_init(|| {
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| HttpsError::Tls(e.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        #[allow(deprecated)]
+        // rustls 0.23.48+ deprecates ring::default_provider for lack of PQ; GOAT 2 pins ring.
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| HttpsError::Tls(e.to_string()))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         Ok(std::sync::Arc::new(config))
     })
     .clone()

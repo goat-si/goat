@@ -281,13 +281,14 @@ fn relay_connector() -> Result<Connector, PenClientError> {
 fn rustls_config(
     roots: rustls::RootCertStore,
 ) -> Result<Arc<rustls::ClientConfig>, PenClientError> {
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| PenClientError::Transport(format!("rustls versions: {e}")))?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    #[allow(deprecated)]
+    // rustls 0.23.48+ deprecates ring::default_provider for lack of PQ; GOAT 2 pins ring.
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| PenClientError::Transport(format!("rustls versions: {e}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     Ok(Arc::new(config))
 }
 
@@ -2813,18 +2814,19 @@ mod recovery_tests {
             let keys =
                 rcgen::generate_simple_self_signed(vec![name.to_owned()]).expect("certificate");
             let cert = keys.cert.der().clone();
-            let server = rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .expect("versions")
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![cert.clone()],
-                rustls::pki_types::PrivatePkcs8KeyDer::from(keys.signing_key.serialize_der())
-                    .into(),
-            )
-            .expect("server config");
+            #[allow(deprecated)]
+            // rustls 0.23.48+ deprecates ring::default_provider for lack of PQ; GOAT 2 pins ring.
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let server = rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("versions")
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.clone()],
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(keys.signing_key.serialize_der())
+                        .into(),
+                )
+                .expect("server config");
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
             let url = format!(
                 "wss://{}/v1/client/test",
