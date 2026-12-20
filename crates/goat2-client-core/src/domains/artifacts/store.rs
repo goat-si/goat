@@ -162,7 +162,7 @@ impl ArtifactStore {
     /// Monotonically increasing invalidation epoch for `environment_id` (starts at `0`).
     pub fn epoch_for_environment(&self, environment_id: &str) -> i64 {
         self.envs
-            .get(environment_id)
+            .get(environment_id.trim())
             .map(|state| state.epoch)
             .unwrap_or(0)
     }
@@ -440,7 +440,7 @@ impl ArtifactStore {
         version_id: &str,
         content_sha256: &str,
     ) -> Option<ArtifactCachedText> {
-        let state = self.envs.get_mut(environment_id)?;
+        let state = self.envs.get_mut(environment_id.trim())?;
         let key = TextCacheKey {
             artifact_id: artifact_id.to_owned(),
             version_id: version_id.to_owned(),
@@ -463,12 +463,15 @@ impl ArtifactStore {
     }
 
     pub fn get_record(&self, environment_id: &str, artifact_id: &str) -> Option<&ArtifactRecord> {
-        self.envs.get(environment_id)?.records.get(artifact_id)
+        self.envs
+            .get(environment_id.trim())?
+            .records
+            .get(artifact_id)
     }
 
     pub fn get_detail(&self, environment_id: &str, artifact_id: &str) -> Option<&ArtifactDetail> {
         self.envs
-            .get(environment_id)?
+            .get(environment_id.trim())?
             .details
             .get(artifact_id)
             .map(|entry| &entry.detail)
@@ -531,10 +534,11 @@ impl ArtifactStore {
         environment_id: &str,
         filter: &ArtifactListFilter,
     ) -> ArtifactListProjection {
-        let Some(state) = self.envs.get(environment_id) else {
+        let env_id = environment_id.trim();
+        let Some(state) = self.envs.get(env_id) else {
             return ArtifactListProjection {
                 schema_version: ARTIFACT_ENVELOPE_SCHEMA_VERSION,
-                environment_id: environment_id.to_owned(),
+                environment_id: env_id.to_owned(),
                 epoch: 0,
                 total_count: 0,
                 pinned: Vec::new(),
@@ -552,7 +556,7 @@ impl ArtifactStore {
 
         ArtifactListProjection {
             schema_version: ARTIFACT_ENVELOPE_SCHEMA_VERSION,
-            environment_id: environment_id.to_owned(),
+            environment_id: env_id.to_owned(),
             epoch: state.epoch,
             total_count,
             pinned: groups.pinned,
@@ -621,9 +625,9 @@ impl ArtifactStore {
         client_request_id: &str,
         input: &ArtifactUpdateInput,
     ) -> Result<ArtifactWireFrame, ArtifactStoreError> {
-        validate_non_empty_field("environmentId", environment_id)?;
+        let env_id = validate_non_empty_field("environmentId", environment_id)?;
         validate_artifact_id(&input.artifact_id)?;
-        self.check_expected_version(environment_id, &input.artifact_id, input.expected_version)?;
+        self.check_expected_version(env_id, &input.artifact_id, input.expected_version)?;
         build_artifact_update_frame(req_id, client_request_id, input)
     }
 
@@ -635,9 +639,9 @@ impl ArtifactStore {
         client_request_id: &str,
         input: &ArtifactDeleteInput,
     ) -> Result<ArtifactWireFrame, ArtifactStoreError> {
-        validate_non_empty_field("environmentId", environment_id)?;
+        let env_id = validate_non_empty_field("environmentId", environment_id)?;
         validate_artifact_id(&input.artifact_id)?;
-        self.check_expected_version(environment_id, &input.artifact_id, input.expected_version)?;
+        self.check_expected_version(env_id, &input.artifact_id, input.expected_version)?;
         build_artifact_delete_frame(req_id, client_request_id, input)
     }
 
@@ -649,22 +653,23 @@ impl ArtifactStore {
         client_request_id: &str,
         input: &ArtifactRestoreInput,
     ) -> Result<ArtifactWireFrame, ArtifactStoreError> {
-        validate_non_empty_field("environmentId", environment_id)?;
+        let env_id = validate_non_empty_field("environmentId", environment_id)?;
         validate_artifact_id(&input.artifact_id)?;
-        self.check_expected_version(environment_id, &input.artifact_id, input.expected_version)?;
+        self.check_expected_version(env_id, &input.artifact_id, input.expected_version)?;
         build_artifact_restore_frame(req_id, client_request_id, input)
     }
 
     /// Returns bounded cache statistics for one environment.
     pub fn stats_for_environment(&self, environment_id: &str) -> EnvironmentCacheStats {
-        let Some(state) = self.envs.get(environment_id) else {
+        let env_id = environment_id.trim();
+        let Some(state) = self.envs.get(env_id) else {
             return EnvironmentCacheStats {
-                environment_id: environment_id.to_owned(),
+                environment_id: env_id.to_owned(),
                 ..Default::default()
             };
         };
         EnvironmentCacheStats {
-            environment_id: environment_id.to_owned(),
+            environment_id: env_id.to_owned(),
             epoch: state.epoch,
             record_count: i32::try_from(state.records.len()).unwrap_or(i32::MAX),
             detail_count: i32::try_from(state.details.len()).unwrap_or(i32::MAX),

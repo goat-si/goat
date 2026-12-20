@@ -338,20 +338,42 @@ fn expected_version_conflict_is_detected_before_wire_dispatch() {
 
     let ok_frame = store
         .build_checked_update_frame(
-            env,
+            " env-1 ",
             "req-2",
             "cr-2",
             &ArtifactUpdateInput {
-                artifact_id: rec.artifact_id,
+                artifact_id: rec.artifact_id.clone(),
                 expected_version: 3,
                 text: Some("# fresh".to_owned()),
                 old_text: None,
                 new_text: None,
             },
         )
-        .expect("matching expectedVersion succeeds");
+        .expect("matching expectedVersion succeeds with trimmed env id");
     assert_eq!(ok_frame.method, "artifact_update");
     assert!(ok_frame.phone_allowed);
+
+    // Regression (P2 #3): padded environment_id must still detect version conflicts & hit cache.
+    assert!(store.get_record(" env-1 ", &rec.artifact_id).is_some());
+    assert_eq!(
+        store.epoch_for_environment(" env-1 "),
+        store.epoch_for_environment("env-1")
+    );
+    assert!(matches!(
+        store.build_checked_update_frame(
+            " env-1 ",
+            "req-3",
+            "cr-3",
+            &ArtifactUpdateInput {
+                artifact_id: rec.artifact_id,
+                expected_version: 2,
+                text: Some("# stale padded".to_owned()),
+                old_text: None,
+                new_text: None,
+            },
+        ),
+        Err(ArtifactStoreError::VersionConflict { .. })
+    ));
 }
 
 #[test]

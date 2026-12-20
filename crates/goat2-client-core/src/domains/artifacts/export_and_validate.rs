@@ -2,13 +2,13 @@
 //! export filename/MIME resolver (`html`, `markdown`, `svg`, `mermaid`, `chart_json`, `code`).
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::routing::parse_remote_thread_id;
 
 use super::projection::{artifact_language, viewer_for};
 use super::types::{
-    ARTIFACT_ENVELOPE_SCHEMA_VERSION, ARTIFACT_MAX_CLIENT_REQUEST_ID_LEN,
+    ARTIFACT_ENVELOPE_SCHEMA_VERSION, ARTIFACT_LIST_PAGE_LIMIT, ARTIFACT_MAX_CLIENT_REQUEST_ID_LEN,
     ARTIFACT_MAX_FRAME_ID_LEN, ARTIFACT_MAX_TEXT_BYTES, ARTIFACT_MAX_TITLE_CHARS,
     ARTIFACT_READ_DEFAULT_BYTES, ARTIFACT_READ_MAX_BYTES, ArtifactExportDescriptor,
     ArtifactStoreError, ArtifactWireFrame,
@@ -196,10 +196,102 @@ pub(super) fn validate_text_size(text: &str) -> Result<(), ArtifactStoreError> {
     Ok(())
 }
 
+fn req_str<'a>(
+    obj: &'a Map<String, Value>,
+    field: &'static str,
+) -> Result<&'a str, ArtifactStoreError> {
+    obj.get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ArtifactStoreError::InvalidInput {
+            field,
+            reason: format!("missing or non-string `{field}`"),
+        })
+}
+
+fn opt_str<'a>(
+    obj: &'a Map<String, Value>,
+    field: &'static str,
+) -> Result<Option<&'a str>, ArtifactStoreError> {
+    match obj.get(field) {
+        None => Ok(None),
+        Some(v) => v
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| ArtifactStoreError::InvalidInput {
+                field,
+                reason: format!("`{field}` must be a string"),
+            }),
+    }
+}
+
+fn req_bool(obj: &Map<String, Value>, field: &'static str) -> Result<bool, ArtifactStoreError> {
+    obj.get(field)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| ArtifactStoreError::InvalidInput {
+            field,
+            reason: format!("missing or non-boolean `{field}`"),
+        })
+}
+
+fn parse_pos_i32(val: &Value, field: &'static str) -> Result<i32, ArtifactStoreError> {
+    let raw = val
+        .as_i64()
+        .ok_or_else(|| ArtifactStoreError::InvalidInput {
+            field,
+            reason: format!("`{field}` must be a positive integer"),
+        })?;
+    let v = i32::try_from(raw).map_err(|_| ArtifactStoreError::InvalidInput {
+        field,
+        reason: format!("`{field}` out of i32 range"),
+    })?;
+    validate_positive_version(field, v)
+}
+
+fn req_pos_i32(obj: &Map<String, Value>, field: &'static str) -> Result<i32, ArtifactStoreError> {
+    let val = obj
+        .get(field)
+        .ok_or_else(|| ArtifactStoreError::InvalidInput {
+            field,
+            reason: format!("missing `{field}`"),
+        })?;
+    parse_pos_i32(val, field)
+}
+
+fn opt_pos_i32(
+    obj: &Map<String, Value>,
+    field: &'static str,
+) -> Result<Option<i32>, ArtifactStoreError> {
+    obj.get(field).map(|v| parse_pos_i32(v, field)).transpose()
+}
+
+fn validate_optional_machine(obj: &Map<String, Value>) -> Result<(), ArtifactStoreError> {
+    let Some(val) = obj.get("machine") else {
+        return Ok(());
+    };
+    let m = val
+        .as_object()
+        .ok_or_else(|| ArtifactStoreError::ContractViolation {
+            code: "invalid_machine_ref".to_owned(),
+            reason: "`machine` must be a closed `{ nodeId, name }` object".to_owned(),
+        })?;
+    for key in m.keys() {
+        if !matches!(key.as_str(), "nodeId" | "name") {
+            return Err(ArtifactStoreError::ContractViolation {
+                code: "closed_frame_unknown_field".to_owned(),
+                reason: format!("`machine` rejects unknown field `{key}`"),
+            });
+        }
+    }
+    validate_frame_id("nodeId", req_str(m, "nodeId")?)?;
+    validate_frame_id("name", req_str(m, "name")?)?;
+    Ok(())
+}
+
 /// Validates a serialized closed-schema artifact WebSocket `ClientFrame` JSON string.
 ///
-/// Rejects unknown keys, `null` optional fields (`present_nonnull`), invalid ids/versions,
-/// and (when `phone_only == true`) `"machine"` pivots and `LocalUiOnly` methods.
+/// Rejects unknown keys, `null` optional fields (`present_nonnull`), missing required fields,
+/// wrong JSON types, invalid ids/versions/limits, and (when `phone_only == true`) `"machine"`
+/// pivots and `LocalUiOnly` methods.
 pub fn validate_artifact_wire_frame(
     frame_json: &str,
     phone_only: bool,
@@ -368,49 +460,95 @@ pub fn validate_artifact_wire_frame(
         });
     }
 
+    validate_optional_machine(obj)?;
+
     let client_request_id = if frame_type == "subscribe_artifacts" {
-        let sid = obj.get("subId").and_then(Value::as_str).ok_or_else(|| {
-            ArtifactStoreError::InvalidInput {
-                field: "subId",
-                reason: "missing string `subId`".to_owned(),
-            }
-        })?;
-        validate_frame_id("subId", sid)?.to_owned()
+        validate_frame_id("subId", req_str(obj, "subId")?)?.to_owned()
     } else {
-        let rid = obj.get("reqId").and_then(Value::as_str).ok_or_else(|| {
-            ArtifactStoreError::InvalidInput {
-                field: "reqId",
-                reason: "missing string `reqId`".to_owned(),
-            }
-        })?;
-        validate_frame_id("reqId", rid)?;
-        let cid = obj
-            .get("clientRequestId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ArtifactStoreError::InvalidInput {
-                field: "clientRequestId",
-                reason: "missing string `clientRequestId`".to_owned(),
-            })?;
-        validate_client_request_id(cid)?.to_owned()
+        validate_frame_id("reqId", req_str(obj, "reqId")?)?;
+        validate_client_request_id(req_str(obj, "clientRequestId")?)?.to_owned()
     };
 
-    if let Some(aid) = obj.get("artifactId").and_then(Value::as_str) {
-        validate_artifact_id(aid)?;
-    }
-    if let Some(tid) = obj.get("threadId").and_then(Value::as_str) {
-        validate_thread_id(tid)?;
-    }
-    if let Some(title) = obj.get("title").and_then(Value::as_str) {
-        validate_artifact_title(title)?;
-    }
-    if let Some(kind) = obj.get("kind").and_then(Value::as_str) {
-        validate_kind(kind)?;
-    }
-    if let Some(text) = obj.get("text").and_then(Value::as_str) {
-        validate_text_size(text)?;
-    }
-    if let Some(path) = obj.get("path").and_then(Value::as_str) {
-        validate_promote_path(path)?;
+    match frame_type {
+        "subscribe_artifacts" => {}
+        "artifact_list" => {
+            if let Some(pid) = opt_str(obj, "projectId")? {
+                validate_frame_id("projectId", pid)?;
+            }
+            if let Some(tid) = opt_str(obj, "threadId")? {
+                validate_thread_id(tid)?;
+            }
+            if let Some(kind) = opt_str(obj, "kind")? {
+                validate_kind(kind)?;
+            }
+            if let Some(limit) = opt_pos_i32(obj, "limit")?
+                && limit > ARTIFACT_LIST_PAGE_LIMIT
+            {
+                return Err(ArtifactStoreError::InvalidInput {
+                    field: "limit",
+                    reason: format!("must be between 1 and {ARTIFACT_LIST_PAGE_LIMIT}"),
+                });
+            }
+            if let Some(cursor) = opt_str(obj, "cursor")? {
+                validate_frame_id("cursor", cursor)?;
+            }
+        }
+        "artifact_get" => {
+            validate_artifact_id(req_str(obj, "artifactId")?)?;
+        }
+        "artifact_read_text" => {
+            validate_artifact_id(req_str(obj, "artifactId")?)?;
+            opt_pos_i32(obj, "version")?;
+        }
+        "artifact_create" => {
+            validate_artifact_title(req_str(obj, "title")?)?;
+            validate_kind(req_str(obj, "kind")?)?;
+            validate_text_size(req_str(obj, "text")?)?;
+            if let Some(pid) = opt_str(obj, "projectId")? {
+                validate_frame_id("projectId", pid)?;
+            }
+            if let Some(tid) = opt_str(obj, "threadId")? {
+                validate_thread_id(tid)?;
+            }
+        }
+        "artifact_promote" => {
+            validate_thread_id(req_str(obj, "threadId")?)?;
+            validate_promote_path(req_str(obj, "path")?)?;
+            if let Some(title) = opt_str(obj, "title")? {
+                validate_artifact_title(title)?;
+            }
+            if let Some(kind) = opt_str(obj, "kind")? {
+                validate_kind(kind)?;
+            }
+        }
+        "artifact_set_pinned" => {
+            validate_artifact_id(req_str(obj, "artifactId")?)?;
+            req_pos_i32(obj, "version")?;
+            req_bool(obj, "pinned")?;
+        }
+        "artifact_set_starred" => {
+            validate_artifact_id(req_str(obj, "artifactId")?)?;
+            req_bool(obj, "starred")?;
+        }
+        "artifact_rename" => {
+            validate_artifact_id(req_str(obj, "artifactId")?)?;
+            validate_artifact_title(req_str(obj, "title")?)?;
+        }
+        "artifact_restore" => {
+            validate_artifact_id(req_str(obj, "artifactId")?)?;
+            req_pos_i32(obj, "version")?;
+            req_pos_i32(obj, "expectedVersion")?;
+        }
+        "artifact_update" => {
+            validate_artifact_id(req_str(obj, "artifactId")?)?;
+            req_pos_i32(obj, "expectedVersion")?;
+            validate_text_size(req_str(obj, "text")?)?;
+        }
+        "artifact_delete" => {
+            validate_artifact_id(req_str(obj, "artifactId")?)?;
+            req_pos_i32(obj, "expectedVersion")?;
+        }
+        _ => {}
     }
 
     Ok(ArtifactWireFrame {
@@ -501,7 +639,7 @@ pub fn slice_artifact_text_page(
             0
         };
         let line_slice = &line[safe_start..];
-        let sep_len = usize::from(!out.is_empty());
+        let sep_len = usize::from(offset > 0);
         if out
             .len()
             .saturating_add(sep_len)
@@ -517,26 +655,37 @@ pub fn slice_artifact_text_page(
         }
 
         let avail = budget.saturating_sub(out.len().saturating_add(sep_len));
-        if avail > 0 {
-            let mut take = avail.min(line_slice.len());
-            while take > 0 && !line_slice.is_char_boundary(take) {
-                take -= 1;
-            }
-            if take > 0 {
-                if sep_len == 1 {
-                    out.push('\n');
-                }
-                out.push_str(&line_slice[..take]);
-                last_line = cur_line_no;
-                next_start_line = Some(cur_line_no);
-                next_start_byte = i32::try_from(safe_start.saturating_add(take)).ok();
-                truncated = true;
-                break;
-            }
+        let mut take = avail.min(line_slice.len());
+        while take > 0 && !line_slice.is_char_boundary(take) {
+            take -= 1;
         }
+        // Guarantee forward progress when max_bytes is smaller than the first UTF-8 scalar.
+        if offset == 0 && take == 0 && !line_slice.is_empty() {
+            take = line_slice.chars().next().map_or(0, char::len_utf8);
+        }
+
+        if take > 0 {
+            if sep_len == 1 {
+                out.push('\n');
+            }
+            out.push_str(&line_slice[..take]);
+            last_line = cur_line_no;
+            let consumed_to = safe_start.saturating_add(take);
+            if consumed_to < line.len() {
+                next_start_line = Some(cur_line_no);
+                next_start_byte = i32::try_from(consumed_to).ok();
+                truncated = true;
+            } else if cur_line_no < total_lines {
+                next_start_line = Some(cur_line_no.saturating_add(1));
+                next_start_byte = Some(0);
+                truncated = true;
+            }
+            break;
+        }
+
         next_start_line = Some(cur_line_no);
         next_start_byte = if offset == 0 {
-            Some(start_byte)
+            i32::try_from(safe_start).ok()
         } else {
             Some(0)
         };
@@ -544,7 +693,7 @@ pub fn slice_artifact_text_page(
         break;
     }
 
-    if !truncated && end_idx + 1 < lines.len() {
+    if !truncated && next_start_line.is_none() && end_idx + 1 < lines.len() {
         next_start_line = Some((end_idx as i32) + 2);
         next_start_byte = Some(0);
     }
@@ -565,21 +714,35 @@ pub fn slice_artifact_text_page(
 /// Resolves safe export filename, file extension, MIME type, source language, and viewer mode
 /// across all durable artifact kinds (`html`, `markdown`, `svg`, `mermaid`, `chart_json`, `code`).
 pub fn resolve_export_descriptor(title: &str, kind: &str) -> ArtifactExportDescriptor {
-    let (extension, mime_type) = match kind {
-        "html" => ("html", "text/html"),
-        "markdown" => ("md", "text/markdown"),
-        "svg" => ("svg", "image/svg+xml"),
-        "mermaid" => ("mmd", "text/plain"),
-        "chart_json" => ("json", "application/json"),
-        "code" => ("txt", "text/plain"),
-        _ => ("txt", "text/plain"),
+    let language = artifact_language(kind, title);
+    let (extension, mime_type): (String, &'static str) = match kind {
+        "html" => ("html".to_owned(), "text/html"),
+        "markdown" => ("md".to_owned(), "text/markdown"),
+        "svg" => ("svg".to_owned(), "image/svg+xml"),
+        "mermaid" => ("mmd".to_owned(), "text/plain"),
+        "chart_json" => ("json".to_owned(), "application/json"),
+        "code" => {
+            let ext = if language != "code" {
+                language.clone()
+            } else {
+                "txt".to_owned()
+            };
+            (ext, "text/plain")
+        }
+        _ => ("txt".to_owned(), "text/plain"),
     };
     let stem = sanitize_export_stem(title);
+    let suffix = format!(".{extension}");
+    let filename = if stem.len() > suffix.len() && stem.to_ascii_lowercase().ends_with(&suffix) {
+        stem
+    } else {
+        format!("{stem}{suffix}")
+    };
     ArtifactExportDescriptor {
-        filename: format!("{stem}.{extension}"),
-        extension: extension.to_owned(),
+        filename,
+        extension,
         mime_type: mime_type.to_owned(),
-        language: artifact_language(kind, title),
+        language,
         viewer_mode: viewer_for(kind),
     }
 }

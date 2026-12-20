@@ -226,6 +226,20 @@ fn paged_read_rpc_and_utf8_safe_slicer_enforce_bounds() {
     .expect("page2");
     assert_eq!(page2.text, "하세요\n두번째줄");
     assert!(!page2.truncated);
+
+    // Regression (P1 #2a): leading empty lines must keep their newline separators.
+    let leading_blanks =
+        slice_artifact_text_page("\n\nhello", Some(1), Some(0), None, Some(64)).expect("blanks");
+    assert_eq!(leading_blanks.text, "\n\nhello");
+    assert!(!leading_blanks.truncated);
+
+    // Regression (P1 #2b): max_bytes smaller than first UTF-8 scalar must still advance by 1 scalar.
+    let tiny = slice_artifact_text_page("안녕하세요", Some(1), Some(0), None, Some(2))
+        .expect("tiny budget");
+    assert_eq!(tiny.text, "안");
+    assert!(tiny.truncated);
+    assert_eq!(tiny.next_start_line, Some(1));
+    assert_eq!(tiny.next_start_byte, Some(3));
 }
 
 #[test]
@@ -238,10 +252,12 @@ fn export_descriptor_resolves_all_formats_and_sanitizes_hostile_titles() {
             "text/markdown",
         ),
         ("Dashboard", "html", "Dashboard.html", "text/html"),
+        ("Dashboard.html", "html", "Dashboard.html", "text/html"),
         ("Icon", "svg", "Icon.svg", "image/svg+xml"),
         ("Flow", "mermaid", "Flow.mmd", "text/plain"),
         ("Metrics", "chart_json", "Metrics.json", "application/json"),
         ("   ", "code", "artifact.txt", "text/plain"),
+        ("main.rs", "code", "main.rs", "text/plain"),
         (
             "../../../etc/passwd",
             "html",
@@ -333,7 +349,7 @@ fn wire_validator_rejects_closed_schema_and_phone_policy_violations() {
         "r2",
         "c2",
         &ArtifactUpdateInput {
-            artifact_id: aid,
+            artifact_id: aid.clone(),
             expected_version: 1,
             text: None,
             old_text: Some("old".into()),
@@ -342,4 +358,29 @@ fn wire_validator_rejects_closed_schema_and_phone_policy_violations() {
     )
     .expect("patch mode update");
     assert_eq!(patch.method, "artifact.update");
+    assert!(!patch.phone_allowed);
+    assert_eq!(patch.required_scope.as_deref(), Some("mcp_thread_only"));
+
+    // Regression (P1 #1): missing required fields, wrong JSON types, invalid versions/limits/machine.
+    for bad in [
+        r#"{"type":"artifact_get","reqId":"r1","clientRequestId":"c1"}"#.to_owned(),
+        r#"{"type":"artifact_get","reqId":"r1","clientRequestId":"c1","artifactId":123}"#
+            .to_owned(),
+        format!(
+            r#"{{"type":"artifact_delete","reqId":"r1","clientRequestId":"c1","artifactId":"{aid}","expectedVersion":-1}}"#
+        ),
+        format!(
+            r#"{{"type":"artifact_set_pinned","reqId":"r1","clientRequestId":"c1","artifactId":"{aid}","version":1,"pinned":"yes"}}"#
+        ),
+        r#"{"type":"artifact_list","reqId":"r1","clientRequestId":"c1","limit":0}"#.to_owned(),
+        r#"{"type":"artifact_list","reqId":"r1","clientRequestId":"c1","limit":101}"#.to_owned(),
+        format!(
+            r#"{{"type":"artifact_get","reqId":"r1","clientRequestId":"c1","artifactId":"{aid}","machine":{{"nodeId":"env-1"}}}}"#
+        ),
+    ] {
+        assert!(
+            validate_artifact_wire_frame(&bad, false).is_err(),
+            "malformed frame must fail validation: {bad}"
+        );
+    }
 }

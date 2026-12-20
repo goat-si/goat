@@ -416,8 +416,8 @@ pub fn build_artifact_update_frame(
                 "artifact.update",
                 cid,
                 envelope,
-                true,
-                Some("orchestration:operate"),
+                false,
+                Some("mcp_thread_only"),
             )
         }
         _ => Err(ArtifactStoreError::InvalidInput {
