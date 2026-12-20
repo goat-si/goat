@@ -1,7 +1,7 @@
 [package]
 name = "goat2-engine-codex"
 version = "0.0.0"
-description = "Codex app-server driver: per-thread process, JSON-RPC over stdio, pinned codex 0.167.0 schema."
+description = "Codex app-server driver: per-thread process, JSON-RPC over stdio, pinned codex 0.179.0 schema."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
