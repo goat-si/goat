@@ -273,6 +273,182 @@ final class WaveArchIOSMig04Tests: XCTestCase {
         XCTAssertFalse(created)
         XCTAssertNotNil(feedback.failure(for: thread))
     }
+
+    // MARK: - C-Gate R1 Regression Tests
+
+    func testLegacyPersistedReviewDraftsDecodeWithoutDataLoss() throws {
+        let target = GoatPullRequestTarget(
+            environmentId: "env-1", projectId: "proj-1", repository: "goat-si/goat", number: 6888, host: "github.com"
+        )
+        let legacyJSON = """
+        {
+          "\(target.storageKey)": {
+            "summary": "Legacy summary",
+            "comment": "Inline reply",
+            "replacingDraftID": null,
+            "comments": [
+              {
+                "id": "c-add",
+                "path": "Sources/A.swift",
+                "oldPath": null,
+                "positionKind": "added",
+                "oldLine": null,
+                "newLine": 12,
+                "side": "right",
+                "headSHA": "sha-1",
+                "code": "let x = 1",
+                "body": "Looks good"
+              },
+              {
+                "id": "c-del",
+                "path": "Sources/B.swift",
+                "oldPath": "Sources/OldB.swift",
+                "positionKind": "deleted",
+                "oldLine": 4,
+                "newLine": null,
+                "side": "left",
+                "headSHA": "sha-1",
+                "code": "let y = 2",
+                "body": "Why removed?"
+              },
+              {
+                "id": "c-ctx",
+                "path": "Sources/C.swift",
+                "oldPath": null,
+                "positionKind": "context",
+                "oldLine": 8,
+                "newLine": 9,
+                "side": "left",
+                "headSHA": "sha-1",
+                "code": "return ok",
+                "body": "Check edge case"
+              }
+            ]
+          }
+        }
+        """
+        let storage = MemoryPullRequestStorage(store: ["goat.pr.reviewDrafts": Data(legacyJSON.utf8)])
+        let prefs = PullRequestPreferencesStore(
+            storage: storage,
+            settingsPreferences: SettingsPreferences(storage: MemoryPreferenceStorage())
+        )
+        let coordinator = PullRequestCoordinatorStore(client: PreviewGoatCoreClient(), preferences: prefs)
+        let restored = coordinator.draft(for: target)
+        XCTAssertEqual(restored.summary, "Legacy summary")
+        XCTAssertEqual(restored.comment, "Inline reply")
+        XCTAssertEqual(restored.comments.count, 3)
+        guard restored.comments.count == 3 else { return }
+        XCTAssertEqual(restored.comments[0].position, .added(newLine: 12))
+        XCTAssertEqual(restored.comments[1].position, .deleted(oldLine: 4))
+        XCTAssertEqual(restored.comments[2].position, .context(oldLine: 8, newLine: 9, side: .left))
+    }
+
+    func testThreadReviewSelectionStoreReconcilesPreViewedClearAndIndexShift() {
+        let store = ThreadReviewSelectionStore()
+        let thread = GoatThreadRef(environmentId: "env-1", threadId: "thr-sync")
+        let sectionID = "working-tree"
+        let patchOne = """
+        diff --git a/Sources/B.swift b/Sources/B.swift
+        --- a/Sources/B.swift
+        +++ b/Sources/B.swift
+        @@ -1,1 +1,2 @@
+         let b = 1
+        +let b2 = 2
+        """
+        let patchTwo = """
+        diff --git a/Sources/A.swift b/Sources/A.swift
+        --- a/Sources/A.swift
+        +++ a/Sources/A.swift
+        @@ -1,1 +1,2 @@
+         let a = 1
+        +let a2 = 2
+        diff --git a/Sources/B.swift b/Sources/B.swift
+        --- a/Sources/B.swift
+        +++ a/Sources/B.swift
+        @@ -1,1 +1,2 @@
+         let b = 1
+        +let b2 = 2
+        """
+
+        // 1. Toggle viewed before syncDiff, then syncDiff, then toggle again -> must unview cleanly
+        store.toggleFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID)
+        store.syncDiff(patchOne, thread: thread, sectionID: sectionID)
+        XCTAssertTrue(store.isFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID))
+        store.toggleFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID)
+        XCTAssertFalse(store.isFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID))
+
+        // 2. Index shift: view at f0, reload where B shifts to f1, unview at f1, reload back to f0 -> stays unviewed
+        store.toggleFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID)
+        store.syncDiff(patchTwo, thread: thread, sectionID: sectionID)
+        XCTAssertTrue(store.isFileViewed("\(sectionID):f1:Sources/B.swift", thread: thread, sectionID: sectionID))
+        store.toggleFileViewed("\(sectionID):f1:Sources/B.swift", thread: thread, sectionID: sectionID)
+        store.syncDiff(patchOne, thread: thread, sectionID: sectionID)
+        XCTAssertFalse(store.isFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID))
+
+        // 3. Clearing diff clears viewed state
+        store.toggleFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID)
+        XCTAssertTrue(store.isFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID))
+        store.syncDiff(nil, thread: thread, sectionID: sectionID)
+        XCTAssertFalse(store.isFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID))
+    }
+
+    func testPrStoreBridgeHandlesUnicodeQueryClosedDraftAndWhitespaceSha() {
+        let store = RustPrStoreBridge()
+        let closedDraft = PullRequestListEntry(
+            environmentId: "env-1", projectId: "proj-1", repository: "goat-si/goat", number: 9100,
+            title: "CAFÉ layout draft", url: "https://github.com/goat-si/goat/pull/9100",
+            state: .closed, isDraft: true, headBranch: "feat/cafe", baseBranch: "goat2",
+            headSha: "sha-9100", updatedAtMs: 5_000
+        )
+        store.syncEntries([closedDraft], replacingAll: true)
+
+        let controls = PullRequestListControls(state: .all, filters: PullRequestListSubfilters(draft: .only))
+        let matched = store.filterEntries([closedDraft], controls: controls, query: "café", environmentId: "env-1")
+        XCTAssertEqual(matched.map(\.number), [9100])
+        XCTAssertNil(store.upsertChecks(prID: closedDraft.id, expectedHeadSha: "   ", checks: []))
+    }
+
+    func testGitCommitAllowsBracketRoutePathsAndWorktreeAllowsBlankWorktreePath() async {
+        let thread = GoatThreadRef(environmentId: "env-1", threadId: "thr-brackets")
+        let status = ThreadGitStatusSnapshot(
+            isRepo: true,
+            refName: "feat/routes",
+            isDefaultRef: false,
+            hasWorkingTreeChanges: true,
+            workingTreeFiles: [
+                ThreadGitWorkingTreeFile(path: "app/users/[id]/page.tsx", insertions: 10, deletions: 2),
+            ],
+            worktreePath: "   ",
+            capabilities: ThreadGitCapabilities(
+                canWriteSourceControl: true,
+                canChangeThreadBranch: true,
+                canManageBranchRefs: true,
+                canCreateWorktree: true,
+                gitTextGenerationAvailable: true
+            )
+        )
+        let feedback = ThreadGitActionFeedbackStore()
+        let commitVM = GitCommitViewModel(
+            thread: thread,
+            client: PreviewGoatCoreClient(),
+            feedbackStore: feedback,
+            initialStatus: status
+        )
+        commitVM.commitMessage = "feat: add dynamic user route"
+        let committed = await commitVM.submitCommit(featureBranch: false)
+        XCTAssertTrue(committed)
+
+        let branchesVM = GitBranchesViewModel(
+            thread: thread,
+            client: PreviewGoatCoreClient(),
+            feedbackStore: feedback,
+            initialStatus: status
+        )
+        branchesVM.worktreeBaseBranch = "main"
+        branchesVM.worktreeBranchName = "feat/clean-wt"
+        let created = await branchesVM.createWorktree()
+        XCTAssertTrue(created)
+    }
 }
 
 private final class ChecksSpyClient: GoatCoreClientForwarding, @unchecked Sendable {

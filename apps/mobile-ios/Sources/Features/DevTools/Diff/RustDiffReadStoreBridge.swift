@@ -6,12 +6,13 @@ import GoatClientCore
 /// Authoritative bridge over Rust `DiffReadStoreHandle`
 /// (`crates/goat2-client-ffi/src/domains_mvp_ffi/diff_read.rs`).
 /// Routes unified diff parsing, binary detection, truncation budgets, syntax hints, and
-/// reviewed-file state through Rust when `GoatClientCore` is linked; retains a single compact
-/// pure-Swift parser strictly under `#if !canImport(GoatClientCore)` for SwiftPM previews/tests.
+/// reviewed-file state through Rust when `GoatClientCore` is linked while preserving patch
+/// file order and falling back gracefully if Rust rejects duplicate-path or >4 MiB diffs.
 public final class RustDiffReadStoreBridge: @unchecked Sendable {
     private let lock = NSLock()
     #if canImport(GoatClientCore)
     private let handle = DiffReadStoreHandle(config: defaultDiffParseConfig())
+    private var loadedPathsByScope: [DiffScope: Set<String>] = [:]
     #else
     private var filesByScope: [DiffScope: [DiffFileDetail]] = [:]
     private var reviewedByScope: [DiffScope: Set<String>] = [:]
@@ -28,8 +29,15 @@ public final class RustDiffReadStoreBridge: @unchecked Sendable {
         lock.withLock {
             #if canImport(GoatClientCore)
             let ffiScope = Self.toFfiScope(scope)
-            guard let summaries = try? handle.loadUnifiedDiff(scope: ffiScope, rawDiff: rawDiff) else { return [] }
-            return summaries.compactMap { (try? handle.fileDiff(scope: ffiScope, path: $0.path)).map(Self.fromFfiFile) }
+            if let summaries = try? handle.loadUnifiedDiff(scope: ffiScope, rawDiff: rawDiff) {
+                loadedPathsByScope[scope] = Set(summaries.map(\.path))
+                let rawFiles = summaries.compactMap { (try? handle.fileDiff(scope: ffiScope, path: $0.path)).map(Self.fromFfiFile) }
+                return Self.orderByPatchSequence(rawFiles, rawDiff: rawDiff)
+            }
+            // Fall back locally when Rust rejects duplicate-path (e.g. git typechange) or >4 MiB diffs
+            // instead of silently blanking the diff view.
+            loadedPathsByScope.removeValue(forKey: scope)
+            return Self.fallbackParseUnifiedDiff(rawDiff)
             #else
             let parsed = Self.fallbackParseUnifiedDiff(rawDiff)
             let validPaths = Set(parsed.map(\.summary.path))
@@ -48,6 +56,16 @@ public final class RustDiffReadStoreBridge: @unchecked Sendable {
             }
             filesByScope[scope] = withReviewed
             return withReviewed
+            #endif
+        }
+    }
+
+    public func isPathLoaded(scope: DiffScope, path: String) -> Bool {
+        lock.withLock {
+            #if canImport(GoatClientCore)
+            return loadedPathsByScope[scope]?.contains(path) == true
+            #else
+            return filesByScope[scope]?.contains(where: { $0.summary.path == path }) == true
             #endif
         }
     }
@@ -90,6 +108,7 @@ public final class RustDiffReadStoreBridge: @unchecked Sendable {
             #if canImport(GoatClientCore)
             return (try? handle.setReviewed(scope: Self.toFfiScope(scope), path: path, reviewed: reviewed)) ?? false
             #else
+            guard filesByScope[scope]?.contains(where: { $0.summary.path == path }) == true else { return false }
             var set = reviewedByScope[scope] ?? []
             if reviewed { set.insert(path) } else { set.remove(path) }
             reviewedByScope[scope] = set
@@ -102,6 +121,7 @@ public final class RustDiffReadStoreBridge: @unchecked Sendable {
         lock.withLock {
             #if canImport(GoatClientCore)
             _ = try? handle.clearScope(scope: Self.toFfiScope(scope))
+            loadedPathsByScope.removeValue(forKey: scope)
             #else
             filesByScope.removeValue(forKey: scope)
             reviewedByScope.removeValue(forKey: scope)
@@ -137,7 +157,42 @@ public final class RustDiffReadStoreBridge: @unchecked Sendable {
         }
         return DiffFileDetail(summary: summary, truncationReason: file.truncationReason, hunks: hunks)
     }
-    #else
+
+    /// Restores original patch file order (`DiffReadStore` stores files in a lexicographic `BTreeMap`).
+    private static func orderByPatchSequence(_ files: [DiffFileDetail], rawDiff: String) -> [DiffFileDetail] {
+        guard files.count > 1 else { return files }
+        var orderByPath: [String: Int] = [:]
+        var idx = 0
+        var inHunk = false
+        for rawLine in rawDiff.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : String(rawLine)
+            if line.hasPrefix("diff --git ") {
+                inHunk = false
+                let (hOld, hNew) = parseGitHeader(line)
+                if let p = hNew ?? hOld, orderByPath[p] == nil { orderByPath[p] = idx; idx += 1 }
+            } else if line.hasPrefix("@@ -") {
+                inHunk = true
+            } else if !inHunk, line.hasPrefix("rename to ") {
+                let p = cleanGitPath(String(line.dropFirst(10)))
+                if !p.isEmpty, orderByPath[p] == nil { orderByPath[p] = idx; idx += 1 }
+            } else if !inHunk, line.hasPrefix("+++ ") {
+                let raw = stripTimestamp(String(line.dropFirst(4)))
+                if raw != "/dev/null" {
+                    let p = cleanGitPath(raw)
+                    if !p.isEmpty, orderByPath[p] == nil { orderByPath[p] = idx; idx += 1 }
+                }
+            }
+        }
+        return files.sorted {
+            let l = orderByPath[$0.summary.path] ?? Int.max
+            let r = orderByPath[$1.summary.path] ?? Int.max
+            return l == r ? $0.summary.path < $1.summary.path : l < r
+        }
+    }
+    #endif
+
+    // MARK: - Local Unified Diff Fallback (SwiftPM & Rust rejection resilience)
+
     private static func fallbackParseUnifiedDiff(_ rawDiff: String) -> [DiffFileDetail] {
         let rawLines = rawDiff.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var results: [DiffFileDetail] = []
@@ -260,5 +315,4 @@ public final class RustDiffReadStoreBridge: @unchecked Sendable {
         }
         return String(decoding: out, as: UTF8.self)
     }
-    #endif
 }

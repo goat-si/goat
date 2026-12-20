@@ -182,6 +182,9 @@ public final class GitBranchesViewModel {
         return await runBranchMutation(label: "Creating branch") {
             _ = try gitWriteStore.validateCreateBranch(name: sanitized, baseRef: nil, checkout: true)
             status = try await client.createThreadGitBranch(thread: thread, branchName: sanitized)
+            if !branches.contains(where: { $0.name == sanitized }) {
+                branches.append(ThreadGitBranchEntry(name: sanitized, current: true, isDefault: false, isRemote: false, worktreePath: status?.worktreePath))
+            }
             gitWriteStore.applySnapshot(status: status, branches: branches)
             newBranchName = ""
             return true
@@ -195,8 +198,10 @@ public final class GitBranchesViewModel {
         let newBranch = worktreeBranchName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !baseBranch.isEmpty, !newBranch.isEmpty else { return false }
         gitWriteStore.applySnapshot(status: status, branches: branches)
+        let trimmedWT = status?.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let effectiveWT = trimmedWT.isEmpty ? "." : trimmedWT
         return await runBranchMutation(label: "Creating worktree") {
-            _ = try gitWriteStore.validateCreateWorktree(branch: newBranch, worktreePath: status?.worktreePath ?? ".", baseRef: baseBranch)
+            _ = try gitWriteStore.validateCreateWorktree(branch: newBranch, worktreePath: effectiveWT, baseRef: baseBranch)
             status = try await client.createThreadGitWorktree(
                 thread: thread,
                 input: ThreadGitCreateWorktreeInput(baseBranch: baseBranch, newBranch: newBranch)

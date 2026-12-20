@@ -138,7 +138,8 @@ public final class GitConfirmViewModel {
                 environmentID: thread.environmentId,
                 repoPath: status?.worktreePath ?? "."
             )
-            writeStore.applySnapshot(status: status)
+            let branchEntries = localNames.map { ThreadGitBranchEntry(name: $0, current: $0 == status?.refName, isDefault: false, isRemote: false) }
+            writeStore.applySnapshot(status: status, branches: branchEntries)
             _ = try writeStore.validateCreateBranch(name: newBranchName, baseRef: nil, checkout: true)
             status = try await client.createThreadGitBranch(thread: thread, branchName: newBranchName)
             let outcome = try await client.runThreadGitAction(

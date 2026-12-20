@@ -10,8 +10,16 @@ import GoatClientCore
 public final class RustPrStoreBridge: @unchecked Sendable {
     private let lock = NSLock()
     #if canImport(GoatClientCore)
+    private struct EntryFingerprint: Equatable {
+        let title: String, repo: String, state: PrState, isDraft: Bool, headBranch: String, headSha: String, author: String?, updatedAtMs: UInt64
+        init(_ e: PullRequestListEntry) {
+            title = e.title; repo = e.repository; state = e.state; isDraft = e.isDraft
+            headBranch = e.headBranch; headSha = e.headSha; author = e.author?.login; updatedAtMs = e.updatedAtMs
+        }
+    }
     private let handle = PrStoreHandle()
-    private var trackedIDs: Set<String> = []
+    private var fingerprintsByID: [String: EntryFingerprint] = [:]
+    private var cachedDetailByID: [String: (body: String, checks: [PrCheckRunItem])] = [:]
     private var observedSeq: UInt64 = 0
     #else
     private var records: [String: (entry: PullRequestListEntry, watched: Bool)] = [:]
@@ -22,7 +30,7 @@ public final class RustPrStoreBridge: @unchecked Sendable {
     public var trackedCount: Int {
         lock.withLock {
             #if canImport(GoatClientCore)
-            return (try? Int(handle.snapshot().totalCount)) ?? trackedIDs.count
+            return (try? Int(handle.snapshot().totalCount)) ?? fingerprintsByID.count
             #else
             return records.count
             #endif
@@ -44,15 +52,13 @@ public final class RustPrStoreBridge: @unchecked Sendable {
             let incomingIDs = Set(entries.map(\.id))
             #if canImport(GoatClientCore)
             if replacingAll {
-                for staleID in trackedIDs where !incomingIDs.contains(staleID) { _ = try? handle.removePr(prId: staleID) }
-                trackedIDs = incomingIDs
-            } else {
-                trackedIDs.formUnion(incomingIDs)
+                for staleID in Array(fingerprintsByID.keys) where !incomingIDs.contains(staleID) {
+                    _ = try? handle.removePr(prId: staleID)
+                    fingerprintsByID.removeValue(forKey: staleID)
+                    cachedDetailByID.removeValue(forKey: staleID)
+                }
             }
-            for entry in entries {
-                observedSeq &+= 1
-                _ = try? handle.upsertPr(input: Self.makeDetailInput(entry: entry, body: "", checks: [], observedSeq: observedSeq))
-            }
+            for entry in entries { _ = upsertEntryLocked(entry) }
             #else
             if replacingAll { records = records.filter { incomingIDs.contains($0.key) } }
             for entry in entries { records[entry.id] = (entry, records[entry.id]?.watched ?? false) }
@@ -63,9 +69,12 @@ public final class RustPrStoreBridge: @unchecked Sendable {
     public func upsertDetail(_ detail: PullRequestDetailRecord) {
         lock.withLock {
             #if canImport(GoatClientCore)
+            cachedDetailByID[detail.entry.id] = (detail.body, detail.checks)
             observedSeq &+= 1
-            trackedIDs.insert(detail.entry.id)
-            _ = try? handle.upsertPr(input: Self.makeDetailInput(entry: detail.entry, body: detail.body, checks: detail.checks, observedSeq: observedSeq))
+            let input = Self.makeDetailInput(entry: detail.entry, body: detail.body, checks: detail.checks, observedSeq: observedSeq)
+            if (try? handle.upsertPr(input: input)) != nil {
+                fingerprintsByID[detail.entry.id] = EntryFingerprint(detail.entry)
+            }
             #else
             records[detail.entry.id] = (detail.entry, records[detail.entry.id]?.watched ?? false)
             #endif
@@ -76,15 +85,17 @@ public final class RustPrStoreBridge: @unchecked Sendable {
     /// returning the authoritative Rust check rollup state (or `nil` on mismatch / missing PR).
     @discardableResult
     public func upsertChecks(prID: String, expectedHeadSha: String, checks: [PrCheckRunItem]) -> PrCheckRollupState? {
-        guard !expectedHeadSha.isEmpty else { return nil }
+        let trimmedSha = expectedHeadSha.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSha.isEmpty else { return nil }
         return lock.withLock {
             #if canImport(GoatClientCore)
-            guard let rollup = try? handle.upsertChecks(prId: prID, expectedHeadSha: expectedHeadSha, checks: checks.map(Self.toFfiCheckRun)) else {
+            guard let rollup = try? handle.upsertChecks(prId: prID, expectedHeadSha: trimmedSha, checks: checks.map(Self.toFfiCheckRun)) else {
                 return nil
             }
+            if var cached = cachedDetailByID[prID] { cached.checks = checks; cachedDetailByID[prID] = cached }
             return Self.fromFfiRollupState(rollup.state)
             #else
-            guard var rec = records[prID], rec.entry.headSha == expectedHeadSha else { return nil }
+            guard var rec = records[prID], rec.entry.headSha.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedSha else { return nil }
             let state = Self.computeFallbackRollupState(checks)
             rec.entry = rec.entry.updating(checksState: state)
             records[prID] = rec
@@ -107,12 +118,13 @@ public final class RustPrStoreBridge: @unchecked Sendable {
     }
 
     public func setMergeableState(prID: String, expectedHeadSha: String, mergeable: PrMergeableState) {
-        guard !expectedHeadSha.isEmpty else { return }
+        let trimmedSha = expectedHeadSha.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSha.isEmpty else { return }
         lock.withLock {
             #if canImport(GoatClientCore)
-            try? handle.setMergeableState(prId: prID, expectedHeadSha: expectedHeadSha, mergeable: Self.toFfiMergeable(mergeable))
+            try? handle.setMergeableState(prId: prID, expectedHeadSha: trimmedSha, mergeable: Self.toFfiMergeable(mergeable))
             #else
-            _ = (prID, expectedHeadSha, mergeable)
+            _ = (prID, trimmedSha, mergeable)
             #endif
         }
     }
@@ -127,15 +139,17 @@ public final class RustPrStoreBridge: @unchecked Sendable {
         #if canImport(GoatClientCore)
         let parsed = PullRequestFilterRules.parseQuery(query)
         let effectiveDraft = parsed.draft ?? controls.filters.draft
+        // Avoid `.draft` when `controls.state == .all` so closed drafts are not excluded by Rust.
         let ffiState: FfiPrState? = switch controls.state {
         case .closed: .closed
         case .merged: .merged
         case .open: effectiveDraft == .only ? .draft : (effectiveDraft == .hide ? .open : nil)
-        case .all: effectiveDraft == .only ? .draft : nil
+        case .all: nil
         }
+        // Only delegate ASCII single-token free text to Rust (`PrStore` uses `to_ascii_lowercase`).
         let freeWords = parsed.freeText.split(whereSeparator: \.isWhitespace).map(String.init)
         let ffiQuery: String? = {
-            guard freeWords.count == 1, let token = freeWords.first else { return nil }
+            guard freeWords.count == 1, let token = freeWords.first, token.allSatisfy(\.isASCII) else { return nil }
             let lower = token.lowercased()
             let hitsUIOnly = entries.contains {
                 $0.baseBranch.lowercased().contains(lower) || $0.labels.contains { $0.name.lowercased().contains(lower) }
@@ -145,14 +159,18 @@ public final class RustPrStoreBridge: @unchecked Sendable {
         let filter = FfiPrFilter(state: ffiState, repo: nil, watchedOnly: false, searchQuery: ffiQuery)
         let entryByID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let rustOrderedIDs: [String]? = lock.withLock {
-            if trackedIDs != Set(entryByID.keys) {
-                for staleID in trackedIDs where entryByID[staleID] == nil { _ = try? handle.removePr(prId: staleID) }
-                for entry in entryByID.values where !trackedIDs.contains(entry.id) {
-                    observedSeq &+= 1
-                    _ = try? handle.upsertPr(input: Self.makeDetailInput(entry: entry, body: "", checks: [], observedSeq: observedSeq))
-                }
-                trackedIDs = Set(entryByID.keys)
+            for staleID in Array(fingerprintsByID.keys) where entryByID[staleID] == nil {
+                _ = try? handle.removePr(prId: staleID)
+                fingerprintsByID.removeValue(forKey: staleID)
+                cachedDetailByID.removeValue(forKey: staleID)
             }
+            var allSynced = true
+            for entry in entryByID.values {
+                if fingerprintsByID[entry.id] != EntryFingerprint(entry) {
+                    if !upsertEntryLocked(entry) { allSynced = false }
+                }
+            }
+            guard allSynced else { return nil }
             return try? handle.setFilter(filter: filter).map(\.prId)
         }
         if let rustOrderedIDs {
@@ -170,13 +188,31 @@ public final class RustPrStoreBridge: @unchecked Sendable {
     }
 
     #if canImport(GoatClientCore)
+    private func upsertEntryLocked(_ entry: PullRequestListEntry) -> Bool {
+        let safeID = entry.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !safeID.isEmpty else { return false }
+        observedSeq &+= 1
+        let cached = cachedDetailByID[entry.id]
+        let input = Self.makeDetailInput(
+            entry: entry,
+            body: cached?.body ?? "",
+            checks: cached?.checks ?? [],
+            observedSeq: observedSeq
+        )
+        guard (try? handle.upsertPr(input: input)) != nil else { return false }
+        fingerprintsByID[entry.id] = EntryFingerprint(entry)
+        return true
+    }
+
     private static func makeDetailInput(entry: PullRequestListEntry, body: String, checks: [PrCheckRunItem], observedSeq: UInt64) -> FfiPrDetailInput {
-        FfiPrDetailInput(
-            prId: entry.id, repo: entry.repository.isEmpty ? "unknown" : entry.repository,
+        let trimmedRepo = entry.repository.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSha = entry.headSha.trimmingCharacters(in: .whitespacesAndNewlines)
+        return FfiPrDetailInput(
+            prId: entry.id, repo: trimmedRepo.isEmpty ? "unknown" : trimmedRepo,
             number: UInt64(max(0, entry.number)), title: entry.title, body: body,
             author: entry.author?.login ?? "", url: entry.url.isEmpty ? nil : entry.url,
             state: toFfiState(entry.state, isDraft: entry.isDraft), mergeable: toFfiMergeable(entry.mergeability),
-            headRef: entry.headBranch, baseRef: entry.baseBranch, headSha: entry.headSha.isEmpty ? "unknown" : entry.headSha,
+            headRef: entry.headBranch, baseRef: entry.baseBranch, headSha: trimmedSha.isEmpty ? "unknown" : trimmedSha,
             observedSeq: observedSeq, watched: nil, checks: checks.map(toFfiCheckRun),
             reviewComments: [], updatedAtMs: entry.updatedAtMs
         )
@@ -193,11 +229,8 @@ public final class RustPrStoreBridge: @unchecked Sendable {
 
     private static func toFfiMergeable(_ state: PrMergeableState) -> FfiPrMergeableState {
         switch state {
-        case .mergeable: return .mergeable
-        case .conflicting: return .conflicting
-        case .behind: return .behind
-        case .blocked: return .blocked
-        case .unknown: return .unknown
+        case .mergeable: return .mergeable; case .conflicting: return .conflicting
+        case .behind: return .behind; case .blocked: return .blocked; case .unknown: return .unknown
         }
     }
 

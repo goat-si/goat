@@ -28,11 +28,13 @@ public final class ThreadReviewSelectionStore {
     public init() {}
 
     /// Hydrates the Rust `DiffReadStoreHandle` for `(thread, sectionID)` so reviewed-file toggles
-    /// and diff reads stay backed by Rust while preserving previously reviewed paths.
+    /// and diff reads stay backed by Rust, reconciling any pre-viewed paths and clearing stale state.
     public func syncDiff(_ rawDiff: String?, thread: GoatThreadRef, sectionID: String) {
         let key = ThreadReviewSectionKey(thread: thread, sectionID: sectionID)
         guard let rawDiff, !rawDiff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             diffStoresBySection[key]?.clearScope(.workingTree)
+            diffStoresBySection.removeValue(forKey: key)
+            viewedFileIDsBySection.removeValue(forKey: key)
             return
         }
         let store = diffStoresBySection[key] ?? {
@@ -40,7 +42,19 @@ public final class ThreadReviewSelectionStore {
             diffStoresBySection[key] = created
             return created
         }()
-        _ = store.loadUnifiedDiff(scope: .workingTree, rawDiff: rawDiff)
+        let loaded = store.loadUnifiedDiff(scope: .workingTree, rawDiff: rawDiff)
+        let loadedPaths = Set(loaded.map(\.summary.path))
+        // Seed any paths marked viewed before `syncDiff` ran into Rust and prune stale entries.
+        let priorPaths = Set((viewedFileIDsBySection[key] ?? []).map { Self.diffPath(from: $0, sectionID: sectionID) })
+        var syncedPaths: Set<String> = []
+        for path in loadedPaths {
+            if priorPaths.contains(path) || store.isReviewed(scope: .workingTree, path: path) {
+                if store.setReviewed(scope: .workingTree, path: path, reviewed: true) {
+                    syncedPaths.insert(path)
+                }
+            }
+        }
+        viewedFileIDsBySection[key] = syncedPaths
     }
 
     private static func diffPath(from fileID: String, sectionID: String) -> String {
@@ -107,35 +121,33 @@ public final class ThreadReviewSelectionStore {
 
     public func isFileViewed(_ fileID: String, thread: GoatThreadRef, sectionID: String) -> Bool {
         let key = ThreadReviewSectionKey(thread: thread, sectionID: sectionID)
-        if let store = diffStoresBySection[key] {
-            let path = Self.diffPath(from: fileID, sectionID: sectionID)
-            if store.isReviewed(scope: .workingTree, path: path) {
-                return true
-            }
+        let path = Self.diffPath(from: fileID, sectionID: sectionID)
+        // Touch `viewedFileIDsBySection` so `@Observable` tracks changes cleanly.
+        let tracked = viewedFileIDsBySection[key]
+        if let store = diffStoresBySection[key], store.isPathLoaded(scope: .workingTree, path: path) {
+            return store.isReviewed(scope: .workingTree, path: path)
         }
-        return viewedFileIDsBySection[key]?.contains(fileID) == true
+        return tracked?.contains(path) == true
     }
 
     /// Toggles viewed state for `fileID` scoped to `(thread, sectionID)`, syncing through Rust
     /// `DiffReadStoreHandle` when loaded and auto-collapsing when marked viewed.
     public func toggleFileViewed(_ fileID: String, thread: GoatThreadRef, sectionID: String) {
         let key = ThreadReviewSectionKey(thread: thread, sectionID: sectionID)
+        let path = Self.diffPath(from: fileID, sectionID: sectionID)
         var set = viewedFileIDsBySection[key] ?? []
         let willBeViewed: Bool
         if let store = diffStoresBySection[key],
-           let rustNext = store.toggleReviewedIfLoaded(
-               scope: .workingTree,
-               path: Self.diffPath(from: fileID, sectionID: sectionID)
-           ) {
+           let rustNext = store.toggleReviewedIfLoaded(scope: .workingTree, path: path) {
             willBeViewed = rustNext
         } else {
-            willBeViewed = !set.contains(fileID)
+            willBeViewed = !set.contains(path)
         }
         if willBeViewed {
-            set.insert(fileID)
+            set.insert(path)
             setFileCollapsed(fileID, collapsed: true, thread: thread, sectionID: sectionID)
         } else {
-            set.remove(fileID)
+            set.remove(path)
         }
         viewedFileIDsBySection[key] = set
     }

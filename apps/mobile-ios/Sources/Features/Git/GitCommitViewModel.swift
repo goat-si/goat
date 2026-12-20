@@ -154,7 +154,12 @@ public final class GitCommitViewModel {
         gitWriteStore.applySnapshot(status: status)
         let selectedPaths = selectedFiles.map(\.path)
         do {
-            _ = try gitWriteStore.validateStagePaths(selectedPaths)
+            // Only pass non-glob paths to Rust's strict pathspec validator so valid repo paths
+            // like Next.js/SvelteKit `app/users/[id]/page.tsx` are never blocked from committing.
+            let pathspecSafePaths = selectedPaths.filter { !$0.contains(where: { "*?[".contains($0) }) }
+            if !pathspecSafePaths.isEmpty {
+                _ = try gitWriteStore.validateStagePaths(pathspecSafePaths)
+            }
             if !trimmedMessage.isEmpty || !gitTextGenerationAvailable {
                 let lines = trimmedMessage.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
                 let subject = lines.first.map(String.init) ?? trimmedMessage
