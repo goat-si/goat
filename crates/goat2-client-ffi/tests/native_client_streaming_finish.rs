@@ -1450,3 +1450,61 @@ fn concurrent_flush_coalesced_and_item_completed_never_reorder_stale_delta_after
         );
     }
 }
+
+#[test]
+fn send_rpc_request_reaps_expired_deadlines_and_cancel_rpc_request_frees_slots() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let env_id = "env-rpc-cap";
+    let sock = "sock-rpc-cap";
+    let epoch = attach(&handle, env_id, sock, 1_000);
+
+    // 1. Sending >256 requests whose deadlines have elapsed MUST NOT fail with rpc_pending_requests (limit 256).
+    for i in 0..300u64 {
+        let now_ms = 2_000 + (i / 100) * 5_000;
+        let outbound = handle
+            .send_rpc_request(
+                goat2_client_ffi::rpc_ffi::FfiRpcRequestSpec {
+                    environment_id: env_id.into(),
+                    method: "list_bots".into(),
+                    params_json: "{}".into(),
+                    timeout_ms: Some(1_000),
+                },
+                sock.into(),
+                epoch,
+                None,
+                false,
+                now_ms,
+            )
+            .unwrap_or_else(|e| panic!("request {i} at {now_ms}ms unexpectedly failed: {e:?}"));
+        assert!(outbound.request_id.is_some());
+    }
+
+    // 2. Explicit cancellation frees pending slots immediately even before timeout expires.
+    for i in 0..300u64 {
+        let outbound = handle
+            .send_rpc_request(
+                goat2_client_ffi::rpc_ffi::FfiRpcRequestSpec {
+                    environment_id: env_id.into(),
+                    method: "list_bots".into(),
+                    params_json: "{}".into(),
+                    timeout_ms: Some(60_000),
+                },
+                sock.into(),
+                epoch,
+                None,
+                false,
+                20_000,
+            )
+            .unwrap_or_else(|e| panic!("cancelled request {i} unexpectedly failed: {e:?}"));
+        let req_id = outbound.request_id.expect("request id");
+        assert!(
+            handle.cancel_rpc_request(req_id.clone()).expect("cancel"),
+            "cancel_rpc_request must return true for pending request {req_id}"
+        );
+        assert!(
+            !handle.cancel_rpc_request(req_id).expect("second cancel"),
+            "second cancel_rpc_request must return false"
+        );
+    }
+}

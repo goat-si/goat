@@ -185,6 +185,9 @@ impl NativeClientHandle {
     ) -> Result<FfiRpcOutboundFrame, FfiNativeClientError> {
         self.inner.metrics.inc_ffi_call();
         guard_ffi(|| {
+            // Reap expired pending RPCs before checking capacity so timed-out requests
+            // never permanently leak slots and exhaust `rpc_pending_requests`.
+            let _ = self.inner.rpc.expire_deadlines(now_ms);
             spec.method =
                 goat2_client_core::pipeline::canonical_host_ws_method(&spec.method).to_owned();
             let outbound = self
@@ -201,16 +204,36 @@ impl NativeClientHandle {
                     subsystem: "rpc".into(),
                     reason: e.to_string(),
                 })?;
-            if send_via_pen {
-                self.inner
+            if send_via_pen
+                && let Err(e) = self
+                    .inner
                     .pen
                     .send_text(socket_id, outbound.payload_json.clone())
-                    .map_err(|e| FfiNativeClientError::SubsystemFailed {
-                        subsystem: "pen_transport".into(),
-                        reason: redact_error_message(&e.to_string()),
-                    })?;
+            {
+                if let Some(req_id) = outbound.request_id.clone() {
+                    let _ = self.inner.rpc.cancel_request(req_id);
+                }
+                return Err(FfiNativeClientError::SubsystemFailed {
+                    subsystem: "pen_transport".into(),
+                    reason: redact_error_message(&e.to_string()),
+                });
             }
             Ok(outbound)
+        })
+    }
+
+    /// Cancel an in-flight RPC request by ID, freeing its `rpc_pending_requests` slot immediately
+    /// when a caller times out or cancels its in-flight task.
+    pub fn cancel_rpc_request(&self, request_id: String) -> Result<bool, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| {
+            let removed = self.inner.rpc.cancel_request(request_id).map_err(|e| {
+                FfiNativeClientError::SubsystemFailed {
+                    subsystem: "rpc".into(),
+                    reason: e.to_string(),
+                }
+            })?;
+            Ok(removed.is_some())
         })
     }
 
@@ -220,7 +243,10 @@ impl NativeClientHandle {
         now_ms: u64,
     ) -> Result<Vec<FfiSupervisorCommand>, FfiNativeClientError> {
         self.inner.metrics.inc_ffi_call();
-        guard_ffi(|| pump_supervisor_commands_internal(&self.inner, now_ms))
+        guard_ffi(|| {
+            let _ = self.inner.rpc.expire_deadlines(now_ms);
+            pump_supervisor_commands_internal(&self.inner, now_ms)
+        })
     }
 
     /// Ingest one raw host JSON frame directly through the Rust-internal zero-ping-pong pipeline.
