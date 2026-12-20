@@ -499,4 +499,170 @@ final class LiveBuild7ForensicQAFixesTests: XCTestCase {
             "activeMachineID (Host 6) MUST be prioritized ahead of Host 4 & Host 5 in botRefreshPendingQueue (got \(fourthRPC?.environmentID ?? "nil"))"
         )
     }
+
+    // MARK: - C-Gate R1 Regressions: Stream Lifecycle Urgent Routing, Depth-1 JSON Classifier, SocketFenceTracker, Memory Unsubscribe, Shell Summary Invalidation
+
+    func testCGateR1_ClassifierRoutesStreamLifecycleToUrgentAndRespectsDepth1JSON() {
+        typealias Classifier = UniFFINativeClientBridge.InboundFrameLaneClassifier
+
+        // 1. Live streaming & interactive lifecycle frames stay on `.urgent` alongside `thread_event`/`thread_reset`.
+        for frameType in [
+            "text_append",
+            "thread_status",
+            "run.started",
+            "item.completed",
+            "run.finished",
+            "outbox_ack",
+            "settings",
+            "host_status",
+            "phones",
+            "terminal_output",
+            "terminal_state",
+            "preview_frame",
+            "live_view_control_changed",
+            "computer_use_state",
+        ] {
+            let json = #"{"type":"\#(frameType)","subId":"sub-1"}"#
+            XCTAssertEqual(
+                Classifier.classify(rawJSON: json),
+                .urgent,
+                "Expected \(frameType) to route to .urgent so it never splits from thread_event/thread_reset"
+            )
+        }
+
+        // 2. Nested `"type":"ping"` before top-level `"type":"card_changed"` MUST NOT misclassify as `.ping` (and get dropped).
+        let nestedPingInCard = #"{"card":{"id":"t1","meta":{"type":"ping"},"title":"Ping test"},"type":"card_changed"}"#
+        XCTAssertEqual(Classifier.classify(rawJSON: nestedPingInCard), .bulk)
+
+        // 3. Nested non-string `"type":42` before top-level `"type":"card_changed"` still resolves top-level `"type"`.
+        let nestedNonStringType = #"{"card":{"id":"t1","meta":{"type":42},"excerpt":"mentions \"reqId\" inside text"},"type":"card_changed"}"#
+        XCTAssertEqual(Classifier.classify(rawJSON: nestedNonStringType), .bulk)
+
+        // 4. Payload > 1 KiB with top-level `"type"` past byte 1024 classifies accurately without truncation.
+        let largePadding = String(repeating: "a", count: 1600)
+        let largeCardAfter1K = #"{"card":{"id":"t-big","excerpt":"\#(largePadding) \"reqId\":\"fake\""},"type":"card_changed"}"#
+        XCTAssertEqual(Classifier.classify(rawJSON: largeCardAfter1K), .bulk)
+
+        let largeRpcAfter1K = #"{"payload":{"body":"\#(largePadding)"},"type":"command_result","reqId":"rpc-big"}"#
+        XCTAssertEqual(Classifier.classify(rawJSON: largeRpcAfter1K), .urgent)
+
+        let largeUnknownRpcAfter1K = #"{"payload":{"body":"\#(largePadding)"},"type":"future_rpc_reply","reqId":"rpc-future"}"#
+        XCTAssertEqual(Classifier.classify(rawJSON: largeUnknownRpcAfter1K), .urgent)
+
+        // 5. Multi-part `inbox` frame containing `"reqId"` inside decision text MUST stay `.bulk` so part ordering is preserved.
+        let multiPartInboxWithReqIDText = #"{"type":"inbox","part":{"index":1,"total":2},"items":[{"id":"d1","title":"Check \"reqId\" handling"}]}"#
+        XCTAssertEqual(Classifier.classify(rawJSON: multiPartInboxWithReqIDText), .bulk)
+    }
+
+    func testCGateR1_SocketFenceTrackerPreventsClosedResurrectionAndHandlesABAReuse() {
+        var tracker = UniFFINativeClientBridge.SocketFenceTracker(maxTrackedClosedSockets: 4)
+
+        // Open sock-A at epoch 1.
+        tracker.recordOpen(environmentID: "env-1", socketID: "sock-A", epoch: 1, allowReopenFromClosed: true)
+        XCTAssertFalse(tracker.isStale(environmentID: "env-1", socketID: "sock-A", epoch: 1))
+
+        // Immediate close via closeManagedSocket (`environmentID: nil`) must fence sock-A immediately.
+        tracker.markClosed(environmentID: nil, socketID: "sock-A")
+        XCTAssertTrue(tracker.isStale(environmentID: "env-1", socketID: "sock-A", epoch: 1))
+
+        // Delayed `drainChanges` delivering old open event (`allowReopenFromClosed: false`) must NOT resurrect sock-A.
+        tracker.recordOpen(environmentID: "env-1", socketID: "sock-A", epoch: 1, allowReopenFromClosed: false)
+        XCTAssertTrue(tracker.isStale(environmentID: "env-1", socketID: "sock-A", epoch: 1))
+
+        // Open sock-B at epoch 2.
+        tracker.recordOpen(environmentID: "env-1", socketID: "sock-B", epoch: 2, allowReopenFromClosed: true)
+        XCTAssertFalse(tracker.isStale(environmentID: "env-1", socketID: "sock-B", epoch: 2))
+        XCTAssertTrue(tracker.isStale(environmentID: "env-1", socketID: "sock-A", epoch: 1))
+
+        // Close sock-B, then reopen sock-A at epoch 3 (A -> B -> A socket ID reuse).
+        tracker.markClosed(environmentID: "env-1", socketID: "sock-B")
+        tracker.recordOpen(environmentID: "env-1", socketID: "sock-A", epoch: 3, allowReopenFromClosed: true)
+        XCTAssertFalse(tracker.closedSocketIDs.contains("sock-A"))
+        XCTAssertFalse(tracker.closedSocketOrder.contains("sock-A"))
+        XCTAssertFalse(tracker.isStale(environmentID: "env-1", socketID: "sock-A", epoch: 3))
+        // Stale frames from epoch 1 of sock-A or epoch 2 of sock-B remain fenced!
+        XCTAssertTrue(tracker.isStale(environmentID: "env-1", socketID: "sock-A", epoch: 1))
+        XCTAssertTrue(tracker.isStale(environmentID: "env-1", socketID: "sock-B", epoch: 2))
+    }
+
+    func testCGateR1_MemorySnapshotPreservesStatusWithinGraceWindowAndUnsubscribes() async throws {
+        let (client, bridge, envIDs) = try makeFleetClient(machineCount: 1)
+        let envID = envIDs[0]
+        await Self.connectHost(envID, socketID: "sock-mem-grace", label: "jun's MacBook Pro", client: client, bridge: bridge)
+
+        bridge.rpcResponder = { method, _ in
+            if method == "memory_list_files" {
+                // Find the real `subscribe_memory` subId that was sent concurrently and reply with `memory_status`.
+                let subId = bridge.rawFramesSent.compactMap { frame -> String? in
+                    guard let obj = LiveGoatCoreClientProjections.parseJSONObject(frame.text),
+                          (obj["type"] as? String) == "subscribe_memory",
+                          let id = obj["subId"] as? String else { return nil }
+                    return id
+                }.last ?? "memory-missing"
+                bridge.emitInboundFrame(
+                    environmentID: envID,
+                    socketID: "sock-mem-grace",
+                    rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                        "type": "memory_status",
+                        "subId": subId,
+                        "status": [
+                            "enabled": true,
+                            "syncEnabled": true,
+                            "deviceId": "dev-mac-studio",
+                            "fileCount": 1,
+                            "conflictCount": 0,
+                            "tombstoneCount": 0,
+                            "updatedAt": "2026-12-20T15:53:01Z",
+                        ],
+                    ])
+                )
+                return (
+                    true,
+                    #"{"memoryFiles":[{"path":"MEMORY.md","kind":"markdown","bytes":10,"revision":"r1","updatedAt":"2026-12-20T15:53:01Z","synced":true,"virtualMerged":false,"hasConflict":false}]}"#,
+                    nil
+                )
+            }
+            return (true, "{}", nil)
+        }
+
+        let snap = try await client.loadHostMemorySnapshot(environmentID: envID)
+        XCTAssertTrue(snap.available)
+        XCTAssertEqual(snap.files.map(\.path), ["MEMORY.md"])
+        XCTAssertEqual(snap.status?.deviceId, "dev-mac-studio", "memory_status arriving during list/grace window must be preserved")
+        XCTAssertTrue(
+            bridge.rawFramesSent.contains { $0.text.contains(#""type":"unsubscribe""#) },
+            "loadHostMemorySnapshot must send an unsubscribe frame for its temporary memory subscription"
+        )
+    }
+
+    func testCGateR1_OfflineShellSummaryInvalidatesOnFleetDeltaAndCardsCaughtUp() async throws {
+        let bridge = FakeNativeClientBridge()
+        let (client, _, envIDs) = try makeFleetClient(machineCount: 3, bridge: bridge)
+        bridge.failingConnectEnvironments = [envIDs[2]]
+        await Self.connectHost(envIDs[0], socketID: "sock-inv-0", label: "Host 1", client: client, bridge: bridge)
+        await Self.connectHost(envIDs[1], socketID: "sock-inv-1", label: "Host 2", client: client, bridge: bridge)
+        client.lock.withLock { client.perfShellSummaryQueryCount = 0 }
+
+        _ = try await client.loadWorkspaceSnapshot()
+        _ = try await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(client.lock.withLock { client.perfShellSummaryQueryCount }, 1)
+
+        // `cards_caught_up` must invalidate cached offline shell summary.
+        bridge.emitInboundFrame(
+            environmentID: envIDs[0],
+            socketID: "sock-inv-0",
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "cards_caught_up", "subId": "sub-cards"])
+        )
+        _ = try await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(client.lock.withLock { client.perfShellSummaryQueryCount }, 2)
+
+        // `fleet_delta` must also invalidate cached offline shell summary.
+        bridge.emitInboundFrame(
+            environmentID: envIDs[0],
+            socketID: "sock-inv-0",
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "fleet_delta", "machines": []])
+        )
+        _ = try await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(client.lock.withLock { client.perfShellSummaryQueryCount }, 3)
+    }
 }

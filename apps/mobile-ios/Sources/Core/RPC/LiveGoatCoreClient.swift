@@ -45,8 +45,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var isDraining = false
     var drainPending = false
     var workspaceBurstWorkItem: DispatchWorkItem?
+    var workspaceBurstGeneration: UInt64 = 0
     var workspaceBurstCoalesceNanoseconds: UInt64 = 60_000_000
     var cachedOfflineShellSummary: (fetchedAt: Date, byMachine: [String: NativeShellMachineCountRecord])?
+    var offlineShellSummaryGeneration: UInt64 = 0
     static let offlineShellSummaryTTLSeconds: TimeInterval = 5.0
     var memoryStatusGraceAfterFilesNanoseconds: UInt64 = 250_000_000
 
@@ -214,6 +216,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.onWorkspaceChangedBurst = { [weak self] in
             self?.notifyWorkspaceChangedCoalesced()
         }
+        frames.onOfflineSummaryInvalidated = { [weak self] in
+            self?.lock.withLock { self?.invalidateOfflineShellSummaryLocked() }
+        }
         frames.shouldNotifyCardThreadChanged = { [weak self] envID, rawThreadID in
             self?.isThreadObservedForCardNotifications(environmentID: envID, rawThreadID: rawThreadID) ?? false
         }
@@ -278,6 +283,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             botRefreshPendingQueue.removeAll()
             let burst = workspaceBurstWorkItem
             workspaceBurstWorkItem = nil
+            workspaceBurstGeneration &+= 1
             return (handle, signals, burst)
         }
         pendingBurstWork?.cancel()
@@ -814,7 +820,12 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             return found
         }
         resetReconnectBackoff(for: id)
-        if let oldSocket = lock.withLock({ socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id) }) {
+        if let oldSocket = lock.withLock({
+            let sock = socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id)
+            lastDrainedSocketIDByEnv.removeValue(forKey: id)
+            invalidateOfflineShellSummaryLocked()
+            return sock
+        }) {
             bridge.closeManagedSocket(socketID: oldSocket, reason: "reconnect")
             lock.withLock { _ = subscribedThreadsByEnv.removeValue(forKey: id) }
         }
@@ -841,7 +852,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             revokedEnvIDs.remove(id)
             outboxEmptyConfirmedEnvs.remove(id)
             outboxGenerationByEnv[id] = (outboxGenerationByEnv[id] ?? 0) &+ 1
-            cachedOfflineShellSummary = nil
+            lastDrainedSocketIDByEnv.removeValue(forKey: id)
+            invalidateOfflineShellSummaryLocked()
             if activeMachineID == id { activeMachineID = machineOrder.first }
             if lastConnectorsEnvironmentID == id { lastConnectorsEnvironmentID = nil }
             var socks: [String] = []

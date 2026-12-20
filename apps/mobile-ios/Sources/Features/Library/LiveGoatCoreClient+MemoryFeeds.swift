@@ -18,43 +18,37 @@ extension LiveGoatCoreClient {
         guard let session = memoryAttachment(environmentID) else { throw HostMemoryLocalError.notConnected }
         guard session.readable else { return .init(status: nil, files: [], available: false) }
         // RN hostMemoryClient.ts:165-197: status is optional, while a list failure is not an empty library.
-        // Run `subscribe_memory` and `memory_list_files` concurrently so a slow/stalled status stream
-        // never blocks listing files for 3s; once files arrive, allow a brief grace window for status
-        // before cancelling the status subscription cleanly.
-        let statusTask = Task<GoatCoreMemoryStatus?, Never> { [weak self] in
-            guard let self else { return nil }
-            return try? await self.firstMemoryStatus(session)
-        }
-        defer { statusTask.cancel() }
+        // Subscribe to `memory_status` immediately (non-blocking) so `subscribe_memory` and
+        // `memory_list_files` overlap in flight without a 3s serial stall; once files arrive,
+        // wait up to the short grace window for any buffered/in-flight status before unsubscribing.
+        let statusFeed: AsyncThrowingStream<GoatCoreMemoryStatus, any Error>? = try? memoryStatusFeed(session, timeout: .seconds(3))
         let files = try await listMemoryFiles(environmentID: environmentID, includeConflicts: true)
         try checkMemorySession(session)
-        let graceNs = lock.withLock { memoryStatusGraceAfterFilesNanoseconds }
-        let status: GoatCoreMemoryStatus? = await withTaskGroup(of: GoatCoreMemoryStatus?.self) { group in
-            group.addTask {
-                await withTaskCancellationHandler {
-                    await statusTask.value
-                } onCancel: {
-                    statusTask.cancel()
+        let status: GoatCoreMemoryStatus?
+        if let statusFeed {
+            let graceNs = lock.withLock { memoryStatusGraceAfterFilesNanoseconds }
+            status = await withTaskGroup(of: GoatCoreMemoryStatus?.self) { group in
+                group.addTask {
+                    do {
+                        for try await value in statusFeed {
+                            return value
+                        }
+                    } catch {}
+                    return nil
                 }
+                group.addTask {
+                    if graceNs > 0 { try? await Task.sleep(nanoseconds: graceNs) }
+                    return nil
+                }
+                let first = await group.next() ?? nil
+                group.cancelAll()
+                return first
             }
-            group.addTask {
-                if graceNs > 0 { try? await Task.sleep(nanoseconds: graceNs) }
-                return nil
-            }
-            let first = await group.next() ?? nil
-            statusTask.cancel()
-            group.cancelAll()
-            return first
+        } else {
+            status = nil
         }
-        statusTask.cancel()
         try checkMemorySession(session)
         return .init(status: status, files: files, available: true)
-    }
-
-    private func firstMemoryStatus(_ session: LiveMemorySession) async throws -> GoatCoreMemoryStatus? {
-        let feed: AsyncThrowingStream<GoatCoreMemoryStatus, any Error> = try memoryStatusFeed(session, timeout: .seconds(3))
-        for try await value in feed { return value }
-        return nil
     }
 
     public func subscribeMemorySettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemorySettingsState, any Error> {

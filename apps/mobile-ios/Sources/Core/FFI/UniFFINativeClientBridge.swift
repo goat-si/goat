@@ -110,8 +110,9 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         case bulk
     }
 
-    /// Zero-`JSONSerialization` fast classifier running on the Pen Tokio callback thread to route
-    /// inbound JSON text into `.ping`, `.urgent`, or `.bulk` in microseconds.
+    /// Zero-`JSONSerialization` depth-1 JSON top-level envelope scanner running on the Pen Tokio
+    /// callback thread to route inbound JSON text into `.ping`, `.urgent`, or `.bulk` in microseconds
+    /// without misreading nested `"type"`/`"reqId"` fields or truncating past 1 KiB.
     enum InboundFrameLaneClassifier {
         private static let urgentFrameTypes: Set<String> = [
             "phone_hello",
@@ -124,6 +125,12 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
             "thread_reset",
             "thread_caught_up",
             "item_started",
+            "text_append",
+            "thread_status",
+            "run.started",
+            "item.completed",
+            "run.finished",
+            "outbox_ack",
             "artifact_updated",
             "artifact_changed",
             "phone_alert",
@@ -138,80 +145,261 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
             "checkpoint_redo",
             "card_page",
             "git_action_progress",
+            "settings",
+            "host_status",
+            "phones",
+            "terminal_output",
+            "terminal_state",
+            "preview_frame",
+            "live_view_control_changed",
+            "computer_use_state",
+        ]
+
+        /// Authoritative bulk stream frame types that NEVER carry a top-level RPC `reqId` and must
+        /// stay serialized on `bulkQueue` (preserving `cards_reset` -> `card_changed` -> `bot_changed`
+        /// -> `cards_caught_up` and multi-part `inbox` part-index ordering).
+        private static let bulkFrameTypes: Set<String> = [
+            "card_changed",
+            "cards_changed",
+            "cards_reset",
+            "card_removed",
+            "bot_changed",
+            "bot_removed",
+            "bot_upsert",
+            "bot_delete",
+            "bot_profiles",
+            "bot_work_changed",
+            "proactive_changed",
+            "cards_caught_up",
+            "inbox",
+            "projects",
+            "providers",
+            "fleet",
+            "fleet_summary",
+            "fleet_delta",
         ]
 
         static func classify(rawJSON: String) -> InboundFrameLane {
-            if let frameType = extractFrameType(from: rawJSON) {
+            let envelope = scanTopLevelEnvelope(from: rawJSON)
+            if let frameType = envelope.type {
                 if frameType == "ping" {
                     return .ping
                 }
                 if urgentFrameTypes.contains(frameType) {
                     return .urgent
                 }
-                // Keep `cards_reset`, `card_changed`, `cards_changed`, `card_removed`, `bot_changed`,
-                // `bot_removed`, and `cards_caught_up` on the same serial bulk lane so `cards_reset`
-                // can never overtake `bot_changed` / `cards_caught_up`.
-                if frameType == "card_changed"
-                    || frameType == "cards_changed"
-                    || frameType == "cards_reset"
-                    || frameType == "card_removed"
-                    || frameType == "bot_changed"
-                    || frameType == "bot_removed"
-                    || frameType == "cards_caught_up" {
+                if bulkFrameTypes.contains(frameType) {
                     return .bulk
                 }
             }
-            // Any HostWs reply carrying `"reqId"` (even future read reply types) bypasses bulk queues.
-            if rawJSON.contains("\"reqId\"") {
+            if envelope.hasReqID {
                 return .urgent
             }
             return .bulk
         }
 
-        /// Extracts the top-level `"type"` string value using pure UTF-8 scanning (zero JSON allocation).
-        static func extractFrameType(from rawJSON: String) -> String? {
-            let needle = Array("\"type\"".utf8)
+        /// Depth-aware JSON top-level key scanner: tracks `{`/`}`/`[`/`]` nesting and string escapes
+        /// across the entire frame so nested `"type"` or `"reqId"` inside card titles, excerpts, or
+        /// inbox decision bodies can NEVER misclassify a frame.
+        static func scanTopLevelEnvelope(from rawJSON: String) -> (type: String?, hasReqID: Bool) {
             var copy = rawJSON
-            return copy.withUTF8 { bytes -> String? in
+            return copy.withUTF8 { bytes -> (type: String?, hasReqID: Bool) in
                 let count = bytes.count
-                guard count >= 12 else { return nil }
-                // Scan a bounded prefix (1 KiB covers envelope `"type"` on every HostFrame; fall back if needed).
-                let limit = min(count, 1024)
                 var i = 0
-                while i + needle.count < limit {
-                    if bytes[i] == needle[0] {
-                        var match = true
-                        for j in 1..<needle.count where bytes[i + j] != needle[j] {
-                            match = false
-                            break
+                while i < count && isWhitespace(bytes[i]) { i += 1 }
+                guard i < count, bytes[i] == 0x7B else { return (nil, false) } // '{'
+                i += 1
+                var topLevelType: String?
+                var hasReqID = false
+
+                while i < count {
+                    while i < count && (isWhitespace(bytes[i]) || bytes[i] == 0x2C) { i += 1 } // whitespace / ','
+                    if i >= count || bytes[i] == 0x7D { break } // '}'
+                    guard bytes[i] == 0x22 else { return (topLevelType, hasReqID) } // '"'
+                    guard let (key, afterKey) = readSimpleString(bytes, from: i) else {
+                        return (topLevelType, hasReqID)
+                    }
+                    i = afterKey
+                    while i < count && isWhitespace(bytes[i]) { i += 1 }
+                    guard i < count, bytes[i] == 0x3A else { return (topLevelType, hasReqID) } // ':'
+                    i += 1
+                    while i < count && isWhitespace(bytes[i]) { i += 1 }
+                    guard i < count else { break }
+
+                    if key == "type" && topLevelType == nil {
+                        if bytes[i] == 0x22, let (val, afterVal) = readSimpleString(bytes, from: i) {
+                            topLevelType = val
+                            i = afterVal
+                            if val == "ping" || urgentFrameTypes.contains(val) || bulkFrameTypes.contains(val) {
+                                return (topLevelType, hasReqID)
+                            }
+                            continue
                         }
-                        if match {
-                            var k = i + needle.count
-                            while k < count && isWhitespace(bytes[k]) { k += 1 }
-                            guard k < count, bytes[k] == 0x3A else { // ':'
-                                i += 1
-                                continue
+                    } else if key == "reqId" && !hasReqID {
+                        if bytes[i] == 0x22, let (val, afterVal) = readSimpleString(bytes, from: i) {
+                            if !val.isEmpty { hasReqID = true }
+                            i = afterVal
+                            if topLevelType != nil && hasReqID {
+                                return (topLevelType, hasReqID)
                             }
-                            k += 1
-                            while k < count && isWhitespace(bytes[k]) { k += 1 }
-                            guard k < count, bytes[k] == 0x22 else { // '"'
-                                return nil
-                            }
-                            k += 1
-                            let start = k
-                            while k < count && bytes[k] != 0x22 && bytes[k] != 0x5C { k += 1 }
-                            guard k < count, bytes[k] == 0x22, k > start else { return nil }
-                            return String(decoding: bytes[start..<k], as: UTF8.self)
+                            continue
                         }
                     }
+                    guard let afterValue = skipJSONValue(bytes, from: i) else {
+                        return (topLevelType, hasReqID)
+                    }
+                    i = afterValue
+                }
+                return (topLevelType, hasReqID)
+            }
+        }
+
+        private static func readSimpleString(
+            _ bytes: UnsafeBufferPointer<UInt8>,
+            from quoteIndex: Int
+        ) -> (String, Int)? {
+            let count = bytes.count
+            guard quoteIndex < count, bytes[quoteIndex] == 0x22 else { return nil }
+            var i = quoteIndex + 1
+            var hasEscape = false
+            while i < count {
+                let b = bytes[i]
+                if b == 0x5C { // '\\'
+                    hasEscape = true
+                    i += 2
+                    continue
+                }
+                if b == 0x22 { // '"'
+                    if !hasEscape {
+                        let value = String(decoding: bytes[(quoteIndex + 1)..<i], as: UTF8.self)
+                        return (value, i + 1)
+                    }
+                    // Escaped string (rare for keys/type/reqId): decode via JSONSerialization fragment fallback.
+                    let slice = Data(bytes[quoteIndex...i])
+                    let decoded = (try? JSONSerialization.jsonObject(with: slice, options: .fragmentsAllowed)) as? String
+                    return (decoded ?? "", i + 1)
+                }
+                i += 1
+            }
+            return nil
+        }
+
+        private static func skipJSONValue(_ bytes: UnsafeBufferPointer<UInt8>, from start: Int) -> Int? {
+            let count = bytes.count
+            guard start < count else { return nil }
+            let first = bytes[start]
+            if first == 0x22 { // string
+                var i = start + 1
+                while i < count {
+                    let b = bytes[i]
+                    if b == 0x5C { i += 2; continue }
+                    if b == 0x22 { return i + 1 }
                     i += 1
                 }
                 return nil
             }
+            if first == 0x7B || first == 0x5B { // '{' or '['
+                var depth = 1
+                var i = start + 1
+                var inString = false
+                while i < count && depth > 0 {
+                    let b = bytes[i]
+                    if inString {
+                        if b == 0x5C { i += 2; continue }
+                        if b == 0x22 { inString = false }
+                    } else {
+                        if b == 0x22 {
+                            inString = true
+                        } else if b == 0x7B || b == 0x5B {
+                            depth += 1
+                        } else if b == 0x7D || b == 0x5D {
+                            depth -= 1
+                        }
+                    }
+                    i += 1
+                }
+                return depth == 0 ? i : nil
+            }
+            // Primitive (number, true, false, null)
+            var i = start
+            while i < count {
+                let b = bytes[i]
+                if b == 0x2C || b == 0x7D || b == 0x5D || isWhitespace(b) {
+                    return i
+                }
+                i += 1
+            }
+            return i
         }
 
         private static func isWhitespace(_ b: UInt8) -> Bool {
             b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
+        }
+    }
+
+    /// Epoch-fenced socket lifecycle tracker preventing closed/replaced sockets from ingesting
+    /// offloaded frames, preventing `drainChanges` from resurrecting closed sockets, and keeping
+    /// `closedSocketOrder` exact across A->B->A socket ID reuse.
+    struct SocketFenceTracker: Sendable {
+        var attachmentEpochsBySocket: [String: UInt64] = [:]
+        var latestAttachmentEpochByEnv: [String: UInt64] = [:]
+        var activeSocketByEnv: [String: String] = [:]
+        var closedSocketIDs: Set<String> = []
+        var closedSocketOrder: [String] = []
+        let maxTrackedClosedSockets: Int
+
+        init(maxTrackedClosedSockets: Int = 256) {
+            self.maxTrackedClosedSockets = max(1, maxTrackedClosedSockets)
+        }
+
+        mutating func recordOpen(environmentID: String, socketID: String, epoch: UInt64, allowReopenFromClosed: Bool) {
+            if !allowReopenFromClosed && closedSocketIDs.contains(socketID) {
+                return
+            }
+            let currentLatest = latestAttachmentEpochByEnv[environmentID] ?? 0
+            guard epoch >= currentLatest else { return }
+            if closedSocketIDs.remove(socketID) != nil {
+                closedSocketOrder.removeAll { $0 == socketID }
+            }
+            attachmentEpochsBySocket[socketID] = epoch
+            latestAttachmentEpochByEnv[environmentID] = epoch
+            activeSocketByEnv[environmentID] = socketID
+        }
+
+        mutating func markClosed(environmentID: String?, socketID: String) {
+            attachmentEpochsBySocket.removeValue(forKey: socketID)
+            if let environmentID {
+                if activeSocketByEnv[environmentID] == socketID {
+                    activeSocketByEnv.removeValue(forKey: environmentID)
+                }
+            } else {
+                for (env, active) in activeSocketByEnv where active == socketID {
+                    activeSocketByEnv.removeValue(forKey: env)
+                }
+            }
+            if closedSocketIDs.insert(socketID).inserted {
+                closedSocketOrder.append(socketID)
+                if closedSocketOrder.count > maxTrackedClosedSockets {
+                    let evicted = closedSocketOrder.removeFirst()
+                    closedSocketIDs.remove(evicted)
+                }
+            }
+        }
+
+        func isStale(environmentID: String, socketID: String, epoch: UInt64) -> Bool {
+            if closedSocketIDs.contains(socketID) { return true }
+            if let active = activeSocketByEnv[environmentID], active != socketID {
+                return true
+            }
+            if epoch > 0 {
+                if let currentEpoch = attachmentEpochsBySocket[socketID], currentEpoch != epoch {
+                    return true
+                }
+                if let latestEnvEpoch = latestAttachmentEpochByEnv[environmentID], epoch < latestEnvEpoch {
+                    return true
+                }
+            }
+            return false
         }
     }
 
@@ -305,46 +493,54 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
                 refusalReason: event.refusalReason
             )
             bridge.clearAttachmentEpoch(environmentID: environmentID, socketID: event.socketId)
-            _ = try? bridge.handle.onSocketClosed(
-                environmentId: environmentID,
-                socketId: event.socketId,
-                attachmentEpoch: epoch,
-                closeCode: event.code,
-                reason: event.reason,
-                nowMs: UniFFINativeClientBridge.nowMs()
-            )
+            bridge.ffiLifecycleLock.withLock {
+                _ = try? bridge.handle.onSocketClosed(
+                    environmentId: environmentID,
+                    socketId: event.socketId,
+                    attachmentEpoch: epoch,
+                    closeCode: event.code,
+                    reason: event.reason,
+                    nowMs: UniFFINativeClientBridge.nowMs()
+                )
+            }
         }
 
         private func handleFrame(socketId: String, text: String) {
             guard let bridge, !text.isEmpty else { return }
-            guard !bridge.isStaleSocket(environmentID: environmentID, socketID: socketId) else { return }
+            let epoch = lock.withLock { attachmentEpoch }
+            guard !bridge.isStaleSocket(environmentID: environmentID, socketID: socketId, epoch: epoch) else { return }
             let lane = UniFFINativeClientBridge.InboundFrameLaneClassifier.classify(rawJSON: text)
-            // Keepalives reply inline so host ping deadlines never stall.
+            // Keepalives reply inline so host ping deadlines never stall; only short-circuit when
+            // `buildPongReplyIfPing` confirms a genuine top-level ping so no frame is ever dropped.
             if lane == .ping {
                 if let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(text),
                    let pong = LiveGoatCoreClientFrames.buildPongReplyIfPing(root: parsedRoot) {
                     try? bridge.sendRawText(socketID: socketId, text: pong)
+                    return
                 }
-                return
             }
-            // Capture attachment epoch synchronously and return immediately to the 2-thread Tokio worker.
-            let epoch = lock.withLock { attachmentEpoch }
             let envID = environmentID
-            bridge.inboundFrameDispatcher.enqueue(lane: lane) { [weak bridge] in
+            let effectiveLane: UniFFINativeClientBridge.InboundFrameLane = (lane == .ping) ? .urgent : lane
+            bridge.inboundFrameDispatcher.enqueue(lane: effectiveLane) { [weak bridge] in
                 guard let bridge else { return }
-                guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId) else { return }
+                guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return }
                 // Parse JSON ONCE off Tokio and outside all locks; reuse across RPC error extraction & frames.
                 let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(text)
                 if let parsedRoot {
                     bridge.recordInboundRpcErrorIfPresent(parsedRoot)
                 }
-                _ = try? bridge.handle.ingestRawFrame(
-                    environmentId: envID,
-                    socketId: socketId,
-                    attachmentEpoch: epoch,
-                    rawJson: text,
-                    nowMs: UniFFINativeClientBridge.nowMs()
-                )
+                let ingested = bridge.ffiLifecycleLock.withLock { () -> Bool in
+                    guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return false }
+                    _ = try? bridge.handle.ingestRawFrame(
+                        environmentId: envID,
+                        socketId: socketId,
+                        attachmentEpoch: epoch,
+                        rawJson: text,
+                        nowMs: UniFFINativeClientBridge.nowMs()
+                    )
+                    return true
+                }
+                guard ingested, !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return }
                 bridge.notifyInboundFrame(
                     environmentID: envID,
                     socketID: socketId,
@@ -359,15 +555,14 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     let pairingService: GoatClientCore.PenPairingService
     let penChannel: GoatPenChannel
     let lock = NSLock()
+    /// Serializes `(isStaleSocket + handle.ingestRawFrame)` against `handle.onSocketClosed` so an
+    /// offloaded inbound frame can never enter Rust after `onClose` finishes (strict lock order:
+    /// `ffiLifecycleLock` -> `lock`).
+    let ffiLifecycleLock = NSLock()
     let inboundFrameDispatcher = InboundFrameDispatcher()
     var penHttpMediaStorage: PenHttpMedia?
     private var wakeListeners: [UInt64: WakeListenerAdapter] = [:]
-    private var attachmentEpochsBySocket: [String: UInt64] = [:]
-    private var latestAttachmentEpochByEnv: [String: UInt64] = [:]
-    private var activeSocketByEnv: [String: String] = [:]
-    private var closedSocketIDs: Set<String> = []
-    private var closedSocketOrder: [String] = []
-    private static let maxTrackedClosedSockets = 256
+    private var socketFence = SocketFenceTracker()
     private var outboxEnvByClientRequestID: [String: String] = [:]
     private var rpcErrorDetailByRequestID: [String: ExtractedRpcErrorDetail] = [:]
     private var rpcErrorDetailOrder: [String] = []
@@ -446,17 +641,15 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
             rpcResponsesReceived &+= mapped.rpcResponseCount
             for update in mapped.socketUpdates {
                 if let epoch = update.epoch {
-                    let currentLatest = latestAttachmentEpochByEnv[update.environmentID] ?? 0
-                    if epoch >= currentLatest {
-                        attachmentEpochsBySocket[update.socketID] = epoch
-                        latestAttachmentEpochByEnv[update.environmentID] = epoch
-                        activeSocketByEnv[update.environmentID] = update.socketID
-                    }
+                    // Never resurrect a socket that already closed before this open batch drained.
+                    socketFence.recordOpen(
+                        environmentID: update.environmentID,
+                        socketID: update.socketID,
+                        epoch: epoch,
+                        allowReopenFromClosed: false
+                    )
                 } else {
-                    attachmentEpochsBySocket.removeValue(forKey: update.socketID)
-                    if activeSocketByEnv[update.environmentID] == update.socketID {
-                        activeSocketByEnv.removeValue(forKey: update.environmentID)
-                    }
+                    socketFence.markClosed(environmentID: update.environmentID, socketID: update.socketID)
                 }
             }
         }
@@ -535,36 +728,24 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
 
     private func recordAttachmentEpoch(environmentID: String, socketID: String, epoch: UInt64) {
         lock.withLock {
-            closedSocketIDs.remove(socketID)
-            let currentLatest = latestAttachmentEpochByEnv[environmentID] ?? 0
-            guard epoch >= currentLatest else { return }
-            attachmentEpochsBySocket[socketID] = epoch
-            latestAttachmentEpochByEnv[environmentID] = epoch
-            activeSocketByEnv[environmentID] = socketID
+            socketFence.recordOpen(
+                environmentID: environmentID,
+                socketID: socketID,
+                epoch: epoch,
+                allowReopenFromClosed: true
+            )
         }
     }
 
     private func clearAttachmentEpoch(environmentID: String, socketID: String) {
         lock.withLock {
-            _ = attachmentEpochsBySocket.removeValue(forKey: socketID)
-            if activeSocketByEnv[environmentID] == socketID {
-                activeSocketByEnv.removeValue(forKey: environmentID)
-            }
-            if closedSocketIDs.insert(socketID).inserted {
-                closedSocketOrder.append(socketID)
-                if closedSocketOrder.count > Self.maxTrackedClosedSockets {
-                    let evicted = closedSocketOrder.removeFirst()
-                    closedSocketIDs.remove(evicted)
-                }
-            }
+            socketFence.markClosed(environmentID: environmentID, socketID: socketID)
         }
     }
 
-    private func isStaleSocket(environmentID: String, socketID: String) -> Bool {
+    private func isStaleSocket(environmentID: String, socketID: String, epoch: UInt64 = 0) -> Bool {
         lock.withLock {
-            if closedSocketIDs.contains(socketID) { return true }
-            guard let active = activeSocketByEnv[environmentID] else { return false }
-            return active != socketID
+            socketFence.isStale(environmentID: environmentID, socketID: socketID, epoch: epoch)
         }
     }
 
@@ -629,8 +810,10 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     }
 
     public func closeManagedSocket(socketID: String, reason: String) {
+        lock.withLock {
+            socketFence.markClosed(environmentID: nil, socketID: socketID)
+        }
         _ = try? handle.penTransport().closeSocket(socketId: socketID, code: 1000, reason: reason)
-        lock.withLock { _ = attachmentEpochsBySocket.removeValue(forKey: socketID) }
     }
 
     private static func mapNativeClientError(_ error: any Error) -> any Error {
@@ -659,7 +842,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         clientRequestID: String?,
         timeoutMs: UInt64?
     ) throws -> String {
-        let epoch = lock.withLock { attachmentEpochsBySocket[socketID] ?? 1 }
+        let epoch = lock.withLock { socketFence.attachmentEpochsBySocket[socketID] ?? 1 }
         let spec = FfiRpcRequestSpec(
             environmentId: environmentID,
             method: canonicalHostWsMethod(method: method),
@@ -694,7 +877,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         paramsJSON: String?,
         cursor: String?
     ) throws {
-        let epoch = lock.withLock { attachmentEpochsBySocket[socketID] ?? 1 }
+        let epoch = lock.withLock { socketFence.attachmentEpochsBySocket[socketID] ?? 1 }
         let scopeSuffix = paramsJSON ?? topic
         do {
             let outbound = try handle.rpc().subscribe(
@@ -930,9 +1113,9 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         let dispatchGeneration = lock.withLock {
             Self.resolvedOutboxDispatchGeneration(
                 environmentID: envID,
-                activeSocketID: activeSocketByEnv[envID],
-                attachmentEpochsBySocket: attachmentEpochsBySocket,
-                latestEpochByEnv: latestAttachmentEpochByEnv
+                activeSocketID: socketFence.activeSocketByEnv[envID],
+                attachmentEpochsBySocket: socketFence.attachmentEpochsBySocket,
+                latestEpochByEnv: socketFence.latestAttachmentEpochByEnv
             )
         }
         if queued.first?.clientRequestId == clientRequestID {

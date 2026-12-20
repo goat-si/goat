@@ -1430,10 +1430,16 @@ extension LiveGoatCoreClient {
         return failed
     }
 
+    func invalidateOfflineShellSummaryLocked() {
+        cachedOfflineShellSummary = nil
+        offlineShellSummaryGeneration &+= 1
+    }
+
     func notifyWorkspaceChanged() {
         let (shouldPostNow, cancelledBurst) = lock.withLock { () -> (Bool, DispatchWorkItem?) in
             let pendingBurst = workspaceBurstWorkItem
             workspaceBurstWorkItem = nil
+            workspaceBurstGeneration &+= 1
             if drainBatchActive {
                 drainPendingWorkspaceNotification = true
                 return (false, pendingBurst)
@@ -1460,10 +1466,14 @@ extension LiveGoatCoreClient {
                 return nil
             }
             let delay = workspaceBurstCoalesceNanoseconds
+            workspaceBurstGeneration &+= 1
+            let token = workspaceBurstGeneration
             let item = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 let shouldPost = self.lock.withLock { () -> Bool in
-                    guard self.workspaceBurstWorkItem != nil else { return false }
+                    guard self.workspaceBurstGeneration == token, self.workspaceBurstWorkItem != nil else {
+                        return false
+                    }
                     self.workspaceBurstWorkItem = nil
                     if self.drainBatchActive {
                         self.drainPendingWorkspaceNotification = true
@@ -1491,30 +1501,49 @@ extension LiveGoatCoreClient {
     /// subscribed so initial multi-host `card_changed` bursts never spam `.goatLiveThreadDidChange`
     /// for hundreds of unopened threads.
     func isThreadObservedForCardNotifications(environmentID: String, rawThreadID: String) -> Bool {
+        let canonicalTargetEnv = frames.catalog.transportEnvironmentID(forLocalNodeID: environmentID) ?? environmentID
         let matchesFocused = surfaceLock.withLock { () -> Bool in
             guard case .thread(let focusedEnv, let focusedRaw) = focusedThreadSurface else {
                 return false
             }
-            if focusedRaw == rawThreadID && (focusedEnv == environmentID || focusedEnv.isEmpty) {
+            let canonicalFocusedEnv = frames.catalog.transportEnvironmentID(forLocalNodeID: focusedEnv) ?? focusedEnv
+            if focusedRaw == rawThreadID
+                && (focusedEnv == environmentID || canonicalFocusedEnv == canonicalTargetEnv || focusedEnv.isEmpty) {
                 return true
             }
-            if let remote = Self.parseRemoteThreadPrefix(focusedRaw),
-               remote.rawThreadID == rawThreadID && remote.nodeID == environmentID {
-                return true
+            if let remote = Self.parseRemoteThreadPrefix(focusedRaw), remote.rawThreadID == rawThreadID {
+                let canonicalRemote = frames.catalog.transportEnvironmentID(forLocalNodeID: remote.nodeID) ?? remote.nodeID
+                if remote.nodeID == environmentID || canonicalRemote == canonicalTargetEnv {
+                    return true
+                }
             }
             return false
         }
         if matchesFocused { return true }
-        return lock.withLock {
-            if let subs = subscribedThreadsByEnv[environmentID], subs.contains(rawThreadID) {
-                return true
-            }
-            let remoteKey = "\(environmentID)::\(rawThreadID)"
-            for subs in subscribedThreadsByEnv.values where subs.contains(remoteKey) {
-                return true
-            }
-            return false
+        let subscribedSnapshot: [String: Set<String>] = lock.withLock { subscribedThreadsByEnv }
+        if let subs = subscribedSnapshot[environmentID], subs.contains(rawThreadID) {
+            return true
         }
+        if canonicalTargetEnv != environmentID,
+           let subs = subscribedSnapshot[canonicalTargetEnv], subs.contains(rawThreadID) {
+            return true
+        }
+        let directRemoteKey = "\(environmentID)::\(rawThreadID)"
+        let canonicalRemoteKey = "\(canonicalTargetEnv)::\(rawThreadID)"
+        for subs in subscribedSnapshot.values {
+            if subs.contains(directRemoteKey) || subs.contains(canonicalRemoteKey) {
+                return true
+            }
+            for entry in subs {
+                guard let range = entry.range(of: "::"),
+                      String(entry[range.upperBound...]) == rawThreadID else { continue }
+                let subNode = String(entry[..<range.lowerBound])
+                if (frames.catalog.transportEnvironmentID(forLocalNodeID: subNode) ?? subNode) == canonicalTargetEnv {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     func notifyTerminalsChanged() {
@@ -1570,7 +1599,7 @@ extension LiveGoatCoreClient {
                 uploadedAttachmentsByKey.removeAll()
             }
             outboxEmptyConfirmedEnvs.removeAll()
-            cachedOfflineShellSummary = nil
+            invalidateOfflineShellSummaryLocked()
             let allKeys = Set(machineOrder).union(outboxGenerationByEnv.keys)
             for envID in allKeys {
                 outboxGenerationByEnv[envID] = (outboxGenerationByEnv[envID] ?? 0) &+ 1
@@ -1625,7 +1654,7 @@ extension LiveGoatCoreClient {
             let previous = socketIDByEnv[environmentID]
             socketIDByEnv[environmentID] = candidate
             connectionStatusByEnv[environmentID] = .online
-            cachedOfflineShellSummary = nil
+            invalidateOfflineShellSummaryLocked()
             reconnectWorkItemByEnv.removeValue(forKey: environmentID)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: environmentID)
             reconnectAttemptByEnv.removeValue(forKey: environmentID)
@@ -1762,22 +1791,27 @@ extension LiveGoatCoreClient {
                 remainingMore = batch.hasMore
                 if !remainingMore { break }
             }
-            let (shouldPostWorkspace, shouldPostTerminals, keepGoing) = lock.withLock { () -> (Bool, Bool, Bool) in
+            let (shouldPostWorkspace, shouldPostTerminals, keepGoing, cancelledBurst) = lock.withLock { () -> (Bool, Bool, Bool, DispatchWorkItem?) in
                 drainBatchActive = false
                 let postWorkspace = drainPendingWorkspaceNotification
                 let postTerminals = drainPendingTerminalsNotification
                 drainPendingWorkspaceNotification = false
                 drainPendingTerminalsNotification = false
+                var pendingBurst: DispatchWorkItem?
                 if postWorkspace {
+                    pendingBurst = workspaceBurstWorkItem
+                    workspaceBurstWorkItem = nil
+                    workspaceBurstGeneration &+= 1
                     perfWorkspaceNotificationCount &+= 1
                 }
                 if remainingMore {
                     drainPending = true
                 }
-                if drainPending { return (postWorkspace, postTerminals, true) }
+                if drainPending { return (postWorkspace, postTerminals, true, pendingBurst) }
                 isDraining = false
-                return (postWorkspace, postTerminals, false)
+                return (postWorkspace, postTerminals, false, pendingBurst)
             }
+            cancelledBurst?.cancel()
             if shouldPostWorkspace {
                 NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
             }
@@ -1828,7 +1862,7 @@ extension LiveGoatCoreClient {
                         return (false, false, false)
                     }
                     connectionStatusByEnv[envID] = isRevoked ? .authExpired : .offline
-                    cachedOfflineShellSummary = nil
+                    invalidateOfflineShellSummaryLocked()
                     if isRevoked {
                         revokedEnvIDs.insert(envID)
                         reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
@@ -2099,7 +2133,8 @@ extension LiveGoatCoreClient {
         let cachedCountsByMachine: [String: NativeShellMachineCountRecord]
         if anyPairedOffline || anyFleetOffline {
             let now = Date()
-            if let cached = lock.withLock({ cachedOfflineShellSummary }),
+            let (cached, startGen) = lock.withLock { (cachedOfflineShellSummary, offlineShellSummaryGeneration) }
+            if let cached,
                now.timeIntervalSince(cached.fetchedAt) < Self.offlineShellSummaryTTLSeconds {
                 cachedCountsByMachine = cached.byMachine
             } else {
@@ -2109,7 +2144,9 @@ extension LiveGoatCoreClient {
                     uniquingKeysWith: { first, _ in first }
                 )
                 lock.withLock {
-                    cachedOfflineShellSummary = (fetchedAt: now, byMachine: fetched)
+                    if offlineShellSummaryGeneration == startGen {
+                        cachedOfflineShellSummary = (fetchedAt: now, byMachine: fetched)
+                    }
                 }
                 cachedCountsByMachine = fetched
             }

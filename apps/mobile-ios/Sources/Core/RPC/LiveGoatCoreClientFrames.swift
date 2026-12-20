@@ -622,6 +622,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     /// Coalesced burst workspace change callback for high-frequency `card_changed`/`cards_changed`/`card_removed`
     /// frames; falls back to `onWorkspaceChanged` when unset.
     var onWorkspaceChangedBurst: (@Sendable () -> Void)?
+    /// Fired when `fleet`, `fleet_delta`, or `cards_caught_up` changes offline/cached summary freshness.
+    var onOfflineSummaryInvalidated: (@Sendable () -> Void)?
     /// Optional predicate gating per-card `.goatLiveThreadDidChange` emission so initial multi-host
     /// card bursts do not post thousands of notifications for unopened threads.
     var shouldNotifyCardThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Bool)?
@@ -1121,6 +1123,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
         case "fleet":
             catalog.updateFleet(from: root, transportEnvironmentID: environmentID)
+            onOfflineSummaryInvalidated?()
             workspaceChangedImmediate = true
 
         case "fleet_summary":
@@ -1129,6 +1132,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
         case "fleet_delta":
             catalog.updateFleetDelta(from: root, transportEnvironmentID: environmentID)
+            onOfflineSummaryInvalidated?()
             workspaceChangedImmediate = true
 
         case "bot_upsert":
@@ -1235,6 +1239,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 return cardsByEnv[environmentID]?.count ?? 0
             }
             GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
+            onOfflineSummaryInvalidated?()
             workspaceChangedImmediate = true
             cardsCaughtUpEnv = environmentID
 

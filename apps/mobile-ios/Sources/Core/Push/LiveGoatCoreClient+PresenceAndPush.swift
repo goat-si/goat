@@ -779,6 +779,8 @@ extension LiveGoatCoreClient: LiveMemoryTrimClient, LiveBackgroundQuiesceClient 
                 }
                 if closedForEnv {
                     subscribedThreadsByEnv.removeValue(forKey: envID)
+                    lastDrainedSocketIDByEnv.removeValue(forKey: envID)
+                    invalidateOfflineShellSummaryLocked()
                     if !revokedEnvIDs.contains(envID) {
                         connectionStatusByEnv[envID] = .offline
                     }
