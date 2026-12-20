@@ -196,10 +196,13 @@ internal fun CardMetadataLine(
         }
 
         if (prControl != null) {
+            val onPrClick = remember(prControl.route, onOpenPullRequest) {
+                { onOpenPullRequest(prControl.route) }
+            }
             ThreadPrControlButton(
                 pr = prControl,
                 colors = colors,
-                onClick = { onOpenPullRequest(prControl.route) },
+                onClick = onPrClick,
             )
         }
 
@@ -307,15 +310,42 @@ internal fun ThreadListV2PendingRow(
     val draft = entry.draft
     var menuExpanded by remember(entry.key) { mutableStateOf(false) }
     val deleteLabel = if (draft.isDraft) "Discard" else "Delete"
-    val deleteSwipe = onDiscardDraft?.let { discard ->
-        GoatSwipeActionSpec(
-            label = deleteLabel,
-            icon = Icons.Outlined.DeleteOutline,
-            accessibilityLabel = "$deleteLabel ${draft.title}",
-            destructive = true,
-            isPrimary = true,
-            onClick = discard,
-        )
+    val deleteSwipe = remember(onDiscardDraft, deleteLabel, draft.title) {
+        onDiscardDraft?.let { discard ->
+            GoatSwipeActionSpec(
+                label = deleteLabel,
+                icon = Icons.Outlined.DeleteOutline,
+                accessibilityLabel = "$deleteLabel ${draft.title}",
+                destructive = true,
+                isPrimary = true,
+                onClick = discard,
+            )
+        }
+    }
+    val onFullSwipeCommit = remember(onDiscardDraft) {
+        {
+            onDiscardDraft?.invoke()
+            Unit
+        }
+    }
+    val onRowClick = remember(swipeRevealed, onSwipeRevealedChange, onSelectDraft) {
+        { if (swipeRevealed) onSwipeRevealedChange(false) else onSelectDraft() }
+    }
+    val onRowLongClick: (() -> Unit)? = remember(onDiscardDraft, swipeRevealed, onSwipeRevealedChange) {
+        if (onDiscardDraft != null) {
+            {
+                if (swipeRevealed) onSwipeRevealedChange(false)
+                menuExpanded = true
+            }
+        } else {
+            null
+        }
+    }
+    val meta = remember(draft.projectName, draft.environmentLabel) {
+        listOfNotNull(
+            draft.projectName.takeIf { it.isNotBlank() },
+            draft.environmentLabel?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
     }
 
     Column(
@@ -333,7 +363,7 @@ internal fun ThreadListV2PendingRow(
             compact = false,
             revealed = swipeRevealed,
             onRevealedChange = onSwipeRevealedChange,
-            onFullSwipeCommit = { onDiscardDraft?.invoke() },
+            onFullSwipeCommit = onFullSwipeCommit,
         ) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -343,15 +373,8 @@ internal fun ThreadListV2PendingRow(
                         .heightIn(min = GoatTokens.MinTouchTarget)
                         .combinedClickable(
                             role = Role.Button,
-                            onClick = { if (swipeRevealed) onSwipeRevealedChange(false) else onSelectDraft() },
-                            onLongClick = if (onDiscardDraft != null) {
-                                {
-                                    if (swipeRevealed) onSwipeRevealedChange(false)
-                                    menuExpanded = true
-                                }
-                            } else {
-                                null
-                            },
+                            onClick = onRowClick,
+                            onLongClick = onRowLongClick,
                         )
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -382,10 +405,6 @@ internal fun ThreadListV2PendingRow(
                             maxLines = 1,
                         )
                     }
-                    val meta = listOfNotNull(
-                        draft.projectName.takeIf { it.isNotBlank() },
-                        draft.environmentLabel?.takeIf { it.isNotBlank() },
-                    ).joinToString(" · ")
                     if (meta.isNotEmpty()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -407,9 +426,9 @@ internal fun ThreadListV2PendingRow(
                         }
                     }
                 }
-                if (onDiscardDraft != null) {
+                if (menuExpanded && onDiscardDraft != null) {
                     DropdownMenu(
-                        expanded = menuExpanded,
+                        expanded = true,
                         onDismissRequest = { menuExpanded = false },
                         containerColor = colors.card,
                     ) {
@@ -453,13 +472,15 @@ internal fun ProviderMark(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        providerHistory.dropLast(1).forEach { driver ->
-            GoatProviderGlyph(
-                provider = driver,
-                size = 12.dp,
-                tint = tint,
-                modifier = Modifier.alpha(0.35f),
-            )
+        if (providerHistory.size > 1) {
+            for (index in 0 until providerHistory.lastIndex) {
+                GoatProviderGlyph(
+                    provider = providerHistory[index],
+                    size = 12.dp,
+                    tint = tint,
+                    modifier = Modifier.alpha(0.35f),
+                )
+            }
         }
         GoatProviderGlyph(
             provider = providerId,

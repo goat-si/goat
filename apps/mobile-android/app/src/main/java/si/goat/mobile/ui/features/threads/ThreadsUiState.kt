@@ -19,6 +19,7 @@ data class ThreadsUiState(
     val isOffline: Boolean = false,
     val isLoading: Boolean = false,
     val isLoadingConnections: Boolean = false,
+    val isProjectingInitial: Boolean = false,
     val hasLoadedShellSnapshot: Boolean = false,
     val isClientUnsupported: Boolean = false,
     val isSearchOpen: Boolean = false,

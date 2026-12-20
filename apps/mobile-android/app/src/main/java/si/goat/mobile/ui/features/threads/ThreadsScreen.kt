@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -36,9 +38,9 @@ import kotlinx.coroutines.cancel
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.FleetHubClient
 import si.goat.mobile.core.FleetPreferences
-import si.goat.mobile.ui.components.fleet.rememberFleetSelectionStore
 import si.goat.mobile.core.FleetStatus
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.PendingThreadDraft
 import si.goat.mobile.core.ThreadListActionCall
 import si.goat.mobile.core.ThreadsFilterStore
 import si.goat.mobile.core.ThreadsTerminalSummary
@@ -59,7 +61,91 @@ import si.goat.mobile.ui.components.GoatListSectionHeader
 import si.goat.mobile.ui.components.GoatUndoToast
 import si.goat.mobile.ui.components.LocalGoatHaptics
 import si.goat.mobile.ui.components.NoOpGoatHapticEngine
+import si.goat.mobile.ui.components.fleet.rememberFleetSelectionStore
 import si.goat.mobile.ui.theme.GoatTheme
+
+/**
+ * Explicit Compose `LazyColumn` slot content types so `CARD` and `SLIM` thread rows never thrash
+ * subcomposition slots across shelf boundaries and `items(...)` never touches Kotlin reflection.
+ */
+internal enum class ThreadsListItemContentType {
+    FEEDBACK,
+    PENDING_DRAFTS,
+    PRIORITY_HEADER,
+    THREADS_DIVIDER,
+    PENDING_ROW,
+    THREAD_ROW_CARD,
+    THREAD_ROW_SLIM,
+    LAUNCH_GROUP_ROW,
+    LAUNCH_MORE_ROW,
+    SHELF_HEADER,
+    PAGING_FOOTER,
+}
+
+internal fun threadListV2ContentType(entry: ThreadListV2Entry): ThreadsListItemContentType = when (entry) {
+    is ThreadListV2Entry.PriorityHeader -> ThreadsListItemContentType.PRIORITY_HEADER
+    is ThreadListV2Entry.ThreadsDivider -> ThreadsListItemContentType.THREADS_DIVIDER
+    is ThreadListV2Entry.PendingRow -> ThreadsListItemContentType.PENDING_ROW
+    is ThreadListV2Entry.ThreadRow -> when (entry.variant) {
+        ThreadListV2RowVariant.CARD -> ThreadsListItemContentType.THREAD_ROW_CARD
+        ThreadListV2RowVariant.SLIM -> ThreadsListItemContentType.THREAD_ROW_SLIM
+    }
+    is ThreadListV2Entry.LaunchGroupRow -> ThreadsListItemContentType.LAUNCH_GROUP_ROW
+    is ThreadListV2Entry.LaunchMoreRow -> ThreadsListItemContentType.LAUNCH_MORE_ROW
+    is ThreadListV2Entry.ShelfHeader -> ThreadsListItemContentType.SHELF_HEADER
+}
+
+/**
+ * Defers background list mutations while `LazyListState.isScrollInProgress` is true, coalescing
+ * rapid updates to the latest snapshot and flushing immediately once scrolling settles (or on an
+ * explicit filter/search scope change).
+ */
+internal class ScrollDeferredListBuffer<T>(initialItems: List<T>) {
+    var displayedItems: List<T> = initialItems
+        private set
+    private var pendingItems: List<T>? = null
+
+    val hasPendingUpdate: Boolean
+        get() = pendingItems != null
+
+    fun resolve(
+        items: List<T>,
+        isScrollInProgress: Boolean,
+        forceImmediate: Boolean = false,
+    ): List<T> {
+        if (isScrollInProgress && !forceImmediate && displayedItems.isNotEmpty()) {
+            if (items !== displayedItems) {
+                pendingItems = items
+            }
+            return displayedItems
+        }
+        pendingItems = null
+        displayedItems = items
+        return displayedItems
+    }
+}
+
+private class ScopeKeyRef(var value: Any?)
+
+@Composable
+internal fun <T> rememberScrollDeferredItems(
+    items: List<T>,
+    listState: LazyListState,
+    scopeKey: Any?,
+): List<T> {
+    val buffer = remember { ScrollDeferredListBuffer(items) }
+    val lastScopeRef = remember { ScopeKeyRef(scopeKey) }
+    val scopeChanged = lastScopeRef.value != scopeKey
+    if (scopeChanged) {
+        lastScopeRef.value = scopeKey
+    }
+    val scrolling = listState.isScrollInProgress
+    return buffer.resolve(
+        items = items,
+        isScrollInProgress = scrolling,
+        forceImmediate = scopeChanged,
+    )
+}
 
 /**
  * Creates a shell-scoped [ThreadsViewModel] backed by device preferences for machine, project,
@@ -89,6 +175,7 @@ fun rememberThreadsViewModel(
             tabFilterState = ProcessThreadsTabFilter.state,
             initialSearchOpen = savedSearchOpen,
             initialSearchQuery = savedSearchQuery,
+            computeDispatcher = Dispatchers.Default,
         )
     }
 
@@ -149,40 +236,146 @@ fun ThreadsScreen(
     val canStartThreadOnBranch = remember(navigator) {
         navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft())))
     }
-    val snoozePresets = remember(state.listItems.size, is24Hour) {
+    val snoozeMinuteBucket = activeViewModel.currentClockEpochMs() / 60_000L
+    val snoozePresets = remember(is24Hour, snoozeMinuteBucket) {
         resolveDefaultSnoozePresets(nowEpochMs = activeViewModel.currentClockEpochMs(), is24Hour = is24Hour)
     }
 
-    val onSetHub: ((String) -> Unit)? = if (coreClient is FleetHubClient) {
-        activeViewModel::setFleetHub
-    } else {
-        null
+    val onSetHub: ((String) -> Unit)? = remember(coreClient, activeViewModel) {
+        if (coreClient is FleetHubClient) activeViewModel::setFleetHub else null
     }
-    val onManageMachines: (() -> Unit)? = if (navigator.canOpen(GoatRouteName.SettingsEnvironments)) {
-        { navigator.openEnvironmentsSettings() }
-    } else {
-        null
+    val onManageMachines: (() -> Unit)? = remember(navigator) {
+        if (navigator.canOpen(GoatRouteName.SettingsEnvironments)) {
+            {
+                navigator.openEnvironmentsSettings()
+                Unit
+            }
+        } else {
+            null
+        }
     }
 
-    val hubEnvironments = state.fleetMachines.map { machine ->
-        val envState = when {
-            state.isOffline -> "offline"
-            machine.status == FleetStatus.ONLINE -> "connected"
-            machine.status == FleetStatus.CONNECTING ||
-                state.connectionState is CoreConnectionState.Connecting ||
-                state.connectionState is CoreConnectionState.Reconnecting -> "reconnecting"
-            machine.status == FleetStatus.OFFLINE -> "offline"
-            else -> "error"
+    val onOpenThreadByRef: (String, String) -> Unit = remember(navigator, onOpenThread) {
+        { environmentId, threadId ->
+            openThreadViaNavigatorOrCallback(
+                navigator = navigator,
+                environmentId = environmentId,
+                threadId = threadId,
+                fallback = onOpenThread,
+            )
         }
-        OfflineHubBannerEnvironment(
-            environmentId = machine.id,
-            label = machine.label,
-            isOnline = machine.status == FleetStatus.ONLINE && !state.isOffline,
-            isEnabled = machine.status != FleetStatus.SWITCHED_OFF,
-            connectionState = envState,
-        )
     }
-    val preferredHubId = selectHubEnvironmentId(hubEnvironments, state.fleetHubId)
+    val onOpenPullRequest: (GoatRoute) -> Unit = remember(navigator) {
+        { route ->
+            if (navigator.canOpen(route.name)) {
+                navigator.navigate(route)
+            }
+        }
+    }
+    val onNewThreadOnBranch: (String, String) -> Unit = remember(navigator) {
+        { envId, branch ->
+            val route = GoatRoute.Thread(
+                GoatThreadTarget.Draft(
+                    GoatThreadDraft(
+                        environmentId = envId,
+                        extras = mapOf("branch" to branch),
+                    ),
+                ),
+            )
+            if (navigator.canDraw(route)) {
+                navigator.selectDetail(route)
+            }
+        }
+    }
+    val onDismissWokeById: ((String) -> Unit)? = remember(activeViewModel, state.hasPrioritySeam) {
+        if (state.hasPrioritySeam) activeViewModel::acknowledgeThreadWoke else null
+    }
+    val onRevealSwipeByKey: (String, Boolean) -> Unit = remember(activeViewModel) {
+        { rowKey, revealed -> activeViewModel.setRevealedSwipeRow(if (revealed) rowKey else null) }
+    }
+    val onMenuExpandedByKey: (String, Boolean) -> Unit = remember(activeViewModel) {
+        { rowKey, open -> activeViewModel.setOpenMenuRow(if (open) rowKey else null) }
+    }
+    val onRowActionForEntry: (ThreadListV2Entry.ThreadRow, ThreadRowAction) -> Unit = remember(
+        activeViewModel,
+        copyToClipboard,
+        onNewThreadOnBranch,
+        onOpenThreadByRef,
+    ) {
+        { rowEntry, action ->
+            activeViewModel.performRowAction(
+                action = action,
+                entry = rowEntry,
+                onCopyText = copyToClipboard,
+                onNewThreadOnBranch = onNewThreadOnBranch,
+                onOpenThread = { newId ->
+                    onOpenThreadByRef(rowEntry.thread.environmentId, newId)
+                },
+            )
+        }
+    }
+    val onSelectPendingDraft: (PendingThreadDraft) -> Unit = remember(navigator) {
+        { draft ->
+            val draftRoute = GoatRoute.Thread(
+                GoatThreadTarget.Draft(
+                    GoatThreadDraft(
+                        environmentId = draft.environmentId,
+                        projectId = draft.projectKey,
+                    ),
+                ),
+            )
+            if (navigator.canDraw(draftRoute)) {
+                navigator.selectDetail(draftRoute)
+            }
+        }
+    }
+    val canDiscardDraft = ThreadListActionCall.DISCARD_DRAFT in state.availableActionCalls
+    val onDiscardPendingDraftByKey: ((String) -> Unit)? = remember(activeViewModel, canDiscardDraft) {
+        if (canDiscardDraft) activeViewModel::discardPendingDraft else null
+    }
+    val onToggleShelfByKind: (ThreadListV2ShelfKind) -> Unit = remember(activeViewModel) {
+        { kind ->
+            when (kind) {
+                ThreadListV2ShelfKind.WORKING -> activeViewModel.toggleWorkingShelf()
+                ThreadListV2ShelfKind.SNOOZED -> activeViewModel.toggleSnoozedShelf()
+                ThreadListV2ShelfKind.SETTLED -> activeViewModel.toggleSettledShelf()
+            }
+        }
+    }
+    val onPullRefresh: () -> Unit = remember(haptics, hostView, activeViewModel) {
+        {
+            if (haptics !== NoOpGoatHapticEngine) {
+                haptics.lightTap()
+            } else {
+                hostView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+            activeViewModel.pullRefresh()
+        }
+    }
+
+    val hubEnvironments = remember(state.fleetMachines, state.isOffline, state.connectionState) {
+        state.fleetMachines.map { machine ->
+            val envState = when {
+                state.isOffline -> "offline"
+                machine.status == FleetStatus.ONLINE -> "connected"
+                machine.status == FleetStatus.CONNECTING ||
+                    state.connectionState is CoreConnectionState.Connecting ||
+                    state.connectionState is CoreConnectionState.Reconnecting -> "reconnecting"
+                machine.status == FleetStatus.OFFLINE -> "offline"
+                else -> "error"
+            }
+            OfflineHubBannerEnvironment(
+                environmentId = machine.id,
+                label = machine.label,
+                isOnline = machine.status == FleetStatus.ONLINE && !state.isOffline,
+                isEnabled = machine.status != FleetStatus.SWITCHED_OFF,
+                connectionState = envState,
+            )
+        }
+    }
+    val preferredHubId = remember(hubEnvironments, state.fleetHubId) {
+        selectHubEnvironmentId(hubEnvironments, state.fleetHubId)
+    }
 
     Box(
         modifier = modifier
@@ -194,259 +387,268 @@ fun ThreadsScreen(
                 .fillMaxSize()
                 .background(colors.screen),
         ) {
-        // RN HomeRouteScreen.tsx:379-396 — mounted on Android phones above HomeScreen.
-        OfflineHubRecoveryBanner(
-            catalogReady = !state.isLoadingConnections,
-            environments = hubEnvironments,
-            preferredHubId = preferredHubId,
-            onSwitchToMachine = activeViewModel::selectMachine,
-            onPromoteToHub = onSetHub,
-            onManageMachines = onManageMachines,
-            activeHubId = state.hubFailoverActiveHubId,
-            failedOver = state.hubFailedOver,
-            failbackProbeId = state.hubFailbackProbeId,
-            immediate = immediateHubBanner,
-        )
+            // RN HomeRouteScreen.tsx:379-396 — mounted on Android phones above HomeScreen.
+            OfflineHubRecoveryBanner(
+                catalogReady = !state.isLoadingConnections,
+                environments = hubEnvironments,
+                preferredHubId = preferredHubId,
+                onSwitchToMachine = activeViewModel::selectMachine,
+                onPromoteToHub = onSetHub,
+                onManageMachines = onManageMachines,
+                activeHubId = state.hubFailoverActiveHubId,
+                failedOver = state.hubFailedOver,
+                failbackProbeId = state.hubFailbackProbeId,
+                immediate = immediateHubBanner,
+            )
 
-        ThreadsFilterRow(
-            state = state,
-            onSelectMachine = activeViewModel::selectMachine,
-            onTogglePinMachine = activeViewModel::togglePinMachine,
-            onSetFleetHub = onSetHub,
-            onToggleTerminals = activeViewModel::toggleTerminals,
-            onSelectProject = activeViewModel::selectProject,
-            onResetFilters = activeViewModel::resetThreadFilters,
-        )
-
-        val savedDrafts = si.goat.mobile.features.newtask.rememberNewTaskPendingDrafts(coreClient)
-        if (!state.terminalsSelected && savedDrafts.isNotEmpty() && state.listItems.isEmpty()) {
-            si.goat.mobile.features.newtask.NewTaskPendingDraftSection(coreClient, savedDrafts)
-        }
-        if (state.terminalsSelected) {
-            val resolvedNewTerminal = resolveNewTerminalAction(
-                navigator = navigator,
-                explicitOnNewTerminal = onNewTerminal,
-                defaultEnvironmentId = state.connectedTerminalMachines.firstOrNull()?.id
-                    ?: state.selectedMachineId.orEmpty(),
-            )
-            val resolvedOpenTerminal = resolveOpenTerminalAction(navigator)
-            val threadTitles = remember(state.allThreads) {
-                state.allThreads.associate { it.id to it.title }
-            }
-            ThreadsTerminalsView(
-                terminals = state.terminalRoster,
-                connectedMachines = state.connectedTerminalMachines,
-                threadTitles = threadTitles,
-                onNewTerminal = resolvedNewTerminal,
-                onOpenTerminal = resolvedOpenTerminal,
-                modifier = Modifier.weight(1f),
-            )
-        } else if (state.allThreads.isEmpty() && state.listItems.isEmpty()) {
-            ThreadsCatalogEmptyBody(
-                catalogInput = state.toCatalogEmptyInput(),
-                projectCount = state.availableProjects.size,
-                selectedMachineId = state.selectedMachineId,
-                feedbackMessage = state.feedbackMessage,
-                onDismissFeedback = activeViewModel::dismissFeedback,
-                onRetry = activeViewModel::refresh,
-                modifier = Modifier.weight(1f),
-            )
-        } else if (state.listItems.isEmpty()) {
-            ThreadsFilteredEmptyBody(
+            ThreadsFilterRow(
                 state = state,
-                modifier = Modifier.weight(1f),
+                onSelectMachine = activeViewModel::selectMachine,
+                onTogglePinMachine = activeViewModel::togglePinMachine,
+                onSetFleetHub = onSetHub,
+                onToggleTerminals = activeViewModel::toggleTerminals,
+                onSelectProject = activeViewModel::selectProject,
+                onResetFilters = activeViewModel::resetThreadFilters,
             )
-        } else {
 
-        // RN HomeScreen.tsx:1048-1055 & state/use-environment-pull-refresh.ts:38-42:
-        // pull to refresh with light haptic impact on start.
-        PullToRefreshBox(
-            isRefreshing = state.isRefreshing,
-            onRefresh = {
-                if (haptics !== NoOpGoatHapticEngine) {
-                    haptics.lightTap()
-                } else {
-                    hostView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            val savedDrafts = si.goat.mobile.features.newtask.rememberNewTaskPendingDrafts(coreClient)
+            if (!state.terminalsSelected && savedDrafts.isNotEmpty() && state.listItems.isEmpty() && !state.isProjectingInitial) {
+                si.goat.mobile.features.newtask.NewTaskPendingDraftSection(coreClient, savedDrafts)
+            }
+            if (state.terminalsSelected) {
+                val resolvedNewTerminal = resolveNewTerminalAction(
+                    navigator = navigator,
+                    explicitOnNewTerminal = onNewTerminal,
+                    defaultEnvironmentId = state.connectedTerminalMachines.firstOrNull()?.id
+                        ?: state.selectedMachineId.orEmpty(),
+                )
+                val resolvedOpenTerminal = resolveOpenTerminalAction(navigator)
+                val threadTitles = remember(state.allThreads) {
+                    state.allThreads.associate { it.id to it.title }
                 }
-                activeViewModel.pullRefresh()
-            },
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxSize()
-                .background(colors.screen),
-        ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.screen),
-                contentPadding = PaddingValues(
-                    top = 4.dp,
-                    bottom = si.goat.mobile.ui.workspace.LocalWorkspaceDockClearance.current +
-                        if (state.rowActions.undoNotice != null) 156.dp else 16.dp,
-                ),
-            ) {
-                if (state.feedbackMessage != null) {
-                    item(key = "threads-feedback", contentType = "feedback") {
-                        GoatFeedbackBanner(
-                            message = state.feedbackMessage.orEmpty(),
-                            isWarning = true,
-                            onDismiss = activeViewModel::dismissFeedback,
-                        )
-                    }
+                ThreadsTerminalsView(
+                    terminals = state.terminalRoster,
+                    connectedMachines = state.connectedTerminalMachines,
+                    threadTitles = threadTitles,
+                    onNewTerminal = resolvedNewTerminal,
+                    onOpenTerminal = resolvedOpenTerminal,
+                    modifier = Modifier.weight(1f),
+                )
+            } else if (state.isProjectingInitial && state.listItems.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .background(colors.screen),
+                )
+            } else if (state.allThreads.isEmpty() && state.listItems.isEmpty()) {
+                ThreadsCatalogEmptyBody(
+                    catalogInput = state.toCatalogEmptyInput(),
+                    projectCount = state.availableProjects.size,
+                    selectedMachineId = state.selectedMachineId,
+                    feedbackMessage = state.feedbackMessage,
+                    onDismissFeedback = activeViewModel::dismissFeedback,
+                    onRetry = activeViewModel::refresh,
+                    modifier = Modifier.weight(1f),
+                )
+            } else if (state.listItems.isEmpty()) {
+                ThreadsFilteredEmptyBody(
+                    state = state,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                val listState = rememberLazyListState()
+                val listScopeKey = remember(
+                    state.selectedMachineId,
+                    state.selectedProjectKey,
+                    state.searchQuery,
+                    state.workingShelfExpanded,
+                    state.snoozedShelfExpanded,
+                    state.settledShelfExpanded,
+                ) {
+                    listOf(
+                        state.selectedMachineId,
+                        state.selectedProjectKey,
+                        state.searchQuery,
+                        state.workingShelfExpanded,
+                        state.snoozedShelfExpanded,
+                        state.settledShelfExpanded,
+                    )
                 }
 
-                if (savedDrafts.isNotEmpty()) {
-                    item(key = "threads-pending-drafts", contentType = "pending-drafts") {
-                        si.goat.mobile.features.newtask.NewTaskPendingDraftSection(coreClient, savedDrafts)
-                    }
-                }
-                items(
-                    items = state.listItems,
-                    key = { entry -> entry.key },
-                    contentType = { entry -> entry::class.simpleName ?: "entry" },
-                ) { entry ->
-                    when (entry) {
-                        is ThreadListV2Entry.PriorityHeader -> ThreadListV2PriorityHeader(
-                            entry = entry,
-                            onMarkAllRead = activeViewModel::markAllPriorityRead,
-                            onClearRead = activeViewModel::clearReadPriority,
-                        )
-
-                        is ThreadListV2Entry.ThreadsDivider -> GoatListSectionHeader(label = "Threads")
-
-                        is ThreadListV2Entry.PendingRow -> ThreadListV2PendingRow(
-                            entry = entry,
-                            onSelectDraft = {
-                                val draftRoute = GoatRoute.Thread(
-                                    GoatThreadTarget.Draft(
-                                        GoatThreadDraft(
-                                            environmentId = entry.draft.environmentId,
-                                            projectId = entry.draft.projectKey,
-                                        ),
-                                    ),
+                // RN HomeScreen.tsx:1048-1055 & state/use-environment-pull-refresh.ts:38-42:
+                // pull to refresh with light haptic impact on start.
+                PullToRefreshBox(
+                    isRefreshing = state.isRefreshing,
+                    onRefresh = onPullRefresh,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .background(colors.screen),
+                ) {
+                    val displayedListItems = rememberScrollDeferredItems(
+                        items = state.listItems,
+                        listState = listState,
+                        scopeKey = listScopeKey,
+                    )
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.screen),
+                        contentPadding = PaddingValues(
+                            top = 4.dp,
+                            bottom = si.goat.mobile.ui.workspace.LocalWorkspaceDockClearance.current +
+                                if (state.rowActions.undoNotice != null) 156.dp else 16.dp,
+                        ),
+                    ) {
+                        if (state.feedbackMessage != null) {
+                            item(key = "threads-feedback", contentType = ThreadsListItemContentType.FEEDBACK) {
+                                GoatFeedbackBanner(
+                                    message = state.feedbackMessage.orEmpty(),
+                                    isWarning = true,
+                                    onDismiss = activeViewModel::dismissFeedback,
                                 )
-                                if (navigator.canDraw(draftRoute)) {
-                                    navigator.selectDetail(draftRoute)
-                                }
-                            },
-                            onDiscardDraft = if (ThreadListActionCall.DISCARD_DRAFT in state.availableActionCalls) {
-                                { activeViewModel.discardPendingDraft(entry.draft.key) }
-                            } else {
-                                null
-                            },
-                            swipeRevealed = state.rowActions.revealedSwipeRowKey == entry.key,
-                            onSwipeRevealedChange = { revealed ->
-                                activeViewModel.setRevealedSwipeRow(if (revealed) entry.key else null)
-                            },
-                        )
-
-                        is ThreadListV2Entry.ThreadRow -> {
-                            val actionContext = ThreadRowActionContext(
-                                entry = entry,
-                                metadata = state.metadataByThreadId[entry.thread.id],
-                                availableCalls = state.availableActionCalls,
-                                snoozePresets = snoozePresets,
-                                workingShelfEnabled = state.workingShelfEnabled,
-                                canMoveUp = entry.canMoveUp,
-                                canMoveDown = entry.canMoveDown,
-                                canStartThreadOnBranch = canStartThreadOnBranch,
-                            )
-                            ThreadListV2Row(
-                                entry = entry,
-                                onOpenThread = {
-                                    openThreadViaNavigatorOrCallback(
-                                        navigator = navigator,
-                                        environmentId = entry.thread.environmentId,
-                                        threadId = entry.thread.id,
-                                        fallback = onOpenThread,
-                                    )
-                                },
-                                onOpenPullRequest = { route ->
-                                    if (navigator.canOpen(route.name)) {
-                                        navigator.navigate(route)
-                                    }
-                                },
-                                onDismissWoke = if (state.hasPrioritySeam) {
-                                    { activeViewModel.acknowledgeThreadWoke(entry.thread.id) }
-                                } else {
-                                    null
-                                },
-                                swipeModel = ThreadRowActionResolver.resolveSwipe(actionContext),
-                                menuEntries = ThreadRowActionResolver.resolveMenu(actionContext),
-                                swipeRevealed = state.rowActions.revealedSwipeRowKey == entry.key,
-                                onSwipeRevealedChange = { revealed ->
-                                    activeViewModel.setRevealedSwipeRow(if (revealed) entry.key else null)
-                                },
-                                menuExpanded = state.rowActions.openMenuRowKey == entry.key,
-                                onMenuExpandedChange = { open ->
-                                    activeViewModel.setOpenMenuRow(if (open) entry.key else null)
-                                },
-                                onRowAction = { action ->
-                                    activeViewModel.performRowAction(
-                                        action = action,
-                                        entry = entry,
-                                        onCopyText = copyToClipboard,
-                                        onNewThreadOnBranch = { envId, branch ->
-                                            val route = GoatRoute.Thread(
-                                                GoatThreadTarget.Draft(
-                                                    GoatThreadDraft(
-                                                        environmentId = envId,
-                                                        extras = mapOf("branch" to branch),
-                                                    ),
-                                                ),
-                                            )
-                                            if (navigator.canDraw(route)) {
-                                                navigator.selectDetail(route)
-                                            }
-                                        },
-                                        onOpenThread = { newId ->
-                                            openThreadViaNavigatorOrCallback(
-                                                navigator = navigator,
-                                                environmentId = entry.thread.environmentId,
-                                                threadId = newId,
-                                                fallback = onOpenThread,
-                                            )
-                                        },
-                                    )
-                                },
-                            )
+                            }
                         }
 
-                        is ThreadListV2Entry.LaunchGroupRow -> ThreadListV2LaunchGroupRow(
-                            entry = entry,
-                            onToggle = activeViewModel::toggleLaunchGroup,
-                        )
+                        if (savedDrafts.isNotEmpty()) {
+                            item(key = "threads-pending-drafts", contentType = ThreadsListItemContentType.PENDING_DRAFTS) {
+                                si.goat.mobile.features.newtask.NewTaskPendingDraftSection(coreClient, savedDrafts)
+                            }
+                        }
+                        items(
+                            items = displayedListItems,
+                            key = { entry -> entry.key },
+                            contentType = ::threadListV2ContentType,
+                        ) { entry ->
+                            when (entry) {
+                                is ThreadListV2Entry.PriorityHeader -> ThreadListV2PriorityHeader(
+                                    entry = entry,
+                                    onMarkAllRead = activeViewModel::markAllPriorityRead,
+                                    onClearRead = activeViewModel::clearReadPriority,
+                                )
 
-                        is ThreadListV2Entry.LaunchMoreRow -> ThreadListV2LaunchMoreRow(
-                            entry = entry,
-                            onShowMore = activeViewModel::showMoreLaunchChildren,
-                        )
+                                is ThreadListV2Entry.ThreadsDivider -> GoatListSectionHeader(label = "Threads")
 
-                        is ThreadListV2Entry.ShelfHeader -> ThreadListV2ShelfHeader(
-                            entry = entry,
-                            onToggle = {
-                                when (entry.kind) {
-                                    ThreadListV2ShelfKind.WORKING -> activeViewModel.toggleWorkingShelf()
-                                    ThreadListV2ShelfKind.SNOOZED -> activeViewModel.toggleSnoozedShelf()
-                                    ThreadListV2ShelfKind.SETTLED -> activeViewModel.toggleSettledShelf()
+                                is ThreadListV2Entry.PendingRow -> {
+                                    val onSelectThisDraft = remember(entry.draft, onSelectPendingDraft) {
+                                        { onSelectPendingDraft(entry.draft) }
+                                    }
+                                    val onDiscardThisDraft = remember(entry.draft.key, onDiscardPendingDraftByKey) {
+                                        onDiscardPendingDraftByKey?.let { discard -> { discard(entry.draft.key) } }
+                                    }
+                                    val onPendingSwipeChange = remember(entry.key, onRevealSwipeByKey) {
+                                        { revealed: Boolean -> onRevealSwipeByKey(entry.key, revealed) }
+                                    }
+                                    ThreadListV2PendingRow(
+                                        entry = entry,
+                                        onSelectDraft = onSelectThisDraft,
+                                        onDiscardDraft = onDiscardThisDraft,
+                                        swipeRevealed = state.rowActions.revealedSwipeRowKey == entry.key,
+                                        onSwipeRevealedChange = onPendingSwipeChange,
+                                    )
                                 }
-                            },
-                        )
-                    }
-                }
 
-                if (state.paging.isVisible) {
-                    item(key = "threads-paging-footer", contentType = "paging-footer") {
-                        ThreadListV2ShowMoreFooter(
-                            paging = state.paging,
-                            onLoadMore = activeViewModel::loadMore,
-                            onShowLess = activeViewModel::showLess,
-                        )
+                                is ThreadListV2Entry.ThreadRow -> {
+                                    val metadata = state.metadataByThreadId[entry.thread.id]
+                                    val actionContext = remember(
+                                        entry,
+                                        metadata,
+                                        state.availableActionCalls,
+                                        snoozePresets,
+                                        state.workingShelfEnabled,
+                                        canStartThreadOnBranch,
+                                    ) {
+                                        ThreadRowActionContext(
+                                            entry = entry,
+                                            metadata = metadata,
+                                            availableCalls = state.availableActionCalls,
+                                            snoozePresets = snoozePresets,
+                                            workingShelfEnabled = state.workingShelfEnabled,
+                                            canMoveUp = entry.canMoveUp,
+                                            canMoveDown = entry.canMoveDown,
+                                            canStartThreadOnBranch = canStartThreadOnBranch,
+                                        )
+                                    }
+                                    val swipeModel = remember(actionContext) {
+                                        ThreadRowActionResolver.resolveSwipe(actionContext)
+                                    }
+                                    val canOpenMenu = remember(actionContext, swipeModel) {
+                                        canOpenThreadRowMenu(actionContext, swipeModel)
+                                    }
+                                    val resolveMenuEntries = remember(actionContext) {
+                                        { ThreadRowActionResolver.resolveMenu(actionContext) }
+                                    }
+                                    val onOpenThisThread = remember(
+                                        entry.thread.environmentId,
+                                        entry.thread.id,
+                                        onOpenThreadByRef,
+                                    ) {
+                                        { onOpenThreadByRef(entry.thread.environmentId, entry.thread.id) }
+                                    }
+                                    val onDismissThisWoke = remember(entry.thread.id, onDismissWokeById) {
+                                        onDismissWokeById?.let { ack -> { ack(entry.thread.id) } }
+                                    }
+                                    val onSwipeChange = remember(entry.key, onRevealSwipeByKey) {
+                                        { revealed: Boolean -> onRevealSwipeByKey(entry.key, revealed) }
+                                    }
+                                    val onMenuChange = remember(entry.key, onMenuExpandedByKey) {
+                                        { open: Boolean -> onMenuExpandedByKey(entry.key, open) }
+                                    }
+                                    val onThisRowAction = remember(entry, onRowActionForEntry) {
+                                        { action: ThreadRowAction -> onRowActionForEntry(entry, action) }
+                                    }
+                                    ThreadListV2Row(
+                                        entry = entry,
+                                        onOpenThread = onOpenThisThread,
+                                        onOpenPullRequest = onOpenPullRequest,
+                                        onDismissWoke = onDismissThisWoke,
+                                        swipeModel = swipeModel,
+                                        canOpenMenu = canOpenMenu,
+                                        resolveMenuEntries = resolveMenuEntries,
+                                        swipeRevealed = state.rowActions.revealedSwipeRowKey == entry.key,
+                                        onSwipeRevealedChange = onSwipeChange,
+                                        menuExpanded = state.rowActions.openMenuRowKey == entry.key,
+                                        onMenuExpandedChange = onMenuChange,
+                                        onRowAction = onThisRowAction,
+                                    )
+                                }
+
+                                is ThreadListV2Entry.LaunchGroupRow -> ThreadListV2LaunchGroupRow(
+                                    entry = entry,
+                                    onToggle = activeViewModel::toggleLaunchGroup,
+                                )
+
+                                is ThreadListV2Entry.LaunchMoreRow -> ThreadListV2LaunchMoreRow(
+                                    entry = entry,
+                                    onShowMore = activeViewModel::showMoreLaunchChildren,
+                                )
+
+                                is ThreadListV2Entry.ShelfHeader -> {
+                                    val onToggleThisShelf = remember(entry.kind, onToggleShelfByKind) {
+                                        { onToggleShelfByKind(entry.kind) }
+                                    }
+                                    ThreadListV2ShelfHeader(
+                                        entry = entry,
+                                        onToggle = onToggleThisShelf,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (state.paging.isVisible) {
+                            item(key = "threads-paging-footer", contentType = ThreadsListItemContentType.PAGING_FOOTER) {
+                                ThreadListV2ShowMoreFooter(
+                                    paging = state.paging,
+                                    onLoadMore = activeViewModel::loadMore,
+                                    onShowLess = activeViewModel::showLess,
+                                )
+                            }
+                        }
                     }
                 }
             }
-        }
-        }
         }
 
         // RN features/home/ThreadUndoNotice.tsx:73-99 — floating bottom undo toast clearing the FAB.

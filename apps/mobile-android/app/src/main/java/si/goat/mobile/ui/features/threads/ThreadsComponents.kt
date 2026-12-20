@@ -48,6 +48,16 @@ import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 private const val ROW_NESTING_INDENT_DP = 16
+private val NoOpOpenPullRequest: (GoatRoute) -> Unit = {}
+
+/**
+ * O(1) menu-availability predicate matching [ThreadRowActionResolver.resolveMenu] without
+ * allocating full menu/submenu entry lists for every resting row during scroll.
+ */
+internal fun canOpenThreadRowMenu(
+    context: ThreadRowActionContext,
+    swipeModel: ThreadRowSwipeModel,
+): Boolean = context.isRemote || context.canOperate || (!swipeModel.isEmpty && context.triageOnly)
 
 /**
  * Flat full-width Android thread row matching RN `thread-list-v2-row-appearance.android.ts:5-6`,
@@ -66,6 +76,8 @@ internal fun ThreadListV2Row(
     modifier: Modifier = Modifier,
     swipeModel: ThreadRowSwipeModel = ThreadRowSwipeModel(),
     menuEntries: List<ThreadRowMenuEntry> = emptyList(),
+    canOpenMenu: Boolean = menuEntries.isNotEmpty(),
+    resolveMenuEntries: (() -> List<ThreadRowMenuEntry>)? = null,
     swipeRevealed: Boolean = false,
     onSwipeRevealedChange: (Boolean) -> Unit = {},
     menuExpanded: Boolean = false,
@@ -74,37 +86,90 @@ internal fun ThreadListV2Row(
 ) {
     var snoozeMenuOpen by remember(entry.key) { mutableStateOf(false) }
 
-    val primarySpec = swipeModel.primary?.let { primary ->
-        GoatSwipeActionSpec(
-            label = primary.label,
-            icon = primary.icon.toImageVector(),
-            accessibilityLabel = primary.accessibilityLabel,
-            destructive = primary.destructive,
-            isPrimary = true,
-            onClick = { onRowAction(primary.action) },
-        )
+    val primarySpec = remember(swipeModel.primary, onRowAction) {
+        swipeModel.primary?.let { primary ->
+            GoatSwipeActionSpec(
+                label = primary.label,
+                icon = primary.icon.toImageVector(),
+                accessibilityLabel = primary.accessibilityLabel,
+                destructive = primary.destructive,
+                isPrimary = true,
+                onClick = { onRowAction(primary.action) },
+            )
+        }
     }
-    val secondarySpec = swipeModel.snoozeMenuEntries?.let {
-        GoatSwipeActionSpec(
-            label = "Snooze",
-            icon = Icons.Outlined.Schedule,
-            accessibilityLabel = "Choose when to snooze ${entry.thread.title}",
-            destructive = false,
-            isPrimary = false,
-            onClick = { snoozeMenuOpen = true },
-        )
+    val secondarySpec = remember(swipeModel.snoozeMenuEntries != null, entry.thread.title) {
+        if (swipeModel.snoozeMenuEntries != null) {
+            GoatSwipeActionSpec(
+                label = "Snooze",
+                icon = Icons.Outlined.Schedule,
+                accessibilityLabel = "Choose when to snooze ${entry.thread.title}",
+                destructive = false,
+                isPrimary = false,
+                onClick = { snoozeMenuOpen = true },
+            )
+        } else {
+            null
+        }
     }
 
-    val openOrCloseSwipe = {
-        if (swipeRevealed) onSwipeRevealedChange(false) else onOpenThread()
-    }
-    val openContextMenu: (() -> Unit)? = if (menuEntries.isNotEmpty()) {
+    val openOrCloseSwipe = remember(swipeRevealed, onSwipeRevealedChange, onOpenThread) {
         {
-            if (swipeRevealed) onSwipeRevealedChange(false)
-            onMenuExpandedChange(true)
+            if (swipeRevealed) onSwipeRevealedChange(false) else onOpenThread()
         }
-    } else {
-        null
+    }
+    val openContextMenu: (() -> Unit)? = remember(
+        canOpenMenu,
+        swipeRevealed,
+        onSwipeRevealedChange,
+        onMenuExpandedChange,
+    ) {
+        if (canOpenMenu) {
+            {
+                if (swipeRevealed) onSwipeRevealedChange(false)
+                onMenuExpandedChange(true)
+            }
+        } else {
+            null
+        }
+    }
+    val onRevealedChange = remember(onSwipeRevealedChange) {
+        { open: Boolean ->
+            if (!open) snoozeMenuOpen = false
+            onSwipeRevealedChange(open)
+        }
+    }
+    val onFullSwipeCommit = remember(swipeModel.primary, onRowAction) {
+        {
+            swipeModel.primary?.let { onRowAction(it.action) }
+            Unit
+        }
+    }
+    val onDismissMenu = remember(onMenuExpandedChange) {
+        { onMenuExpandedChange(false) }
+    }
+    val snoozeEntries = swipeModel.snoozeMenuEntries
+    val secondaryOverlay: (@Composable () -> Unit)? = remember(
+        snoozeEntries,
+        onSwipeRevealedChange,
+        onRowAction,
+    ) {
+        snoozeEntries?.let { entries ->
+            {
+                if (snoozeMenuOpen) {
+                    ThreadSnoozeDropdownMenu(
+                        expanded = true,
+                        entries = entries,
+                        onDismiss = { snoozeMenuOpen = false },
+                        onAction = { action ->
+                            snoozeMenuOpen = false
+                            onSwipeRevealedChange(false)
+                            onRowAction(action)
+                        },
+                    )
+                }
+            }
+        }
     }
 
     GoatSwipeActionRow(
@@ -113,27 +178,9 @@ internal fun ThreadListV2Row(
         secondaryAction = secondarySpec,
         compact = entry.variant == ThreadListV2RowVariant.SLIM,
         revealed = swipeRevealed,
-        onRevealedChange = { open ->
-            if (!open) snoozeMenuOpen = false
-            onSwipeRevealedChange(open)
-        },
-        onFullSwipeCommit = {
-            swipeModel.primary?.let { onRowAction(it.action) }
-        },
-        secondaryOverlay = swipeModel.snoozeMenuEntries?.let { entries ->
-            {
-                ThreadSnoozeDropdownMenu(
-                    expanded = snoozeMenuOpen,
-                    entries = entries,
-                    onDismiss = { snoozeMenuOpen = false },
-                    onAction = { action ->
-                        snoozeMenuOpen = false
-                        onSwipeRevealedChange(false)
-                        onRowAction(action)
-                    },
-                )
-            }
-        },
+        onRevealedChange = onRevealedChange,
+        onFullSwipeCommit = onFullSwipeCommit,
+        secondaryOverlay = secondaryOverlay,
         modifier = modifier,
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -151,13 +198,18 @@ internal fun ThreadListV2Row(
                     onLongPress = openContextMenu,
                 )
             }
-            if (menuEntries.isNotEmpty()) {
-                ThreadRowContextMenu(
-                    expanded = menuExpanded,
-                    entries = menuEntries,
-                    onDismiss = { onMenuExpandedChange(false) },
-                    onAction = onRowAction,
-                )
+            if (menuExpanded) {
+                val resolvedEntries = remember(resolveMenuEntries, menuEntries) {
+                    resolveMenuEntries?.invoke() ?: menuEntries
+                }
+                if (resolvedEntries.isNotEmpty()) {
+                    ThreadRowContextMenu(
+                        expanded = true,
+                        entries = resolvedEntries,
+                        onDismiss = onDismissMenu,
+                        onAction = onRowAction,
+                    )
+                }
             }
         }
     }
@@ -415,7 +467,7 @@ private fun ThreadListV2SlimRow(
                     )
                 }
             }
-            CardMetadataLine(entry, null, colors, {}, showMachine = false)
+            CardMetadataLine(entry, null, colors, NoOpOpenPullRequest, showMachine = false)
         }
         if (entry.showTrailingDivider) {
             HorizontalDivider(
