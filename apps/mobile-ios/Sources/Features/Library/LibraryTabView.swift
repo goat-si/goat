@@ -180,7 +180,7 @@ public struct LibraryTabView: View {
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
             switch chip {
             case .label(let label):

@@ -41,6 +41,8 @@ public struct SettingsHubView: View {
         .listStyle(.insetGrouped)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
+        .toolbarBackground(palette.screen.color, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         #endif
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)

@@ -44,6 +44,7 @@ extension View {
             .allowsHitTesting(active)
             .accessibilityHidden(!active)
             .zIndex(active ? 1 : 0)
+            .transaction { $0.animation = nil }
     }
 }
 
