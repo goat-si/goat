@@ -202,9 +202,17 @@ final class Build11NavAndSpinnersFixesTests: XCTestCase {
             destinationsSource.contains("NavigationStack"),
             "GoatAppDestinations+ProjectsAndQueue.swift must not nest an inner NavigationStack"
         )
-        XCTAssertFalse(
-            managerSource.contains("NavigationStack"),
-            "ProjectsManagerView.swift must not nest inner NavigationStacks"
+        // AddProjectNewView, AddProjectLocalView, and AddProjectDestinationView must never wrap in NavigationStack,
+        // while AddProjectSourceView / AddProjectRepositoryView only use NavigationStack in standalone sheet mode (onNavigate == nil).
+        let navStackOccurrences = managerSource.components(separatedBy: "NavigationStack").count - 1
+        XCTAssertEqual(
+            navStackOccurrences,
+            2,
+            "Only the two standalone sheet fallbacks (onNavigate == nil) in ProjectsManagerView may use NavigationStack"
+        )
+        XCTAssertTrue(
+            destinationsSource.contains("onNavigate: navigateRoute"),
+            "GoatNavigator-hosted AddProjectSourceView and AddProjectRepositoryView must pass onNavigate to avoid nested NavigationStacks"
         )
 
         // Verify .addProjectDestination actually resolves to AddProjectDestinationView with route params
@@ -397,6 +405,41 @@ final class Build11NavAndSpinnersFixesTests: XCTestCase {
         XCTAssertEqual(receivedPayloads, ["reconnected-ok"])
     }
 
+    @MainActor
+    func testP0_3ImmediateStreamDropDoesNotEmitFalseReconnectBeforeFirstEvent() async {
+        let center = NotificationCenter()
+        let attemptCount = LockedBox(0)
+        var reconnects = 0
+        var disconnects = 0
+
+        await TerminalOutputSubscription.runResilientLoop(
+            subscribe: { _ in
+                let idx = attemptCount.mutate { v -> Int in v += 1; return v }
+                return AsyncThrowingStream { cont in
+                    if idx < 3 {
+                        cont.finish(throwing: LiveTerminalStreamDisconnectError.transportDisconnected)
+                    } else {
+                        cont.yield(.output(data: Data("ok".utf8), reset: false))
+                        cont.finish()
+                    }
+                }
+            },
+            isEnvironmentOnline: { true },
+            notificationCenter: center,
+            maxBackoffMs: 1,
+            receive: { _, _ in },
+            onLifecycleEvent: { event in
+                if event == .transportDisconnected { disconnects += 1 }
+                if event == .transportReconnected { reconnects += 1 }
+            },
+            fail: { msg in XCTFail("Unexpected failure: \(msg)") }
+        )
+
+        XCTAssertEqual(attemptCount.value, 3)
+        XCTAssertEqual(disconnects, 1)
+        XCTAssertEqual(reconnects, 1, "Must only emit .transportReconnected once the first valid stream event arrives")
+    }
+
     func testP0_4AddProjectDestinationRouteParamsAndGoatRouteMapping() {
         let full = AddProjectDestinationRouteParams.parse(from: .addProjectDestination(GoatRouteParams([
             "environmentId": "env-studio",
@@ -433,31 +476,41 @@ final class Build11NavAndSpinnersFixesTests: XCTestCase {
         let t0 = Date(timeIntervalSince1970: 10_000)
         gov.markLoadFailed(for: key, at: t0)
 
-        // 20 rapid workspace notifications within 1.5s: ALL must be throttled.
+        // 20 rapid workspace notifications within 1.5s: ALL return .scheduleAfter (coalesced into 1 trailing retry, never immediate storm).
         for i in 1...20 {
             let tick = t0.addingTimeInterval(Double(i) * 0.07)
-            XCTAssertFalse(gov.shouldTriggerRetry(for: key, now: tick), "Burst tick \(i) must be throttled")
+            if case .scheduleAfter(let delay) = gov.evaluateNotification(for: key, now: tick) {
+                XCTAssertGreaterThan(delay, 0)
+            } else {
+                XCTFail("Burst tick \(i) during cooldown must return .scheduleAfter, not immediate retry")
+            }
+        }
+        // Coalesced trailing retry fires cleanly once cooldown elapses (cold-start recovery never stalls)
+        let t1 = t0.addingTimeInterval(2.1)
+        XCTAssertTrue(gov.consumeScheduledRetry(for: key, at: t1))
+        if case .scheduleAfter = gov.evaluateNotification(for: key, now: t1.addingTimeInterval(3.0)) {
+            // Expected: retry #2 requires 4s cooldown
+        } else {
+            XCTFail("Retry #2 during 4s cooldown must schedule, not fire immediately")
         }
 
-        // Retry #1 allowed at t0 + 2.0s (baseCooldown)
-        let t1 = t0.addingTimeInterval(2.1)
-        XCTAssertTrue(gov.shouldTriggerRetry(for: key, now: t1))
-        XCTAssertFalse(gov.shouldTriggerRetry(for: key, now: t1.addingTimeInterval(3.0)), "Retry #2 requires 4s cooldown")
-
-        // Retry #2 allowed at t1 + 4.1s
+        // Retry #2 allowed immediately after 4s cooldown
         let t2 = t1.addingTimeInterval(4.1)
-        XCTAssertTrue(gov.shouldTriggerRetry(for: key, now: t2))
-        XCTAssertFalse(gov.shouldTriggerRetry(for: key, now: t2.addingTimeInterval(7.0)), "Retry #3 requires 8s cooldown")
+        XCTAssertEqual(gov.evaluateNotification(for: key, now: t2), .retryNow)
 
-        // Retry #3 allowed at t2 + 8.1s
+        // Retry #3 allowed immediately after 8s cooldown
         let t3 = t2.addingTimeInterval(8.1)
-        XCTAssertTrue(gov.shouldTriggerRetry(for: key, now: t3))
+        XCTAssertEqual(gov.evaluateNotification(for: key, now: t3), .retryNow)
 
         // Capped at maxRetries == 3 forever for the same key
-        XCTAssertFalse(gov.shouldTriggerRetry(for: key, now: t3.addingTimeInterval(3_600)))
+        XCTAssertEqual(gov.evaluateNotification(for: key, now: t3.addingTimeInterval(3_600)), .suppressed)
+        XCTAssertFalse(gov.consumeScheduledRetry(for: key, at: t3.addingTimeInterval(3_600)))
 
         // Changing avatar key resets cap cleanly
-        XCTAssertTrue(gov.shouldTriggerRetry(for: "bot-avatar|env-2|/api/bots/avatars/b.png|128", now: t3.addingTimeInterval(1)))
+        XCTAssertEqual(
+            gov.evaluateNotification(for: "bot-avatar|env-2|/api/bots/avatars/b.png|128", now: t3.addingTimeInterval(1)),
+            .retryNow
+        )
     }
 
     @MainActor

@@ -360,8 +360,15 @@ public actor BotAvatarImageCache {
 public typealias BotAvatarImageLoader = @Sendable (String, String) async throws -> Data
 
 /// Throttles and caps `.goatLiveWorkspaceDidChange`-driven avatar retries per cache key so
-/// 20-host cold-launch notification bursts never trigger unbounded retry storms (`P1-3`).
+/// 20-host cold-launch notification bursts never trigger unbounded retry storms, while coalescing
+/// a trailing retry if a host finishes connecting during cooldown (`P1-3`).
 internal struct BotAvatarRetryGovernor: Equatable, Sendable {
+    enum Decision: Equatable, Sendable {
+        case retryNow
+        case scheduleAfter(TimeInterval)
+        case suppressed
+    }
+
     static let maxRetries = 3
     static let baseCooldownSeconds: TimeInterval = 2.0
 
@@ -382,16 +389,31 @@ internal struct BotAvatarRetryGovernor: Equatable, Sendable {
         lastAttemptAt = now
     }
 
-    mutating func shouldTriggerRetry(for key: String, now: Date = Date()) -> Bool {
+    mutating func evaluateNotification(for key: String, now: Date = Date()) -> Decision {
         resetIfKeyChanged(key)
-        guard retryCount < Self.maxRetries else { return false }
+        guard retryCount < Self.maxRetries else { return .suppressed }
         let cooldown = Self.baseCooldownSeconds * Double(1 << retryCount)
-        if let lastAttemptAt, now.timeIntervalSince(lastAttemptAt) < cooldown {
-            return false
+        if let lastAttemptAt {
+            let elapsed = now.timeIntervalSince(lastAttemptAt)
+            if elapsed < cooldown {
+                return .scheduleAfter(max(0.05, cooldown - elapsed))
+            }
         }
         retryCount += 1
         lastAttemptAt = now
+        return .retryNow
+    }
+
+    mutating func consumeScheduledRetry(for key: String, at now: Date = Date()) -> Bool {
+        resetIfKeyChanged(key)
+        guard retryCount < Self.maxRetries else { return false }
+        retryCount += 1
+        lastAttemptAt = now
         return true
+    }
+
+    mutating func shouldTriggerRetry(for key: String, now: Date = Date()) -> Bool {
+        evaluateNotification(for: key, now: now) == .retryNow
     }
 }
 
@@ -412,6 +434,7 @@ public struct BotFaceAvatarView: View {
     @State private var isLoadingImage = false
     @State private var retryNonce = 0
     @State private var retryGovernor = BotAvatarRetryGovernor()
+    @State private var trailingRetryTask: Task<Void, Never>?
 
     public init(
         face: BotFaceDescriptor?,
@@ -493,6 +516,8 @@ public struct BotFaceAvatarView: View {
                         key: imageCacheKey,
                         maxPixelDimension: maxPixelDimension
                     ), !Task.isCancelled {
+                        trailingRetryTask?.cancel()
+                        trailingRetryTask = nil
                         loadedKey = imageCacheKey
                         loadedImage = decoded
                         return
@@ -507,14 +532,43 @@ public struct BotFaceAvatarView: View {
                     .receive(on: DispatchQueue.main)
             ) { _ in
                 // Retry once a cold-launch connecting socket finishes coming online,
-                // throttled and capped across 20-host bursts and strictly on MainActor (`P1-3`).
+                // throttled with a coalesced trailing retry and capped at 3 across 20-host bursts (`P1-3`).
                 guard !isLoadingImage,
                       loadedKey != imageCacheKey,
-                      GoatImageCache.shared.cachedImage(forKey: imageCacheKey) == nil,
-                      retryGovernor.shouldTriggerRetry(for: imageCacheKey) else {
+                      GoatImageCache.shared.cachedImage(forKey: imageCacheKey) == nil else {
                     return
                 }
-                retryNonce &+= 1
+                switch retryGovernor.evaluateNotification(for: imageCacheKey) {
+                case .retryNow:
+                    trailingRetryTask?.cancel()
+                    trailingRetryTask = nil
+                    retryNonce &+= 1
+                case .scheduleAfter(let delaySeconds):
+                    guard trailingRetryTask == nil else { return }
+                    let keyForTask = imageCacheKey
+                    trailingRetryTask = Task { @MainActor in
+                        defer { trailingRetryTask = nil }
+                        try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+                        guard !Task.isCancelled,
+                              !isLoadingImage,
+                              loadedKey != keyForTask,
+                              GoatImageCache.shared.cachedImage(forKey: keyForTask) == nil,
+                              retryGovernor.consumeScheduledRetry(for: keyForTask) else {
+                            return
+                        }
+                        retryNonce &+= 1
+                    }
+                case .suppressed:
+                    break
+                }
+            }
+            .onDisappear {
+                trailingRetryTask?.cancel()
+                trailingRetryTask = nil
+            }
+            .onChange(of: imageCacheKey) { _, _ in
+                trailingRetryTask?.cancel()
+                trailingRetryTask = nil
             }
 
         case .goatMark:

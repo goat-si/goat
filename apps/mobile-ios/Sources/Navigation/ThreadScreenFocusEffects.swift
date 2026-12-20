@@ -17,6 +17,7 @@ final class ThreadScreenFocusState {
     private(set) var visit: ThreadVisitTracker?
     private var surfaceClaim: UUID?
     private var isFocused = false
+    private var isDraftSession = false
     private var isCatchingUp = false
     private var refreshGeneration: UInt64 = 0
     private var refreshTask: Task<Void, Never>?
@@ -36,6 +37,7 @@ final class ThreadScreenFocusState {
     func gain(viewModel: ThreadDetailViewModel, isDraft: Bool, landAtLatest: @escaping @MainActor () -> Void) {
         guard !isFocused else { return }
         isFocused = true
+        isDraftSession = isDraft
         if let returnLanding {
             returnLanding.returned(.screen)
             if viewModel.isDetailLoaded { refreshOnReturn(viewModel) }
@@ -82,8 +84,12 @@ final class ThreadScreenFocusState {
     }
     func appReturned(_ viewModel: ThreadDetailViewModel) {
         returnLanding?.returned(.app)
-        if isFocused, viewModel.isDetailLoaded {
+        guard isFocused else { return }
+        if viewModel.isDetailLoaded {
             refreshOnReturn(viewModel)
+        }
+        if !isDraftSession, let list = ThreadListClientResolver.resolve(viewModel.client) {
+            scheduleWake(list: list, threadID: viewModel.threadID)
         }
     }
     func shellChanged(_ viewModel: ThreadDetailViewModel) { visit?.shellChanged(Self.visitShell(viewModel)) }

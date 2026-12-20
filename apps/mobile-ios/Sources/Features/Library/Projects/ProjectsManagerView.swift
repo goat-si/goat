@@ -31,41 +31,35 @@ public struct AddProjectSourceView: View {
 
     public var body: some View {
         Group {
-            if let current = inlinePath.last {
-                addProjectDestination(
-                    current,
-                    viewModel: viewModel,
-                    onOpenDestination: handleOpenDestination,
-                    onConnectHub: onConnectHub
-                )
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Back") {
-                            _ = inlinePath.popLast()
-                        }
-                    }
-                }
-            } else {
+            if let onNavigate {
                 AddProjectSourcePage(
                     viewModel: viewModel,
                     onConnectHub: onConnectHub,
-                    onSelectRoute: handleSelectRoute
+                    onSelectRoute: { route in
+                        onNavigate(addProjectGoatRoute(for: route, environmentID: viewModel.selectedEnvironmentID))
+                    }
                 )
+            } else {
+                NavigationStack(path: $inlinePath) {
+                    AddProjectSourcePage(
+                        viewModel: viewModel,
+                        onConnectHub: onConnectHub,
+                        onSelectRoute: { inlinePath.append($0) }
+                    )
+                    .navigationDestination(for: AddProjectRoute.self) { route in
+                        addProjectDestination(
+                            route,
+                            viewModel: viewModel,
+                            onOpenDestination: { remoteURL, repositoryTitle in
+                                inlinePath.append(.destination(remoteURL: remoteURL, repositoryTitle: repositoryTitle))
+                            },
+                            onConnectHub: onConnectHub
+                        )
+                    }
+                }
             }
         }
         .addProjectDraftHandoff(viewModel, onOpenNewTaskDraft)
-    }
-
-    private func handleSelectRoute(_ route: AddProjectRoute) {
-        if let onNavigate {
-            onNavigate(addProjectGoatRoute(for: route, environmentID: viewModel.selectedEnvironmentID))
-        } else {
-            inlinePath.append(route)
-        }
-    }
-
-    private func handleOpenDestination(_ remoteURL: String, _ repositoryTitle: String) {
-        handleSelectRoute(.destination(remoteURL: remoteURL, repositoryTitle: repositoryTitle))
     }
 }
 
@@ -135,39 +129,40 @@ public struct AddProjectRepositoryView: View {
 
     public var body: some View {
         Group {
-            if let current = inlinePath.last {
-                addProjectDestination(
-                    current,
-                    viewModel: viewModel,
-                    onOpenDestination: handleOpenDestination,
-                    onConnectHub: onConnectHub
-                )
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Back") {
-                            _ = inlinePath.popLast()
-                        }
-                    }
-                }
-            } else {
+            if let onNavigate {
                 AddProjectRepositoryPage(
                     viewModel: viewModel,
                     providerID: providerID,
-                    onOpenDestination: handleOpenDestination,
+                    onOpenDestination: { remoteURL, repositoryTitle in
+                        let step = AddProjectRoute.destination(remoteURL: remoteURL, repositoryTitle: repositoryTitle)
+                        onNavigate(addProjectGoatRoute(for: step, environmentID: viewModel.selectedEnvironmentID))
+                    },
                     onConnectHub: onConnectHub
                 )
+            } else {
+                NavigationStack(path: $inlinePath) {
+                    AddProjectRepositoryPage(
+                        viewModel: viewModel,
+                        providerID: providerID,
+                        onOpenDestination: { remoteURL, repositoryTitle in
+                            inlinePath.append(.destination(remoteURL: remoteURL, repositoryTitle: repositoryTitle))
+                        },
+                        onConnectHub: onConnectHub
+                    )
+                    .navigationDestination(for: AddProjectRoute.self) { route in
+                        addProjectDestination(
+                            route,
+                            viewModel: viewModel,
+                            onOpenDestination: { remoteURL, repositoryTitle in
+                                inlinePath.append(.destination(remoteURL: remoteURL, repositoryTitle: repositoryTitle))
+                            },
+                            onConnectHub: onConnectHub
+                        )
+                    }
+                }
             }
         }
         .addProjectDraftHandoff(viewModel, onOpenNewTaskDraft)
-    }
-
-    private func handleOpenDestination(_ remoteURL: String, _ repositoryTitle: String) {
-        let step = AddProjectRoute.destination(remoteURL: remoteURL, repositoryTitle: repositoryTitle)
-        if let onNavigate {
-            onNavigate(addProjectGoatRoute(for: step, environmentID: viewModel.selectedEnvironmentID))
-        } else {
-            inlinePath.append(step)
-        }
     }
 }
 

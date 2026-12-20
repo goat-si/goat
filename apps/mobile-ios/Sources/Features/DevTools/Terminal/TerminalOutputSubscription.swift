@@ -97,13 +97,17 @@ final class TerminalOutputSubscription {
         while !Task.isCancelled {
             do {
                 let stream = try await subscribe(didDisconnect)
-                attempt = 0
-                if didDisconnect {
-                    didDisconnect = false
-                    onLifecycleEvent(.transportReconnected)
-                }
+                var receivedFirstEvent = false
                 for try await event in stream {
                     guard !Task.isCancelled else { return }
+                    if !receivedFirstEvent {
+                        receivedFirstEvent = true
+                        attempt = 0
+                        if didDisconnect {
+                            didDisconnect = false
+                            onLifecycleEvent(.transportReconnected)
+                        }
+                    }
                     switch event {
                     case .output(let data, let reset):
                         receive(data, reset)
@@ -167,17 +171,60 @@ final class TerminalOutputSubscription {
             try? await Task.sleep(nanoseconds: backoffMs * 1_000_000)
             return
         }
-        // Host is offline: wait strictly until THIS terminal's host/environment transitions online.
-        // Subscribe before re-checking online state to avoid missing a concurrent connect event.
-        let notifications = notificationCenter.notifications(named: .goatLiveWorkspaceDidChange)
-        if isEnvironmentOnline() {
-            return
-        }
-        for await _ in notifications {
-            if Task.isCancelled { return }
-            if isEnvironmentOnline() {
-                return
+        // Host is offline: register a synchronous NotificationCenter observer BEFORE re-checking
+        // `isEnvironmentOnline()` so a concurrent connect event can never be lost between check and subscribe.
+        final class WaitState: @unchecked Sendable {
+            let lock = NSLock()
+            var observer: (any NSObjectProtocol)?
+            var continuation: CheckedContinuation<Void, Never>?
+            var completed = false
+
+            func finish(center: NotificationCenter) {
+                let (obs, cont): ((any NSObjectProtocol)?, CheckedContinuation<Void, Never>?) = lock.withLock {
+                    guard !completed else { return (nil, nil) }
+                    completed = true
+                    let o = observer
+                    observer = nil
+                    let c = continuation
+                    continuation = nil
+                    return (o, c)
+                }
+                if let obs { center.removeObserver(obs) }
+                cont?.resume()
             }
+        }
+        let state = WaitState()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let token = notificationCenter.addObserver(
+                    forName: .goatLiveWorkspaceDidChange,
+                    object: nil,
+                    queue: nil
+                ) { _ in
+                    if isEnvironmentOnline() {
+                        state.finish(center: notificationCenter)
+                    }
+                }
+                let shouldFinishImmediately: Bool = state.lock.withLock {
+                    if state.completed {
+                        return true
+                    }
+                    state.observer = token
+                    state.continuation = continuation
+                    return false
+                }
+                if shouldFinishImmediately {
+                    notificationCenter.removeObserver(token)
+                    continuation.resume()
+                    return
+                }
+                // Re-check strictly AFTER synchronous observer registration (closes TOCTOU lost-wakeup window).
+                if Task.isCancelled || isEnvironmentOnline() {
+                    state.finish(center: notificationCenter)
+                }
+            }
+        } onCancel: {
+            state.finish(center: notificationCenter)
         }
     }
 

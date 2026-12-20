@@ -545,7 +545,6 @@ public final class WorkspaceViewModel {
     public func refresh() async {
         workspaceGeneration &+= 1
         let requestGen = workspaceGeneration
-        let previousMachineID = _latestSnapshot?.activeMachine?.id
 
         if loadPhase == .idle {
             loadPhase = .loading
@@ -590,6 +589,7 @@ public final class WorkspaceViewModel {
                 try await clientRef.loadWorkspaceSnapshot()
             }
             guard requestGen == workspaceGeneration else { return }
+            let previousMachineID = _latestSnapshot?.activeMachine?.id
             applySnapshot(next, previousMachineID: previousMachineID)
             didHydrateFromHotShell = false
         } catch is CancellationError {
@@ -679,7 +679,7 @@ public final class WorkspaceViewModel {
 
         let validMachineIDs = Set(next.machines.map(\.id))
         let nextMachineID = next.activeMachine?.id
-        if previousMachineID != nextMachineID {
+        if let previousMachineID, previousMachineID != nextMachineID {
             selectedThreadID = nil
             selectedThreadMachineID = nil
         } else if let selectedMachine = selectedThreadMachineID, !validMachineIDs.contains(selectedMachine) {
