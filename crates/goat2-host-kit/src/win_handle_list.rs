@@ -142,14 +142,22 @@ pub fn sanitize_handle_list(handles: &[usize]) -> Vec<usize> {
     out
 }
 
+/// Windows `DETACHED_PROCESS` creation flag (`0x0000_0008`), mutually exclusive with `CREATE_NO_WINDOW`.
+const WIN_DETACHED_PROCESS: u32 = 0x0000_0008;
+/// Windows `CREATE_NEW_CONSOLE` creation flag (`0x0000_0010`), mutually exclusive with `CREATE_NO_WINDOW`.
+const WIN_CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+
 /// Computes the exact Windows `CreateProcessW` `dwCreationFlags`.
 ///
-/// - Always sets [`WIN_CREATE_NO_WINDOW`] (never flashes a terminal window on Windows).
+/// - Always sets [`WIN_CREATE_NO_WINDOW`] and strips mutually exclusive `DETACHED_PROCESS` /
+///   `CREATE_NEW_CONSOLE` flags so `CreateProcessW` never fails with `ERROR_INVALID_PARAMETER`.
 /// - Sets [`WIN_EXTENDED_STARTUPINFO_PRESENT`] if and only if a non-empty
 ///   `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` attribute list is attached.
 /// - Sets [`WIN_CREATE_UNICODE_ENVIRONMENT`] if and only if a UTF-16 environment block is passed.
 pub fn prepare_creation_flags(extra_flags: u32, has_handle_list: bool, has_env_block: bool) -> u32 {
-    let mut flags = (extra_flags & !WIN_EXTENDED_STARTUPINFO_PRESENT) | WIN_CREATE_NO_WINDOW;
+    let sanitized_extra = extra_flags
+        & !(WIN_EXTENDED_STARTUPINFO_PRESENT | WIN_DETACHED_PROCESS | WIN_CREATE_NEW_CONSOLE);
+    let mut flags = sanitized_extra | WIN_CREATE_NO_WINDOW;
     if has_handle_list {
         flags |= WIN_EXTENDED_STARTUPINFO_PRESENT;
     }
@@ -157,6 +165,18 @@ pub fn prepare_creation_flags(extra_flags: u32, has_handle_list: bool, has_env_b
         flags |= WIN_CREATE_UNICODE_ENVIRONMENT;
     }
     flags
+}
+
+/// Returns `true` when `program` resolves to a Windows `.bat` or `.cmd` batch script after
+/// stripping trailing ASCII spaces and dots (Windows filename normalization). Passing batch
+/// scripts through `CreateProcessW` with MSVC-CRT quoting implicitly invokes `cmd.exe /c` and is
+/// vulnerable to command-metacharacter injection (CVE-2024-24576).
+pub fn is_windows_batch_program(program: &str) -> bool {
+    let leaf = program.rsplit(['\\', '/']).next().unwrap_or(program);
+    let normalized = leaf.trim_end_matches([' ', '.']);
+    normalized
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
 }
 
 /// Quotes one Windows argument according to MSVC CRT / `CommandLineToArgvW` rules.
@@ -198,7 +218,8 @@ fn quote_windows_arg(arg: &str, out: &mut String) {
 
 /// Encodes `(program, args)` into a NUL-terminated UTF-16 command line for `CreateProcessW`.
 ///
-/// Rejects embedded NUL characters in `program` or any argument, and rejects empty `program`.
+/// Rejects empty `program`, embedded NUL characters in `program` or any argument, and Windows
+/// `.bat`/`.cmd` batch scripts (which would implicitly invoke `cmd.exe /c` under `CreateProcessW`).
 pub fn encode_windows_command_line(program: &str, args: &[String]) -> io::Result<Vec<u16>> {
     if program.is_empty() {
         return Err(io::Error::new(
@@ -210,6 +231,12 @@ pub fn encode_windows_command_line(program: &str, args: &[String]) -> io::Result
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "command line argument contains embedded NUL byte",
+        ));
+    }
+    if is_windows_batch_program(program) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing direct CreateProcessW launch of Windows .bat/.cmd batch script",
         ));
     }
     let mut cmdline = String::new();
@@ -246,7 +273,7 @@ pub fn encode_windows_env_block(env: &[(String, String)]) -> io::Result<Vec<u16>
             ));
         }
         // Windows permits hidden drive-cwd keys starting with '=' (e.g. "=C:"), never '=' later.
-        if key[1..].contains('=') {
+        if key.strip_prefix('=').unwrap_or(key).contains('=') {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "environment variable key contains '='",
@@ -393,19 +420,21 @@ mod platform_windows {
             }
 
             let pinned_handles = handles.into_boxed_slice();
-            let guard = Self {
+            let mut guard = Self {
                 storage,
                 _pinned_handles: pinned_handles,
             };
+            let handles_ptr = guard._pinned_handles.as_ptr().cast();
             let handles_bytes = std::mem::size_of_val(&*guard._pinned_handles);
-            // SAFETY: `guard.storage` is initialized, `guard._pinned_handles` is heap-pinned and
-            // outlives `guard` (cannot move before `DeleteProcThreadAttributeList` runs in Drop).
+            // SAFETY: `guard.storage` is initialized and uniquely borrowed via `as_mut_ptr()`;
+            // `guard._pinned_handles` is heap-pinned and outlives `guard` (cannot move before
+            // `DeleteProcThreadAttributeList` runs in Drop).
             let ok = unsafe {
                 UpdateProcThreadAttribute(
-                    guard.storage.as_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST,
+                    guard.storage.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST,
                     0,
                     PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                    guard._pinned_handles.as_ptr().cast(),
+                    handles_ptr,
                     handles_bytes,
                     ptr::null_mut(),
                     ptr::null(),

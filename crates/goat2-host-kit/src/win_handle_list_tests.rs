@@ -31,6 +31,32 @@ fn prepare_creation_flags_enforces_no_console_and_gates_extended_startupinfo() {
             | WIN_EXTENDED_STARTUPINFO_PRESENT
             | goat2_engine_api::spawn_guard::CREATE_SUSPENDED
     );
+    // Mutually exclusive console flags (DETACHED_PROCESS | CREATE_NEW_CONSOLE) must be cleared.
+    assert_eq!(
+        prepare_creation_flags(0x0000_0008 | 0x0000_0010, true, false),
+        WIN_CREATE_NO_WINDOW | WIN_EXTENDED_STARTUPINFO_PRESENT
+    );
+}
+
+#[test]
+fn encode_windows_command_line_rejects_bat_and_cmd_scripts() {
+    for batch in [
+        "tool.bat",
+        "tool.cmd",
+        r"C:\Tools\RUN.CMD",
+        "C:/Tools/deploy.BAT",
+        "tool.cmd ",
+        "tool.bat.",
+        r"C:\dir\helper.cmd . ",
+    ] {
+        assert!(is_windows_batch_program(batch), "expected batch: {batch:?}");
+        let err = encode_windows_command_line(batch, &["& calc".into()]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+    for ok in ["tool.exe", r"C:\bat\tool.exe", "cmd", "batch.com"] {
+        assert!(!is_windows_batch_program(ok), "unexpected batch: {ok:?}");
+        assert!(encode_windows_command_line(ok, &[]).is_ok());
+    }
 }
 
 #[test]
@@ -67,6 +93,7 @@ fn encode_windows_env_block_sorts_case_insensitively_deduplicates_and_handles_dr
         ("=C:".into(), r"C:\Users\dev".into()),
         ("PATH".into(), r"C:\new".into()),
         ("Alpha".into(), "ok=val".into()),
+        ("한글".into(), "값".into()),
     ])
     .unwrap();
     assert_eq!(&block[block.len() - 2..], &[0, 0]);
@@ -81,11 +108,13 @@ fn encode_windows_env_block_sorts_case_insensitively_deduplicates_and_handles_dr
             "Alpha=ok=val",
             r"PATH=C:\new",
             "zeta=1",
+            "한글=값",
         ]
     );
 
     assert!(encode_windows_env_block(&[("".into(), "x".into())]).is_err());
     assert!(encode_windows_env_block(&[("BAD=KEY".into(), "x".into())]).is_err());
+    assert!(encode_windows_env_block(&[("한=글".into(), "x".into())]).is_err());
     assert!(encode_windows_env_block(&[("K\0".into(), "x".into())]).is_err());
     assert!(encode_windows_env_block(&[("K".into(), "v\0".into())]).is_err());
 }

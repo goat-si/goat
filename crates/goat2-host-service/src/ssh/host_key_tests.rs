@@ -776,6 +776,16 @@ fn should_use_askpass_env_guards_probes_and_allows_jump_hops() {
         vec!["--".into(), "devbox".into()],
     );
     assert!(should_use_askpass_env(&askpass, &jump_probe));
+
+    // Remote command tokens after `--` must never be misclassified as SSH `-o` options.
+    let mut remote_cmd_args = probe_floor_args(&askpass);
+    remote_cmd_args.extend([
+        "--".into(),
+        "devbox".into(),
+        "BatchMode=yes".into(),
+        "PreferredAuthentications=none".into(),
+    ]);
+    assert!(should_use_askpass_env(&askpass, &remote_cmd_args));
 }
 
 #[tokio::test]

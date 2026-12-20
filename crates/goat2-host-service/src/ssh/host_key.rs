@@ -235,10 +235,42 @@ fn validate_security_key_provider(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Whether `args` invokes an active `ProxyCommand` jump hop (as opposed to `none` or absent).
+/// Iterates over OpenSSH `-o <option>` values appearing strictly before the `--` separator.
+fn ssh_dash_o_options(args: &[String]) -> impl Iterator<Item = &str> {
+    let option_slice = match args.iter().position(|a| a == "--") {
+        Some(idx) => &args[..idx],
+        None => args,
+    };
+    let mut i = 0usize;
+    std::iter::from_fn(move || {
+        while i < option_slice.len() {
+            let arg = option_slice[i].as_str();
+            if arg == "-o" {
+                i += 1;
+                if i < option_slice.len() {
+                    let val = option_slice[i].as_str();
+                    i += 1;
+                    return Some(val);
+                }
+                return None;
+            }
+            if let Some(inline) = arg.strip_prefix("-o")
+                && !inline.is_empty()
+            {
+                i += 1;
+                return Some(inline);
+            }
+            i += 1;
+        }
+        None
+    })
+}
+
+/// Whether `args` invokes an active `ProxyCommand` jump hop (as opposed to `none` or absent)
+/// before the `--` separator.
 fn has_active_proxy_command(args: &[String]) -> bool {
-    args.iter()
-        .any(|a| a.starts_with("ProxyCommand=") && a != "ProxyCommand=none")
+    ssh_dash_o_options(args)
+        .any(|opt| opt.starts_with("ProxyCommand=") && opt != "ProxyCommand=none")
 }
 
 /// Decides whether the spawned OpenSSH process should receive the configured `SSH_ASKPASS`
@@ -248,9 +280,9 @@ fn has_active_proxy_command(args: &[String]) -> bool {
 /// Rules:
 /// - [`SshAuthMode::BatchOnly`] always scrubs askpass.
 /// - Config-only `ssh -G` runs always scrub askpass.
-/// - Non-auth final-hop probes (`BatchMode=yes` / `PreferredAuthentications=none`) scrub askpass
-///   unless an active `ProxyCommand=` jump hop is present, in which case the jump hop needs
-///   `SSH_ASKPASS` to authenticate while the final hop stays non-interactive.
+/// - Non-auth final-hop probes (`BatchMode=yes` / `PreferredAuthentications=none` before `--`)
+///   scrub askpass unless an active `ProxyCommand=` jump hop is present, in which case the jump
+///   hop needs `SSH_ASKPASS` to authenticate while the final hop stays non-interactive.
 pub fn should_use_askpass_env(auth_mode: &SshAuthMode, args: &[String]) -> bool {
     let SshAuthMode::Askpass(_) = auth_mode else {
         return false;
@@ -258,9 +290,8 @@ pub fn should_use_askpass_env(auth_mode: &SshAuthMode, args: &[String]) -> bool 
     if args.first().map(String::as_str) == Some("-G") {
         return false;
     }
-    let non_interactive_final_hop = args
-        .iter()
-        .any(|a| a == "BatchMode=yes" || a == "PreferredAuthentications=none");
+    let non_interactive_final_hop = ssh_dash_o_options(args)
+        .any(|opt| opt == "BatchMode=yes" || opt == "PreferredAuthentications=none");
     if non_interactive_final_hop && !has_active_proxy_command(args) {
         return false;
     }
