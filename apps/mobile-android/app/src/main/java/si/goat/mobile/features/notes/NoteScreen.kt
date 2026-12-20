@@ -56,6 +56,8 @@ import si.goat.mobile.core.NotesEnvironmentAccess
 import si.goat.mobile.features.domainkit.DomainButton
 import si.goat.mobile.features.domainkit.DomainButtonTone
 import si.goat.mobile.features.domainkit.DomainHeader
+import si.goat.mobile.features.richcontent.media.AttachmentFileViewer
+import si.goat.mobile.features.richcontent.media.ExternalViewerOpenResult
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -445,9 +447,35 @@ fun NoteDestination(
                                 scope.launch {
                                     when (val minted = coreClient.mintNoteFileUrl(environmentId, filePath, "attachment")) {
                                         is CoreValueResult.Success -> {
-                                            runCatching { uriHandler.openUri(minted.value.url) }
-                                                .onSuccess { error = null }
-                                                .onFailure { err -> error = err.message ?: context.getString(R.string.a8_notes_err_could_not_open_file) }
+                                            val mintedUrl = minted.value.url.trim()
+                                            if (mintedUrl.startsWith("/")) {
+                                                when (val downloaded = coreClient.fetchMediaBytes(environmentId, mintedUrl)) {
+                                                    is CoreValueResult.Success -> {
+                                                        val fileName = filePath.substringAfterLast('/').ifBlank { "attachment" }
+                                                        val opened = AttachmentFileViewer.openBytesInFileViewer(
+                                                            context = context,
+                                                            fileName = fileName,
+                                                            mimeType = downloaded.value.mimeType,
+                                                            bytes = downloaded.value.bytes,
+                                                        )
+                                                        when (opened) {
+                                                            ExternalViewerOpenResult.Opened -> error = null
+                                                            is ExternalViewerOpenResult.NoHandler -> error = opened.message
+                                                            is ExternalViewerOpenResult.Failed -> error = opened.message
+                                                        }
+                                                    }
+                                                    is CoreValueResult.Failure -> error = downloaded.message
+                                                }
+                                            } else if (
+                                                mintedUrl.startsWith("http://", ignoreCase = true) ||
+                                                mintedUrl.startsWith("https://", ignoreCase = true)
+                                            ) {
+                                                runCatching { uriHandler.openUri(mintedUrl) }
+                                                    .onSuccess { error = null }
+                                                    .onFailure { err -> error = err.message ?: context.getString(R.string.a8_notes_err_could_not_open_file) }
+                                            } else {
+                                                error = context.getString(R.string.a8_notes_err_could_not_open_file)
+                                            }
                                         }
                                         is CoreValueResult.Failure -> error = minted.message
                                     }

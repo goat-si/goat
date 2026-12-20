@@ -361,11 +361,27 @@ private fun PullRequestMarkdownContent(
                     border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        TableRowLine(cells = block.headers, isHeader = true)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                    ) {
+                        TableRowLine(
+                            cells = block.headers,
+                            isHeader = true,
+                            provider = provider,
+                            changeRequestUrl = changeRequestUrl,
+                            onOpenUrl = onOpenUrl,
+                        )
                         block.rows.forEach { row ->
                             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-                            TableRowLine(cells = row, isHeader = false)
+                            TableRowLine(
+                                cells = row,
+                                isHeader = false,
+                                provider = provider,
+                                changeRequestUrl = changeRequestUrl,
+                                onOpenUrl = onOpenUrl,
+                            )
                         }
                     }
                 }
@@ -378,22 +394,27 @@ private fun PullRequestMarkdownContent(
 }
 
 @Composable
-private fun TableRowLine(cells: List<String>, isHeader: Boolean) {
+private fun TableRowLine(
+    cells: List<String>,
+    isHeader: Boolean,
+    provider: String?,
+    changeRequestUrl: String?,
+    onOpenUrl: (String) -> Unit,
+) {
     val colors = GoatTheme.colors
     Row(
         modifier = Modifier
-            .fillMaxWidth()
             .background(if (isHeader) colors.groupedCard else Color.Transparent)
             .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         cells.forEach { cell ->
             Text(
-                text = cell,
+                text = buildInlineAnnotatedString(cell, provider, changeRequestUrl, onOpenUrl),
                 style = if (isHeader) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodySmall,
                 color = colors.foreground,
-                modifier = Modifier.weight(1f),
-                maxLines = 3,
+                modifier = Modifier.widthIn(min = 84.dp, max = 220.dp),
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )
         }

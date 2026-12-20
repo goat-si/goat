@@ -176,17 +176,13 @@ internal fun PullRequestReactionPills(
 
     reactions.forEach { reaction ->
         val tooltip = pullRequestReactionTooltip(reaction)
-        val containerColor = if (reaction.viewerHasReacted) {
-            colors.focus.copy(alpha = 0.12f)
-        } else {
-            colors.groupedCard
-        }
+        val badge = si.goat.mobile.features.pullrequests.ui.pullRequestReactionBadgeColors(colors, reaction.viewerHasReacted)
         val borderColor = if (reaction.viewerHasReacted) colors.focus else colors.border
         Row(
             modifier = Modifier
                 .heightIn(min = 32.dp)
                 .clip(RoundedCornerShape(50))
-                .background(containerColor)
+                .background(badge.background)
                 .border(GoatTokens.BorderWidth, borderColor, RoundedCornerShape(50))
                 .semantics(mergeDescendants = true) {
                     contentDescription = tooltip
@@ -206,7 +202,7 @@ internal fun PullRequestReactionPills(
             Text(
                 text = reaction.count.toString(),
                 style = GoatTokens.TabularNumericStyle,
-                color = colors.foregroundMuted,
+                color = badge.foreground,
             )
         }
     }
