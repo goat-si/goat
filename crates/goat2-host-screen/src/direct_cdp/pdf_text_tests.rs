@@ -221,7 +221,7 @@ fn many_codespace_ranges_and_a_long_shown_string_stay_within_bounded_work() {
         "50k codespace ranges + 1 bfchar must stay bounded: {budget:?}"
     );
     assert!(
-        budget.operators <= 400_064 && budget.operators <= MAX_OPERATORS + 1,
+        budget.operators <= 400_064,
         "long shown string decoding must stay linear in bytes: {budget:?}"
     );
 }

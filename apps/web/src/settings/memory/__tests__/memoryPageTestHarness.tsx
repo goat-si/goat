@@ -1,15 +1,15 @@
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { expect, vi } from "vitest";
-import { HostClient } from "../../host/client.ts";
-import { DEMO_NOW, demoWorld } from "../../host/demoWorld.ts";
-import { FakeHost } from "../../host/fakeHost.ts";
-import { FakeMemory, type MemoryCommandFrame, type MemorySceneKind, type MemoryV2CommandFrame } from "../../host/fakeMemory.ts";
-import { HostProvider } from "../../host/HostProvider.tsx";
-import { memoryStorage } from "../../host/outbox.ts";
-import type { CommandBody, HostFrame } from "../../host/wire.ts";
-import { MemorySettingsMain, type MemorySettingsTab } from "../MemorySettingsPage.tsx";
-import { markdownToEditorHtml, tiptapDocToMarkdown } from "./memoryMarkdownCodec.ts";
+import { HostClient } from "../../../host/client.ts";
+import { DEMO_NOW, demoWorld } from "../../../host/demoWorld.ts";
+import { FakeHost } from "../../../host/fakeHost.ts";
+import { FakeMemory, type MemoryCommandFrame, type MemorySceneKind, type MemoryV2CommandFrame } from "../../../host/fakeMemory.ts";
+import { HostProvider } from "../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../host/outbox.ts";
+import type { CommandBody, HostFrame } from "../../../host/wire.ts";
+import { MemorySettingsMain, type MemorySettingsTab } from "../../MemorySettingsPage.tsx";
+import { markdownToEditorHtml, tiptapDocToMarkdown } from "../memoryMarkdownCodec.ts";
 
 export const cleanups: Array<() => void> = [];
 

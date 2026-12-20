@@ -19,7 +19,7 @@ import {
   setNativeInputValue,
   switchTab,
   waitForCondition,
-} from "./memoryPageTestHarness.tsx";
+} from "./__tests__/memoryPageTestHarness.tsx";
 // MemoryOverviewTab lazy-loads MemoryEditor (TipTap + ProseMirror); preloading keeps cold import latency out of individual test budgets (#6777).
 import "./MemoryEditor.tsx";
 
