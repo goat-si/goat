@@ -319,12 +319,14 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
         let remoteMachine = RemoteMachineWireTarget(nodeID: peer.nodeID, name: peer.label)
-        // Best-effort machine focus interest so idle Pen links wake promptly (RN use-new-task-fleet.ts:111-116).
+        // Best-effort machine focus interest so idle Pen links wake promptly
+        // (`crates/goat2-contracts/src/subscribe/client_frame_machines.rs:46-57` closed schema).
         let interestFrame = LiveGoatCoreClientProjections.encodeJSON([
             "type": "set_machine_interest",
+            "reqId": UUID().uuidString,
+            "clientRequestId": UUID().uuidString,
             "machine": remoteMachine.wireObject,
             "level": "focus",
-            "open": true,
         ])
         try? sendFireAndForgetFrame(environmentID: peer.transportEnvironmentID, frameJSON: interestFrame)
 

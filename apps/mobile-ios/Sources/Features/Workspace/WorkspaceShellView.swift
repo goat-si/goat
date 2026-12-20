@@ -121,8 +121,10 @@ public struct WorkspaceShellView: View {
         }
         .task {
             if !didKickInitialRefresh && (viewModel.loadPhase == .idle || viewModel.didHydrateFromHotShell) {
-                didKickInitialRefresh = true
                 await viewModel.refresh()
+                if !Task.isCancelled {
+                    didKickInitialRefresh = true
+                }
             }
         }
     }

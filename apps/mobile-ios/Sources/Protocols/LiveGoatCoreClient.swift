@@ -89,6 +89,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         var requestID: String?
         var waiters: [UUID: CheckedContinuation<String?, any Error>] = [:]
         var isSending: Bool = true
+        var pendingRegistrations: Int = 0
+        var completedResult: Result<String?, any Error>?
         var maxTimeoutMs: UInt64
 
         init(key: ReadRPCFlightKey, timeoutMs: UInt64) {
@@ -101,7 +103,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         let envID: String
         let gen: UInt64
         let fromConnect: Bool
-        let completion: SingleShotSignal?
+        var completions: [SingleShotSignal]
     }
 
     var pendingRPCs: [String: (environmentID: String, continuation: CheckedContinuation<String?, any Error>)] = [:]
@@ -243,11 +245,16 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     deinit {
         frames.botSettings.cancelAllHostStatusWaiters()
         stopReconnectAndNetworkMonitoring()
-        let openPairingHandle = lock.withLock { () -> String? in
+        let (openPairingHandle, pendingBotSignals) = lock.withLock { () -> (String?, [SingleShotSignal]) in
             let handle = activePairingHandleID
             activePairingHandleID = nil
             activePairingHandleGeneration = 0
-            return handle
+            let signals = botRefreshPendingQueue.flatMap(\.completions)
+            botRefreshPendingQueue.removeAll()
+            return (handle, signals)
+        }
+        for sig in pendingBotSignals {
+            sig.signal()
         }
         if let openPairingHandle {
             bridge.pairClose(handleID: openPairingHandle)
@@ -318,14 +325,16 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             return
         }
         #if canImport(UserNotifications)
-        let content = UNMutableNotificationContent()
-        content.title = payload.title
-        content.body = payload.body
-        content.sound = .default
-        content.threadIdentifier = payload.collapseID
-        content.userInfo = payload.userInfo
-        let request = UNNotificationRequest(identifier: payload.identifier, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            let content = UNMutableNotificationContent()
+            content.title = payload.title
+            content.body = payload.body
+            content.sound = .default
+            content.threadIdentifier = payload.collapseID
+            content.userInfo = payload.userInfo
+            let request = UNNotificationRequest(identifier: payload.identifier, content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+        }
         #endif
     }
 
@@ -390,8 +399,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         guard !filtered.isEmpty else { return false }
 
-        let startedItems: [BotRefreshQueueItem] = lock.withLock {
-            var enqueuedCount = 0
+        let (startedItems, didEnqueue): ([BotRefreshQueueItem], Bool) = lock.withLock {
+            var enqueuedOrAttached = false
             for envID in filtered {
                 guard socketIDByEnv[envID] != nil else { continue }
                 if fromConnect {
@@ -404,6 +413,16 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                     connectBotsRefreshInFlightByEnv.insert(envID)
                     connectBotsRefreshLastAttemptByEnv[envID] = now
                 } else {
+                    // If a connect-triggered item for this env is still waiting in the pending queue
+                    // (not yet sent on the wire), attach our completion signal to it instead of queuing
+                    // a duplicate `list_bots` RPC behind it.
+                    if let queuedIdx = botRefreshPendingQueue.firstIndex(where: { $0.envID == envID }) {
+                        if let completionSignal {
+                            botRefreshPendingQueue[queuedIdx].completions.append(completionSignal)
+                        }
+                        enqueuedOrAttached = true
+                        continue
+                    }
                     guard !botsRefreshInFlightByEnv.contains(envID) else { continue }
                     if let lastAttempt = botsRefreshLastAttemptByEnv[envID],
                        now.timeIntervalSince(lastAttempt) < Self.botRefreshCooldownSeconds {
@@ -415,23 +434,22 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                 let nextGen = (botsCacheGenerationByEnv[envID] ?? 0) &+ 1
                 botsCacheGenerationByEnv[envID] = nextGen
                 botRefreshPendingQueue.append(
-                    BotRefreshQueueItem(envID: envID, gen: nextGen, fromConnect: fromConnect, completion: completionSignal)
+                    BotRefreshQueueItem(
+                        envID: envID,
+                        gen: nextGen,
+                        fromConnect: fromConnect,
+                        completions: completionSignal.map { [$0] } ?? []
+                    )
                 )
-                enqueuedCount += 1
+                enqueuedOrAttached = true
             }
-            guard enqueuedCount > 0 else { return [] }
-            return dequeueBotRefreshItemsLocked()
-        }
-        if startedItems.isEmpty {
-            let stillQueued = lock.withLock {
-                botRefreshPendingQueue.contains(where: { filtered.contains($0.envID) })
-            }
-            return stillQueued
+            guard enqueuedOrAttached else { return ([], false) }
+            return (dequeueBotRefreshItemsLocked(), true)
         }
         for item in startedItems {
             launchBotRefreshWorker(item)
         }
-        return true
+        return didEnqueue
     }
 
     private func dequeueBotRefreshItemsLocked() -> [BotRefreshQueueItem] {
@@ -447,7 +465,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     private func launchBotRefreshWorker(_ item: BotRefreshQueueItem) {
         Task.detached(priority: .utility) { [weak self] in
             guard let self else {
-                item.completion?.signal()
+                for sig in item.completions { sig.signal() }
                 return
             }
             let raw = try? await self.performCanonicalRPC(
@@ -480,7 +498,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             if updated {
                 self.notifyWorkspaceChanged()
             }
-            item.completion?.signal()
+            for sig in item.completions { sig.signal() }
             for nextItem in nextItems {
                 self.launchBotRefreshWorker(nextItem)
             }
@@ -932,18 +950,29 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         } else {
             liveThreads = frames.liveThreads()
         }
+        let caughtUpConnectedEnvs = frames.caughtUpCardEnvironments()
         var threads: [ThreadSummary]
         if !liveThreads.isEmpty {
-            threads = liveThreads
+            // Preserve cached hot-shell cards for machines that have not yet delivered live cards
+            // or `cards_caught_up` so partial 1/21 connects never wipe other machines' cards.
+            let liveEnvIDs = Set(liveThreads.map(\.machineID))
+            let authoritativeEnvs = liveEnvIDs.union(caughtUpConnectedEnvs)
+            let liveIDs = Set(liveThreads.map(\.id))
+            let cachedRemainder = hydratedHotShellThreads(machineIDFilter: query.machineID).filter {
+                !authoritativeEnvs.contains($0.machineID) && !liveIDs.contains($0.id)
+            }
+            threads = liveThreads + cachedRemainder
         } else {
             let cards = (try? bridge.queryShellCards(environmentID: query.machineID, limit: UInt32(max(query.limit, 50)))) ?? []
             var hydrated = cards.map { card in
                 LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
             }
-            if hydrated.isEmpty {
-                let hotShellThreads = hydratedHotShellThreads(machineIDFilter: query.machineID)
-                hydrated = hotShellThreads
+            let sqliteEnvIDs = Set(hydrated.map(\.machineID)).union(caughtUpConnectedEnvs)
+            let sqliteIDs = Set(hydrated.map(\.id))
+            let hotShellRemainder = hydratedHotShellThreads(machineIDFilter: query.machineID).filter {
+                !sqliteEnvIDs.contains($0.machineID) && !sqliteIDs.contains($0.id)
             }
+            hydrated.append(contentsOf: hotShellRemainder)
             threads = hydrated
         }
         if !query.includeArchived { threads = threads.filter { !$0.isArchived } }
@@ -972,6 +1001,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             let ownerMachineID = target.remoteMachineNodeID ?? target.transportEnvironmentID
             let firstPinnedKey = frames.pinnedEntriesInOrder(forMachineID: ownerMachineID).first?.pinOrderKey
             params["orderKey"] = Self.pinOrderKeyBetween(before: nil, after: firstPinnedKey)
+                ?? Self.pinOrderKeyBetween(before: nil, after: nil)
+                ?? "n"
         }
         if let machine = target.remoteMachineWire { params["machine"] = machine }
         _ = try await performCanonicalRPC(

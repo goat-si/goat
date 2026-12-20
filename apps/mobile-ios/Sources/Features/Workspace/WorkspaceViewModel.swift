@@ -174,6 +174,7 @@ public final class WorkspaceViewModel {
     @ObservationIgnored private var liveWorkspaceObserver: LiveNotificationToken?
     @ObservationIgnored private var memoryWarningObserver: LiveNotificationToken?
     @ObservationIgnored private var backgroundObserver: LiveNotificationToken?
+    @ObservationIgnored private let coldStartHotShellStore: NativeHotShellSnapshotStore?
     @ObservationIgnored internal var perfSnapshotApplyCount: Int = 0
     @ObservationIgnored internal var perfSnapshotSkippedIdenticalCount: Int = 0
 
@@ -185,7 +186,8 @@ public final class WorkspaceViewModel {
         migrator: LegacyExpoSecureStoreMigrator? = nil,
         biometricAuthorizer: (any BiometricApprovalAuthorizer)? = nil,
         navigator: GoatNavigator? = nil,
-        fleetUI: FleetUIStore? = nil
+        fleetUI: FleetUIStore? = nil,
+        hotShellStore: NativeHotShellSnapshotStore? = nil
     ) {
         let explicitGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
         if let existingGated = client as? CutoverGatedGoatCoreClient {
@@ -210,6 +212,10 @@ public final class WorkspaceViewModel {
         self.cloudAccountClient = (self.client as? any GoatCloudAccountProviding)?.makeCloudAccountClient()
         self.qrApprovalClient = (self.client as? any GoatQrApprovalProviding)?.makeQrApprovalClient()
         self.identity = identity
+        self.coldStartHotShellStore = hotShellStore
+            ?? (Bundle.main.bundleURL.pathExtension == "app"
+                ? NativeHotShellSnapshotStore.liveDefault(bundleIdentifier: identity.bundleIdentifier)
+                : nil)
         self.protectedDataGate = protectedDataGate
         self.navigator = navigator ?? GoatNavigator(registry: GoatDestinationRegistry())
         self.fleetUI = fleetUI ?? FleetUIStore()
@@ -256,11 +262,23 @@ public final class WorkspaceViewModel {
         #endif
 
         // Cold-start hot-shell hydration: if a persisted hot-shell snapshot exists and cutover allows
-        // client startup, pre-populate domain slices synchronously so Frame 0 renders cached machines,
-        // threads, and bots immediately instead of an offline empty state while 0/21 sockets connect.
-        if !isBlockedByCutover,
-           let liveClient = Self.unwrapReadyLiveClient(self.client),
+        // client startup (or DeferredLiveGoatCoreClient wraps a returning post-cutover app cache),
+        // pre-populate domain slices synchronously without opening SQLite or Keychain so Frame 0
+        // renders cached machines, threads, and bots immediately instead of an offline empty state.
+        hydrateFromHotShellIfAvailable()
+    }
+
+    private func hydrateFromHotShellIfAvailable() {
+        guard !isBlockedByCutover, _latestSnapshot == nil else { return }
+        if let liveClient = Self.unwrapReadyLiveClient(self.client),
            let cachedHotShell = liveClient.cachedHotShellWorkspaceSnapshot() {
+            applySnapshot(cachedHotShell, previousMachineID: nil)
+            didHydrateFromHotShell = true
+            return
+        }
+        if Self.isDeferredLiveClient(self.client),
+           let store = coldStartHotShellStore,
+           let cachedHotShell = store.readSync()?.toColdWorkspaceSnapshot() {
             applySnapshot(cachedHotShell, previousMachineID: nil)
             didHydrateFromHotShell = true
         }
@@ -270,11 +288,24 @@ public final class WorkspaceViewModel {
         if let live = client as? LiveGoatCoreClient {
             return live
         }
+        if let deferred = client as? DeferredLiveGoatCoreClient {
+            return deferred.resolvedClientIfReady() as? LiveGoatCoreClient
+        }
         if let gated = client as? CutoverGatedGoatCoreClient {
             guard gated.cutoverGate.allowsClientStartupSync else { return nil }
             return unwrapReadyLiveClient(gated.underlying)
         }
         return nil
+    }
+
+    private static func isDeferredLiveClient(_ client: any GoatCoreClientProtocol) -> Bool {
+        if client is DeferredLiveGoatCoreClient {
+            return true
+        }
+        if let gated = client as? CutoverGatedGoatCoreClient {
+            return isDeferredLiveClient(gated.underlying)
+        }
+        return false
     }
 
     private static func observesLiveWorkspaceChanges(_ client: any GoatCoreClientProtocol) -> Bool {
@@ -490,9 +521,13 @@ public final class WorkspaceViewModel {
                     return
                 }
             }
+            // If cutover just completed and we have no snapshot yet, hydrate synchronously from
+            // `hot-shell-v1.json` before `loadWorkspaceSnapshot()` begins socket connects/bot grace.
+            hydrateFromHotShellIfAvailable()
             let next = try await client.loadWorkspaceSnapshot()
             guard requestGen == workspaceGeneration else { return }
             applySnapshot(next, previousMachineID: previousMachineID)
+            didHydrateFromHotShell = false
         } catch is CancellationError {
             if requestGen == workspaceGeneration, loadPhase == .loading {
                 loadPhase = .idle

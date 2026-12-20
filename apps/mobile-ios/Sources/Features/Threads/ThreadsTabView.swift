@@ -566,6 +566,9 @@ private struct ThreadsLiveObservers: ViewModifier {
                 let loaded = workspace.loadPhase == .loaded
                 viewModel.noteWorkspaceThreads(loaded ? nextThreads : nil)
             }
+            .onChange(of: workspace.loadPhase) { _, nextPhase in
+                viewModel.noteWorkspaceThreads(nextPhase == .loaded ? workspace.threads : nil)
+            }
             .onChange(of: viewModel.pager.isPending) { _, pending in
                 if !pending { viewModel.notePriorityRows(layout.priorityThreadIDs) }
             }

@@ -260,21 +260,33 @@ public struct HostPhoneAlertEvent: Sendable, Equatable {
         guard let str = raw as? String else { return nil }
         let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 256 else { return nil }
+        guard !trimmed.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) }) else {
+            return nil
+        }
         return trimmed
     }
 
-    /// Strips markdown headings, quotes, bullets, fenced code markers, inline links, and control chars,
+    /// Strips markdown headings, quotes, bullets, fenced code blocks, inline links, and control chars,
     /// clamping to 160 characters (RN `alertPreviewLine` in `phoneAlerts.ts`).
     static func sanitizePreviewLine(_ raw: String) -> String? {
-        var line = raw
-            .replacingOccurrences(of: "```", with: "")
-            .replacingOccurrences(of: "`", with: "")
-        let firstLine = line
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty }) ?? ""
-        guard !firstLine.isEmpty else { return nil }
-        line = firstLine
+        var inCodeFence = false
+        var nonFenceLines: [String] = []
+        var fencedContentLines: [String] = []
+        for rawLine in raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inCodeFence.toggle()
+                continue
+            }
+            guard !trimmed.isEmpty else { continue }
+            if inCodeFence {
+                fencedContentLines.append(trimmed)
+            } else {
+                nonFenceLines.append(trimmed)
+            }
+        }
+        guard var line = (nonFenceLines.first ?? fencedContentLines.first) else { return nil }
+        line = line.replacingOccurrences(of: "`", with: "")
         while let range = line.range(of: #"^(?:#{1,6}\s+|>\s+|[-*+]\s+|\d+\.\s+)"#, options: .regularExpression) {
             line.removeSubrange(range)
         }
@@ -591,7 +603,9 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var hostLabelsByEnv: [String: String] = [:]
     private var phoneIDByEnv: [String: String] = [:]
     private var phoneAlertsSupportedByEnv: [String: Bool] = [:]
+    private var cardsCaughtUpEnvs: Set<String> = []
     private var bufferedPhoneAlerts: [(environmentID: String, socketID: String, event: HostPhoneAlertEvent)] = []
+    private var _onPhoneAlert: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)?
     private static let maxBufferedPhoneAlerts = 64
     private var _perfFallbackJSONParseCount: Int = 0
     let catalog = LiveHostCatalogStore()
@@ -622,17 +636,25 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
     var onNotificationDismissed: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostNotificationDismissEvent) -> Void)?
     var onPhoneAlert: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)? {
-        didSet {
-            guard let handler = onPhoneAlert else { return }
-            let pending = lock.withLock { () -> [(environmentID: String, socketID: String, event: HostPhoneAlertEvent)] in
+        get { lock.withLock { _onPhoneAlert } }
+        set {
+            let drained: [(environmentID: String, socketID: String, event: HostPhoneAlertEvent)] = lock.withLock {
+                _onPhoneAlert = newValue
+                guard newValue != nil else { return [] }
                 let out = bufferedPhoneAlerts
                 bufferedPhoneAlerts.removeAll()
                 return out
             }
-            for item in pending {
-                handler(item.environmentID, item.socketID, item.event)
+            if let handler = newValue {
+                for item in drained {
+                    handler(item.environmentID, item.socketID, item.event)
+                }
             }
         }
+    }
+
+    func caughtUpCardEnvironments() -> Set<String> {
+        lock.withLock { cardsCaughtUpEnvs }
     }
 
     func supportsPhoneAlerts(for environmentID: String) -> Bool {
@@ -723,8 +745,17 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             if lhs.summary.isPinned != rhs.summary.isPinned {
                 return lhs.summary.isPinned
             }
-            if lhs.summary.isPinned, let lKey = lhs.pinOrderKey, let rKey = rhs.pinOrderKey, lKey != rKey {
-                return lKey < rKey
+            if lhs.summary.isPinned {
+                switch (lhs.pinOrderKey, rhs.pinOrderKey) {
+                case let (lKey?, rKey?) where lKey != rKey:
+                    return lKey < rKey
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                default:
+                    break
+                }
             }
             return lhs.updatedMs > rhs.updatedMs
         }.map(\.summary)
@@ -761,8 +792,15 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 }
             }
             let sorted = deduped.sorted { lhs, rhs in
-                if let lKey = lhs.value.pinOrderKey, let rKey = rhs.value.pinOrderKey, lKey != rKey {
+                switch (lhs.value.pinOrderKey, rhs.value.pinOrderKey) {
+                case let (lKey?, rKey?) where lKey != rKey:
                     return lKey < rKey
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                default:
+                    break
                 }
                 if lhs.value.updatedMs != rhs.value.updatedMs {
                     return lhs.value.updatedMs > rhs.value.updatedMs
@@ -986,6 +1024,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             pendingInboxParts.removeValue(forKey: environmentID)
             phoneIDByEnv.removeValue(forKey: environmentID)
             phoneAlertsSupportedByEnv.removeValue(forKey: environmentID)
+            cardsCaughtUpEnvs.remove(environmentID)
             parsedBotProfilesByEnv.removeValue(forKey: environmentID)
             parsedBotBundlesByKey.removeValue(forKey: "env:\(environmentID)")
             parsedBotBundlesByKey.removeValue(forKey: "hub:\(environmentID)")
@@ -1182,7 +1221,10 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             }
 
         case "cards_caught_up":
-            let count = lock.withLock { cardsByEnv[environmentID]?.count ?? 0 }
+            let count = lock.withLock { () -> Int in
+                cardsCaughtUpEnvs.insert(environmentID)
+                return cardsByEnv[environmentID]?.count ?? 0
+            }
             GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
             workspaceChanged = true
             cardsCaughtUpEnv = environmentID
@@ -1244,16 +1286,17 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
         case "phone_alert":
             if let alert = HostPhoneAlertEvent.parse(from: root, environmentID: environmentID) {
-                if let handler = onPhoneAlert {
-                    handler(environmentID, socketID, alert)
-                } else {
-                    lock.withLock {
-                        bufferedPhoneAlerts.append((environmentID, socketID, alert))
-                        if bufferedPhoneAlerts.count > Self.maxBufferedPhoneAlerts {
-                            bufferedPhoneAlerts.removeFirst(bufferedPhoneAlerts.count - Self.maxBufferedPhoneAlerts)
-                        }
+                let handler: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)? = lock.withLock {
+                    if let existing = _onPhoneAlert {
+                        return existing
                     }
+                    bufferedPhoneAlerts.append((environmentID, socketID, alert))
+                    if bufferedPhoneAlerts.count > Self.maxBufferedPhoneAlerts {
+                        bufferedPhoneAlerts.removeFirst(bufferedPhoneAlerts.count - Self.maxBufferedPhoneAlerts)
+                    }
+                    return nil
                 }
+                handler?(environmentID, socketID, alert)
             }
 
         case "error":

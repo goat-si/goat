@@ -75,8 +75,7 @@ extension ThreadsViewModel {
             lastPRLoadedRowDataToken = rowDataToken
             return
         }
-        var loaded = linkedPullRequests
-        var loadedAt = linkedPullRequestLoadedAt
+        var fetched: [(String, [ThreadLinkedPullRequestRecord])] = []
         let maxConcurrent = 3
         await withTaskGroup(of: (String, [ThreadLinkedPullRequestRecord]?).self) { group in
             var idx = 0
@@ -89,17 +88,20 @@ extension ThreadsViewModel {
             for _ in 0..<min(maxConcurrent, refs.count) { enqueue() }
             for await (id, links) in group {
                 if let links {
-                    loaded[id] = links
-                    loadedAt[id] = currentNow
+                    fetched.append((id, links))
                 }
                 enqueue()
             }
         }
         guard generation == linkedPullRequestGeneration, !Task.isCancelled else { return }
         lastPRLoadedRowDataToken = rowDataToken
-        linkedPullRequestLoadedAt = loadedAt
-        if linkedPullRequests != loaded {
-            linkedPullRequests = loaded
+        var updatedLinks = linkedPullRequests
+        for (id, links) in fetched {
+            updatedLinks[id] = links
+            linkedPullRequestLoadedAt[id] = currentNow
+        }
+        if linkedPullRequests != updatedLinks {
+            linkedPullRequests = updatedLinks
         }
     }
 }

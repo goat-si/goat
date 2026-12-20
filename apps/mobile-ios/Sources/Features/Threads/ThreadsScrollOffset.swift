@@ -88,9 +88,27 @@ struct ThreadsScrollViewFinder: UIViewRepresentable {
         }
 
         private static func firstScrollView(in view: UIView) -> UIScrollView? {
-            if let scroll = view as? UIScrollView { return scroll }
+            if let listScroll = firstListBackingScrollView(in: view) {
+                return listScroll
+            }
+            return firstVerticalScrollView(in: view)
+        }
+
+        private static func firstListBackingScrollView(in view: UIView) -> UIScrollView? {
+            if let collection = view as? UICollectionView { return collection }
+            if let table = view as? UITableView { return table }
             for sub in view.subviews {
-                if let found = firstScrollView(in: sub) { return found }
+                if let found = firstListBackingScrollView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        private static func firstVerticalScrollView(in view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, !(scroll.alwaysBounceHorizontal && !scroll.alwaysBounceVertical) {
+                return scroll
+            }
+            for sub in view.subviews {
+                if let found = firstVerticalScrollView(in: sub) { return found }
             }
             return nil
         }

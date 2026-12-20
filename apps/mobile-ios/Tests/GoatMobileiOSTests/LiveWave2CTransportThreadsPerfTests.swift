@@ -35,7 +35,8 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         nodeIDs: [String]? = nil,
         bridge: FakeNativeClientBridge = FakeNativeClientBridge(),
         reconnectBaseDelaySeconds: TimeInterval = 0.05,
-        reconnectMaxDelaySeconds: TimeInterval = 0.20
+        reconnectMaxDelaySeconds: TimeInterval = 0.20,
+        hotShellStore: NativeHotShellSnapshotStore? = nil
     ) throws -> (client: LiveGoatCoreClient, bridge: FakeNativeClientBridge, envIDs: [String]) {
         let keychain = InMemoryKeychainForRealHub()
         let store = NativePairedMachineStore(backend: keychain)
@@ -73,7 +74,8 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
             machineStore: store,
             reconnectBaseDelaySeconds: reconnectBaseDelaySeconds,
             reconnectMaxDelaySeconds: reconnectMaxDelaySeconds,
-            enableNetworkMonitor: false
+            enableNetworkMonitor: false,
+            hotShellStore: hotShellStore
         )
         return (client, bridge, envIDs)
     }
@@ -494,7 +496,7 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
                         "title": "Pin One",
                         "status": "idle",
                         "pinnedAt": "2026-12-20T09:00:00Z",
-                        "pinOrderKey": "a0",
+                        "pinOrderKey": "bm",
                         "updatedAt": "2026-12-20T09:00:00Z",
                     ],
                     [
@@ -502,7 +504,7 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
                         "title": "Pin Two",
                         "status": "idle",
                         "pinnedAt": "2026-12-20T09:01:00Z",
-                        "pinOrderKey": "a2",
+                        "pinOrderKey": "cm",
                         "updatedAt": "2026-12-20T09:01:00Z",
                     ],
                 ],
@@ -519,7 +521,8 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         let reorderParams = LiveGoatCoreClientProjections.parseJSONObject(reorderRPC.paramsJSON)
         XCTAssertEqual(reorderParams?["threadId"] as? String, "thr-pin-2")
         let newKey = try XCTUnwrap(reorderParams?["orderKey"] as? String)
-        XCTAssertTrue(newKey < "a0", "Moving Pin Two above Pin One ('a0') must compute an orderKey < 'a0'")
+        XCTAssertTrue(LiveGoatCoreClient.isValidPinOrderKey(newKey))
+        XCTAssertTrue(newKey < "bm", "Moving Pin Two above Pin One ('bm') must compute an orderKey < 'bm'")
 
         // Running-thread archive guard in ThreadsViewModel
         let workingThread = ThreadSummary(
@@ -1282,5 +1285,421 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
             firstPRCalls + 1,
             "refresh: true must bypass PR list cache"
         )
+    }
+
+    // MARK: - C-Gate Round 1 Regression Tests (P0-1..P0-2, P1-1..P1-5, P2-1)
+
+    func testCGateP0BotHydrationSignalNeverLeaksAndDeduplicatesQueuedConnectItems() async throws {
+        let (client, bridge, envIDs) = try Self.makePairedClient(machineCount: 5)
+        // Leave `bridge.rpcResponder = nil` so list_bots stays pending until resolved via `triggerWake`.
+        bridge.rpcResponder = nil
+        _ = try await client.loadWorkspaceSnapshot()
+        for (i, envID) in envIDs.enumerated() {
+            Self.connectEnv(envID, label: "Host \(i + 1)", bridge: bridge)
+        }
+        // Wait until first 3 connect-triggered list_bots are active on wire (envs 4 & 5 still in botRefreshPendingQueue).
+        for _ in 0..<200 {
+            if bridge.recordedRPCs.filter({ $0.method == "list_bots" }).count >= 3 { break }
+            await Task.yield()
+        }
+        let initialSent = bridge.recordedRPCs.filter { $0.method == "list_bots" }
+        XCTAssertEqual(initialSent.count, 3, "Global cap-3 must keep envs 4 & 5 queued")
+
+        // Enqueue non-connect hydration for queued env4: must attach signal to existing queued item (not double-enqueue)
+        let env4 = envIDs[3]
+        let sig4 = LiveGoatCoreClient.SingleShotSignal()
+        let attached = client.enqueueBotHydration(envIDs: [env4], fromConnect: false, completionSignal: sig4)
+        XCTAssertTrue(attached, "Queued env4 must attach completion signal to existing queue entry")
+
+        // Enqueue non-connect hydration for active env1 that is already in-flight:
+        // must return false when rejected (never leaving an orphaned SingleShotSignal).
+        let env1 = envIDs[0]
+        client.lock.withLock { _ = client.botsRefreshInFlightByEnv.insert(env1) }
+        let sig1 = LiveGoatCoreClient.SingleShotSignal()
+        let rejected = client.enqueueBotHydration(envIDs: [env1], fromConnect: false, completionSignal: sig1)
+        XCTAssertFalse(rejected, "Rejected env must return false so caller never awaits an unattached SingleShotSignal")
+        client.lock.withLock { _ = client.botsRefreshInFlightByEnv.remove(env1) }
+
+        // Resolve first wave (3 RPCs) and then second wave (envs 4 & 5), then await sig4.
+        let sig4Wait = Task { await sig4.wait() }
+        var resolvedReqIndices = Set<Int>()
+        for _ in 0..<400 {
+            let rpcs = bridge.recordedRPCs
+            var newlyResolved: [NativeClientChange] = []
+            for (idx, rpc) in rpcs.enumerated() where rpc.method == "list_bots" && !resolvedReqIndices.contains(idx) {
+                resolvedReqIndices.insert(idx)
+                newlyResolved.append(.rpcResponseReceived(
+                    environmentID: rpc.environmentID,
+                    requestID: "req-\(idx + 1)",
+                    ok: true,
+                    resultJSON: #"{"bots":[]}"#,
+                    errorCode: nil,
+                    errorMessage: nil
+                ))
+            }
+            if !newlyResolved.isEmpty {
+                bridge.triggerWake(with: NativeChangeBatch(changes: newlyResolved, hasMore: false))
+                await client.waitForDrainIdle()
+            }
+            if resolvedReqIndices.count >= 5 { break }
+            await Task.yield()
+        }
+        await sig4Wait.value
+        let env4Calls = bridge.recordedRPCs.filter { $0.method == "list_bots" && $0.environmentID == env4 }.count
+        XCTAssertEqual(env4Calls, 1, "Queued env4 must share single list_bots RPC instead of queuing duplicate")
+    }
+
+    func testCGateP0SingleFlightReadRPCErrorAndEarlyCancelSafety() async throws {
+        let (client, bridge, envIDs) = try Self.makePairedClient(machineCount: 1)
+        let env1 = envIDs[0]
+        _ = try await client.loadWorkspaceSnapshot()
+        Self.connectEnv(env1, label: "SingleFlight Mac", bridge: bridge)
+
+        // Subtest A: Early follower cancellation must NOT cancel the shared wire RPC while leader is waiting.
+        bridge.rpcResponder = nil
+        let leaderTask = Task {
+            try await client.performCanonicalRPC(
+                environmentID: env1,
+                method: "query_usage",
+                paramsJSON: #"{"range":"7d"}"#,
+                clientRequestID: "sf-leader",
+                timeoutMs: 5_000
+            )
+        }
+        for _ in 0..<200 where bridge.recordedRPCs.filter({ $0.method == "query_usage" }).isEmpty {
+            await Task.yield()
+        }
+        let followerTask = Task {
+            try await client.performCanonicalRPC(
+                environmentID: env1,
+                method: "query_usage",
+                paramsJSON: #"{"range":"7d"}"#,
+                clientRequestID: "sf-follower",
+                timeoutMs: 5_000
+            )
+        }
+        for _ in 0..<50 { await Task.yield() }
+        followerTask.cancel()
+        do {
+            _ = try await followerTask.value
+            XCTFail("Cancelled follower should throw CancellationError")
+        } catch is CancellationError {
+            // expected
+        }
+        let reqIdx = try XCTUnwrap(bridge.recordedRPCs.lastIndex(where: { $0.method == "query_usage" }))
+        bridge.triggerWake(with: NativeChangeBatch(
+            changes: [.rpcResponseReceived(
+                environmentID: env1,
+                requestID: "req-\(reqIdx + 1)",
+                ok: true,
+                resultJSON: #"{"days":[{"date":"2026-12-20"}]}"#,
+                errorCode: nil,
+                errorMessage: nil
+            )],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        let leaderResult = try await leaderTask.value
+        XCTAssertTrue(leaderResult?.contains("2026-12-20") == true, "Leader must still receive wire response after follower cancels")
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "query_usage" }.count, 1, "Single-flight must send exactly 1 wire RPC")
+
+        // Subtest B: Synchronous immediate response completes cleanly without dropping result.
+        bridge.rpcResponder = { method, _ in
+            if method == "query_usage" {
+                return (true, #"{"days":[{"date":"2026-12-21"}]}"#, nil)
+            }
+            return (true, "{}", nil)
+        }
+        let fastA = try await client.performCanonicalRPC(
+            environmentID: env1,
+            method: "query_usage",
+            paramsJSON: #"{"range":"today"}"#,
+            clientRequestID: "sf-fast",
+            timeoutMs: 5_000
+        )
+        XCTAssertTrue(fastA?.contains("2026-12-21") == true)
+    }
+
+    @MainActor
+    func testCGateP1DeferredLiveClientColdStartHydratesHotShellWithoutOpeningSQLite() async throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wave2c-deferred-hot-shell-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let store = NativeHotShellSnapshotStore(fileURL: tempURL)
+        let seedSnapshot = NativeHotShellSnapshot(
+            schemaVersion: NativeHotShellSnapshot.schemaVersion,
+            savedAtMs: 1_766_200_000_000,
+            activeMachineID: "env-prod-1",
+            machines: [
+                NativeHotShellMachineSummary(
+                    id: "env-prod-1",
+                    name: "jun's MacBook Pro",
+                    routeKind: ConnectionRouteKind.penRelay.rawValue,
+                    hostAddress: "https://relay.goat.test",
+                    waiting: 1,
+                    running: 2
+                ),
+            ],
+            cards: [
+                NativeHotShellCardSummary(
+                    id: HostScopedThreadID.format(environmentID: "env-prod-1", threadID: "thr-cold-1"),
+                    environmentID: "env-prod-1",
+                    threadID: "thr-cold-1",
+                    projectID: "proj-1",
+                    projectName: "GOAT",
+                    machineName: "jun's MacBook Pro",
+                    title: "Instant Production Hot Shell Thread",
+                    status: "working",
+                    isPinned: true,
+                    isOwnedAgent: true,
+                    unreadCount: 1,
+                    updatedAtMs: 1_766_200_000_000,
+                    preview: "Streaming from cached hot shell"
+                ),
+            ],
+            bots: [
+                NativeHotShellBotSummary(
+                    id: "bot-prod-1",
+                    environmentID: "env-prod-1",
+                    name: "GOAT Bot",
+                    roleSummary: "Chief",
+                    activeThreadID: "thr-bot-1",
+                    unreadCount: 0,
+                    needsYou: false,
+                    isOwnedAgent: true,
+                    latestAnswerExcerpt: "Ready"
+                ),
+            ],
+            inboxCounts: NativeHotShellInboxCounts(needsYou: 1, unread: 1)
+        )
+        store.writeSync(seedSnapshot)
+
+        let bootstrap = GoatAppBootstrap(
+            identity: .dev,
+            protectedDataGate: ProtectedDataGate(provider: MutableProtectedDataProvider(initial: true)),
+            taskRunner: NoOpBgTaskRunner(),
+            keychainBackend: InMemoryKeychainForRealHub()
+        )
+        // Production path: CutoverGatedGoatCoreClient wrapping DeferredLiveGoatCoreClient
+        let workspace = WorkspaceViewModel(
+            client: bootstrap.coreClient,
+            identity: .dev,
+            cutoverGate: bootstrap.cutoverGate,
+            hotShellStore: store
+        )
+
+        XCTAssertNil(bootstrap.resolvedLiveClientIfReady(), "Cold-start hot-shell hydration must NOT trigger lazy SQLite/LiveGoatCoreClient startup")
+        XCTAssertEqual(workspace.loadPhase, .loaded, "Production DeferredLiveGoatCoreClient must hydrate hot-shell on Frame 0")
+        XCTAssertTrue(workspace.didHydrateFromHotShell)
+        XCTAssertEqual(workspace.machines.first?.status, MachineConnectionStatus.connecting, "Cold-start machines must display connecting, never offline error")
+        XCTAssertEqual(workspace.threads.map(\.title), ["Instant Production Hot Shell Thread"])
+        XCTAssertEqual(workspace.bots.map(\.id), ["bot-prod-1"])
+    }
+
+    func testCGateP1OpenFleetMachineSendsClosedSetMachineInterestFrame() async throws {
+        let (client, bridge, envIDs) = try Self.makePairedClient(machineCount: 1)
+        let hubEnv = envIDs[0]
+        _ = try await client.loadWorkspaceSnapshot()
+        Self.connectEnv(hubEnv, nodeID: "node-hub", label: "Hub Mac", bridge: bridge)
+        let sock = Self.socketID(for: hubEnv, nodeID: "node-hub", bridge: bridge)
+        bridge.emitInboundFrame(
+            environmentID: hubEnv,
+            socketID: sock,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "fleet",
+                "snapshot": [
+                    "machines": [[
+                        "penNodeId": "node-remote-1",
+                        "status": [
+                            "machine": [
+                                "nodeId": "node-remote-1",
+                                "name": "Remote Studio",
+                            ],
+                            "state": "online",
+                            "enabled": true,
+                        ],
+                    ]],
+                ],
+            ])
+        )
+        bridge.rpcResponder = { method, _ in
+            if method == "get_machine_new_thread_options" {
+                return (true, #"{"projects":[{"id":"p1","title":"Repo","workspaceRoot":"/repo"}]}"#, nil)
+            }
+            return (true, "{}", nil)
+        }
+
+        _ = try await client.openFleetMachine(environmentId: "node-remote-1")
+        let interestFrame = bridge.rawFramesSent
+            .compactMap { LiveGoatCoreClientProjections.parseJSONObject($0.text) }
+            .first { ($0["type"] as? String) == "set_machine_interest" }
+        let frame = try XCTUnwrap(interestFrame, "openFleetMachine must send set_machine_interest")
+        XCTAssertFalse(((frame["reqId"] as? String) ?? "").isEmpty, "set_machine_interest requires reqId")
+        XCTAssertFalse(((frame["clientRequestId"] as? String) ?? "").isEmpty, "set_machine_interest requires clientRequestId")
+        XCTAssertEqual(frame["level"] as? String, "focus")
+        XCTAssertNil(frame["open"], "Closed set_machine_interest schema forbids extra 'open' field")
+    }
+
+    func testCGateP1PinOrderKeyMonotonic20TopPinsAndSpreadFallback() throws {
+        var currentTop: String? = nil
+        var generated: [String] = []
+        for _ in 0..<20 {
+            let next = try XCTUnwrap(
+                LiveGoatCoreClient.pinOrderKeyBetween(before: nil, after: currentTop),
+                "Top-pinning must never fail for valid keys"
+            )
+            XCTAssertTrue(LiveGoatCoreClient.isValidPinOrderKey(next), "Key '\(next)' must be valid [a-z] and not end in 'a'")
+            if let prev = currentTop {
+                XCTAssertLessThan(next, prev, "Each top-pin '\(next)' must sort strictly before '\(prev)'")
+            }
+            generated.append(next)
+            currentTop = next
+        }
+        XCTAssertEqual(Set(generated).count, 20)
+
+        // Corrupt/non-RN keys return nil so moveThread falls back to spread rewrite
+        XCTAssertNil(LiveGoatCoreClient.pinOrderKeyBetween(before: nil, after: "00"))
+        XCTAssertNil(LiveGoatCoreClient.pinOrderKeyBetween(before: "ba", after: "c"))
+        XCTAssertNil(LiveGoatCoreClient.pinOrderKeyBetween(before: "m", after: "b"))
+
+        let spread = LiveGoatCoreClient.generateSpreadPinOrderKeys(count: 6)
+        XCTAssertEqual(spread.count, 6)
+        for i in 0..<spread.count {
+            XCTAssertTrue(LiveGoatCoreClient.isValidPinOrderKey(spread[i]))
+            if i > 0 {
+                XCTAssertLessThan(spread[i - 1], spread[i], "Spread keys must be strictly ascending")
+            }
+        }
+    }
+
+    func testCGateP1PartialHostConnectPreservesOtherCachedCardsAndNoGhostBots() async throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wave2c-partial-connect-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let diskStore = NativeHotShellSnapshotStore(fileURL: tempURL)
+        let (client, bridge, envIDs) = try Self.makePairedClient(machineCount: 2, hotShellStore: diskStore)
+        let env1 = envIDs[0]
+        let env2 = envIDs[1]
+
+        // Pre-seed disk hot-shell with cached cards & bots for BOTH machines.
+        let seed = NativeHotShellSnapshot(
+            schemaVersion: NativeHotShellSnapshot.schemaVersion,
+            savedAtMs: 1_766_200_000_000,
+            activeMachineID: env1,
+            machines: [
+                NativeHotShellMachineSummary(id: env1, name: "Host 1", routeKind: "penRelay", hostAddress: nil, waiting: 0, running: 1),
+                NativeHotShellMachineSummary(id: env2, name: "Host 2", routeKind: "penRelay", hostAddress: nil, waiting: 0, running: 1),
+            ],
+            cards: [
+                NativeHotShellCardSummary(
+                    id: HostScopedThreadID.format(environmentID: env1, threadID: "thr-h1-old"),
+                    environmentID: env1, threadID: "thr-h1-old", projectID: "p1", projectName: "P1",
+                    machineName: "Host 1", title: "Host 1 Cached Thread", status: "ready",
+                    isPinned: false, isOwnedAgent: true, unreadCount: 0, updatedAtMs: 1_000, preview: nil
+                ),
+                NativeHotShellCardSummary(
+                    id: HostScopedThreadID.format(environmentID: env2, threadID: "thr-h2-cached"),
+                    environmentID: env2, threadID: "thr-h2-cached", projectID: "p2", projectName: "P2",
+                    machineName: "Host 2", title: "Host 2 Cached Thread", status: "working",
+                    isPinned: false, isOwnedAgent: true, unreadCount: 0, updatedAtMs: 2_000, preview: nil
+                ),
+            ],
+            bots: [
+                NativeHotShellBotSummary(
+                    id: "bot-h1-deleted", environmentID: env1, name: "Deleted Bot", roleSummary: "Old",
+                    activeThreadID: nil, unreadCount: 0, needsYou: false, isOwnedAgent: true, latestAnswerExcerpt: nil
+                ),
+                NativeHotShellBotSummary(
+                    id: "bot-h2-cached", environmentID: env2, name: "Host 2 Bot", roleSummary: "Active",
+                    activeThreadID: nil, unreadCount: 0, needsYou: false, isOwnedAgent: true, latestAnswerExcerpt: nil
+                ),
+            ],
+            inboxCounts: NativeHotShellInboxCounts(needsYou: 0, unread: 0)
+        )
+        diskStore.writeSync(seed)
+        client.lock.withLock { client.cachedHotShellSnapshot = seed }
+
+        // Keep Host 2 genuinely offline/connecting while Host 1 connects (1/2)!
+        bridge.failingConnectEnvironments = [env2]
+        // Host 1 connects (1/2), returns authoritative empty `list_bots: {"bots":[]}` (NO bots_snapshot frame!),
+        // and emits 1 live card. Host 2 is still offline/connecting!
+        bridge.rpcResponder = { method, _ in
+            if method == "list_bots" { return (true, #"{"bots":[]}"#, nil) }
+            return (true, "{}", nil)
+        }
+        _ = try await client.loadWorkspaceSnapshot()
+        Self.connectEnv(env1, label: "Host 1", bridge: bridge)
+        let sock1 = Self.socketID(for: env1, bridge: bridge)
+        bridge.emitInboundFrame(
+            environmentID: env1,
+            socketID: sock1,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "card_changed",
+                "card": [
+                    "id": "thr-h1-live",
+                    "title": "Host 1 Live Thread",
+                    "status": "idle",
+                    "updatedAt": "2026-12-20T12:00:00Z",
+                ],
+            ])
+        )
+
+        let snap = try await client.loadWorkspaceSnapshot()
+        let titles = Set(snap.threads.map(\.title))
+        XCTAssertTrue(titles.contains("Host 1 Live Thread"))
+        XCTAssertTrue(titles.contains("Host 2 Cached Thread"), "Host 1 connecting must NOT wipe unconnected Host 2's cached cards")
+        XCTAssertFalse(titles.contains("Host 1 Cached Thread"), "Host 1 live card must replace Host 1's stale cached card")
+
+        let botIDs = Set(snap.bots.map(\.id))
+        XCTAssertFalse(botIDs.contains("bot-h1-deleted"), "Authoritative empty list_bots must NOT resurrect deleted cached bot")
+        XCTAssertTrue(botIDs.contains("bot-h2-cached"), "Unconnected Host 2's cached bot must remain visible")
+
+        let page = try await client.searchThreads(query: ThreadSearchQuery(query: "", limit: 20))
+        XCTAssertTrue(page.items.map(\.title).contains("Host 2 Cached Thread"))
+    }
+
+    func testCGateP1PhoneAlertEarlyBufferingAndSanitization() throws {
+        let frames = LiveGoatCoreClientFrames()
+        // Emit phone_alert BEFORE onPhoneAlert handler is attached -> must buffer and drain on attach
+        frames.handleInboundFrame(
+            environmentID: "env-1",
+            socketID: "sock-1",
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "phone_alert",
+                "eventId": "evt-early-1",
+                "kind": "turn_completed",
+                "threadId": "thr-early-1",
+                "preview": "```swift\nlet x = 1\n```\nBuild succeeded cleanly",
+                "viaPush": false,
+            ]),
+            machineNameLookup: { $0 }
+        )
+
+        let received = LockedBox<[HostPhoneAlertEvent]>([])
+        frames.onPhoneAlert = { _, _, alert in
+            received.mutate { $0.append(alert) }
+        }
+        XCTAssertEqual(received.value.count, 1, "Buffered early phone_alert must drain when onPhoneAlert is attached")
+        XCTAssertEqual(received.value.first?.eventID, "evt-early-1")
+        XCTAssertEqual(
+            received.value.first?.preview,
+            "Build succeeded cleanly",
+            "sanitizePreviewLine must skip fenced code header/body rather than returning 'swift'"
+        )
+
+        // Interior whitespace in eventId or threadId must be rejected
+        let badID = HostPhoneAlertEvent.parse(
+            from: [
+                "type": "phone_alert",
+                "eventId": "evt 1",
+                "kind": "turn_completed",
+                "threadId": "thr-1",
+                "viaPush": false,
+            ],
+            environmentID: "env-1"
+        )
+        XCTAssertNil(badID, "validatedID must reject interior whitespace")
     }
 }

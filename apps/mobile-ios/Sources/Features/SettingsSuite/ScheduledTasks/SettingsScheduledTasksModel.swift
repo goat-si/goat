@@ -78,7 +78,7 @@ public final class SettingsScheduledTasksModel {
     @ObservationIgnored private var refreshGenerations: [String: Int] = [:]
     @ObservationIgnored private var lastConnectionRefreshOnlineIDs: Set<String>?
     @ObservationIgnored private var lastConnectionRefreshAt: Date?
-    @ObservationIgnored private var connectionRefreshInFlight = false
+    @ObservationIgnored private var connectionRefreshInFlightCount = 0
     @ObservationIgnored private static let connectionRefreshCooldownSeconds: TimeInterval = 5.0
     @ObservationIgnored private static let maxConcurrentHostRefreshes = 4
     @ObservationIgnored var currentTargets: (@MainActor () -> [SettingsScheduledTasksTarget])?
@@ -177,7 +177,7 @@ public final class SettingsScheduledTasksModel {
         let relevantOnline = Set(targets.map(\.id)).intersection(online)
         let now = Date()
         if lastConnectionRefreshOnlineIDs == relevantOnline {
-            if connectionRefreshInFlight {
+            if connectionRefreshInFlightCount > 0 {
                 return
             }
             if let lastAt = lastConnectionRefreshAt,
@@ -187,11 +187,11 @@ public final class SettingsScheduledTasksModel {
         }
         lastConnectionRefreshOnlineIDs = relevantOnline
         lastConnectionRefreshAt = now
-        connectionRefreshInFlight = true
+        connectionRefreshInFlightCount += 1
         let reads = targets.filter { online.contains($0.id) }.map { ($0, beginRefresh($0)) }
         Task {
+            defer { connectionRefreshInFlightCount = max(0, connectionRefreshInFlightCount - 1) }
             await finishBatch(reads)
-            connectionRefreshInFlight = false
         }
     }
 

@@ -180,6 +180,8 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
                             timeoutMs: 8_000
                         )
                         return HostHitBatch(index: idx, transportEnvID: target.transportEnvID, rawJSON: raw, error: nil, notAvailable: false)
+                    } catch is CancellationError {
+                        return HostHitBatch(index: idx, transportEnvID: target.transportEnvID, rawJSON: nil, error: CancellationError(), notAvailable: false)
                     } catch let err as LiveStructuredRPCError {
                         let reason = err.reason.lowercased()
                         let msgLower = err.message.lowercased()
@@ -198,6 +200,9 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
                 batches.append(batch)
                 enqueue()
             }
+        }
+        if Task.isCancelled {
+            return .failed(CancellationError())
         }
         batches.sort { $0.index < $1.index }
 
@@ -397,6 +402,11 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
         if isMultiHost && projected.count > limit {
             projected = Array(projected.prefix(limit))
             anyHasMore = true
+        }
+        if isMultiHost && query.limit >= 50 {
+            // Multi-host merged FTS caps at 50 with no cross-host cursor, so do not advertise
+            // an unpageable `hasMore = true` once the caller already requested the 50-item ceiling.
+            anyHasMore = false
         }
         let serverTotal = singleHostTotal ?? projected.count
         let totalCount = (filteredLocally || isMultiHost) ? projected.count : serverTotal
