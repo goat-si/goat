@@ -1318,3 +1318,135 @@ fn item_scoped_finish_item_preserves_sibling_buffered_and_live_streams() {
         "non-assistant item.completed must NOT wipe live assistant StreamingMarkdownSession; got {rendered}"
     );
 }
+
+#[test]
+fn concurrent_flush_coalesced_and_item_completed_never_reorder_stale_delta_after_final() {
+    use std::sync::Barrier;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let env_id = "env-item-race";
+    let sock = "sock-item-race";
+    let epoch = attach(&handle, env_id, sock, 40_000);
+
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env_id.into(),
+                thread_id: "thr-item-race".into(),
+            },
+            40_010,
+        )
+        .expect("focus");
+
+    for round in 0..40u64 {
+        let base_t = 50_000 + round * 1_000;
+        let run_id = format!("run-ir-{round}");
+        let item_id = format!("item-ir-{round}");
+        let seq_start = round * 3 + 1;
+        let seq_item = round * 3 + 2;
+
+        handle
+            .ingest_raw_frame(
+                env_id.into(),
+                sock.into(),
+                epoch,
+                thread_event_frame("thr-item-race", run_started_line(seq_start, &run_id)),
+                base_t,
+            )
+            .expect("run.started");
+        handle
+            .ingest_raw_frame(
+                env_id.into(),
+                sock.into(),
+                epoch,
+                text_append_wire("thr-item-race", &item_id, 0, "# Heading\n\n"),
+                base_t + 5,
+            )
+            .expect("text_append chunk 1");
+        handle
+            .flush_coalesced(base_t + 60)
+            .expect("flush chunk 1 into active_markdown");
+        handle
+            .ingest_raw_frame(
+                env_id.into(),
+                sock.into(),
+                epoch,
+                text_append_wire(
+                    "thr-item-race",
+                    &item_id,
+                    11,
+                    "Paragraph with **markdown** and `code` tokens",
+                ),
+                base_t + 65,
+            )
+            .expect("text_append chunk 2");
+        let _ = handle.drain_changes(0).expect("drain pre-race");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let h_flush = Arc::clone(&handle);
+        let b_flush = Arc::clone(&barrier);
+        let t_flush = std::thread::spawn(move || {
+            b_flush.wait();
+            let _ = h_flush.flush_coalesced(base_t + 200);
+        });
+
+        let h_item = Arc::clone(&handle);
+        let b_item = Arc::clone(&barrier);
+        let item_frame = thread_event_frame(
+            "thr-item-race",
+            item_completed_line(
+                seq_item,
+                &run_id,
+                &item_id,
+                "assistant_message",
+                "# Heading\n\nParagraph with **markdown** and `code` tokens",
+            ),
+        );
+        let t_item = std::thread::spawn(move || {
+            b_item.wait();
+            let _ = h_item.ingest_raw_frame(
+                env_id.into(),
+                sock.into(),
+                epoch,
+                item_frame,
+                base_t + 200,
+            );
+        });
+
+        t_flush.join().expect("join flush");
+        t_item.join().expect("join item.completed");
+
+        assert!(
+            handle
+                .active_markdown_snapshot()
+                .expect("snap after race")
+                .is_none(),
+            "round {round}: active_markdown must be cleared after item.completed"
+        );
+
+        let batch = handle.drain_changes(0).expect("drain post-race");
+        let mut saw_final = false;
+        for change in &batch.changes {
+            if let FfiNativeClientChange::VisibleThreadDelta {
+                item_id: delta_item,
+                is_final,
+                ..
+            } = change
+                && delta_item == &item_id
+            {
+                assert!(
+                    !saw_final,
+                    "round {round}: stale VisibleThreadDelta for {item_id} arrived AFTER is_final=true"
+                );
+                if *is_final {
+                    saw_final = true;
+                }
+            }
+        }
+        assert!(
+            saw_final,
+            "round {round}: item.completed must always emit a final VisibleThreadDelta"
+        );
+    }
+}
