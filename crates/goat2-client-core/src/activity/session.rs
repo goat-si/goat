@@ -228,6 +228,25 @@ impl ThreadSessionCoalescer {
         flushed
     }
 
+    /// Immediately drain any buffered deltas for a single `(environment_id, thread_id)` session
+    /// without waiting for its coalescing deadline or disturbing any other open session.
+    pub fn drain_session(
+        &mut self,
+        environment_id: &str,
+        thread_id: &str,
+    ) -> Option<SessionDeltaPacket> {
+        let key = SessionKey {
+            environment_id: environment_id.to_owned(),
+            thread_id: thread_id.to_owned(),
+        };
+        let window_ms = self.coalesce_window_ms(environment_id, thread_id);
+        let session = self.sessions.get_mut(&key)?;
+        session.first_buffered_at_ms?;
+        let packet = drain_session_packet(&key, session, window_ms);
+        self.packets_flushed = self.packets_flushed.saturating_add(1);
+        Some(packet)
+    }
+
     /// Return the earliest pending flush deadline across all open sessions.
     pub fn next_deadline_ms(&self) -> Option<u64> {
         self.sessions

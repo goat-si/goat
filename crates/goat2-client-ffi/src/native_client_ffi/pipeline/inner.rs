@@ -20,7 +20,7 @@ use crate::domains_parity_ffi::{
     NotesStoreHandle,
 };
 use crate::engine::ClientCoreEngine;
-use crate::markdown_ffi::{FfiMarkdownSnapshot, StreamingMarkdownSession};
+use crate::markdown_ffi::FfiMarkdownSnapshot;
 use crate::notifications_ffi::NotificationCoordinatorHandle;
 use crate::pen_transport_ffi::PenTransportManager;
 use crate::rpc_ffi::{FfiRpcAttachOutcome, HostRpcClientHandle};
@@ -31,7 +31,7 @@ use crate::workspace_ffi::WorkspaceHandle;
 use super::super::convert::{surface_to_thread_key_core, surface_to_thread_key_ffi};
 use super::super::metrics::AtomicBoundaryMetrics;
 use super::super::types::{FfiNativeClientConfig, FfiNativeClientError, NativeClientWakeListener};
-use super::{ActiveMarkdownSlot, DbPersistWorker, MegazordInner, PendingWake, RuntimeState};
+use super::{ActiveMarkdownMap, DbPersistWorker, MegazordInner, PendingWake, RuntimeState};
 
 impl MegazordInner {
     pub(crate) fn new(config: FfiNativeClientConfig) -> Result<Arc<Self>, FfiNativeClientError> {
@@ -100,7 +100,7 @@ impl MegazordInner {
             diagnostics: DiagnosticsCollectorHandle::new(),
             notifications: NotificationCoordinatorHandle::new(),
             runtime: Mutex::new(RuntimeState::new()),
-            active_markdown: Mutex::new(None),
+            active_markdown: Mutex::new(ActiveMarkdownMap::new()),
             metrics: AtomicBoundaryMetrics::default(),
             listener_failures: AtomicU64::new(0),
             cache_writes_enabled: AtomicBool::new(true),
@@ -212,17 +212,20 @@ impl MegazordInner {
         let active_key = surface_to_thread_key_ffi(&surface);
 
         // When leaving a previously visible thread, close its coalescer session and clear buffered
-        // metadata so stale deltas can never mix on revisit or exhaust the 128-session cap.
-        if let Some((prev_env, prev_thr)) = prev_key
-            && active_key
+        // metadata + active markdown so stale deltas can never bleed on switch or revisit.
+        let departed_key = prev_key.filter(|(prev_env, prev_thr)| {
+            active_key
                 .as_ref()
-                .is_none_or(|k| k.environment_id != prev_env || k.thread_id != prev_thr)
-        {
+                .is_none_or(|k| k.environment_id != *prev_env || k.thread_id != *prev_thr)
+        });
+        if let Some((ref prev_env, ref prev_thr)) = departed_key {
             let _ = self
                 .thread_session
                 .close_thread_session(prev_env.clone(), prev_thr.clone());
             let mut guard = self.lock_runtime()?;
-            guard.buffered_visible_meta.remove(&(prev_env, prev_thr));
+            guard
+                .buffered_visible_meta
+                .remove(&(prev_env.clone(), prev_thr.clone()));
         }
 
         let _ = self.supervisor.set_client_surface(surface.clone(), now_ms);
@@ -237,25 +240,19 @@ impl MegazordInner {
             guard.runtime.set_active_surface(surface.into());
         }
 
-        let mut md = self
-            .active_markdown
-            .lock()
-            .map_err(|_| FfiNativeClientError::Poisoned)?;
-        match active_key {
-            Some(key) => {
-                let same = md.as_ref().is_some_and(|slot| {
-                    slot.environment_id == key.environment_id && slot.thread_id == key.thread_id
-                });
-                if !same {
-                    *md = Some(ActiveMarkdownSlot {
-                        environment_id: key.environment_id,
-                        thread_id: key.thread_id,
-                        item_id: None,
-                        session: StreamingMarkdownSession::new(),
-                    });
-                }
+        let finished_slots = {
+            let mut md = self
+                .active_markdown
+                .lock()
+                .map_err(|_| FfiNativeClientError::Poisoned)?;
+            match (active_key, departed_key) {
+                (None, _) => md.clear_all(),
+                (Some(_), Some(prev)) => md.remove(&prev).into_iter().collect(),
+                (Some(_), None) => Vec::new(),
             }
-            None => *md = None,
+        };
+        for slot in finished_slots {
+            let _ = slot.session.append_and_maybe_finish("", true);
         }
         Ok(())
     }
@@ -377,6 +374,38 @@ impl MegazordInner {
             // skip duplicate SocketStateChanged notification.
             return Ok(());
         }
+        // Clear any buffered deltas and unfinished streaming Markdown for this disconnected
+        // environment so stale partial replies never stick across socket drops.
+        let buffered_threads: Vec<String> = {
+            let mut guard = self.lock_runtime()?;
+            let keys: Vec<(String, String)> = guard
+                .buffered_visible_meta
+                .keys()
+                .filter(|(env, _)| env == environment_id)
+                .cloned()
+                .collect();
+            let mut threads = Vec::with_capacity(keys.len());
+            for key in keys {
+                guard.buffered_visible_meta.remove(&key);
+                threads.push(key.1);
+            }
+            threads
+        };
+        for thr in buffered_threads {
+            let _ = self
+                .thread_session
+                .drain_session_buffered_deltas(environment_id, &thr);
+        }
+        let closed_slots = {
+            let mut md = self
+                .active_markdown
+                .lock()
+                .map_err(|_| FfiNativeClientError::Poisoned)?;
+            md.remove_environment(environment_id)
+        };
+        for slot in closed_slots {
+            let _ = slot.session.append_and_maybe_finish("", true);
+        }
         let wake = {
             let mut guard = self.lock_runtime()?;
             guard.runtime.push_socket_state(
@@ -397,12 +426,32 @@ impl MegazordInner {
     pub(crate) fn active_markdown_snapshot_internal(
         &self,
     ) -> Result<Option<FfiMarkdownSnapshot>, FfiNativeClientError> {
+        let active_key = {
+            let guard = self.lock_runtime()?;
+            if !guard.runtime.is_foreground() {
+                None
+            } else {
+                surface_to_thread_key_core(guard.runtime.active_surface())
+            }
+        };
+        let Some((environment_id, thread_id)) = active_key else {
+            return Ok(None);
+        };
+        self.active_markdown_snapshot_for_internal(&environment_id, &thread_id)
+    }
+
+    pub(crate) fn active_markdown_snapshot_for_internal(
+        &self,
+        environment_id: &str,
+        thread_id: &str,
+    ) -> Result<Option<FfiMarkdownSnapshot>, FfiNativeClientError> {
+        let key = (environment_id.to_owned(), thread_id.to_owned());
         let session = {
             let md = self
                 .active_markdown
                 .lock()
                 .map_err(|_| FfiNativeClientError::Poisoned)?;
-            md.as_ref().map(|slot| Arc::clone(&slot.session))
+            md.get(&key).map(|slot| Arc::clone(&slot.session))
         };
         match session {
             Some(s) => s
@@ -420,14 +469,28 @@ impl MegazordInner {
         &self,
         keep_active_surface: bool,
     ) -> Result<u32, FfiNativeClientError> {
-        if keep_active_surface {
-            return Ok(0);
+        let keep_key = if keep_active_surface {
+            let guard = self.lock_runtime()?;
+            surface_to_thread_key_core(guard.runtime.active_surface())
+        } else {
+            None
+        };
+        let evicted = {
+            let mut md = self
+                .active_markdown
+                .lock()
+                .map_err(|_| FfiNativeClientError::Poisoned)?;
+            if keep_active_surface {
+                md.retain_only(keep_key.as_ref())
+            } else {
+                md.clear_all()
+            }
+        };
+        let count = evicted.len() as u32;
+        for slot in evicted {
+            let _ = slot.session.append_and_maybe_finish("", true);
         }
-        let mut md = self
-            .active_markdown
-            .lock()
-            .map_err(|_| FfiNativeClientError::Poisoned)?;
-        Ok(u32::from(md.take().is_some()))
+        Ok(count)
     }
 
     pub(crate) fn shrink_runtime(&self) -> Result<(), FfiNativeClientError> {

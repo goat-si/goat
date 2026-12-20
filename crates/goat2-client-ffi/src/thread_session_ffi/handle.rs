@@ -102,6 +102,20 @@ impl ThreadSessionHandle {
             }
         }
     }
+
+    /// Crate-internal targeted drain of buffered deltas for a single `(environment_id, thread_id)`
+    /// session without waiting for its coalescing window or touching other sessions.
+    pub(crate) fn drain_session_buffered_deltas(
+        &self,
+        environment_id: &str,
+        thread_id: &str,
+    ) -> Result<Option<FfiSessionDeltaPacket>, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        Ok(guard
+            .coalescer
+            .drain_session(environment_id, thread_id)
+            .map(Into::into))
+    }
 }
 
 #[uniffi::export]

@@ -284,6 +284,19 @@ impl NativeClientHandle {
         guard_ffi(|| self.inner.active_markdown_snapshot_internal())
     }
 
+    /// Read the active incremental Markdown snapshot strictly scoped to `(environment_id, thread_id)`.
+    pub fn active_markdown_snapshot_for_thread(
+        &self,
+        environment_id: String,
+        thread_id: String,
+    ) -> Result<Option<FfiMarkdownSnapshot>, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| {
+            self.inner
+                .active_markdown_snapshot_for_internal(&environment_id, &thread_id)
+        })
+    }
+
     // ---- Coordinated dual-SQLite 0xdead10cc lifecycle ----
 
     pub fn will_resign_active(
