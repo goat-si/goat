@@ -184,7 +184,16 @@ internal class SettingsNotificationPrivacyController(
 
     /** The app preference write; the page then shows what the preference holds, with the reason when it was refused. */
     private fun setLockScreenPreview(mode: NotificationPrivacyMode) {
-        state.update { it.copy(lockScreenPreview = mode) }
+        state.update { current ->
+            val nextLoadState = (current.loadState as? SettingsSuiteLoadState.Loaded)?.let { loaded ->
+                SettingsSuiteLoadState.Loaded(
+                    loaded.snapshot.copy(
+                        notifications = loaded.snapshot.notifications.copy(lockScreenHideContent = mode != NotificationPrivacyMode.FULL),
+                    ),
+                )
+            } ?: current.loadState
+            current.copy(lockScreenPreview = mode, loadState = nextLoadState)
+        }
         scope.launch {
             val error = when (val result = store.setPreview(mode)) {
                 CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> null
@@ -209,12 +218,15 @@ internal class SettingsNotificationPrivacyController(
                     when (val result = service.setAgentAlertScope(next)) {
                         is M4CResult.Success -> {
                             val saved = result.value.notifications.agentScope
+                            val normalized = result.value.copy(
+                                notifications = result.value.notifications.copy(agentAlertScope = saved ?: next),
+                            )
                             if (saved != null) onSnapshotStored()
                             state.update {
                                 when {
-                                    saved == next -> it.copy(loadState = SettingsSuiteLoadState.Loaded(result.value))
+                                    saved == next -> it.copy(loadState = SettingsSuiteLoadState.Loaded(normalized))
                                     saved != null -> it.copy(
-                                        loadState = SettingsSuiteLoadState.Loaded(result.value),
+                                        loadState = SettingsSuiteLoadState.Loaded(normalized),
                                         agentScopeError = SettingsAgentScopeError.UpdateComputer,
                                     )
                                     else -> it.copy(agentScopeError = SettingsAgentScopeError.NotSaved)
