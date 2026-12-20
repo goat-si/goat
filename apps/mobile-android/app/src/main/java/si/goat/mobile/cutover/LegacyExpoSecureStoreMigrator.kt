@@ -25,6 +25,12 @@ data class MigrationFailure(
     val detail: String,
 )
 
+enum class CutoverSentinelState(val wireValue: String) {
+    NONE(""),
+    NO_LEGACY_DATA("no_legacy_data"),
+    COMPLETED("completed"),
+}
+
 data class MigrationReport(
     val alreadyMigrated: Boolean,
     val markedComplete: Boolean,
@@ -418,10 +424,50 @@ class LegacyExpoSecureStoreMigrator(
 
     companion object {
         const val LEGACY_PREFS_NAME = "SecureStore"
+        const val CUTOVER_SENTINEL_PREFS_NAME = "goat2_cutover_sentinel"
+        const val CUTOVER_SENTINEL_KEY = "cutover_state_v1"
         const val DEFAULT_KEYCHAIN_SERVICE = "key_v1"
         const val MIGRATION_MARKER_KEY = "migrated_from_expo_secure_store_v1"
         const val MARKER_DONE_VALUE = "true"
         const val REMOVED_STORAGE_VALUE = "__goat_storage_removed_v1__"
+
+        /**
+         * Reads the non-sensitive persistent cutover sentinel (`goat2_cutover_sentinel.xml`) so
+         * subsequent cold starts skip legacy `SecureStore.xml`, SQLite catalog checks, and
+         * redundant Keystore/Tink migration work once cutover has cleanly settled.
+         */
+        fun readCutoverSentinel(context: Context): CutoverSentinelState {
+            val prefs = context.applicationContext.getSharedPreferences(
+                CUTOVER_SENTINEL_PREFS_NAME,
+                Context.MODE_PRIVATE,
+            )
+            return when (prefs.getString(CUTOVER_SENTINEL_KEY, null)) {
+                CutoverSentinelState.NO_LEGACY_DATA.wireValue -> CutoverSentinelState.NO_LEGACY_DATA
+                CutoverSentinelState.COMPLETED.wireValue -> CutoverSentinelState.COMPLETED
+                else -> CutoverSentinelState.NONE
+            }
+        }
+
+        /**
+         * Durably persists [state] to `goat2_cutover_sentinel.xml` (intended for IO thread use).
+         * Never records non-terminal or failed states; passing [CutoverSentinelState.NONE] clears it.
+         */
+        fun writeCutoverSentinel(context: Context, state: CutoverSentinelState): Boolean {
+            if (state == CutoverSentinelState.NONE) return clearCutoverSentinel(context)
+            val prefs = context.applicationContext.getSharedPreferences(
+                CUTOVER_SENTINEL_PREFS_NAME,
+                Context.MODE_PRIVATE,
+            )
+            return prefs.edit().putString(CUTOVER_SENTINEL_KEY, state.wireValue).commit()
+        }
+
+        fun clearCutoverSentinel(context: Context): Boolean {
+            val prefs = context.applicationContext.getSharedPreferences(
+                CUTOVER_SENTINEL_PREFS_NAME,
+                Context.MODE_PRIVATE,
+            )
+            return prefs.edit().remove(CUTOVER_SENTINEL_KEY).commit()
+        }
 
         /** Mirrors `@goat2/contracts/legacyT3Names` `legacyStorageKey` for cross-OS cutover parity. */
         fun legacyStorageKey(key: String): String? = when {

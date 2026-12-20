@@ -262,8 +262,47 @@ android {
     }
 }
 
+val composeStabilityConfigFile = layout.buildDirectory.file("generated/compose/stability-config.conf")
+val generateComposeStabilityConfig = tasks.register("generateComposeStabilityConfig") {
+    group = "build"
+    description = "Generates Compose compiler stability configuration for immutable JDK and Android value types."
+    outputs.file(composeStabilityConfigFile)
+    doLast {
+        val out = composeStabilityConfigFile.get().asFile
+        out.parentFile.mkdirs()
+        out.writeText(
+            """
+            |// Immutable JDK & Android types passed through Compose state models.
+            |java.time.Instant
+            |java.time.LocalDate
+            |java.time.LocalTime
+            |java.time.LocalDateTime
+            |java.time.OffsetDateTime
+            |java.time.ZonedDateTime
+            |java.time.ZoneId
+            |java.time.Duration
+            |java.util.UUID
+            |android.net.Uri
+            |
+            """.trimMargin(),
+        )
+    }
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(
+        generateComposeStabilityConfig.flatMap { composeStabilityConfigFile },
+    )
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    dependsOn(generateComposeStabilityConfig)
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
