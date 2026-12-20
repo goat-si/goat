@@ -329,8 +329,12 @@ public final class FilesBrowserViewModel {
         } catch { actionErrorMessage = error.localizedDescription }
     }
 
-    /// RN `useWorkspaceNewFolder.tsx:37,51-58`: only offer creation with write permission.
+    /// RN `useWorkspaceNewFolder.tsx:37,50-58`: only offer creation with write permission on a thread workspace.
     public func loadWriteCapability() async {
+        guard let tid = scope.threadId?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty else {
+            canWriteFiles = false
+            return
+        }
         do { canWriteFiles = try await client.canWriteFiles(scope: scope) }
         catch { canWriteFiles = false }
     }

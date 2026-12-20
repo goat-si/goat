@@ -34,6 +34,9 @@ public final class TerminalViewModel {
     public private(set) var loadState: TerminalLoadState = .idle
     public private(set) var isSendingInput: Bool = false
     public private(set) var isReconnecting: Bool = false
+    /// True when the terminal is awaiting cursor-based transport resubscribe or `herdr-core` `signaled`
+    /// self-recovery (never invokes destructive `terminal_restart`).
+    public private(set) var isTransportReconnecting: Bool = false
     public private(set) var bannerMessage: String?
     public func showOutputError(_ message: String) { bannerMessage = message }
 
@@ -94,6 +97,17 @@ public final class TerminalViewModel {
         await leave(exited: id)
     }
 
+    /// Scoped exit navigation for a specific session ID so duplicate exit callbacks never kick the user
+    /// out of a surviving live terminal that was already switched to.
+    private func sessionExited(id: String) async {
+        guard activeSession?.sessionID == id,
+              activeSession?.status == .exited,
+              reconnectingSessionID != id else {
+            return
+        }
+        await leave(exited: id)
+    }
+
     /// A screen with no terminal to show leaves (RN never shows an empty terminal screen).
     public func requestExit() { exitRequested = true }
 
@@ -105,6 +119,21 @@ public final class TerminalViewModel {
         }
     }
 
+    /// P0-12: Preserve explicit `environmentID` when calling `threadID`-only client APIs so non-active
+    /// paired machines never fall back to `activeMachineID`.
+    private var clientThreadID: String? {
+        guard let threadID, !threadID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        if HostScopedThreadID.parse(threadID) != nil {
+            return threadID
+        }
+        if let environmentID, !environmentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return HostScopedThreadID.format(environmentID: environmentID, threadID: threadID)
+        }
+        return threadID
+    }
+
     public func load() async {
         loadGeneration &+= 1
         let gen = loadGeneration
@@ -113,7 +142,7 @@ public final class TerminalViewModel {
         stagedLaunch = nil
         didCommitStagedLaunch = false
         do {
-            let next = try await client.loadTerminalSnapshot(threadID: threadID)
+            let next = try await client.loadTerminalSnapshot(threadID: clientThreadID)
             guard gen == loadGeneration else { return }
             loadState = .loaded(Self.clampedSnapshot(next))
         } catch {
@@ -135,18 +164,19 @@ public final class TerminalViewModel {
         do {
             access = try await client.terminalAccess(environmentID: environmentID)
             guard access.canRead || access.canOperate else { loadState = .failed("Terminal access unavailable"); return }
-            let listed = access.canRead ? try await client.loadTerminalSnapshot(threadID: threadID)
+            let listed = access.canRead ? try await client.loadTerminalSnapshot(threadID: clientThreadID)
                 : TerminalSnapshot(revision: 0, activeSessionID: nil, sessions: [])
             let result: TerminalSnapshot
             if case .projectScript(let id) = target {
                 guard access.canOperate else { loadState = .failed("Terminal operation unavailable"); return }
-                result = try await client.runTerminalProjectScript(threadID: threadID, scriptID: id)
+                result = try await client.runTerminalProjectScript(threadID: clientThreadID, scriptID: id)
             } else if let id = terminalRouteID(target: target, sessions: listed.sessions, canOperate: access.canOperate) {
                 if access.canOperate {
+                    let rawThreadForLaunch = threadID.map(HostScopedThreadID.rawThreadID(from:)) ?? ""
                     if stagedLaunch?.terminalID != id,
                        let taken = PendingTerminalLaunchStore.shared.take(
                            environmentId: environmentID,
-                           threadId: threadID ?? "",
+                           threadId: rawThreadForLaunch,
                            terminalId: id
                        ) {
                         stagedLaunch = (terminalID: id, launch: taken)
@@ -160,8 +190,13 @@ public final class TerminalViewModel {
                             cwd: staged.launch.cwd,
                             initialInput: staged.launch.initialInput
                         )
+                        // P2-7: Host-assigned terminal ID (e.g. `t7`) replaces the client-generated launch ID (`term-1-uuid`),
+                        // so rebind `stagedLaunch` to the returned active session when non-nil so `onOpened` commits cleanly.
+                        if let assignedID = result.activeSessionID, !assignedID.isEmpty {
+                            stagedLaunch = (terminalID: assignedID, launch: staged.launch)
+                        }
                     } else {
-                        result = try await client.openTerminal(threadID: threadID, terminalID: id)
+                        result = try await client.openTerminal(threadID: clientThreadID, terminalID: id)
                     }
                 } else if listed.sessions.contains(where: { $0.sessionID == id }) {
                     result = TerminalSnapshot(revision: listed.revision, activeSessionID: id,
@@ -183,7 +218,7 @@ public final class TerminalViewModel {
             stagedLaunch = nil
             didCommitStagedLaunch = false
         }
-        do { loadState = .loaded(Self.clampedSnapshot(try await client.openTerminal(threadID: threadID, terminalID: id))) }
+        do { loadState = .loaded(Self.clampedSnapshot(try await client.openTerminal(threadID: clientThreadID, terminalID: id))) }
         catch { bannerMessage = error.localizedDescription }
     }
 
@@ -313,6 +348,163 @@ public final class TerminalViewModel {
         await enqueueSessionOperation(sessionID: session.sessionID, kind: .clearScrollback)
     }
 
+    /// P1-13: Applies live `terminal_resized`, `terminal_status`, `terminal_exited`, `terminal_resume`,
+    /// and transport disconnect/reconnect events directly onto the active session state.
+    public func applyLiveLifecycleEvent(
+        _ event: LiveTerminalLifecycleEvent,
+        forSessionID sourceSessionID: String? = nil
+    ) {
+        guard let session = activeSession else { return }
+        if let sourceSessionID, sourceSessionID != session.sessionID {
+            return
+        }
+        switch event {
+        case .resized(let cols, let rows, _):
+            guard cols > 0, rows > 0 else { return }
+            let updated = TerminalSessionItem(
+                sessionID: session.sessionID,
+                environmentID: session.environmentID,
+                threadID: session.threadID,
+                cwd: session.cwd,
+                status: session.status,
+                exitCode: session.exitCode,
+                dimensions: TerminalDimensions(cols: cols, rows: rows),
+                metadata: session.metadata,
+                reconnectGeneration: session.reconnectGeneration,
+                cursor: session.cursor,
+                outputLines: session.outputLines
+            )
+            replaceSession(updated)
+
+        case .statusChanged(let status, let exitCode):
+            // Suppress transient exit status for a session currently undergoing `terminal_restart`,
+            // and never trigger exit navigation from `terminal_status(exited)` alone: the host always
+            // emits `terminal_status { status: "exited" }` right before `terminal_exited { reason: "signaled" | "core_disconnected" }`
+            // (`crates/goat2-host-ports/src/terminal/ws/output.rs:170-186`). Permanent exit navigation is
+            // driven exclusively by `.exited`.
+            if status == .exited, reconnectingSessionID == session.sessionID {
+                return
+            }
+            if status == .reconnecting {
+                isTransportReconnecting = true
+            } else {
+                isTransportReconnecting = false
+            }
+            let updated = TerminalSessionItem(
+                sessionID: session.sessionID,
+                environmentID: session.environmentID,
+                threadID: session.threadID,
+                cwd: session.cwd,
+                status: status,
+                exitCode: (status == .running || status == .starting || status == .reconnecting) ? nil : (exitCode ?? session.exitCode),
+                dimensions: session.dimensions,
+                metadata: session.metadata,
+                reconnectGeneration: session.reconnectGeneration,
+                cursor: session.cursor,
+                outputLines: session.outputLines
+            )
+            replaceSession(updated)
+            if status == .running {
+                flushQueuedReconnectInputs(for: updated.sessionID)
+            }
+
+        case .exited(_, let exitCode):
+            // Ignore `killed` emitted on the old terminal while `terminal_restart` is in flight.
+            if reconnectingSessionID == session.sessionID {
+                return
+            }
+            isTransportReconnecting = false
+            let exitedID = session.sessionID
+            let updated = TerminalSessionItem(
+                sessionID: exitedID,
+                environmentID: session.environmentID,
+                threadID: session.threadID,
+                cwd: session.cwd,
+                status: .exited,
+                exitCode: exitCode ?? session.exitCode,
+                dimensions: session.dimensions,
+                metadata: session.metadata,
+                reconnectGeneration: session.reconnectGeneration,
+                cursor: session.cursor,
+                outputLines: session.outputLines
+            )
+            replaceSession(updated)
+            Task { @MainActor [weak self] in
+                await self?.sessionExited(id: exitedID)
+            }
+
+        case .resumed(let cursor, _):
+            let nextStatus: TerminalStatus = session.status == .reconnecting ? .running : session.status
+            if nextStatus == .running {
+                isTransportReconnecting = false
+            }
+            let updated = TerminalSessionItem(
+                sessionID: session.sessionID,
+                environmentID: session.environmentID,
+                threadID: session.threadID,
+                cwd: session.cwd,
+                status: nextStatus,
+                exitCode: session.exitCode,
+                dimensions: session.dimensions,
+                metadata: session.metadata,
+                reconnectGeneration: session.reconnectGeneration,
+                cursor: cursor,
+                outputLines: session.outputLines
+            )
+            replaceSession(updated)
+            if nextStatus == .running {
+                flushQueuedReconnectInputs(for: updated.sessionID)
+            }
+
+        case .transportDisconnected:
+            guard session.status != .exited && session.status != .closed else { return }
+            isTransportReconnecting = true
+            let updated = TerminalSessionItem(
+                sessionID: session.sessionID,
+                environmentID: session.environmentID,
+                threadID: session.threadID,
+                cwd: session.cwd,
+                status: .reconnecting,
+                exitCode: nil,
+                dimensions: session.dimensions,
+                metadata: session.metadata,
+                reconnectGeneration: session.reconnectGeneration,
+                cursor: session.cursor,
+                outputLines: session.outputLines
+            )
+            replaceSession(updated)
+
+        case .transportReconnected:
+            isTransportReconnecting = false
+            guard session.status == .reconnecting else { return }
+            let updated = TerminalSessionItem(
+                sessionID: session.sessionID,
+                environmentID: session.environmentID,
+                threadID: session.threadID,
+                cwd: session.cwd,
+                status: .running,
+                exitCode: nil,
+                dimensions: session.dimensions,
+                metadata: session.metadata,
+                reconnectGeneration: session.reconnectGeneration,
+                cursor: session.cursor,
+                outputLines: session.outputLines
+            )
+            replaceSession(updated)
+            flushQueuedReconnectInputs(for: updated.sessionID)
+        }
+    }
+
+    private func flushQueuedReconnectInputs(for sessionID: String) {
+        guard let queued = reconnectingInputs.removeValue(forKey: sessionID), !queued.isEmpty else { return }
+        for payload in queued {
+            enqueueInput { [weak self] in
+                guard let self else { return }
+                await self.enqueueSessionOperation(sessionID: sessionID, kind: .input(payload: payload))
+            }
+        }
+    }
+
     public func reconnectActiveSession() async {
         guard let session = activeSession, !isReconnecting else { return }
         isReconnecting = true
@@ -398,14 +590,20 @@ public final class TerminalViewModel {
             }
             do {
                 let updated = try await client.reconnectTerminalSession(sessionID: sessionID)
-                replaceSession(updated)
-                while let payload = reconnectingInputs[sessionID]?.first {
-                    let sent = try await client.sendTerminalInput(sessionID: sessionID, input: payload)
-                    reconnectingInputs[sessionID]?.removeFirst()
+                let activeID = updated.sessionID
+                // P0-14: `terminal_restart` allocates a new `terminalId`; replace the old session in-place,
+                // update `activeSessionID`, and migrate queued reconnect inputs to the new terminal ID.
+                if activeID != sessionID, let queued = reconnectingInputs.removeValue(forKey: sessionID) {
+                    reconnectingInputs[activeID, default: []].insert(contentsOf: queued, at: 0)
+                }
+                replaceSession(updated, replacingSessionID: sessionID)
+                while let payload = reconnectingInputs[activeID]?.first {
+                    let sent = try await client.sendTerminalInput(sessionID: activeID, input: payload)
+                    reconnectingInputs[activeID]?.removeFirst()
                     replaceSession(sent)
                 }
-                reconnectingInputs.removeValue(forKey: sessionID)
-                if activeSession?.sessionID == sessionID {
+                reconnectingInputs.removeValue(forKey: activeID)
+                if activeSession?.sessionID == activeID {
                     bannerMessage = "Reconnected \(updated.metadata.title) (gen \(updated.reconnectGeneration))."
                 }
             } catch {
@@ -416,23 +614,33 @@ public final class TerminalViewModel {
         }
     }
 
-    private func replaceSession(_ updated: TerminalSessionItem) {
+    private func replaceSession(_ updated: TerminalSessionItem, replacingSessionID: String? = nil) {
         guard case .loaded(let snap) = loadState else { return }
-        guard snap.sessions.contains(where: { $0.sessionID == updated.sessionID }) else { return }
+        let matchID = replacingSessionID ?? updated.sessionID
+        guard snap.sessions.contains(where: { $0.sessionID == matchID }) else { return }
         let clamped = Self.clampedSession(updated)
-        let replaced = snap.sessions.map { $0.sessionID == clamped.sessionID ? clamped : $0 }
+        let replaced = snap.sessions.map { $0.sessionID == matchID ? clamped : $0 }
+        let nextActiveID: String? = {
+            if let currentActive = snap.activeSessionID {
+                return currentActive == matchID ? clamped.sessionID : currentActive
+            }
+            return clamped.sessionID
+        }()
+        if let staged = stagedLaunch, staged.terminalID == matchID, clamped.sessionID != matchID {
+            stagedLaunch = (terminalID: clamped.sessionID, launch: staged.launch)
+        }
         loadState = .loaded(
             TerminalSnapshot(
                 revision: snap.revision + 1,
-                activeSessionID: snap.activeSessionID ?? clamped.sessionID,
+                activeSessionID: nextActiveID,
                 resizeDebounceMs: snap.resizeDebounceMs,
                 sessions: replaced
             )
         )
         if !didCommitStagedLaunch,
            let staged = stagedLaunch,
-           updated.sessionID == staged.terminalID,
-           updated.status == .running {
+           clamped.sessionID == staged.terminalID,
+           clamped.status == .running {
             didCommitStagedLaunch = true
             staged.launch.onOpened?()
         }

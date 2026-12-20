@@ -190,6 +190,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
     private let lock = NSLock()
     let terminalOutput = LiveTerminalOutputBroker()
+    let terminalSessions = LiveTerminalSessionStore()
     var onTerminalStateChanged: (@Sendable (_ environmentID: String, _ terminalID: String, _ status: TerminalStatus, _ exitCode: Int?) -> Void)?
     let boardEvents = LiveBoardEventBroker()
     let gitProgress = LiveGitProgressBroker()
@@ -247,6 +248,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             return (hs + st + bs + phones, allTasks, envs)
         }
         terminalOutput.finishAll()
+        terminalSessions.clearAll()
         for envID in envIDs {
             boardEvents.clearEnvironment(envID)
             gitProgress.clearEnvironment(envID)
@@ -919,7 +921,16 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
         case "terminal_output":
             if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
+                let subID = Self.nonEmpty(root["subId"])
                 let reset = (root["reset"] as? Bool) ?? false
+                let gap = (root["gap"] as? Bool) ?? false
+                let cursor: TerminalCursor? = (root["cursor"] as? [String: Any]).flatMap { c in
+                    guard let epoch = LiveGoatCoreClientProjections.uint64Value(c["epoch"]),
+                          let position = LiveGoatCoreClientProjections.uint64Value(c["position"]) else {
+                        return nil
+                    }
+                    return TerminalCursor(epoch: epoch, byteOffset: position)
+                }
                 let data: Data
                 if let b64 = root["dataBase64"] as? String, let decoded = Data(base64Encoded: b64) {
                     data = decoded
@@ -928,22 +939,174 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 } else {
                     data = Data()
                 }
-                terminalOutput.publishOutput(environmentID: environmentID, sessionID: termID, data: data, reset: reset)
+                let remoteNodeID = terminalOutput.remoteNodeID(forSubID: subID)
+                if let cursor {
+                    _ = terminalSessions.updateCursor(
+                        transportEnvironmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID,
+                        cursor: cursor
+                    )
+                }
+                terminalOutput.publishOutput(
+                    subID: subID,
+                    environmentID: environmentID,
+                    sessionID: termID,
+                    data: data,
+                    reset: reset,
+                    gap: gap,
+                    cursor: cursor
+                )
+                // A `reset: true` replay after `signaled` / `core_disconnected` recovers a `.reconnecting`
+                // session back to `.running` (never reviving an already `.exited` session).
+                if reset,
+                   let existing = terminalSessions.lookupByWire(
+                       transportEnvironmentID: environmentID,
+                       remoteNodeID: remoteNodeID,
+                       rawTerminalID: termID
+                   ),
+                   existing.item.status == .reconnecting {
+                    let updated = terminalSessions.updateStatus(
+                        transportEnvironmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID,
+                        status: .running,
+                        exitCode: nil
+                    )
+                    terminalOutput.publishLifecycle(
+                        subID: subID,
+                        environmentID: environmentID,
+                        sessionID: termID,
+                        event: .statusChanged(status: .running, exitCode: nil)
+                    )
+                    onTerminalStateChanged?(environmentID, updated?.item.sessionID ?? termID, .running, nil)
+                }
             }
             return false
 
         case "terminal_exited":
             if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
-                terminalOutput.finishSession(environmentID: environmentID, sessionID: termID)
+                let subID = Self.nonEmpty(root["subId"])
+                let reason = (root["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "exited"
                 let exitCode = (root["exitCode"] as? NSNumber).map {
                     CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue
                 } ?? nil
-                onTerminalStateChanged?(environmentID, termID, .exited, exitCode)
+                let remoteNodeID = terminalOutput.remoteNodeID(forSubID: subID)
+                // Per `crates/goat2-contracts/src/subscribe/host_frame_vcs_runtime.rs:156-168` & `terminal.rs:50-60`:
+                // `signaled` and `core_disconnected` keep the subscription open while herdr-core starts a new
+                // shell or reattaches (`terminal_output` with `reset: true`). Do NOT finish the stream or mark `.exited`.
+                if reason == "signaled" || reason == "core_disconnected" {
+                    terminalOutput.forgetCursor(
+                        environmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID
+                    )
+                    let updated = terminalSessions.updateStatus(
+                        transportEnvironmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID,
+                        status: .reconnecting,
+                        exitCode: nil
+                    )
+                    terminalOutput.publishLifecycle(
+                        subID: subID,
+                        environmentID: environmentID,
+                        sessionID: termID,
+                        event: .statusChanged(status: .reconnecting, exitCode: nil)
+                    )
+                    onTerminalStateChanged?(environmentID, updated?.item.sessionID ?? termID, .reconnecting, nil)
+                } else {
+                    let updated = terminalSessions.updateStatus(
+                        transportEnvironmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID,
+                        status: .exited,
+                        exitCode: exitCode
+                    )
+                    terminalOutput.publishLifecycle(
+                        subID: subID,
+                        environmentID: environmentID,
+                        sessionID: termID,
+                        event: .exited(reason: reason, exitCode: exitCode)
+                    )
+                    terminalOutput.finishSession(subID: subID, environmentID: environmentID, sessionID: termID)
+                    onTerminalStateChanged?(environmentID, updated?.item.sessionID ?? termID, .exited, exitCode)
+                }
+            }
+            return false
+
+        case "terminal_resized":
+            if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]),
+               let cols = (root["cols"] as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue }) ?? nil,
+               let rows = (root["rows"] as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue }) ?? nil,
+               cols > 0, rows > 0 {
+                let subID = Self.nonEmpty(root["subId"])
+                let leads = root["leads"] as? Bool
+                let remoteNodeID = terminalOutput.remoteNodeID(forSubID: subID)
+                _ = terminalSessions.updateDimensions(
+                    transportEnvironmentID: environmentID,
+                    remoteNodeID: remoteNodeID,
+                    rawTerminalID: termID,
+                    cols: cols,
+                    rows: rows
+                )
+                terminalOutput.publishLifecycle(
+                    subID: subID,
+                    environmentID: environmentID,
+                    sessionID: termID,
+                    event: .resized(cols: cols, rows: rows, leads: leads)
+                )
+            }
+            return false
+
+        case "terminal_resume":
+            if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
+                let subID = Self.nonEmpty(root["subId"])
+                let resumed = (root["resumed"] as? Bool) ?? false
+                let remoteNodeID = terminalOutput.remoteNodeID(forSubID: subID)
+                if let cursorObj = root["cursor"] as? [String: Any],
+                   let epoch = LiveGoatCoreClientProjections.uint64Value(cursorObj["epoch"]),
+                   let position = LiveGoatCoreClientProjections.uint64Value(cursorObj["position"]) {
+                    let cursor = TerminalCursor(epoch: epoch, byteOffset: position)
+                    terminalOutput.recordCursor(
+                        environmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID,
+                        cursor: cursor
+                    )
+                    _ = terminalSessions.updateCursor(
+                        transportEnvironmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID,
+                        cursor: cursor
+                    )
+                    if let existing = terminalSessions.lookupByWire(
+                        transportEnvironmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID
+                    ), existing.item.status == .reconnecting {
+                        let updated = terminalSessions.updateStatus(
+                            transportEnvironmentID: environmentID,
+                            remoteNodeID: remoteNodeID,
+                            rawTerminalID: termID,
+                            status: .running,
+                            exitCode: nil
+                        )
+                        onTerminalStateChanged?(environmentID, updated?.item.sessionID ?? termID, .running, nil)
+                    }
+                    terminalOutput.publishLifecycle(
+                        subID: subID,
+                        environmentID: environmentID,
+                        sessionID: termID,
+                        event: .resumed(cursor: cursor, resumed: resumed)
+                    )
+                }
             }
             return false
 
         case "terminal_status":
             if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
+                let subID = Self.nonEmpty(root["subId"])
                 let rawStatus = (root["status"] as? String)?.lowercased()
                 let live = root["live"] as? Bool
                 let status: TerminalStatus
@@ -958,7 +1121,39 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 let exitCode = (root["exitCode"] as? NSNumber).map {
                     CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue
                 } ?? nil
-                onTerminalStateChanged?(environmentID, termID, status, exitCode)
+                let remoteNodeID = terminalOutput.remoteNodeID(forSubID: subID)
+                if status == .exited {
+                    terminalOutput.forgetCursor(
+                        environmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID
+                    )
+                }
+                let updated = terminalSessions.updateStatus(
+                    transportEnvironmentID: environmentID,
+                    remoteNodeID: remoteNodeID,
+                    rawTerminalID: termID,
+                    status: status,
+                    exitCode: exitCode
+                )
+                terminalOutput.publishLifecycle(
+                    subID: subID,
+                    environmentID: environmentID,
+                    sessionID: termID,
+                    event: .statusChanged(status: status, exitCode: exitCode)
+                )
+                onTerminalStateChanged?(environmentID, updated?.item.sessionID ?? termID, status, exitCode)
+            }
+            return false
+
+        case "error":
+            if let subID = Self.nonEmpty(root["subId"]) {
+                let errorObj = root["error"] as? [String: Any]
+                let message = Self.nonEmpty(errorObj?["message"])
+                    ?? Self.nonEmpty(root["message"])
+                    ?? Self.nonEmpty(errorObj?["reason"])
+                    ?? "Terminal subscription failed."
+                terminalOutput.failSubscription(subID: subID, environmentID: environmentID, message: message)
             }
             return false
 

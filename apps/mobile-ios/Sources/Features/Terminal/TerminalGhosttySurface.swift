@@ -17,6 +17,7 @@ struct TerminalGhosttySurface: UIViewRepresentable {
     let onInput: (String) -> Void
     let onResize: (TerminalDimensions) -> Void
     let onError: (String) -> Void
+    var onLifecycleEvent: (@MainActor (LiveTerminalLifecycleEvent) -> Void)? = nil
     let onCompositionHandler: ((() -> String)?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -26,9 +27,12 @@ struct TerminalGhosttySurface: UIViewRepresentable {
         view.terminalKey = sessionID
         context.coordinator.onCompositionHandler = onCompositionHandler
         onCompositionHandler { [weak view] in view?.flushInputComposition(emit: false) ?? "" }
-        context.coordinator.subscription.start(
-            makeStream: { try await client.subscribeTerminalOutput(sessionID: sessionID) },
-            receive: { [weak view] data in view?.writeOutput(data, reset: false) },
+        let lifecycleHandler = onLifecycleEvent
+        context.coordinator.subscription.startResilient(
+            sessionID: sessionID,
+            client: client,
+            receive: { [weak view] data, reset in view?.writeOutput(data, reset: reset) },
+            onLifecycleEvent: { event in lifecycleHandler?(event) },
             fail: { message in onError(message) }
         )
         return view
