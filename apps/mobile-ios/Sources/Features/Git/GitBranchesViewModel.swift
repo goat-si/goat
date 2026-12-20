@@ -229,4 +229,118 @@ public final class GitBranchesViewModel {
             return false
         }
     }
+
+    // MARK: - PAR-11 Live VCS Branch Subscription & PAR-13 Branch Delete / PR Thread Prep
+
+    public private(set) var liveBranchName: String?
+
+    /// Subscribes to `subscribe_vcs_branch` while the branches sheet is open; unsubscribes on disappear.
+    public func observeLiveBranchChanges(cwdOverride: String? = nil) async {
+        guard let liveSubs = client as? any GoatLiveSubscriptionsClientProtocol,
+              let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cwd.isEmpty else {
+            return
+        }
+        let scopedThread = HostScopedThreadID.format(
+            environmentID: thread.environmentId,
+            threadID: thread.threadId
+        )
+        var seenInitial = false
+        for await event in liveSubs.subscribeVcsBranch(
+            environmentID: thread.environmentId,
+            cwd: cwd,
+            threadID: scopedThread
+        ) {
+            if Task.isCancelled { break }
+            let previous = liveBranchName ?? status?.refName
+            liveBranchName = event.refName
+            if !seenInitial {
+                seenInitial = true
+                if event.refName == previous { continue }
+            }
+            await load()
+        }
+    }
+
+    @discardableResult
+    public func deleteBranch(
+        _ branch: ThreadGitBranchEntry,
+        force: Bool = false,
+        cwdOverride: String? = nil
+    ) async -> GitDeleteBranchOutcome? {
+        guard canManageBranchRefs, !isBusy, !branch.current,
+              let ops = client as? any GoatGitAndWorkspaceOpsClientProtocol,
+              let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cwd.isEmpty else {
+            return nil
+        }
+        isBusy = true
+        defer { isBusy = false }
+        let token = feedbackStore.beginRunning(label: "Deleting branch", for: thread)
+        do {
+            let outcome = try await ops.deleteGitBranch(
+                environmentID: thread.environmentId,
+                cwd: cwd,
+                branch: branch.name,
+                force: force,
+                threadID: HostScopedThreadID.format(environmentID: thread.environmentId, threadID: thread.threadId)
+            )
+            branches.removeAll { $0.name == outcome.branch }
+            feedbackStore.recordStatusChange(for: thread)
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return outcome
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return nil
+        } catch {
+            feedbackStore.recordFailure(
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
+                description: error.localizedDescription,
+                for: thread,
+                actionToken: token
+            )
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func preparePullRequestThread(
+        reference: String,
+        mode: GitPreparePullRequestMode = .worktree,
+        cwdOverride: String? = nil
+    ) async -> GitPreparePullRequestThreadOutcome? {
+        let trimmedRef = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRef.isEmpty, !isBusy,
+              let ops = client as? any GoatGitAndWorkspaceOpsClientProtocol,
+              let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cwd.isEmpty else {
+            return nil
+        }
+        isBusy = true
+        defer { isBusy = false }
+        let token = feedbackStore.beginRunning(label: "Preparing pull request branch", for: thread)
+        do {
+            let outcome = try await ops.preparePullRequestThread(
+                environmentID: thread.environmentId,
+                cwd: cwd,
+                reference: trimmedRef,
+                mode: mode,
+                threadID: HostScopedThreadID.format(environmentID: thread.environmentId, threadID: thread.threadId)
+            )
+            feedbackStore.recordStatusChange(for: thread)
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return outcome
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return nil
+        } catch {
+            feedbackStore.recordFailure(
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
+                description: error.localizedDescription,
+                for: thread,
+                actionToken: token
+            )
+            return nil
+        }
+    }
 }

@@ -212,6 +212,9 @@ public struct PullRequestsView: View {
                 await viewModel.load()
             }
         }
+        .task(id: viewModel.preferences.filtersDocument.environmentId) {
+            await viewModel.observeLiveRefreshes()
+        }
         .task(id: viewModel.searchQuery) {
             let query = viewModel.searchQuery
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)

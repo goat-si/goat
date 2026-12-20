@@ -70,6 +70,74 @@ public protocol GoatArtifactsClientProtocol: Sendable {
     func setArtifactStarred(machineID: String, artifactID: String, starred: Bool) async throws -> ArtifactDetail
     func deleteArtifact(machineID: String, artifactID: String, expectedVersion: Int) async throws
     func restoreArtifact(machineID: String, artifactID: String, version: Int, expectedVersion: Int) async throws -> ArtifactWrite
+    func createArtifact(
+        machineID: String,
+        title: String,
+        kind: String,
+        text: String,
+        projectID: String?,
+        threadID: String?
+    ) async throws -> ArtifactWrite
+    func updateArtifact(
+        machineID: String,
+        artifactID: String,
+        expectedVersion: Int,
+        text: String
+    ) async throws -> ArtifactWrite
+    func promoteArtifact(
+        machineID: String,
+        threadID: String,
+        path: String,
+        title: String?,
+        kind: String?
+    ) async throws -> ArtifactWrite
+    func subscribeArtifactChanges(machineID: String) -> AsyncStream<ArtifactChangeEvent>
+    func artifactCacheEpoch(machineID: String) -> UInt64
+}
+
+public extension GoatArtifactsClientProtocol {
+    func createArtifact(
+        machineID: String,
+        title: String,
+        kind: String,
+        text: String,
+        projectID: String? = nil,
+        threadID: String? = nil
+    ) async throws -> ArtifactWrite {
+        _ = (machineID, title, kind, text, projectID, threadID)
+        throw ArtifactsClientError.unavailable
+    }
+
+    func updateArtifact(
+        machineID: String,
+        artifactID: String,
+        expectedVersion: Int,
+        text: String
+    ) async throws -> ArtifactWrite {
+        _ = (machineID, artifactID, expectedVersion, text)
+        throw ArtifactsClientError.unavailable
+    }
+
+    func promoteArtifact(
+        machineID: String,
+        threadID: String,
+        path: String,
+        title: String? = nil,
+        kind: String? = nil
+    ) async throws -> ArtifactWrite {
+        _ = (machineID, threadID, path, title, kind)
+        throw ArtifactsClientError.unavailable
+    }
+
+    func subscribeArtifactChanges(machineID: String) -> AsyncStream<ArtifactChangeEvent> {
+        _ = machineID
+        return AsyncStream { $0.finish() }
+    }
+
+    func artifactCacheEpoch(machineID: String) -> UInt64 {
+        _ = machineID
+        return 0
+    }
 }
 
 /// Artifact calls for a core client that has none: every call fails as RN's missing method does

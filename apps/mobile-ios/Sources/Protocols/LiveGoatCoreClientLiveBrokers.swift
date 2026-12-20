@@ -851,13 +851,29 @@ final class LiveBoardEventBroker: @unchecked Sendable {
         }
     }
 
-    /// Handles `HostFrame::BoardUpdate` (`{ type: "board_update", boardId, update: { type: ... }, machine? }`).
-    func recordBoardUpdate(environmentID: String, root: [String: Any]) {
-        guard let boardID = (root["boardId"] as? String), !boardID.isEmpty,
-              let update = root["update"] as? [String: Any],
-              let updateType = (update["type"] as? String)?.lowercased() else {
+    /// Handles `HostFrame::BoardUpdate` from raw JSON via Rust `LANE-RS-9` `wire_project_board_update_json`.
+    func recordBoardUpdate(environmentID: String, rawJSON: String) {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return }
+        recordBoardUpdate(environmentID: environmentID, root: root, rawJSON: rawJSON)
+    }
+
+    /// Handles `HostFrame::BoardUpdate` (`{ type: "board_update", boardId, update: { type: ... }, machine? }`)
+    /// delegating projection to `MobileWireBoardProjector.projectBoardUpdate` (`LANE-RS-9`).
+    func recordBoardUpdate(environmentID: String, root: [String: Any], rawJSON: String? = nil) {
+        let boardIDHint = (root["boardId"] as? String) ?? ""
+        let effectiveMembers: [String: ThreadBoardMember] = lock.withLock {
+            let effectiveEnv = environmentIDByBoardID[boardIDHint] ?? environmentID
+            let snap = snapshotByEnvBoardKey[Self.envBoardKey(environmentID: effectiveEnv, boardID: boardIDHint)]
+            return Dictionary(uniqueKeysWithValues: (snap?.members ?? []).map { ($0.id, $0) })
+        }
+        let encodedJSON = rawJSON ?? LiveGoatCoreClientProjections.encodeJSON(root)
+        guard let projected = MobileWireBoardProjector.projectBoardUpdate(
+            rawJSON: encodedJSON,
+            membersByID: effectiveMembers
+        ) else {
             return
         }
+        let boardID = projected.boardID
         let (emitted, targets, resyncTarget, resyncCallback): (
             [ThreadBoardLiveUpdate],
             [AsyncStream<ThreadBoardLiveUpdate>.Continuation],
@@ -872,166 +888,68 @@ final class LiveBoardEventBroker: @unchecked Sendable {
             var updates: [ThreadBoardLiveUpdate] = []
             var triggerResync: (String, String)?
 
-            switch updateType {
-            case "event":
-                if let eventObj = update["event"] as? [String: Any] {
-                    let membersByID = Dictionary(uniqueKeysWithValues: (current?.members ?? []).map { ($0.id, $0) })
-                    if let post = LiveThreadBoardService.parseBoardEvent(eventObj, membersByID: membersByID) {
-                        if let snap = current {
-                            var posts = snap.posts
-                            if let idx = posts.firstIndex(where: { $0.id == post.id }) {
-                                posts[idx] = post
-                            } else {
-                                posts.append(post)
-                            }
-                            let updatedSnap = ThreadBoardSnapshot(
-                                boardID: snap.boardID,
-                                threadID: snap.threadID,
-                                title: snap.title,
-                                goal: snap.goal,
-                                outcomes: snap.outcomes,
-                                members: snap.members,
-                                posts: posts,
-                                channels: snap.channels,
-                                isReadOnly: snap.isReadOnly,
-                                canResolve: snap.canResolve,
-                                highWaterSeq: max(snap.highWaterSeq, post.seq)
-                            )
-                            snapshotByEnvBoardKey[key] = updatedSnap
-                        }
-                        updates.append(.postUpserted(post))
+            switch projected.update {
+            case .event(let post):
+                if let snap = current {
+                    var posts = snap.posts
+                    if let idx = posts.firstIndex(where: { $0.id == post.id }) {
+                        posts[idx] = post
+                    } else {
+                        posts.append(post)
                     }
+                    snapshotByEnvBoardKey[key] = snap.with(posts: posts, highWaterSeq: max(snap.highWaterSeq, post.seq))
                 }
-            case "plan":
-                if let planObj = update["plan"] as? [String: Any], let snap = current {
-                    let parsed = LiveThreadBoardService.parseBoardPlan(planObj)
-                    let updatedSnap = ThreadBoardSnapshot(
-                        boardID: snap.boardID,
-                        threadID: snap.threadID,
-                        title: snap.title,
-                        goal: parsed.goal,
-                        outcomes: parsed.outcomes,
-                        members: snap.members,
-                        posts: snap.posts,
-                        channels: snap.channels,
-                        isReadOnly: snap.isReadOnly,
-                        canResolve: snap.canResolve,
-                        highWaterSeq: snap.highWaterSeq
-                    )
+                updates.append(.postUpserted(post))
+            case .plan(let goal, let outcomes):
+                if let snap = current {
+                    let updatedSnap = snap.with(goal: .some(goal), outcomes: outcomes)
                     snapshotByEnvBoardKey[key] = updatedSnap
                     updates.append(.snapshotReplaced(updatedSnap))
                 }
-            case "summary":
-                if let summaryObj = update["summary"] as? [String: Any] {
-                    if let ownerThread = summaryObj["ownerThreadId"] as? String, !ownerThread.isEmpty {
-                        boardIDByThreadKey["\(effectiveEnvID)::\(ownerThread)"] = boardID
-                    }
-                    let hw = LiveGoatCoreClientProjections.uint64Value(summaryObj["highWater"]).map(Int.init) ?? 0
-                    if let snap = current {
-                        let newTitle = (summaryObj["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? snap.title
-                        let updatedSnap = ThreadBoardSnapshot(
-                            boardID: snap.boardID,
-                            threadID: snap.threadID,
-                            title: newTitle,
-                            goal: snap.goal,
-                            outcomes: snap.outcomes,
-                            members: snap.members,
-                            posts: snap.posts,
-                            channels: snap.channels,
-                            isReadOnly: snap.isReadOnly,
-                            canResolve: snap.canResolve,
-                            highWaterSeq: max(snap.highWaterSeq, hw)
-                        )
-                        snapshotByEnvBoardKey[key] = updatedSnap
-                        updates.append(.snapshotReplaced(updatedSnap))
-                    }
+            case .summary(let ownerThreadID, let newTitle, let hw):
+                if let ownerThreadID, !ownerThreadID.isEmpty {
+                    boardIDByThreadKey["\(effectiveEnvID)::\(ownerThreadID)"] = boardID
                 }
-            case "channels":
-                if let rawChannels = update["channels"] as? [[String: Any]] {
-                    let names = rawChannels.compactMap { $0["name"] as? String }.filter { !$0.isEmpty }
-                    if let snap = current, !names.isEmpty {
-                        let updatedSnap = ThreadBoardSnapshot(
-                            boardID: snap.boardID,
-                            threadID: snap.threadID,
-                            title: snap.title,
-                            goal: snap.goal,
-                            outcomes: snap.outcomes,
-                            members: snap.members,
-                            posts: snap.posts,
-                            channels: names,
-                            isReadOnly: snap.isReadOnly,
-                            canResolve: snap.canResolve,
-                            highWaterSeq: snap.highWaterSeq
-                        )
-                        snapshotByEnvBoardKey[key] = updatedSnap
-                        updates.append(.snapshotReplaced(updatedSnap))
-                    }
+                if let snap = current {
+                    let updatedSnap = snap.with(title: newTitle ?? snap.title, highWaterSeq: max(snap.highWaterSeq, hw))
+                    snapshotByEnvBoardKey[key] = updatedSnap
+                    updates.append(.snapshotReplaced(updatedSnap))
                 }
-            case "member":
-                if let membershipObj = update["membership"] as? [String: Any],
-                   let member = LiveThreadBoardService.parseBoardMember(membershipObj) {
-                    if let snap = current {
-                        var members = snap.members
-                        if let idx = members.firstIndex(where: { $0.id == member.id }) {
-                            members[idx] = member
-                        } else {
-                            members.append(member)
-                        }
-                        let updatedSnap = ThreadBoardSnapshot(
-                            boardID: snap.boardID,
-                            threadID: snap.threadID,
-                            title: snap.title,
-                            goal: snap.goal,
-                            outcomes: snap.outcomes,
-                            members: members,
-                            posts: snap.posts,
-                            channels: snap.channels,
-                            isReadOnly: snap.isReadOnly,
-                            canResolve: snap.canResolve,
-                            highWaterSeq: snap.highWaterSeq
-                        )
-                        snapshotByEnvBoardKey[key] = updatedSnap
-                        updates.append(.snapshotReplaced(updatedSnap))
-                    }
+            case .channels(let names):
+                if let snap = current, !names.isEmpty {
+                    let updatedSnap = snap.with(channels: names)
+                    snapshotByEnvBoardKey[key] = updatedSnap
+                    updates.append(.snapshotReplaced(updatedSnap))
                 }
-            case "receipt":
-                if let receiptObj = update["receipt"] as? [String: Any],
-                   let eventID = receiptObj["eventId"] as? String,
-                   (receiptObj["state"] as? String)?.lowercased() == "resolved" {
-                    if let snap = current,
-                       let idx = snap.posts.firstIndex(where: { $0.id == eventID }) {
-                        var posts = snap.posts
-                        let resolved = posts[idx].resolving()
-                        posts[idx] = resolved
-                        let updatedSnap = ThreadBoardSnapshot(
-                            boardID: snap.boardID,
-                            threadID: snap.threadID,
-                            title: snap.title,
-                            goal: snap.goal,
-                            outcomes: snap.outcomes,
-                            members: snap.members,
-                            posts: posts,
-                            channels: snap.channels,
-                            isReadOnly: snap.isReadOnly,
-                            canResolve: snap.canResolve,
-                            highWaterSeq: snap.highWaterSeq
-                        )
-                        snapshotByEnvBoardKey[key] = updatedSnap
-                        updates.append(.postUpserted(resolved))
+            case .member(let member):
+                if let snap = current {
+                    var members = snap.members
+                    if let idx = members.firstIndex(where: { $0.id == member.id }) {
+                        members[idx] = member
+                    } else {
+                        members.append(member)
                     }
+                    let updatedSnap = snap.with(members: members)
+                    snapshotByEnvBoardKey[key] = updatedSnap
+                    updates.append(.snapshotReplaced(updatedSnap))
                 }
-            case "resync":
-                // Do not re-emit stale cache; trigger a fresh read + resubscribe (`P0-12`, `P1-19`).
-                triggerResync = (effectiveEnvID, boardID)
-            default:
-                break
+            case .receipt(let eventID, let isResolved):
+                if isResolved, let snap = current, let idx = snap.posts.firstIndex(where: { $0.id == eventID }) {
+                    var posts = snap.posts
+                    let resolved = posts[idx].resolving()
+                    posts[idx] = resolved
+                    snapshotByEnvBoardKey[key] = snap.with(posts: posts)
+                    updates.append(.postUpserted(resolved))
+                }
+            case .resync(_, let requiresReload):
+                if requiresReload {
+                    triggerResync = (effectiveEnvID, boardID)
+                }
             }
             return (updates, subs, triggerResync, triggerResync != nil ? _onResyncNeeded : nil)
         }
         for updateItem in emitted {
-            for cont in targets {
-                cont.yield(updateItem)
-            }
+            for cont in targets { cont.yield(updateItem) }
         }
         if let (resyncEnv, resyncBoard) = resyncTarget {
             resyncCallback?(resyncEnv, resyncBoard)
@@ -1296,28 +1214,33 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
             }
 
         case "thread_caught_up":
-            guard let rawThreadID = root["threadId"] as? String, !rawThreadID.isEmpty else { return }
-            let key = Self.threadKey(environmentID: targetEnv, rawThreadID: rawThreadID)
-            let fold = root["fold"] as? [String: Any]
+            let encodedJSON = LiveGoatCoreClientProjections.encodeJSON(root)
+            guard let projected = MobileWireFeedBridge.projectThreadCaughtUp(rawJSON: encodedJSON) else { return }
+            let resolvedEnv = projected.machineNodeID ?? targetEnv
+            let key = Self.threadKey(environmentID: resolvedEnv, rawThreadID: projected.threadID)
             let card = root["card"] as? [String: Any]
+            let hasNativeAgents = (root["nativeAgents"] != nil) || ((root["fold"] as? [String: Any])?["nativeAgents"] != nil)
             lock.withLock {
                 if let card {
-                    ingestCardLocked(card, environmentID: targetEnv)
+                    ingestCardLocked(card, environmentID: resolvedEnv)
                 }
-                if let activeRun = (fold?["activeRunId"] as? String) ?? (card?["activeRunId"] as? String),
-                   !activeRun.isEmpty {
+                if let activeRun = projected.activeRunID, !activeRun.isEmpty {
                     activeRunIDByEnvThread[key] = activeRun
-                } else if fold != nil {
+                } else if projected.hasFold {
                     activeRunIDByEnvThread.removeValue(forKey: key)
                 }
-                let nativeArr = (root["nativeAgents"] as? [[String: Any]])
-                    ?? (fold?["nativeAgents"] as? [[String: Any]])
-                if let nativeArr {
+                if hasNativeAgents || !projected.nativeAgents.isEmpty {
                     var nativeMap: [String: LiveNativeSubagentRecord] = [:]
-                    for entry in nativeArr {
-                        if let rec = Self.parseNativeAgent(entry) {
-                            nativeMap[rec.subagentID] = rec
-                        }
+                    for entry in projected.nativeAgents {
+                        nativeMap[entry.subagentID] = LiveNativeSubagentRecord(
+                            subagentID: entry.subagentID,
+                            driver: entry.driverDisplayID,
+                            runID: entry.runID,
+                            title: entry.title?.feedTrimmedNonEmpty ?? entry.subagentID,
+                            task: entry.task?.feedTrimmedNonEmpty ?? "",
+                            status: Self.parseAgentStatus(entry.status),
+                            updatedAt: Date()
+                        )
                     }
                     nativeAgentsByEnvThread[key] = nativeMap
                 }
@@ -1693,12 +1616,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
     }
 
     static func parseRFC3339(_ raw: String) -> Date? {
-        let withFrac = ISO8601DateFormatter()
-        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = withFrac.date(from: raw) { return d }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: raw)
+        RFC3339FastParser.parseDate(raw)
     }
 }
 

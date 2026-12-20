@@ -28,156 +28,76 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         return max(socketEpoch, envEpoch, 1)
     }
 
-    /// Scope-tracking helper for `activeMarkdownSnapshot(environmentID:threadID:)` so streaming
-    /// markdown never bleeds across threads and clears immediately on `run.finished` / `item.completed`.
-    struct ActiveMarkdownScope: Equatable, Sendable {
-        let environmentID: String
-        let threadID: String
-    }
-
-    /// Classifies whether an inbound `text_append` frame carries a non-assistant `streamKind`
-    /// (e.g. `reasoning`, `command_output`) so non-assistant deltas never bleed into visible assistant bubbles.
+    /// Classifies whether an inbound `VisibleThreadDelta.streamKind` carries assistant text
+    /// (aligned with Rust `is_assistant_markdown_stream`: `assistant_text`, `assistant`, `plan_text`,
+    /// or empty/omitted) so non-assistant deltas (`reasoning`, `command_output`, `widget_html`)
+    /// never bleed into visible assistant bubbles (`UniFFINativeClientBridge+Mapping.swift`).
     static func isAssistantTextStreamKind(_ rawStreamKind: String?) -> Bool {
         guard let trimmed = rawStreamKind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !trimmed.isEmpty else {
             return true
         }
-        return trimmed == "assistant_text"
+        return trimmed == "assistant_text" || trimmed == "assistant" || trimmed == "plan_text"
     }
 
-    static func streamItemFilterKey(environmentID: String, threadID: String, itemID: String) -> String {
-        "\(environmentID)::\(threadID)::\(itemID)"
+    struct ShellCardStatusBucket: Equatable, Sendable {
+        let key: String
+        let count: UInt64
     }
 
-    /// Pure value-type intent extracted OUTSIDE `UniFFINativeClientBridge.lock` so no JSON parsing
-    /// or string manipulation ever happens while holding `bridge.lock`.
-    enum ActiveMarkdownScopeIntent: Equatable, Sendable {
-        case none
-        case activate(ActiveMarkdownScope)
-        case clearIfMatching(ActiveMarkdownScope)
+    struct ShellCardEnvironmentBuckets: Equatable, Sendable {
+        let environmentID: String
+        let total: UInt64
+        let byStatus: [ShellCardStatusBucket]
     }
 
-    static func resolveNonAssistantStreamUpdate(
-        environmentID: String,
-        root: [String: Any]
-    ) -> (insertKey: String?, removeKey: String?, clearPrefix: String?) {
-        guard let frameType = (root["type"] as? String)?.lowercased() else {
-            return (nil, nil, nil)
+    /// Maps Rust `NativeClientHandle::shell_cards_summary()` (`FfiShellCardCounts`) into
+    /// `NativeShellSummaryRecord` without touching legacy `ConversationCache::shell_summary`.
+    static func buildShellSummary(
+        total: UInt64,
+        byStatus: [ShellCardStatusBucket],
+        byEnvironment: [ShellCardEnvironmentBuckets]
+    ) -> NativeShellSummaryRecord {
+        let globalCounts = aggregateStatusCounts(byStatus)
+        let machines = byEnvironment.map { env in
+            let counts = aggregateStatusCounts(env.byStatus)
+            return NativeShellMachineCountRecord(
+                machineID: env.environmentID,
+                totalCards: env.total,
+                archivedCards: counts.archived,
+                runningCards: counts.running,
+                needsYouCards: counts.needsYou,
+                latestUpdatedAtMs: nil
+            )
         }
-        let rawPeerNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetEnv = (rawPeerNode?.isEmpty == false ? rawPeerNode : nil) ?? environmentID
-        let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !rawThreadID.isEmpty else { return (nil, nil, nil) }
-        switch frameType {
-        case "text_append":
-            let rawItemID = (root["itemId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !rawItemID.isEmpty else { return (nil, nil, nil) }
-            let key = streamItemFilterKey(environmentID: targetEnv, threadID: rawThreadID, itemID: rawItemID)
-            if isAssistantTextStreamKind(root["streamKind"] as? String) {
-                return (nil, key, nil)
+        return NativeShellSummaryRecord(
+            totalCards: total,
+            archivedCards: globalCounts.archived,
+            totalRunning: globalCounts.running,
+            totalNeedsYou: globalCounts.needsYou,
+            machines: machines
+        )
+    }
+
+    private static func aggregateStatusCounts(
+        _ buckets: [ShellCardStatusBucket]
+    ) -> (archived: UInt64, running: UInt64, needsYou: UInt64) {
+        var archived: UInt64 = 0
+        var running: UInt64 = 0
+        var needsYou: UInt64 = 0
+        for bucket in buckets {
+            switch bucket.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "archived":
+                archived &+= bucket.count
+            case "running":
+                running &+= bucket.count
+            case "needs_you", "needs_approval", "waiting":
+                needsYou &+= bucket.count
+            default:
+                break
             }
-            return (key, nil, nil)
-        case "thread_reset":
-            return (nil, nil, "\(targetEnv)::\(rawThreadID)::")
-        default:
-            return (nil, nil, nil)
         }
-    }
-
-    static func resolveNonAssistantStreamUpdate(
-        environmentID: String,
-        rawJSON: String
-    ) -> (insertKey: String?, removeKey: String?, clearPrefix: String?) {
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else {
-            return (nil, nil, nil)
-        }
-        return resolveNonAssistantStreamUpdate(environmentID: environmentID, root: root)
-    }
-
-    static func resolveActiveMarkdownScopeIntent(
-        environmentID: String,
-        root: [String: Any]
-    ) -> ActiveMarkdownScopeIntent {
-        guard let frameType = (root["type"] as? String)?.lowercased() else {
-            return .none
-        }
-        let rawPeerNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetEnv = (rawPeerNode?.isEmpty == false ? rawPeerNode : nil) ?? environmentID
-        let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !rawThreadID.isEmpty else { return .none }
-        let scope = ActiveMarkdownScope(environmentID: targetEnv, threadID: rawThreadID)
-        switch frameType {
-        case "text_append":
-            guard isAssistantTextStreamKind(root["streamKind"] as? String) else {
-                return .none
-            }
-            let isFinal = (root["isFinal"] as? Bool) ?? false
-            return isFinal ? .clearIfMatching(scope) : .activate(scope)
-        case "thread_event":
-            guard let line = root["line"] as? [String: Any],
-                  Self.lineTerminatesActiveMarkdown(line) else {
-                return .none
-            }
-            return .clearIfMatching(scope)
-        case "thread_event_batch":
-            guard let lines = root["lines"] as? [[String: Any]],
-                  lines.contains(where: Self.lineTerminatesActiveMarkdown) else {
-                return .none
-            }
-            return .clearIfMatching(scope)
-        case "thread_reset":
-            return .clearIfMatching(scope)
-        default:
-            return .none
-        }
-    }
-
-    static func applyActiveMarkdownScopeIntent(
-        _ intent: ActiveMarkdownScopeIntent,
-        to current: ActiveMarkdownScope?
-    ) -> ActiveMarkdownScope? {
-        switch intent {
-        case .none:
-            return current
-        case .activate(let scope):
-            return scope
-        case .clearIfMatching(let scope):
-            return current == scope ? nil : current
-        }
-    }
-
-    static func resolveActiveMarkdownScopeTransition(
-        current: ActiveMarkdownScope?,
-        environmentID: String,
-        root: [String: Any]
-    ) -> ActiveMarkdownScope? {
-        let intent = resolveActiveMarkdownScopeIntent(environmentID: environmentID, root: root)
-        return applyActiveMarkdownScopeIntent(intent, to: current)
-    }
-
-    static func resolveActiveMarkdownScopeTransition(
-        current: ActiveMarkdownScope?,
-        environmentID: String,
-        rawJSON: String
-    ) -> ActiveMarkdownScope? {
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else {
-            return current
-        }
-        return resolveActiveMarkdownScopeTransition(current: current, environmentID: environmentID, root: root)
-    }
-
-    private static func lineTerminatesActiveMarkdown(_ line: [String: Any]) -> Bool {
-        let lineType = ((line["type"] as? String) ?? "").lowercased()
-        if lineType == "run.finished" { return true }
-        if lineType == "item.completed",
-           let item = line["item"] as? [String: Any],
-           ((item["type"] as? String) ?? "").lowercased() == "assistant_message"
-        {
-            return true
-        }
-        return false
+        return (archived, running, needsYou)
     }
 
     #if canImport(GoatClientCore)
@@ -253,7 +173,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
             guard let bridge, !text.isEmpty else { return }
             guard !bridge.isStaleSocket(environmentID: environmentID, socketID: socketId) else { return }
             // Parse JSON ONCE outside all locks; reuse `parsedRoot` across pong, RPC error extraction,
-            // active-markdown scope intent, and downstream `LiveGoatCoreClientFrames`.
+            // and downstream `LiveGoatCoreClientFrames`.
             let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(text)
             if let parsedRoot, let pong = LiveGoatCoreClientFrames.buildPongReplyIfPing(root: parsedRoot) {
                 try? bridge.sendRawText(socketID: socketId, text: pong)
@@ -261,7 +181,6 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
             let epoch = lock.withLock { attachmentEpoch }
             if let parsedRoot {
                 bridge.recordInboundRpcErrorIfPresent(parsedRoot)
-                bridge.updateActiveMarkdownScope(environmentID: environmentID, root: parsedRoot)
             }
             _ = try? bridge.handle.ingestRawFrame(
                 environmentId: environmentID,
@@ -279,7 +198,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         }
     }
 
-    private let handle: NativeClientHandle
+    let handle: NativeClientHandle
     let pairingService: GoatClientCore.PenPairingService
     let penChannel: GoatPenChannel
     let lock = NSLock()
@@ -296,10 +215,6 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     private var parsedInboundFrameHandler: (@Sendable (String, String, String, PreParsedJSONObject?) -> Void)?
     private var socketCloseDetailHandler: (@Sendable (String, String, UInt16, String, String?) -> Void)?
     private var activeSurfaceLabel: String = "workspace"
-    private var activeMarkdownScope: ActiveMarkdownScope?
-    private var nonAssistantStreamKeys: Set<String> = []
-    private var nonAssistantStreamKeyOrder: [String] = []
-    private static let maxCachedNonAssistantStreamKeys = 256
     private var rpcRequestsSent: UInt64 = 0
     private var rpcResponsesReceived: UInt64 = 0
     private var quiesceCountTotal: UInt64 = 0
@@ -316,7 +231,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         }
         let channel: PenChannel = penChannel == .dev ? .dev : .release
         config.penTransport.channel = channel
-        if let directHintsPath = Self.directHintCachePath(channel: channel) {
+        if let directHintsPath = Self.directHintsPath(channel: penChannel) {
             config.directHintsPath = directHintsPath
             config.penTransport.directHintsPath = directHintsPath
         }
@@ -329,6 +244,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
 
     deinit {
         penHttpMediaStorage?.shutdown()
+        _ = try? handle.shutdown(nowMs: Self.nowMs())
     }
 
     private static func nowMs() -> UInt64 {
@@ -363,11 +279,6 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
                     }
                     return nil
                 }
-            },
-            isNonAssistantStreamItem: { [weak self] envID, threadID, itemID in
-                guard let self else { return false }
-                let key = Self.streamItemFilterKey(environmentID: envID, threadID: threadID, itemID: itemID)
-                return self.lock.withLock { self.nonAssistantStreamKeys.contains(key) }
             }
         )
         lock.withLock {
@@ -484,32 +395,6 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         lock.withLock {
             guard let active = activeSocketByEnv[environmentID] else { return false }
             return active != socketID
-        }
-    }
-
-    private func updateActiveMarkdownScope(environmentID: String, root: [String: Any]) {
-        // Compute pure value-type updates OUTSIDE `lock` so zero JSON/string parsing occurs under lock.
-        let streamUpdate = Self.resolveNonAssistantStreamUpdate(environmentID: environmentID, root: root)
-        let scopeIntent = Self.resolveActiveMarkdownScopeIntent(environmentID: environmentID, root: root)
-        guard streamUpdate.insertKey != nil || streamUpdate.removeKey != nil || streamUpdate.clearPrefix != nil || scopeIntent != .none else {
-            return
-        }
-        lock.withLock {
-            if let clearPrefix = streamUpdate.clearPrefix {
-                nonAssistantStreamKeys = nonAssistantStreamKeys.filter { !$0.hasPrefix(clearPrefix) }
-                nonAssistantStreamKeyOrder.removeAll { $0.hasPrefix(clearPrefix) }
-            }
-            if let removeKey = streamUpdate.removeKey, nonAssistantStreamKeys.remove(removeKey) != nil {
-                nonAssistantStreamKeyOrder.removeAll { $0 == removeKey }
-            }
-            if let insertKey = streamUpdate.insertKey, nonAssistantStreamKeys.insert(insertKey).inserted {
-                nonAssistantStreamKeyOrder.append(insertKey)
-                while nonAssistantStreamKeyOrder.count > Self.maxCachedNonAssistantStreamKeys {
-                    let evicted = nonAssistantStreamKeyOrder.removeFirst()
-                    nonAssistantStreamKeys.remove(evicted)
-                }
-            }
-            activeMarkdownScope = Self.applyActiveMarkdownScopeIntent(scopeIntent, to: activeMarkdownScope)
         }
     }
 
@@ -698,25 +583,53 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     }
 
     public func shellSummary() -> NativeShellSummaryRecord? {
-        let cache = handle.conversationCache()
-        guard let summary = try? cache.shellSummary(generation: cache.generation(), kind: .required) else {
+        guard let counts = try? handle.shellCardsSummary() else {
             return nil
         }
-        return NativeShellSummaryRecord(
-            totalCards: summary.totalCards,
-            archivedCards: summary.archivedCards,
-            totalRunning: summary.totalRunning,
-            totalNeedsYou: summary.totalNeedsYou,
-            machines: summary.machines.map { m in
-                NativeShellMachineCountRecord(
-                    machineID: m.machineId,
-                    totalCards: m.totalCards,
-                    archivedCards: m.archivedCards,
-                    runningCards: m.runningCards,
-                    needsYouCards: m.needsYouCards,
-                    latestUpdatedAtMs: m.latestUpdatedAtMs
+        let globalStatusBuckets = counts.byStatus.map {
+            ShellCardStatusBucket(key: $0.key, count: $0.count)
+        }
+        let envBuckets: [ShellCardEnvironmentBuckets]
+        if counts.byEnvironment.count == 1, let only = counts.byEnvironment.first {
+            envBuckets = [
+                ShellCardEnvironmentBuckets(
+                    environmentID: only.key,
+                    total: only.count,
+                    byStatus: globalStatusBuckets
+                ),
+            ]
+        } else {
+            let shell = handle.shellCache()
+            var mapped: [ShellCardEnvironmentBuckets] = []
+            mapped.reserveCapacity(counts.byEnvironment.count)
+            for env in counts.byEnvironment {
+                let filter = FfiShellCardCountFilter(
+                    environmentId: env.key,
+                    kind: nil,
+                    ownedOnly: false
                 )
+                guard let envCounts = try? shell.cardsCounts(
+                    generation: shell.generation(),
+                    class: .required,
+                    filter: filter
+                ) else {
+                    return nil
+                }
+                let statusBuckets = envCounts.byStatus.map {
+                    ShellCardStatusBucket(key: $0.key, count: $0.count)
+                }
+                mapped.append(ShellCardEnvironmentBuckets(
+                    environmentID: env.key,
+                    total: env.count,
+                    byStatus: statusBuckets
+                ))
             }
+            envBuckets = mapped
+        }
+        return Self.buildShellSummary(
+            total: counts.total,
+            byStatus: globalStatusBuckets,
+            byEnvironment: envBuckets
         )
     }
 
@@ -738,13 +651,51 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     }
 
     public func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? {
-        let matchesScope = lock.withLock {
-            guard let scope = activeMarkdownScope else { return false }
-            return scope.environmentID == environmentID && scope.threadID == threadID
+        guard let snap = try? handle.activeMarkdownSnapshotForThread(
+            environmentId: environmentID,
+            threadId: threadID
+        ), !snap.finished else {
+            return nil
         }
-        guard matchesScope else { return nil }
-        guard let snap = try? handle.activeMarkdownSnapshot(), !snap.finished else { return nil }
         return Self.extractMarkdownText(from: snap)
+    }
+
+    /// Runs Rust's idempotent one-time legacy SQLite import into `shell-store.sqlite` (passing
+    /// `conversationsDbPath` into `FfiLegacyImportSources`) if not already complete.
+    /// Returns `true` once import reaches `.complete` or `.importedPendingCleanup`, or `false` if
+    /// paused/suspended/interrupted so the caller can retry on the next foreground transition.
+    @discardableResult
+    func runLegacyShellImportIfNeeded(sources: SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor) -> Bool {
+        let shell = handle.shellCache()
+        do {
+            let status = try shell.legacyImportStatus(
+                generation: shell.generation(),
+                class: .required,
+                nowMs: Int64(Self.nowMs())
+            )
+            if status.phase == .complete || status.phase == .importedPendingCleanup {
+                return true
+            }
+        } catch {
+            GoatCoreLog.warning("Legacy shell import status check deferred: \(error)")
+            return false
+        }
+        let ffiSources = sources.makeFfiLegacyImportSources()
+        do {
+            let report = try shell.legacyImportRun(
+                generation: shell.generation(),
+                sources: ffiSources,
+                nowMs: Int64(Self.nowMs())
+            )
+            GoatCoreLog.info(
+                "Legacy shell import completed phase=\(String(describing: report.phase)) " +
+                    "kv=\(report.importedKvEntries) cards=\(report.importedShellCards)"
+            )
+            return report.phase == .complete || report.phase == .importedPendingCleanup
+        } catch {
+            GoatCoreLog.warning("Legacy shell import deferred/failed: \(error)")
+            return false
+        }
     }
 
     public func enqueueOutbox(
@@ -772,6 +723,8 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     private var pendingOutboxObservation: PendingOutboxObservation?
 
     var composerOutbox: ComposerOutboxHandle { handle.composerOutbox() }
+    var conversationCache: ConversationCache { handle.conversationCache() }
+    var shellCache: CacheShellHandle { handle.shellCache() }
 
     public var publishesPendingOutboxChanges: Bool {
         lock.withLock { pendingOutboxObservation != nil }
@@ -848,7 +801,13 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     }
 
     public func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport {
-        let report = try handle.quiesceAndClose(deadlineMs: UInt64(deadlineMs), nowMs: Self.nowMs())
+        let nowMs = Self.nowMs()
+        let report: FfiNativeQuiesceReport
+        if deadlineMs == 0 {
+            report = try handle.backgroundTimeExpiring(nowMs: nowMs)
+        } else {
+            report = try handle.quiesceAndClose(deadlineMs: UInt64(deadlineMs), nowMs: nowMs)
+        }
         lock.withLock { quiesceCountTotal &+= 1 }
         return NativeQuiesceReport(totalOpenConnectionsAfter: report.totalOpenConnectionsAfter, safeToSuspend: report.safeToSuspend)
     }
@@ -873,6 +832,12 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         _ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String, _ preParsed: PreParsedJSONObject?) -> Void)?
     ) {
         _ = handler
+    }
+
+    @discardableResult
+    func runLegacyShellImportIfNeeded(sources: SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor) -> Bool {
+        _ = sources
+        return true
     }
     #endif
 }

@@ -106,6 +106,7 @@ public struct PullRequestDetailView: View {
         }
         .task(id: viewModel.target.storageKey) {
             if viewModel.detail == nil { await viewModel.loadAll() }
+            await viewModel.observeLivePullRequest()
         }
         .task(id: viewModel.coordinator.refreshNonce(for: viewModel.target)) {
             if viewModel.coordinator.refreshNonce(for: viewModel.target) > 0 { await viewModel.loadAll() }

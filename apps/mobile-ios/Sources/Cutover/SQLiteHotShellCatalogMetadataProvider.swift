@@ -1,5 +1,8 @@
 import Foundation
 import SQLite3
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Reads the authoritative local connection catalog metadata envelope written by RN's `catalog-store.ts`
 /// so cutover discovers sharded secrets and respects authoritative deletions without merging stale monolith blobs.
@@ -422,6 +425,79 @@ public struct SQLiteHotShellCatalogMetadataProvider: LocalCatalogMetadataProvide
             .appendingPathComponent(Self.conversationCacheDirectoryName, isDirectory: true)
             .appendingPathComponent(Self.shellStoreDatabaseName)
             .path
+    }
+
+    public struct LegacyImportDescriptor: Sendable, Equatable {
+        public let hotShellDBPath: String?
+        public let clientDBPath: String?
+        public let conversationsDBPath: String?
+        public let threadOutboxDir: String?
+
+        public init(
+            hotShellDBPath: String? = nil,
+            clientDBPath: String? = nil,
+            conversationsDBPath: String? = nil,
+            threadOutboxDir: String? = nil
+        ) {
+            self.hotShellDBPath = hotShellDBPath
+            self.clientDBPath = clientDBPath
+            self.conversationsDBPath = conversationsDBPath
+            self.threadOutboxDir = threadOutboxDir
+        }
+
+        #if canImport(GoatClientCore)
+        public func makeFfiLegacyImportSources(
+            appGroupEntries: [FfiAppGroupEntry] = []
+        ) -> FfiLegacyImportSources {
+            FfiLegacyImportSources(
+                hotShellDbPath: hotShellDBPath,
+                clientDbPath: clientDBPath,
+                conversationsDbPath: conversationsDBPath,
+                threadOutboxDir: threadOutboxDir,
+                appGroupEntries: appGroupEntries
+            )
+        }
+        #endif
+    }
+
+    /// Resolves legacy RN SQLite + post-`#6443` `conversations.sqlite` source paths for Rust
+    /// `CacheShellHandle::legacy_import_run` (`FfiLegacyImportSources.conversations_db_path`).
+    public func legacyImportDescriptor(
+        conversationsDBPathOverride: String? = nil,
+        fileManager: FileManager = .default
+    ) -> LegacyImportDescriptor {
+        let resolvedConversationsPath = conversationsDBPathOverride ?? resolveConversationsDatabasePath()
+        let resolvedHotShellPath = resolveLegacyDatabasePath()
+        let sqliteDir: URL?
+        if let resolvedHotShellPath {
+            sqliteDir = URL(fileURLWithPath: resolvedHotShellPath).deletingLastPathComponent()
+        } else if resolveDefaultPaths {
+            sqliteDir = RNClientPreferencesDatabase.defaultDirectory(fileManager: fileManager)
+        } else {
+            sqliteDir = nil
+        }
+        let resolvedClientPath = sqliteDir.flatMap {
+            RNClientPreferencesDatabase.databaseToRead(in: $0, fileManager: fileManager)
+        }
+        let candidateOutboxDir = sqliteDir?
+            .deletingLastPathComponent()
+            .appendingPathComponent("thread-outbox", isDirectory: true)
+            .path
+        let resolvedOutboxDir: String?
+        if let candidateOutboxDir {
+            var isDir: ObjCBool = false
+            resolvedOutboxDir = (fileManager.fileExists(atPath: candidateOutboxDir, isDirectory: &isDir) && isDir.boolValue)
+                ? candidateOutboxDir
+                : nil
+        } else {
+            resolvedOutboxDir = nil
+        }
+        return LegacyImportDescriptor(
+            hotShellDBPath: resolvedHotShellPath,
+            clientDBPath: resolvedClientPath,
+            conversationsDBPath: resolvedConversationsPath,
+            threadOutboxDir: resolvedOutboxDir
+        )
     }
 
     private func resolveLegacyDatabasePath() -> String? {

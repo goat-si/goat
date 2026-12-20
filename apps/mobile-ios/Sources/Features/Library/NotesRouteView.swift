@@ -331,15 +331,23 @@ public struct NotesRouteScreen: View {
     public var body: some View {
         NotesRouteView(viewModel: viewModel) { hubID, row in
             if row.sync == .pending {
-                let store = GoatNotesOutboxStore.shared
+                let store = GoatNotesOutboxStore.forClient(workspace.client)
+                let isRevoked = (try? workspace.client.isNotesEnvironmentRevoked(environmentID: hubID)) == true
+                    || (try? store.isRevokedEnv(environmentID: hubID)) == true
+                if isRevoked {
+                    viewModel.inlineError = "This hub was revoked. Re-pair to create notes."
+                    viewModel.rows.removeAll { $0.path == row.path && $0.sync == .pending }
+                    return
+                }
                 if store.entry(environmentID: hubID, path: row.path) == nil {
-                    store.upsert(GoatNoteOutboxEntry(
+                    _ = try? store.enqueue(
                         environmentID: hubID,
                         path: row.path,
+                        title: row.title,
                         body: "",
                         status: .idea,
                         baseRevision: nil
-                    ))
+                    )
                 }
             }
             if workspace.navigator.canOpen(.note),
@@ -400,12 +408,14 @@ public struct NotesRouteScreen: View {
     @MainActor
     private func mergeOutboxRows(for hubID: String, base: [NotesListRow]) {
         var byPath: [String: NotesListRow] = Dictionary(uniqueKeysWithValues: base.map { ($0.path, $0) })
-        for draft in GoatNotesOutboxStore.shared.entries(environmentID: hubID) {
+        let store = GoatNotesOutboxStore.forClient(workspace.client)
+        for draft in store.entries(environmentID: hubID) {
             let sync: NotesListRow.SyncState = draft.isConflict ? .conflict : .pending
             let existing = byPath[draft.path]
             let parts = draft.path.split(separator: "/").map(String.init)
             let fileName = parts.last ?? draft.path
-            let title = existing?.title ?? (fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName)
+            let draftTitle = draft.title.flatMap { $0.isEmpty ? nil : $0 }
+            let title = draftTitle ?? existing?.title ?? (fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName)
             let folder = parts.count > 1 ? parts.dropLast().joined(separator: "/") : nil
             let preview = draft.body
                 .split(whereSeparator: \.isNewline)

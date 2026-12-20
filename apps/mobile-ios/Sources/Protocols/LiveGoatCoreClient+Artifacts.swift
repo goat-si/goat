@@ -198,6 +198,147 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
               let versionRecord = Self.parseArtifactVersionRecord(versionRaw) else {
             throw ArtifactsClientError.badAnswer
         }
+        _ = LiveSubscriptionHub.shared.bumpArtifactEpoch(for: self, environmentID: envID)
+        return ArtifactWrite(artifact: artifact, version: versionRecord)
+    }
+
+    // MARK: - PAR-10 Create, Update, Promote & Live Invalidation
+
+    public func createArtifact(
+        machineID: String,
+        title: String,
+        kind: String,
+        text: String,
+        projectID: String? = nil,
+        threadID: String? = nil
+    ) async throws -> ArtifactWrite {
+        let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedKind = kind.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ArtifactsModel.isValidTitle(trimmedTitle), !trimmedKind.isEmpty else {
+            throw ArtifactsClientError.badAnswer
+        }
+        var params: [String: Any] = [
+            "title": trimmedTitle,
+            "kind": trimmedKind,
+            "text": text,
+        ]
+        if let projectID = projectID?.trimmingCharacters(in: .whitespacesAndNewlines), !projectID.isEmpty {
+            params["projectId"] = projectID
+        }
+        if let threadID = threadID?.trimmingCharacters(in: .whitespacesAndNewlines), !threadID.isEmpty {
+            params["threadId"] = HostScopedThreadID.rawThreadID(from: threadID)
+        }
+        let root = try await performArtifactRPC(
+            environmentID: envID,
+            method: "artifact_create",
+            params: params
+        )
+        let result = try Self.parseArtifactWrite(from: root)
+        _ = LiveSubscriptionHub.shared.bumpArtifactEpoch(for: self, environmentID: envID)
+        return result
+    }
+
+    public func updateArtifact(
+        machineID: String,
+        artifactID: String,
+        expectedVersion: Int,
+        text: String
+    ) async throws -> ArtifactWrite {
+        let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
+        let id = try Self.validatedArtifactID(artifactID)
+        guard expectedVersion > 0 else {
+            throw ArtifactsClientError.badAnswer
+        }
+        let root = try await performArtifactRPC(
+            environmentID: envID,
+            method: "artifact_update",
+            params: [
+                "artifactId": id,
+                "expectedVersion": expectedVersion,
+                "text": text,
+            ]
+        )
+        let result = try Self.parseArtifactWrite(from: root)
+        _ = LiveSubscriptionHub.shared.bumpArtifactEpoch(for: self, environmentID: envID)
+        return result
+    }
+
+    public func promoteArtifact(
+        machineID: String,
+        threadID: String,
+        path: String,
+        title: String? = nil,
+        kind: String? = nil
+    ) async throws -> ArtifactWrite {
+        let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
+        let rawThreadID = HostScopedThreadID.rawThreadID(
+            from: threadID.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawThreadID.isEmpty, !trimmedPath.isEmpty else {
+            throw ArtifactsClientError.badAnswer
+        }
+        var params: [String: Any] = [
+            "threadId": rawThreadID,
+            "path": trimmedPath,
+        ]
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            params["title"] = title
+        }
+        if let kind = kind?.trimmingCharacters(in: .whitespacesAndNewlines), !kind.isEmpty {
+            params["kind"] = kind
+        }
+        let root = try await performArtifactRPC(
+            environmentID: envID,
+            method: "artifact_promote",
+            params: params
+        )
+        let result = try Self.parseArtifactWrite(from: root)
+        _ = LiveSubscriptionHub.shared.bumpArtifactEpoch(for: self, environmentID: envID)
+        return result
+    }
+
+    public func subscribeArtifactChanges(machineID: String) -> AsyncStream<ArtifactChangeEvent> {
+        guard let envID = try? resolveDirectlyPairedArtifactEnvironment(for: machineID) else {
+            return AsyncStream { $0.finish() }
+        }
+        return openLiveSubscriptionStream(
+            environmentID: envID,
+            subscribeType: "subscribe_artifacts",
+            subIDPrefix: "sub-artifacts",
+            acceptedFrameTypes: ["artifact_updated", "artifact_changed"]
+        ) { [weak self] env, _, _, root, _ in
+            guard let self,
+                  let artifactRaw = root["artifact"] as? [String: Any],
+                  let record = Self.parseArtifactRecord(artifactRaw) else {
+                return nil
+            }
+            let deleted = (root["deleted"] as? Bool) ?? false
+            let epoch = LiveSubscriptionHub.shared.artifactEpoch(for: self, environmentID: env)
+            return ArtifactChangeEvent(
+                machineID: env,
+                artifact: record,
+                deleted: deleted,
+                cacheEpoch: epoch
+            )
+        }
+    }
+
+    public func artifactCacheEpoch(machineID: String) -> UInt64 {
+        let resolvedEnv = (try? resolveDirectlyPairedArtifactEnvironment(for: machineID))
+            ?? machineID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return LiveSubscriptionHub.shared.artifactEpoch(for: self, environmentID: resolvedEnv)
+    }
+
+    private static func parseArtifactWrite(from root: [String: Any]) throws -> ArtifactWrite {
+        guard let writeObj = root["artifactWrite"] as? [String: Any],
+              let artifactRaw = writeObj["artifact"] as? [String: Any],
+              let versionRaw = writeObj["version"] as? [String: Any],
+              let artifact = parseArtifactRecord(artifactRaw),
+              let versionRecord = parseArtifactVersionRecord(versionRaw) else {
+            throw ArtifactsClientError.badAnswer
+        }
         return ArtifactWrite(artifact: artifact, version: versionRecord)
     }
 
@@ -352,5 +493,147 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
             return num.doubleValue
         }
         return nil
+    }
+}
+
+extension CutoverGatedGoatCoreClient {
+    public func createArtifact(
+        machineID: String,
+        title: String,
+        kind: String,
+        text: String,
+        projectID: String?,
+        threadID: String?
+    ) async throws -> ArtifactWrite {
+        try await gated("creating artifact") { underlying in
+            guard let artifacts = underlying as? any GoatArtifactsClientProtocol else {
+                throw ArtifactsClientError.unavailable
+            }
+            return try await artifacts.createArtifact(
+                machineID: machineID,
+                title: title,
+                kind: kind,
+                text: text,
+                projectID: projectID,
+                threadID: threadID
+            )
+        }
+    }
+
+    public func updateArtifact(
+        machineID: String,
+        artifactID: String,
+        expectedVersion: Int,
+        text: String
+    ) async throws -> ArtifactWrite {
+        try await gated("updating artifact") { underlying in
+            guard let artifacts = underlying as? any GoatArtifactsClientProtocol else {
+                throw ArtifactsClientError.unavailable
+            }
+            return try await artifacts.updateArtifact(
+                machineID: machineID,
+                artifactID: artifactID,
+                expectedVersion: expectedVersion,
+                text: text
+            )
+        }
+    }
+
+    public func promoteArtifact(
+        machineID: String,
+        threadID: String,
+        path: String,
+        title: String?,
+        kind: String?
+    ) async throws -> ArtifactWrite {
+        try await gated("promoting artifact") { underlying in
+            guard let artifacts = underlying as? any GoatArtifactsClientProtocol else {
+                throw ArtifactsClientError.unavailable
+            }
+            return try await artifacts.promoteArtifact(
+                machineID: machineID,
+                threadID: threadID,
+                path: path,
+                title: title,
+                kind: kind
+            )
+        }
+    }
+
+    public func subscribeArtifactChanges(machineID: String) -> AsyncStream<ArtifactChangeEvent> {
+        (underlying as? any GoatArtifactsClientProtocol)?.subscribeArtifactChanges(machineID: machineID)
+            ?? AsyncStream { $0.finish() }
+    }
+
+    public func artifactCacheEpoch(machineID: String) -> UInt64 {
+        (underlying as? any GoatArtifactsClientProtocol)?.artifactCacheEpoch(machineID: machineID) ?? 0
+    }
+}
+
+extension DeferredLiveGoatCoreClient {
+    func createArtifact(
+        machineID: String,
+        title: String,
+        kind: String,
+        text: String,
+        projectID: String?,
+        threadID: String?
+    ) async throws -> ArtifactWrite {
+        guard let artifacts = resolveForPenPairing() as? any GoatArtifactsClientProtocol else {
+            throw ArtifactsClientError.unavailable
+        }
+        return try await artifacts.createArtifact(
+            machineID: machineID,
+            title: title,
+            kind: kind,
+            text: text,
+            projectID: projectID,
+            threadID: threadID
+        )
+    }
+
+    func updateArtifact(
+        machineID: String,
+        artifactID: String,
+        expectedVersion: Int,
+        text: String
+    ) async throws -> ArtifactWrite {
+        guard let artifacts = resolveForPenPairing() as? any GoatArtifactsClientProtocol else {
+            throw ArtifactsClientError.unavailable
+        }
+        return try await artifacts.updateArtifact(
+            machineID: machineID,
+            artifactID: artifactID,
+            expectedVersion: expectedVersion,
+            text: text
+        )
+    }
+
+    func promoteArtifact(
+        machineID: String,
+        threadID: String,
+        path: String,
+        title: String?,
+        kind: String?
+    ) async throws -> ArtifactWrite {
+        guard let artifacts = resolveForPenPairing() as? any GoatArtifactsClientProtocol else {
+            throw ArtifactsClientError.unavailable
+        }
+        return try await artifacts.promoteArtifact(
+            machineID: machineID,
+            threadID: threadID,
+            path: path,
+            title: title,
+            kind: kind
+        )
+    }
+
+    func subscribeArtifactChanges(machineID: String) -> AsyncStream<ArtifactChangeEvent> {
+        (resolveForPenPairing() as? any GoatArtifactsClientProtocol)?.subscribeArtifactChanges(machineID: machineID)
+            ?? AsyncStream { $0.finish() }
+    }
+
+    func artifactCacheEpoch(machineID: String) -> UInt64 {
+        (resolveForPenPairing() as? any GoatArtifactsClientProtocol)?.artifactCacheEpoch(machineID: machineID) ?? 0
     }
 }

@@ -50,7 +50,7 @@ public final class NewBotSheetModel: Identifiable {
         self.onlineMachines = onlineMachines
         self.name = NewBotNaming.generatedName(taken: takenNames)
         self.purpose = ""
-        let face = BotFacePresets.face(from: seed)
+        let face = BotFaceContractBridge.deriveBotFace(botID: seed)
         self.shapeIndex = face.shapeIndex
         self.colorHex = face.colorHex
         self.moreOpen = moreOpen
@@ -114,7 +114,7 @@ public final class NewBotSheetModel: Identifiable {
     }
 
     public func shuffle(seed: String) {
-        let face = BotFacePresets.face(from: seed)
+        let face = BotFaceContractBridge.deriveBotFace(botID: seed)
         shapeIndex = face.shapeIndex
         colorHex = face.colorHex
     }

@@ -1482,4 +1482,357 @@ extension LiveGoatCoreClient: PullRequestRoutingVerifying {
     public func reportPullRequestRoutedState(target: GoatPullRequestTarget, state: PrState, isDraft: Bool) async {
         _ = (target, state, isDraft)
     }
+
+    // MARK: - PAR-13 Pull Request Diff File Contents (`pull_request_diff_file_contents`)
+
+    public func loadPullRequestDiffFileContents(
+        target: GoatPullRequestTarget,
+        commit: String? = nil,
+        changeType: PullRequestDiffChangeType,
+        oldPath: String,
+        newPath: String
+    ) async throws -> PullRequestDiffFileContentsSnapshot {
+        let trimmedOld = oldPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNew = newPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedOld.isEmpty, !trimmedNew.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "pull_request_diff_file_contents requires non-empty oldPath and newPath.")
+        }
+        let ctx = try prTargetContext(target)
+        var payload: [String: Any] = [
+            "cwd": ctx.cwd,
+            "pullRequest": pullRequestWireTarget(target),
+            "changeType": changeType.rawValue,
+            "oldPath": trimmedOld,
+            "newPath": trimmedNew,
+        ]
+        if let commit = commit?.trimmingCharacters(in: .whitespacesAndNewlines), !commit.isEmpty {
+            payload["commit"] = commit
+        }
+        let raw = try await performPullRequestRPC(
+            panel: ctx.panel,
+            method: "pull_request_diff_file_contents",
+            payload: payload,
+            threadID: ctx.rawThreadID
+        )
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+        let contentsObj = (root["pullRequestDiffFileContents"] as? [String: Any]) ?? root
+        return PullRequestDiffFileContentsSnapshot(
+            oldContents: (contentsObj["oldContents"] as? String) ?? "",
+            newContents: (contentsObj["newContents"] as? String) ?? ""
+        )
+    }
+}
+
+extension LiveGoatCoreClient: GoatGitAndWorkspaceOpsClientProtocol {}
+
+extension CutoverGatedGoatCoreClient: GoatGitAndWorkspaceOpsClientProtocol {
+    public func loadVcsCommits(threadID: String, runID: String?) async throws -> LocalGitCommitListSnapshot {
+        try await gated("loading git commits") { underlying in
+            guard let ops = underlying as? any GoatGitAndWorkspaceOpsClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "loadVcsCommits")
+            }
+            return try await ops.loadVcsCommits(threadID: threadID, runID: runID)
+        }
+    }
+
+    public func writeWorkspaceFile(
+        environmentID: String?,
+        cwd: String,
+        threadID: String,
+        relativePath: String,
+        contents: String,
+        expectedVersion: String?,
+        textFormat: WorkspaceFileTextFormat?
+    ) async throws -> WorkspaceFileWrittenResult {
+        try await gated("writing workspace file") { underlying in
+            guard let ops = underlying as? any GoatGitAndWorkspaceOpsClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "writeWorkspaceFile")
+            }
+            return try await ops.writeWorkspaceFile(
+                environmentID: environmentID,
+                cwd: cwd,
+                threadID: threadID,
+                relativePath: relativePath,
+                contents: contents,
+                expectedVersion: expectedVersion,
+                textFormat: textFormat
+            )
+        }
+    }
+
+    public func deleteGitBranch(
+        environmentID: String?,
+        cwd: String,
+        branch: String,
+        force: Bool?,
+        threadID: String?
+    ) async throws -> GitDeleteBranchOutcome {
+        try await gated("deleting git branch") { underlying in
+            guard let ops = underlying as? any GoatGitAndWorkspaceOpsClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "deleteGitBranch")
+            }
+            return try await ops.deleteGitBranch(
+                environmentID: environmentID,
+                cwd: cwd,
+                branch: branch,
+                force: force,
+                threadID: threadID
+            )
+        }
+    }
+
+    public func preparePullRequestThread(
+        environmentID: String?,
+        cwd: String,
+        reference: String,
+        mode: GitPreparePullRequestMode,
+        threadID: String?
+    ) async throws -> GitPreparePullRequestThreadOutcome {
+        try await gated("preparing pull request thread") { underlying in
+            guard let ops = underlying as? any GoatGitAndWorkspaceOpsClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "preparePullRequestThread")
+            }
+            return try await ops.preparePullRequestThread(
+                environmentID: environmentID,
+                cwd: cwd,
+                reference: reference,
+                mode: mode,
+                threadID: threadID
+            )
+        }
+    }
+
+    public func loadPullRequestDiffFileContents(
+        target: GoatPullRequestTarget,
+        commit: String?,
+        changeType: PullRequestDiffChangeType,
+        oldPath: String,
+        newPath: String
+    ) async throws -> PullRequestDiffFileContentsSnapshot {
+        try await gated("loading pull request diff file contents") { underlying in
+            guard let ops = underlying as? any GoatGitAndWorkspaceOpsClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "loadPullRequestDiffFileContents")
+            }
+            return try await ops.loadPullRequestDiffFileContents(
+                target: target,
+                commit: commit,
+                changeType: changeType,
+                oldPath: oldPath,
+                newPath: newPath
+            )
+        }
+    }
+
+    public func refreshVcsUpstream(
+        environmentID: String?,
+        cwd: String,
+        threadID: String?,
+        includePR: Bool?,
+        includeBranchChanges: Bool?
+    ) async throws -> ThreadGitStatusSummary {
+        try await gated("refreshing git upstream") { underlying in
+            guard let ops = underlying as? any GoatGitAndWorkspaceOpsClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "refreshVcsUpstream")
+            }
+            return try await ops.refreshVcsUpstream(
+                environmentID: environmentID,
+                cwd: cwd,
+                threadID: threadID,
+                includePR: includePR,
+                includeBranchChanges: includeBranchChanges
+            )
+        }
+    }
+
+    public func loadWorkspaceGitStatus(
+        environmentID: String?,
+        cwd: String,
+        threadID: String?
+    ) async throws -> WorkspaceGitStatusSnapshot {
+        try await gated("loading workspace git status") { underlying in
+            guard let ops = underlying as? any GoatGitAndWorkspaceOpsClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "loadWorkspaceGitStatus")
+            }
+            return try await ops.loadWorkspaceGitStatus(
+                environmentID: environmentID,
+                cwd: cwd,
+                threadID: threadID
+            )
+        }
+    }
+
+    public func searchWorkspaceContents(
+        environmentID: String?,
+        cwd: String,
+        query: String,
+        limit: Int,
+        caseSensitive: Bool,
+        wholeWord: Bool,
+        useRegex: Bool,
+        threadID: String?
+    ) async throws -> WorkspaceSearchContentsSnapshot {
+        try await gated("searching workspace contents") { underlying in
+            guard let ops = underlying as? any GoatGitAndWorkspaceOpsClientProtocol else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "searchWorkspaceContents")
+            }
+            return try await ops.searchWorkspaceContents(
+                environmentID: environmentID,
+                cwd: cwd,
+                query: query,
+                limit: limit,
+                caseSensitive: caseSensitive,
+                wholeWord: wholeWord,
+                useRegex: useRegex,
+                threadID: threadID
+            )
+        }
+    }
+}
+
+extension DeferredLiveGoatCoreClient: GoatGitAndWorkspaceOpsClientProtocol {
+    func loadVcsCommits(threadID: String, runID: String?) async throws -> LocalGitCommitListSnapshot {
+        guard let ops = resolveForPenPairing() as? any GoatGitAndWorkspaceOpsClientProtocol else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "loadVcsCommits")
+        }
+        return try await ops.loadVcsCommits(threadID: threadID, runID: runID)
+    }
+
+    func writeWorkspaceFile(
+        environmentID: String?,
+        cwd: String,
+        threadID: String,
+        relativePath: String,
+        contents: String,
+        expectedVersion: String?,
+        textFormat: WorkspaceFileTextFormat?
+    ) async throws -> WorkspaceFileWrittenResult {
+        guard let ops = resolveForPenPairing() as? any GoatGitAndWorkspaceOpsClientProtocol else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "writeWorkspaceFile")
+        }
+        return try await ops.writeWorkspaceFile(
+            environmentID: environmentID,
+            cwd: cwd,
+            threadID: threadID,
+            relativePath: relativePath,
+            contents: contents,
+            expectedVersion: expectedVersion,
+            textFormat: textFormat
+        )
+    }
+
+    func deleteGitBranch(
+        environmentID: String?,
+        cwd: String,
+        branch: String,
+        force: Bool?,
+        threadID: String?
+    ) async throws -> GitDeleteBranchOutcome {
+        guard let ops = resolveForPenPairing() as? any GoatGitAndWorkspaceOpsClientProtocol else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "deleteGitBranch")
+        }
+        return try await ops.deleteGitBranch(
+            environmentID: environmentID,
+            cwd: cwd,
+            branch: branch,
+            force: force,
+            threadID: threadID
+        )
+    }
+
+    func preparePullRequestThread(
+        environmentID: String?,
+        cwd: String,
+        reference: String,
+        mode: GitPreparePullRequestMode,
+        threadID: String?
+    ) async throws -> GitPreparePullRequestThreadOutcome {
+        guard let ops = resolveForPenPairing() as? any GoatGitAndWorkspaceOpsClientProtocol else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "preparePullRequestThread")
+        }
+        return try await ops.preparePullRequestThread(
+            environmentID: environmentID,
+            cwd: cwd,
+            reference: reference,
+            mode: mode,
+            threadID: threadID
+        )
+    }
+
+    func loadPullRequestDiffFileContents(
+        target: GoatPullRequestTarget,
+        commit: String?,
+        changeType: PullRequestDiffChangeType,
+        oldPath: String,
+        newPath: String
+    ) async throws -> PullRequestDiffFileContentsSnapshot {
+        guard let ops = resolveForPenPairing() as? any GoatGitAndWorkspaceOpsClientProtocol else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "loadPullRequestDiffFileContents")
+        }
+        return try await ops.loadPullRequestDiffFileContents(
+            target: target,
+            commit: commit,
+            changeType: changeType,
+            oldPath: oldPath,
+            newPath: newPath
+        )
+    }
+
+    func refreshVcsUpstream(
+        environmentID: String?,
+        cwd: String,
+        threadID: String?,
+        includePR: Bool?,
+        includeBranchChanges: Bool?
+    ) async throws -> ThreadGitStatusSummary {
+        guard let ops = resolveForPenPairing() as? any GoatGitAndWorkspaceOpsClientProtocol else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "refreshVcsUpstream")
+        }
+        return try await ops.refreshVcsUpstream(
+            environmentID: environmentID,
+            cwd: cwd,
+            threadID: threadID,
+            includePR: includePR,
+            includeBranchChanges: includeBranchChanges
+        )
+    }
+
+    func loadWorkspaceGitStatus(
+        environmentID: String?,
+        cwd: String,
+        threadID: String?
+    ) async throws -> WorkspaceGitStatusSnapshot {
+        guard let ops = resolveForPenPairing() as? any GoatGitAndWorkspaceOpsClientProtocol else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "loadWorkspaceGitStatus")
+        }
+        return try await ops.loadWorkspaceGitStatus(
+            environmentID: environmentID,
+            cwd: cwd,
+            threadID: threadID
+        )
+    }
+
+    func searchWorkspaceContents(
+        environmentID: String?,
+        cwd: String,
+        query: String,
+        limit: Int,
+        caseSensitive: Bool,
+        wholeWord: Bool,
+        useRegex: Bool,
+        threadID: String?
+    ) async throws -> WorkspaceSearchContentsSnapshot {
+        guard let ops = resolveForPenPairing() as? any GoatGitAndWorkspaceOpsClientProtocol else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "searchWorkspaceContents")
+        }
+        return try await ops.searchWorkspaceContents(
+            environmentID: environmentID,
+            cwd: cwd,
+            query: query,
+            limit: limit,
+            caseSensitive: caseSensitive,
+            wholeWord: wholeWord,
+            useRegex: useRegex,
+            threadID: threadID
+        )
+    }
 }

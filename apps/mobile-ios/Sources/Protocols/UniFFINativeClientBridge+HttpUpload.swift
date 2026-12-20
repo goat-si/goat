@@ -169,6 +169,23 @@ public actor PenHttpConcurrencyLimiter {
 /// Pen 2 authenticated HTTP upload bridge backed by UniFFI `PenHttpMedia` (no raw `URLSession`,
 /// zero SSRF/redirect exposure; all attachment uploads travel over Noise-authenticated Pen tunnels).
 extension UniFFINativeClientBridge {
+    /// Resolves the sandboxed caches file path for Rust's persistent `PenDirectHintCache`
+    /// shared by both `PenTransportManager` (`FfiNativeClientConfig.directHintsPath`) and `PenHttpMedia`.
+    static func directHintsPath(
+        channel: GoatPenChannel = .release,
+        cachesDirectory: URL? = nil,
+        fileManager: FileManager = .default
+    ) -> String? {
+        guard let cachesDir = cachesDirectory
+            ?? fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = cachesDir.appendingPathComponent("goat-pen-direct-hints", isDirectory: true)
+        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        let suffix = channel == .dev ? "dev" : "release"
+        return dir.appendingPathComponent("direct-hints-\(suffix).json").path
+    }
+
     #if canImport(GoatClientCore)
     private final class PenUploadCompletionBox: PenHttpCompletion, @unchecked Sendable {
         private let lock = NSLock()
@@ -220,16 +237,6 @@ extension UniFFINativeClientBridge {
         }
     }
 
-    static func directHintCachePath(channel: PenChannel) -> String? {
-        guard let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
-            return nil
-        }
-        let dir = cachesDir.appendingPathComponent("goat-pen-direct-hints", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let suffix = channel == .dev ? "dev" : "release"
-        return dir.appendingPathComponent("direct-hints-\(suffix).json").path
-    }
-
     private func ensurePenHttpMedia() -> PenHttpMedia {
         lock.withLock {
             if let existing = penHttpMediaStorage {
@@ -238,9 +245,8 @@ extension UniFFINativeClientBridge {
             let channel: PenChannel = penChannel == .dev ? .dev : .release
             let config = defaultPenHttpMediaConfig(channel: channel)
             let created: PenHttpMedia
-            if let path = Self.directHintCachePath(channel: channel),
-               let hintCache = try? penDirectHintCacheOpen(path: path, channel: channel) {
-                created = PenHttpMedia.newWithDirectHintCache(config: config, cache: hintCache)
+            if let sharedHintCache = handle.penTransport().directHintCache() {
+                created = PenHttpMedia.newWithDirectHintCache(config: config, cache: sharedHintCache)
             } else {
                 created = PenHttpMedia(config: config)
             }

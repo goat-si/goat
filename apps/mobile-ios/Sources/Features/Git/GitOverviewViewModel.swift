@@ -461,4 +461,75 @@ public final class GitOverviewViewModel {
         let digits = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
         return !digits.isEmpty && digits.allSatisfy(\.isNumber) && (Int(digits) ?? 0) > 0
     }
+
+    // MARK: - PAR-11 Live VCS Status Subscription & PAR-13 Refresh Upstream
+
+    public private(set) var lastVcsStatusRevision: UInt64 = 0
+
+    /// Subscribes to `subscribe_vcs_status` while `GitOverviewSheetView` is open; unsubscribes cleanly on disappear.
+    public func observeLiveStatusChanges(
+        includePR: Bool? = true,
+        includeBranchChanges: Bool? = true,
+        cwdOverride: String? = nil
+    ) async {
+        guard let liveSubs = client as? any GoatLiveSubscriptionsClientProtocol,
+              let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cwd.isEmpty else {
+            return
+        }
+        let scopedThread = HostScopedThreadID.format(
+            environmentID: thread.environmentId,
+            threadID: thread.threadId
+        )
+        var seenInitial = false
+        for await event in liveSubs.subscribeVcsStatus(
+            environmentID: thread.environmentId,
+            cwd: cwd,
+            threadID: scopedThread,
+            includePR: includePR,
+            includeBranchChanges: includeBranchChanges
+        ) {
+            if Task.isCancelled { break }
+            if !seenInitial {
+                seenInitial = true
+                lastVcsStatusRevision = event.revision
+                if status != nil { continue }
+            } else if event.revision == lastVcsStatusRevision {
+                continue
+            }
+            lastVcsStatusRevision = event.revision
+            await refresh()
+        }
+    }
+
+    /// Calls `vcs_refresh_upstream` (`PAR-13`) and refreshes the overview snapshot.
+    @discardableResult
+    public func refreshUpstream(
+        includePR: Bool? = true,
+        includeBranchChanges: Bool? = true,
+        cwdOverride: String? = nil
+    ) async -> ThreadGitStatusSummary? {
+        guard let ops = client as? any GoatGitAndWorkspaceOpsClientProtocol,
+              let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cwd.isEmpty else {
+            return nil
+        }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        do {
+            let summary = try await ops.refreshVcsUpstream(
+                environmentID: thread.environmentId,
+                cwd: cwd,
+                threadID: HostScopedThreadID.format(environmentID: thread.environmentId, threadID: thread.threadId),
+                includePR: includePR,
+                includeBranchChanges: includeBranchChanges
+            )
+            feedbackStore.recordStatusChange(for: thread)
+            await refresh()
+            return summary
+        } catch {
+            presentAlert(title: "Could not refresh upstream", message: error.localizedDescription)
+            return nil
+        }
+    }
 }

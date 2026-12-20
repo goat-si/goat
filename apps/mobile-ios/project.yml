@@ -45,6 +45,13 @@ targets:
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore
+      # Opt-in extension embedding: uncomment once Apple Developer Portal App IDs and provisioning
+      # profiles are provisioned for si.goat.goat2.native.{widgets,share} so main-app TestFlight
+      # archives stay unblocked until portal profiles exist.
+      # - target: GOAT2NativeWidgets
+      #   embed: true
+      # - target: GOAT2NativeShareExtension
+      #   embed: true
     settings:
       base:
         INFOPLIST_FILE: SupportingFiles/Info.plist
@@ -119,6 +126,63 @@ targets:
       testTargets:
         - GoatMobileiOSTests
       gatherCoverageData: false
+
+  GOAT2NativeWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Extensions/Widget
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: si.goat.goat2.native.widgets
+        INFOPLIST_FILE: Extensions/Widget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Widget/GOAT2NativeWidgets.entitlements
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+
+  GOAT2NativeShareExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Extensions/Share
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: si.goat.goat2.native.share
+        INFOPLIST_FILE: Extensions/Share/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Share/GOAT2NativeShareExtension.entitlements
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+
+  GOAT2NativeWatchCompanion:
+    type: application
+    platform: watchOS
+    deploymentTarget: "11.0"
+    sources:
+      - path: Extensions/Watch
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: si.goat.goat2.native.watchkitapp
+        INFOPLIST_FILE: Extensions/Watch/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Watch/GOAT2NativeWatchCompanion.entitlements
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "4"
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
 
   GoatMobileiOSTests:
     type: bundle.unit-test

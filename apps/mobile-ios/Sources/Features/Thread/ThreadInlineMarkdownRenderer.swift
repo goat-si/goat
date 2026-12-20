@@ -92,6 +92,7 @@ public enum ThreadInlineMarkdownRenderer {
 
     public static func trimMemory() {
         attributedCache.trimMemory()
+        RustRichMarkdownBridge.trimMemory()
     }
 
     /// Posted when a `goat-thread://` reference is tapped without an explicit SwiftUI closure,
@@ -125,7 +126,7 @@ public enum ThreadInlineMarkdownRenderer {
         if let cached = attributedCache.get(key) {
             return cached
         }
-        let spans = InlineMarkdownParser.parseCached(source)
+        let spans = RustRichMarkdownBridge.parseInlineSpansCached(source)
         let built = attributedString(
             from: spans,
             palette: palette,
@@ -362,11 +363,30 @@ struct ThreadInlineProseView: View {
     @Environment(\.openURL) private var parentOpenURL
     @State private var mediaPreview: ThreadMediaItem?
     let source: String
+    let precomputedSpans: [MarkdownInlineSpan]?
     let baseFont: Font
     let baseColor: Color
     let lineSpacing: CGFloat
     let insideBorderedSurface: Bool
     let onOpenThreadReference: ((String) -> Void)?
+
+    init(
+        source: String,
+        precomputedSpans: [MarkdownInlineSpan]? = nil,
+        baseFont: Font,
+        baseColor: Color,
+        lineSpacing: CGFloat,
+        insideBorderedSurface: Bool,
+        onOpenThreadReference: ((String) -> Void)?
+    ) {
+        self.source = source
+        self.precomputedSpans = precomputedSpans
+        self.baseFont = baseFont
+        self.baseColor = baseColor
+        self.lineSpacing = lineSpacing
+        self.insideBorderedSurface = insideBorderedSurface
+        self.onOpenThreadReference = onOpenThreadReference
+    }
 
     private var resolvedInlineCodeBackground: Color {
         insideBorderedSurface
@@ -380,7 +400,7 @@ struct ThreadInlineProseView: View {
 
     @ViewBuilder
     private var content: some View {
-        let spans = InlineMarkdownParser.parseCached(source)
+        let spans = precomputedSpans ?? RustRichMarkdownBridge.parseInlineSpansCached(source)
         let standaloneRefs = extractStandaloneThreadRefs(from: spans)
 
         if let standaloneRefs {
@@ -417,7 +437,17 @@ struct ThreadInlineProseView: View {
                 })
                 .threadFeedLinkMenus(linkMenus(spans), perform: performLinkAction)
         } else {
-            Text(
+            let attributed: AttributedString = if let precomputedSpans {
+                ThreadInlineMarkdownRenderer.attributedString(
+                    from: precomputedSpans,
+                    palette: palette,
+                    baseFont: baseFont,
+                    baseColor: baseColor,
+                    inlineCodeBackground: resolvedInlineCodeBackground,
+                    canOpenFeedFile: openFeedFile != nil,
+                    canOpenFeedMedia: workspaceMediaLoader != nil
+                )
+            } else {
                 ThreadInlineMarkdownRenderer.attributedString(
                     for: source,
                     palette: palette,
@@ -427,7 +457,8 @@ struct ThreadInlineProseView: View {
                     canOpenFeedFile: openFeedFile != nil,
                     canOpenFeedMedia: workspaceMediaLoader != nil
                 )
-            )
+            }
+            Text(attributed)
             .lineSpacing(lineSpacing)
             .textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in
