@@ -342,11 +342,11 @@ internal object BotAvatarPathContract {
             if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "validateBotAvatarPath", 1) != null) {
                 return try {
                     UniFFIReflectionSupport.invokeStatic(topLevel, "validateBotAvatarPath", path)?.toString()
-                } catch (e: UnsatisfiedLinkError) {
+                } catch (_: LinkageError) {
                     validateFallback(path)
-                } catch (e: ClassNotFoundException) {
+                } catch (_: ClassNotFoundException) {
                     validateFallback(path)
-                } catch (e: NoSuchMethodException) {
+                } catch (_: NoSuchMethodException) {
                     validateFallback(path)
                 } catch (_: Throwable) {
                     // Authoritative Rust FfiBotAvatarPathError rejection: never fall back.
@@ -364,11 +364,11 @@ internal object BotAvatarPathContract {
             if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "isValidBotAvatarPath", 1) != null) {
                 return try {
                     UniFFIReflectionSupport.invokeStatic(topLevel, "isValidBotAvatarPath", path) as? Boolean ?: false
-                } catch (e: UnsatisfiedLinkError) {
+                } catch (_: LinkageError) {
                     validateFallback(path) != null
-                } catch (e: ClassNotFoundException) {
+                } catch (_: ClassNotFoundException) {
                     validateFallback(path) != null
-                } catch (e: NoSuchMethodException) {
+                } catch (_: NoSuchMethodException) {
                     validateFallback(path) != null
                 } catch (_: Throwable) {
                     false
