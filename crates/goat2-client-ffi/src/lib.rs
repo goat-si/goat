@@ -77,6 +77,11 @@ pub use cache::{
     DEFAULT_DRAIN_BUDGET_MS, MAX_CACHE_READERS, MAX_DRAIN_BUDGET_MS,
     default_conversation_cache_config,
 };
+pub use domains_parity_ffi::{
+    ArtifactStoreHandle, FfiArtifactCacheLimits, FfiArtifactEnvelope, FfiArtifactError,
+    FfiArtifactExportSpec, FfiArtifactWireFrame, artifact_default_cache_limits,
+    artifact_resolve_export_spec, artifact_validate_wire_frame,
+};
 pub use dpop_signer_ffi::{
     DpopSignerBridge, DpopSignerBridgeAdapter, FfiDpopPublicJwk, FfiDpopSignerError,
 };
