@@ -461,7 +461,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 58] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 59] = [
     SettingSchemaSpec {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -695,6 +695,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 58] = [
         key: "keepAwakeWhileAgentsWork",
         value_type: "boolean",
         description: "Whether the host prevents the machine from sleeping while agents are working.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Machine sleep policy is person-only via CLI or settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "keepAwakeDisplay",
+        value_type: "boolean",
+        description: "Whether the host also prevents display sleep while keep-awake assertions are active.",
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,

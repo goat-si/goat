@@ -103,6 +103,8 @@
   "settings.general.jump.usageLimits": "Лимиты использования",
   "settings.general.jump.worktrees": "Рабочие деревья",
   "settings.general.keepAwake.description": "Не давать машине засыпать при простое, пока на ней выполняются запуски. Если закрыть крышку ноутбука, он всё равно может уснуть.",
+  "settings.general.keepAwake.displayDescription": "Также не даёт экрану гаснуть и засыпать, пока работают агенты или активна удалённая сессия. Автоматически отключается при заряде батареи ниже 20%.",
+  "settings.general.keepAwake.displayTitle": "Не выключать экран во время активности",
   "settings.general.keepAwake.unsupported": "Эта машина не может сама предотвращать засыпание.",
   "settings.general.reading.animationCustom": "Своя ({ms} мс)",
   "settings.general.reading.animationDescription": "Длительность анимации при открытии и закрытии правых панелей и выдвижных областей. Учитывает настройку уменьшения движения.",

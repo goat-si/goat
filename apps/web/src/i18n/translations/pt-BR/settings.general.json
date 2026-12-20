@@ -103,6 +103,8 @@
   "settings.general.jump.usageLimits": "Limites de uso",
   "settings.general.jump.worktrees": "Worktrees",
   "settings.general.keepAwake.description": "Impede a suspensão por inatividade durante execuções ativas nesta máquina. Fechar a tampa de um notebook ainda pode suspendê-lo.",
+  "settings.general.keepAwake.displayDescription": "Também evita que a tela escureça ou desligue enquanto os agentes trabalham ou uma sessão remota está ativa. Libera automaticamente na bateria abaixo de 20%.",
+  "settings.general.keepAwake.displayTitle": "Manter a tela ativa durante o trabalho",
   "settings.general.keepAwake.unsupported": "Esta máquina não consegue se manter ativa.",
   "settings.general.reading.animationCustom": "Personalizada ({ms} ms)",
   "settings.general.reading.animationDescription": "Duração da transição de deslize ao abrir ou fechar painéis e gavetas à direita. Respeita a opção de reduzir movimento.",

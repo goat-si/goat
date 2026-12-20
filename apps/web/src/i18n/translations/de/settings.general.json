@@ -103,6 +103,8 @@
   "settings.general.jump.usageLimits": "Nutzungslimits",
   "settings.general.jump.worktrees": "Arbeitsbäume",
   "settings.general.keepAwake.description": "Verhindert den Ruhezustand im Leerlauf, solange auf dieser Maschine Vorgänge laufen. Wird der Deckel eines Laptops geschlossen, kann er trotzdem in den Ruhezustand wechseln.",
+  "settings.general.keepAwake.displayDescription": "Verhindert zusätzlich das Abdunkeln oder Ausschalten des Bildschirms, während Agenten arbeiten oder eine Remotesitzung aktiv ist. Wird im Akkubetrieb unter 20 % automatisch freigegeben.",
+  "settings.general.keepAwake.displayTitle": "Bildschirm bei Aktivität wach halten",
   "settings.general.keepAwake.unsupported": "Diese Maschine kann sich nicht selbst wach halten.",
   "settings.general.reading.animationCustom": "Benutzerdefiniert ({ms} ms)",
   "settings.general.reading.animationDescription": "Dauer der Übergangsanimation beim Öffnen oder Schließen rechter Panels und Schubladen. Berücksichtigt reduzierte Bewegung.",

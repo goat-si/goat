@@ -56,6 +56,8 @@
   "settings.search.interfaceFont.title": "인터페이스 글꼴",
   "settings.search.keepAwake.description": "이 기기에서 실행 중인 작업이 있으면 유휴 절전 모드로 들어가지 않아요.",
   "settings.search.keepAwake.title": "에이전트 작업 중 절전 방지",
+  "settings.search.keepAwakeDisplay.description": "에이전트가 작업 중이거나 원격 세션이 활성화된 동안 화면이 꺼지지 않도록 유지해요.",
+  "settings.search.keepAwakeDisplay.title": "작업 중 화면 켜짐 유지",
   "settings.search.language.description": "메뉴, 레이블, 날짜에 쓸 표시 언어예요.",
   "settings.search.language.title": "언어",
   "settings.search.mathRendering.description": "채팅 메시지의 LaTeX 수식을 KaTeX로 렌더링해요.",

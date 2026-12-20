@@ -56,6 +56,8 @@
   "settings.search.interfaceFont.title": "Interface font",
   "settings.search.keepAwake.description": "Prevent idle sleep during active runs on this machine.",
   "settings.search.keepAwake.title": "Keep awake while agents work",
+  "settings.search.keepAwakeDisplay.description": "Keep the screen awake while agents work or a remote session is active.",
+  "settings.search.keepAwakeDisplay.title": "Keep display awake while active",
   "settings.search.language.description": "Display language for menus, labels, and dates.",
   "settings.search.language.title": "Language",
   "settings.search.mathRendering.description": "Render LaTeX math expressions in chat messages with KaTeX.",

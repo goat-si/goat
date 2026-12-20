@@ -103,6 +103,8 @@
   "settings.general.jump.usageLimits": "Límites de uso",
   "settings.general.jump.worktrees": "Árboles de trabajo",
   "settings.general.keepAwake.description": "Impide la suspensión por inactividad durante las ejecuciones activas en este equipo. Cerrar la tapa de un portátil aún puede suspenderlo.",
+  "settings.general.keepAwake.displayDescription": "También evita que la pantalla se atenúe o se apague mientras los agentes trabajan o hay una sesión remota activa. Se libera automáticamente con batería por debajo del 20 %.",
+  "settings.general.keepAwake.displayTitle": "Mantener la pantalla encendida mientras haya actividad",
   "settings.general.keepAwake.unsupported": "Este equipo no puede mantenerse activo por sí mismo.",
   "settings.general.reading.animationCustom": "Personalizada ({ms} ms)",
   "settings.general.reading.animationDescription": "Duración de la transición deslizante al abrir o cerrar los paneles y cajones de la derecha. Respeta la opción de reducir movimiento.",

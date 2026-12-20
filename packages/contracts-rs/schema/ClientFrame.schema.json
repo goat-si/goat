@@ -11724,6 +11724,10 @@
             }
           ]
         },
+        "keepAwakeDisplay": {
+          "description": "Sets [crate::HostSettings::keep_awake_display]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
+          "type": "boolean"
+        },
         "keepAwakeWhileAgentsWork": {
           "description": "Sets [crate::HostSettings::keep_awake_while_agents_work] (C5-35). Absent leaves it; null is\ninvalid. A person's setting: this frame is the only way to change it.",
           "type": "boolean"

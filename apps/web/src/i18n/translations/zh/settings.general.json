@@ -103,6 +103,8 @@
   "settings.general.jump.usageLimits": "用量限制",
   "settings.general.jump.worktrees": "工作树",
   "settings.general.keepAwake.description": "此设备上有运行任务时，阻止进入空闲睡眠。合上笔记本屏幕仍可能使其睡眠。",
+  "settings.general.keepAwake.displayDescription": "在代理运行或远程会话活跃期间，同时防止屏幕变暗或休眠。使用电池且电量低于 20% 时会自动释放。",
+  "settings.general.keepAwake.displayTitle": "活动期间保持屏幕常亮",
   "settings.general.keepAwake.unsupported": "这台设备无法保持唤醒。",
   "settings.general.reading.animationCustom": "自定义（{ms} 毫秒）",
   "settings.general.reading.animationDescription": "打开或关闭右侧面板和抽屉时的滑动过渡时长。遵循“减少动态效果”设置。",

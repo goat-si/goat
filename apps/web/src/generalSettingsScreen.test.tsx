@@ -66,6 +66,18 @@ describe("GeneralSettingsScreen component integration", () => {
     await flushMacrotasks();
     expect(fake.received).toContainEqual(expect.objectContaining({ type: "update_settings", keepAwakeWhileAgentsWork: false }));
     expect(toggle?.getAttribute("aria-checked")).toBe("false");
+    // Display keep-awake switch disables automatically when keep-awake is turned off.
+    const displayToggle = container.querySelector<HTMLElement>('[role="switch"][aria-label="Keep display awake while active"]');
+    expect(displayToggle?.getAttribute("aria-disabled")).toBe("true");
+    // Re-enable keep-awake, then toggle keepAwakeDisplay on.
+    await act(async () => toggle!.click());
+    await flushMacrotasks();
+    expect(displayToggle?.getAttribute("aria-disabled")).not.toBe("true");
+    expect(displayToggle?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => displayToggle!.click());
+    await flushMacrotasks();
+    expect(fake.received).toContainEqual(expect.objectContaining({ type: "update_settings", keepAwakeDisplay: true }));
+    expect(displayToggle?.getAttribute("aria-checked")).toBe("true");
     client.close();
   });
   it("renders all sections and honest local-only disclosures for unwired client preferences", async () => {

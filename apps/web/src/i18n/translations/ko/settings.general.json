@@ -103,6 +103,8 @@
   "settings.general.jump.usageLimits": "사용량 한도",
   "settings.general.jump.worktrees": "워크트리",
   "settings.general.keepAwake.description": "이 머신에서 실행 중인 작업이 있으면 유휴 절전 모드로 들어가지 않아요. 노트북 덮개를 닫으면 잠자기 모드로 들어갈 수 있어요.",
+  "settings.general.keepAwake.displayDescription": "에이전트가 작업 중이거나 원격 세션이 활성화된 동안 화면이 어두워지거나 꺼지지 않도록 유지해요. 배터리 잔량이 20% 미만이면 자동으로 해제돼요.",
+  "settings.general.keepAwake.displayTitle": "작업 중 화면 켜짐 유지",
   "settings.general.keepAwake.unsupported": "이 머신은 절전 방지를 지원하지 않아요.",
   "settings.general.reading.animationCustom": "사용자 지정 ({ms}ms)",
   "settings.general.reading.animationDescription": "오른쪽 패널과 서랍을 열고 닫을 때 슬라이드 전환 시간이에요. 동작 줄이기 설정을 따라요.",

@@ -56,6 +56,8 @@
   "settings.search.interfaceFont.title": "Schriftart der Benutzeroberfläche",
   "settings.search.keepAwake.description": "Ruhezustand während aktiver Läufe auf dieser Maschine verhindern.",
   "settings.search.keepAwake.title": "Wach halten, während Agenten arbeiten",
+  "settings.search.keepAwakeDisplay.description": "Hält den Bildschirm wach, während Agenten arbeiten oder eine Remotesitzung aktiv ist.",
+  "settings.search.keepAwakeDisplay.title": "Bildschirm bei Aktivität wach halten",
   "settings.search.language.description": "Anzeigesprache für Menüs, Beschriftungen und Datumsangaben.",
   "settings.search.language.title": "Sprache",
   "settings.search.mathRendering.description": "LaTeX-Formeln in Chat-Nachrichten mit KaTeX darstellen.",

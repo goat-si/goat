@@ -103,6 +103,8 @@
   "settings.general.jump.usageLimits": "Usage limits",
   "settings.general.jump.worktrees": "Worktrees",
   "settings.general.keepAwake.description": "Prevent idle sleep during active runs on this machine. Closing a laptop lid can still put it to sleep.",
+  "settings.general.keepAwake.displayDescription": "Also keep the screen from dimming or sleeping while agents work or a remote session is active. Automatically releases on battery below 20%.",
+  "settings.general.keepAwake.displayTitle": "Keep display awake while active",
   "settings.general.keepAwake.unsupported": "This machine can't keep itself awake.",
   "settings.general.reading.animationCustom": "Custom ({ms} ms)",
   "settings.general.reading.animationDescription": "Slide transition duration when opening or closing right panels and drawers. Respects reduced motion.",

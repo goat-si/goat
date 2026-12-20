@@ -127,6 +127,28 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
         />}
       />
       <SettingsRow
+        id="keep-awake-display"
+        title={webT("settings.general.keepAwake.displayTitle")}
+        description={webT("settings.general.keepAwake.displayDescription")}
+        status={
+          !host.isRemoteScope && keepAwakeSupported === false
+            ? webT("settings.general.keepAwake.unsupported")
+            : host.errors.keepAwakeDisplay ??
+              (host.status === "unavailable" ? host.unavailableReason ?? undefined : undefined)
+        }
+        control={<Switch
+          aria-label={webT("settings.general.keepAwake.displayTitle")}
+          checked={host.settings.keepAwakeDisplay === true}
+          disabled={
+            (!host.isRemoteScope && !keepAwakeSupported) ||
+            !host.settings.keepAwakeWhileAgentsWork ||
+            host.status !== "live" ||
+            host.saving.keepAwakeDisplay
+          }
+          onCheckedChange={(checked) => void host.save("keepAwakeDisplay", { keepAwakeDisplay: Boolean(checked) })}
+        />}
+      />
+      <SettingsRow
         id="final-confirm"
         title={webT("settings.general.finalConfirm.title")}
         description={webT("settings.general.finalConfirm.description")}

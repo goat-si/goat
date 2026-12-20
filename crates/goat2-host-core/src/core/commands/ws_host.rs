@@ -470,6 +470,10 @@ impl WsHost for Host {
         }
     }
 
+    fn acquire_remote_keep_awake_lease(&self) -> Option<goat2_host_kit::keep_awake::ActivityLease> {
+        self.keep_awake_activity_leases().acquire_default()
+    }
+
     fn update_presence(
         &self,
         conn_id: u64,

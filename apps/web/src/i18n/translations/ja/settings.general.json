@@ -103,6 +103,8 @@
   "settings.general.jump.usageLimits": "使用量の上限",
   "settings.general.jump.worktrees": "ワークツリー",
   "settings.general.keepAwake.description": "このマシンで、実行中はアイドルスリープを防止します。ノートパソコンの蓋を閉じると、スリープする場合があります。",
+  "settings.general.keepAwake.displayDescription": "エージェントの実行中やリモートセッションがアクティブな間、画面の暗転やスリープも防ぎます。バッテリー駆動で残量20%未満になると自動的に解除されます。",
+  "settings.general.keepAwake.displayTitle": "アクティブ中はディスプレイのスリープも防ぐ",
   "settings.general.keepAwake.unsupported": "このマシンはスリープを防止できません。",
   "settings.general.reading.animationCustom": "カスタム（{ms} ms）",
   "settings.general.reading.animationDescription": "右パネルやドロワーを開閉するときのスライド遷移の長さです。視差効果の軽減設定に従います。",

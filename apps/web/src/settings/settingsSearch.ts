@@ -176,6 +176,17 @@ export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry>
     keywords: ["sleep", "inhibit", "caffeinate", "idle", "power", "battery", "lid"],
   }),
   defineSettingsSearchEntry({
+    id: "general-keep-awake-display",
+    titleKey: "settings.search.keepAwakeDisplay.title",
+    descriptionKey: "settings.search.keepAwakeDisplay.description",
+    sectionKey: "settings.group.general",
+    path: "/settings/general",
+    pageLabelKey: "settings.section.general",
+    targetId: "keep-awake-display",
+    scope: "host",
+    keywords: ["display", "screen", "dim", "monitor", "awake", "battery"],
+  }),
+  defineSettingsSearchEntry({
     id: "general-final-confirm",
     titleKey: "settings.general.finalConfirm.title",
     descriptionKey: "settings.general.finalConfirm.description",

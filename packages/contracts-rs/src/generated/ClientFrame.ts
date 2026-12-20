@@ -328,6 +328,11 @@ autoResumeLimitedThreads?: boolean,
  */
 keepAwakeWhileAgentsWork?: boolean,
 /**
+ * Sets [crate::HostSettings::keep_awake_display]. Absent leaves it; null is invalid.
+ * A person's setting: this frame is the only way to change it.
+ */
+keepAwakeDisplay?: boolean,
+/**
  * Sets [crate::HostSettings::lan_connections] (docs/design/pen-lan-off.md). Absent leaves it; null is
  * invalid. A person's setting: this frame is the only way to change it.
  */

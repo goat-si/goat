@@ -56,6 +56,8 @@
   "settings.search.interfaceFont.title": "Шрифт интерфейса",
   "settings.search.keepAwake.description": "Не давать компьютеру засыпать в простое во время активных запусков.",
   "settings.search.keepAwake.title": "Не засыпать, пока работают агенты",
+  "settings.search.keepAwakeDisplay.description": "Не даёт экрану засыпать, пока работают агенты или активна удалённая сессия.",
+  "settings.search.keepAwakeDisplay.title": "Не выключать экран во время активности",
   "settings.search.language.description": "Язык меню, подписей и дат.",
   "settings.search.language.title": "Язык",
   "settings.search.mathRendering.description": "Отображает математические выражения LaTeX в сообщениях чата с помощью KaTeX.",

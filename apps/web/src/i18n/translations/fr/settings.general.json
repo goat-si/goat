@@ -103,6 +103,8 @@
   "settings.general.jump.usageLimits": "Limites d’utilisation",
   "settings.general.jump.worktrees": "Arbres de travail",
   "settings.general.keepAwake.description": "Empêche la mise en veille en cas d’inactivité pendant les exécutions en cours sur cette machine. Fermer le capot d’un ordinateur portable peut quand même le mettre en veille.",
+  "settings.general.keepAwake.displayDescription": "Empêche également l’écran de s’assombrir ou de se mettre en veille pendant que les agents travaillent ou qu’une session distante est active. Se relâche automatiquement sur batterie sous 20 %.",
+  "settings.general.keepAwake.displayTitle": "Garder l’écran allumé pendant l’activité",
   "settings.general.keepAwake.unsupported": "Cette machine ne peut pas rester active d’elle-même.",
   "settings.general.reading.animationCustom": "Personnalisée ({ms} ms)",
   "settings.general.reading.animationDescription": "Durée de la transition de glissement à l’ouverture ou à la fermeture des panneaux et tiroirs de droite. Respecte la préférence de réduction des animations.",
