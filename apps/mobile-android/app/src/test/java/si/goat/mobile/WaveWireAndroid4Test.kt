@@ -534,13 +534,13 @@ class WaveWireAndroid4Test {
                                                 kind = RustMarkdownLinkKind.AUTOLINK,
                                                 href = "https://goat.si/docs",
                                                 title = null,
-                                                isBlocked = false,
+                                                blockedReason = null,
                                             ),
                                             RustMarkdownLink(
                                                 kind = RustMarkdownLinkKind.INLINE,
                                                 href = "javascript:alert(1)",
                                                 title = null,
-                                                isBlocked = true,
+                                                blockedReason = "DANGEROUS_SCHEME",
                                             ),
                                         ),
                                         mathRanges = listOf(
@@ -665,6 +665,387 @@ class WaveWireAndroid4Test {
         // Second call hits LRU cache
         assertEquals(cached, ThreadMarkdownBlockCache.getOrParse("```kotlin\nval x = 1"))
         assertEquals(1L, ThreadMarkdownBlockCache.parseCount)
+    }
+
+    // -------------------------------------------------------------------------
+    // C-Gate Regression Tests (P1-1..P1-6, P2-1..P2-3, P3-1..P3-4)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun cgate_p1_1_malformedFocusHexFallsBackToOpaqueAccentNotTransparent() {
+        GoatThemePaletteBridge.setRuntimeOverrideForTests(
+            normalizeId = { GoatThemePaletteId.IRIS },
+            resolvePalette = { _, isDark ->
+                GoatThemePaletteBridge.fallbackRustPalette(GoatThemePaletteId.IRIS, isDark)
+                    .copy(accent = "#C1AFFF", focus = "")
+            },
+        )
+        GoatThemePalettes.resetCacheForTests()
+
+        val tokens = GoatThemePalettes.tokensFor(GoatThemePaletteId.IRIS, darkTheme = true)
+        assertEquals(Color(0xFFC1AFFF), tokens.focus)
+        assertEquals(Color(0xFFC1AFFF), tokens.link)
+    }
+
+    @Test
+    fun cgate_p1_2_and_p1_4_blockquoteContinuationsTaskItemsSetextHeadingsAndNestedCodeBlocks() {
+        val md = "Title **bold**\n=====\n\n> **quoted**\n> line\n> ```kt\n> val x = 1\n> ```\n\n- [x] **buy** milk\n  more\n  ```sh\n  ls\n  ```\n\n<details open>\n<summary>Fold</summary>\n\nInner body\n</details>"
+        val headingStart = md.indexOf("Title")
+        val headingEnd = md.indexOf("\n\n>")
+        val quoteParaStart = md.indexOf("**quoted**")
+        val quoteParaEnd = md.indexOf("\n> ```kt")
+        val taskParaStart = md.indexOf("[x]")
+        val taskParaEnd = md.indexOf("\n  ```sh")
+        val detailsStart = md.indexOf("<details")
+        val detailsEnd = md.length
+
+        RustRichMarkdownBridge.setRuntimeParserOverrideForTests { _, _ ->
+            RustRichMarkdownDocument(
+                blocks = listOf(
+                    RustRichMarkdownBlock(
+                        id = 1L,
+                        span = RustMarkdownSpan(0, 0, headingStart.toLong(), headingEnd.toLong()),
+                        nodes = listOf(
+                            RustRichMarkdownBlockNode(
+                                parent = null,
+                                depth = 0,
+                                span = RustMarkdownSpan(0, 0, headingStart.toLong(), headingEnd.toLong()),
+                                kind = RustRichMarkdownNodeKind.Heading(
+                                    level = 1,
+                                    setext = true,
+                                    text = RustRichMarkdownText(
+                                        text = "Title bold",
+                                        runs = listOf(
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, displayUtf16Start = 0, displayUtf16End = 6),
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, RustRichMarkdownBridge.STYLE_STRONG, displayUtf16Start = 6, displayUtf16End = 10),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                    RustRichMarkdownBlock(
+                        id = 2L,
+                        span = RustMarkdownSpan(0, 0, quoteParaStart.toLong(), quoteParaEnd.toLong()),
+                        nodes = listOf(
+                            RustRichMarkdownBlockNode(
+                                parent = null,
+                                depth = 0,
+                                span = RustMarkdownSpan(0, 0, quoteParaStart.toLong(), quoteParaEnd.toLong()),
+                                kind = RustRichMarkdownNodeKind.BlockQuote(alert = null),
+                            ),
+                            RustRichMarkdownBlockNode(
+                                parent = 0,
+                                depth = 1,
+                                span = RustMarkdownSpan(0, 0, quoteParaStart.toLong(), quoteParaEnd.toLong()),
+                                kind = RustRichMarkdownNodeKind.Paragraph(
+                                    text = RustRichMarkdownText(
+                                        text = "quoted line",
+                                        runs = listOf(
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, RustRichMarkdownBridge.STYLE_STRONG, displayUtf16Start = 0, displayUtf16End = 6),
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.SOFT_BREAK),
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, displayUtf16Start = 7, displayUtf16End = 11),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                            RustRichMarkdownBlockNode(
+                                parent = 0,
+                                depth = 1,
+                                span = RustMarkdownSpan(),
+                                kind = RustRichMarkdownNodeKind.CodeBlock(true, true, "kt", "kt", "val x = 1"),
+                            ),
+                        ),
+                    ),
+                    RustRichMarkdownBlock(
+                        id = 3L,
+                        span = RustMarkdownSpan(0, 0, taskParaStart.toLong(), taskParaEnd.toLong()),
+                        nodes = listOf(
+                            RustRichMarkdownBlockNode(
+                                parent = null,
+                                depth = 0,
+                                span = RustMarkdownSpan(0, 0, taskParaStart.toLong(), taskParaEnd.toLong()),
+                                kind = RustRichMarkdownNodeKind.ListBlock(false, 1, true, "-"),
+                            ),
+                            RustRichMarkdownBlockNode(
+                                parent = 0,
+                                depth = 1,
+                                span = RustMarkdownSpan(0, 0, taskParaStart.toLong(), taskParaEnd.toLong()),
+                                kind = RustRichMarkdownNodeKind.ListItem(checked = true),
+                            ),
+                            RustRichMarkdownBlockNode(
+                                parent = 1,
+                                depth = 2,
+                                span = RustMarkdownSpan(0, 0, taskParaStart.toLong(), taskParaEnd.toLong()),
+                                kind = RustRichMarkdownNodeKind.Paragraph(
+                                    text = RustRichMarkdownText(
+                                        text = "buy milk more",
+                                        runs = listOf(
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, RustRichMarkdownBridge.STYLE_STRONG, displayUtf16Start = 0, displayUtf16End = 3),
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, displayUtf16Start = 3, displayUtf16End = 13),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                            RustRichMarkdownBlockNode(
+                                parent = 1,
+                                depth = 2,
+                                span = RustMarkdownSpan(),
+                                kind = RustRichMarkdownNodeKind.CodeBlock(true, true, "sh", "sh", "ls"),
+                            ),
+                        ),
+                    ),
+                    RustRichMarkdownBlock(
+                        id = 4L,
+                        span = RustMarkdownSpan(0, 0, detailsStart.toLong(), detailsEnd.toLong()),
+                        nodes = listOf(
+                            RustRichMarkdownBlockNode(
+                                parent = null,
+                                depth = 0,
+                                span = RustMarkdownSpan(0, 0, detailsStart.toLong(), detailsEnd.toLong()),
+                                kind = RustRichMarkdownNodeKind.Details("Fold", plainRustText("Fold"), open = true, closed = true),
+                            ),
+                            RustRichMarkdownBlockNode(
+                                parent = 0,
+                                depth = 1,
+                                span = RustMarkdownSpan(),
+                                kind = RustRichMarkdownNodeKind.Paragraph(plainRustText("Inner body")),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
+
+        val blocks = parseRichBlocks(md)
+        assertEquals("Title **bold**", (blocks[0] as RichBlock.Heading).text)
+
+        val quote = blocks[1] as RichBlock.Quote
+        assertFalse("BlockQuote must strip continuation '> ' markers", quote.text.contains("\n> "))
+        assertTrue("BlockQuote must preserve nested CodeBlock", quote.text.contains("val x = 1"))
+
+        val list = blocks[2] as RichBlock.ListBlock
+        val item = list.items.single()
+        assertTrue("Task item must not duplicate [x] prefix: $item", item.startsWith("[x] **buy** milk\nmore"))
+        assertFalse("Task item must not duplicate [x] prefix: $item", item.startsWith("[x] [x]"))
+        assertTrue("Task item must preserve nested CodeBlock", item.contains("```sh\nls\n```"))
+
+        val details = blocks[3] as RichBlock.Details
+        assertFalse("Details.body must strip outer <details> tags: ${details.body}", details.body.contains("<details"))
+        assertFalse("Details.body must strip <summary> tags: ${details.body}", details.body.contains("<summary"))
+        assertEquals("Inner body", details.body.trim())
+    }
+
+    @Test
+    fun cgate_p1_3_and_p1_5_appDeepLinksMultiRunThreadChipsAndSoftBreakContiguity() {
+        val colors = InlineMarkdownColors(Color.Blue, Color.Black, Color.LightGray)
+        val display = "bold thread goat-thread://v1/t9 app line1line2 bad"
+
+        RustRichMarkdownBridge.setRuntimeParserOverrideForTests { _, _ ->
+            RustRichMarkdownDocument(
+                blocks = listOf(
+                    RustRichMarkdownBlock(
+                        id = 1L,
+                        span = RustMarkdownSpan(0, 0, 0, display.length.toLong()),
+                        nodes = listOf(
+                            RustRichMarkdownBlockNode(
+                                parent = null,
+                                depth = 0,
+                                span = RustMarkdownSpan(0, 0, 0, display.length.toLong()),
+                                kind = RustRichMarkdownNodeKind.Paragraph(
+                                    text = RustRichMarkdownText(
+                                        text = display,
+                                        runs = listOf(
+                                            // Multi-run thread chip `[**bold** thread](goat-thread://v1/t1)`
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, RustRichMarkdownBridge.STYLE_STRONG, linkIndex = 0, displayUtf16Start = 0, displayUtf16End = 4),
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, linkIndex = 0, displayUtf16Start = 4, displayUtf16End = 11),
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, displayUtf16Start = 11, displayUtf16End = 12),
+                                            // Bare thread autolink `goat-thread://v1/t9` -> label must be `t9`
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, linkIndex = 1, displayUtf16Start = 12, displayUtf16End = 31),
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, displayUtf16Start = 31, displayUtf16End = 32),
+                                            // App deep link `goat2://threads/env-1/t2` (Rust returns UNSUPPORTED_SCHEME)
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, linkIndex = 2, displayUtf16Start = 32, displayUtf16End = 35),
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, displayUtf16Start = 35, displayUtf16End = 36),
+                                            // Multi-line web link across SOFT_BREAK
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, linkIndex = 3, displayUtf16Start = 36, displayUtf16End = 41),
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.SOFT_BREAK, 0, linkIndex = 3),
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, linkIndex = 3, displayUtf16Start = 41, displayUtf16End = 46),
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, displayUtf16Start = 46, displayUtf16End = 47),
+                                            // Dangerous scheme stays blocked even when canOpenAppLink = { true }
+                                            RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, 0, linkIndex = 4, displayUtf16Start = 47, displayUtf16End = 50),
+                                        ),
+                                        links = listOf(
+                                            RustMarkdownLink(RustMarkdownLinkKind.INLINE, "goat-thread://v1/t1"),
+                                            RustMarkdownLink(RustMarkdownLinkKind.AUTOLINK, "goat-thread://v1/t9"),
+                                            RustMarkdownLink(RustMarkdownLinkKind.INLINE, "goat2://threads/env-1/t2", blockedReason = "UNSUPPORTED_SCHEME"),
+                                            RustMarkdownLink(RustMarkdownLinkKind.INLINE, "https://goat.si/multi"),
+                                            RustMarkdownLink(RustMarkdownLinkKind.INLINE, "javascript:alert(1)", blockedReason = "DANGEROUS_SCHEME"),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
+
+        val annotated = inlineMarkdown(
+            text = "ignored-by-override",
+            colors = colors,
+            canOpenAppLink = { true },
+            canOpenThreadLink = { true },
+        )
+        val chips = annotated.getStringAnnotations(THREAD_CHIP_TAG, 0, annotated.length).map { it.item }
+        assertEquals(listOf("bold thread", "t9"), chips)
+
+        val links = annotated.getStringAnnotations(LINK_TAG, 0, annotated.length).map { it.item }
+        assertEquals(
+            listOf(
+                "goat-thread://v1/t1",
+                "goat-thread://v1/t9",
+                "goat2://threads/env-1/t2",
+                "https://goat.si/multi",
+            ),
+            links,
+        )
+        assertTrue("Multi-line link must preserve newline across SOFT_BREAK", annotated.text.contains("line1\nline2"))
+    }
+
+    @Test
+    fun cgate_p1_6_streamingSessionRecoversWithoutDroppingChunkAfterError() {
+        var failSecondChunk = true
+        val received = StringBuilder()
+
+        RustRichMarkdownBridge.setStreamingSessionFactoryOverrideForTests {
+            object : RustStreamingMarkdownSession {
+                override fun appendDelta(chunk: String) {
+                    if (failSecondChunk && chunk == " chunk2") {
+                        failSecondChunk = false
+                        throw IllegalStateException("simulated FFI revision error")
+                    }
+                    received.append(chunk)
+                }
+
+                override fun reset(fullText: String) {
+                    received.clear()
+                    received.append(fullText)
+                }
+
+                override fun richSnapshot(options: RustRichMarkdownOptions): RustRichMarkdownDocument {
+                    val s = received.toString()
+                    return RustRichMarkdownDocument(
+                        listOf(
+                            RustRichMarkdownBlock(
+                                1L,
+                                RustMarkdownSpan(0, s.length.toLong(), 0, s.length.toLong()),
+                                listOf(
+                                    RustRichMarkdownBlockNode(
+                                        null,
+                                        0,
+                                        RustMarkdownSpan(0, s.length.toLong(), 0, s.length.toLong()),
+                                        RustRichMarkdownNodeKind.Paragraph(plainRustText(s)),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    )
+                }
+
+                override fun close() = Unit
+            }
+        }
+
+        val parser = StreamingRichMarkdownParser()
+        assertEquals(listOf(RichBlock.Paragraph("chunk1", 0)), parser.update("chunk1").blocks)
+        // Chunk 2 fails in Rust and falls back to Kotlin; rustSessionMarkdown stays "chunk1"
+        assertEquals(listOf(RichBlock.Paragraph("chunk1 chunk2", 0)), parser.update("chunk1 chunk2").blocks)
+        // Chunk 3 sends delta " chunk2 chunk3" against rustSessionMarkdown ("chunk1") — zero dropped chunks!
+        assertEquals(listOf(RichBlock.Paragraph("chunk1 chunk2 chunk3", 0)), parser.update("chunk1 chunk2 chunk3").blocks)
+        assertEquals("chunk1 chunk2 chunk3", received.toString())
+    }
+
+    @Suppress("unused")
+    data class FakeFfiSpan(val byteStart: ULong, val byteEnd: ULong, val utf16Start: ULong, val utf16End: ULong)
+    @Suppress("unused")
+    enum class FakeFfiBlockedReason { DANGEROUS_SCHEME, UNSUPPORTED_SCHEME, EMPTY }
+    @Suppress("unused")
+    sealed class FakeFfiLinkTarget {
+        data class Blocked(val reason: FakeFfiBlockedReason) : FakeFfiLinkTarget()
+    }
+    @Suppress("unused")
+    data class FakeFfiLink(val kind: String, val href: String, val title: String?, val target: FakeFfiLinkTarget)
+    @Suppress("unused")
+    data class FakeFfiRun(
+        val kind: String,
+        val style: UByte,
+        val linkIndex: UInt?,
+        val imageIndex: UInt?,
+        val mathIndex: UInt?,
+        val display: FakeFfiSpan,
+    )
+    @Suppress("unused")
+    data class FakeFfiText(
+        val text: String,
+        val runs: List<FakeFfiRun>,
+        val links: List<FakeFfiLink>,
+        val mathRanges: List<Any>,
+    )
+    @Suppress("unused")
+    sealed class FakeFfiNodeKind {
+        data class Heading(val level: UByte, val setext: Boolean, val text: FakeFfiText) : FakeFfiNodeKind()
+    }
+    @Suppress("unused")
+    data class FakeFfiNode(val parent: UInt?, val depth: UInt, val span: FakeFfiSpan, val kind: FakeFfiNodeKind)
+    @Suppress("unused")
+    data class FakeFfiBlock(val id: ULong, val span: FakeFfiSpan, val nodes: List<FakeFfiNode>)
+    @Suppress("unused")
+    data class FakeFfiDocument(val blocks: List<FakeFfiBlock>)
+
+    @Test
+    fun cgate_p3_4_uniffiReflectionUnboxesUnsignedTypesAndBlockedReasonAccurately() {
+        val span = FakeFfiSpan(0uL, 5uL, 0uL, 5uL)
+        val fakeDoc = FakeFfiDocument(
+            blocks = listOf(
+                FakeFfiBlock(
+                    id = 7uL,
+                    span = span,
+                    nodes = listOf(
+                        FakeFfiNode(
+                            parent = null,
+                            depth = 0u,
+                            span = span,
+                            kind = FakeFfiNodeKind.Heading(
+                                level = 2u.toUByte(),
+                                setext = false,
+                                text = FakeFfiText(
+                                    text = "hello",
+                                    runs = listOf(
+                                        FakeFfiRun("TEXT", 1u.toUByte(), 0u, null, null, span),
+                                    ),
+                                    links = listOf(
+                                        FakeFfiLink(
+                                            kind = "INLINE",
+                                            href = "goat2://threads/env-1/t1",
+                                            title = null,
+                                            target = FakeFfiLinkTarget.Blocked(FakeFfiBlockedReason.UNSUPPORTED_SCHEME),
+                                        ),
+                                    ),
+                                    mathRanges = emptyList(),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val mapped = RustRichMarkdownBridge.readFfiDocument(fakeDoc)
+        assertEquals(7L, mapped.blocks.single().id)
+        val heading = mapped.blocks.single().nodes.single().kind as RustRichMarkdownNodeKind.Heading
+        assertEquals(2, heading.level)
+        assertEquals(1, heading.text.runs.single().styleMask)
+        assertEquals("UNSUPPORTED_SCHEME", heading.text.links.single().blockedReason)
     }
 
     private fun plainRustText(value: String): RustRichMarkdownText = RustRichMarkdownText(

@@ -163,6 +163,7 @@ internal class StreamingRichMarkdownParser(
     private var lastDocument: ParsedRichDocument = ParsedRichDocument(emptyList(), emptyList())
     private var rustSession: RustStreamingMarkdownSession? = null
     private var rustSessionAttempted: Boolean = false
+    private var rustSessionMarkdown: String = ""
 
     internal var totalParsedCharsForTests: Long = 0L
         private set
@@ -179,14 +180,15 @@ internal class StreamingRichMarkdownParser(
             val session = acquireRustSession()
             if (session != null) {
                 val updated = runCatching {
-                    if (markdown.startsWith(lastMarkdown)) {
-                        val delta = markdown.substring(lastMarkdown.length)
+                    if (markdown.startsWith(rustSessionMarkdown)) {
+                        val delta = markdown.substring(rustSessionMarkdown.length)
                         totalParsedCharsForTests += delta.length
                         session.appendDelta(delta)
                     } else {
                         totalParsedCharsForTests += markdown.length
                         session.reset(markdown)
                     }
+                    rustSessionMarkdown = markdown
                     val rustDoc = session.richSnapshot(RustRichMarkdownOptions())
                     val budgeted = collectBudgetedGenUiOffsets(markdown, streaming = true, genUiBudget = initialBudget)
                     val blocks = RustRichMarkdownBridge.projectToRichBlocks(
@@ -269,6 +271,7 @@ internal class StreamingRichMarkdownParser(
         rustSession?.close()
         rustSession = null
         rustSessionAttempted = false
+        rustSessionMarkdown = ""
     }
 
     private fun acquireRustSession(): RustStreamingMarkdownSession? {
@@ -281,6 +284,7 @@ internal class StreamingRichMarkdownParser(
 
     private fun reset() {
         rustSession?.let { runCatching { it.reset("") } }
+        rustSessionMarkdown = ""
         lastMarkdown = ""
         frozenLength = 0
         frozenBlocks.clear()

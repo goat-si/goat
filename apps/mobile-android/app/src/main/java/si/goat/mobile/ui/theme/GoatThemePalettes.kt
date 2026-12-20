@@ -184,7 +184,7 @@ internal object GoatThemePaletteBridge {
         else -> GoatThemePaletteId.STOCK
     }
 
-    private fun readRustPalette(raw: Any, isDark: Boolean): RustMobileThemePaletteTokens =
+    internal fun readRustPalette(raw: Any, isDark: Boolean): RustMobileThemePaletteTokens =
         RustMobileThemePaletteTokens(
             id = UniFFIReflectionSupport.readString(raw, "id", "goat-code"),
             label = UniFFIReflectionSupport.readString(raw, "label", "GOAT"),
@@ -407,34 +407,34 @@ object GoatThemePalettes {
     }
 
     private fun mapRustTokens(rust: RustMobileThemePaletteTokens): GoatColorTokens {
-        val border = parseHexColor(rust.border, if (rust.isDark) 0xFF2D3038 else 0xFFDCDFE5)
+        val border = parseHexColor(rust.border, if (rust.isDark) Color(0xFF2D3038) else Color(0xFFDCDFE5))
         val divider = border.copy(alpha = 0.7f)
-        val surface = parseHexColor(rust.surface, if (rust.isDark) 0xFF24262C else 0xFFEFF1F5)
-        val surfaceRaised = parseHexColor(rust.surfaceRaised, if (rust.isDark) 0xFF2B2E35 else 0xFFFDFDFE)
-        val canvas = parseHexColor(rust.canvas, if (rust.isDark) 0xFF16171A else 0xFFFBFCFD)
-        val recessedTray = parseHexColor(rust.recessedTray, if (rust.isDark) 0xFF23262D else 0xFFE0E4EB)
-        val accent = parseHexColor(rust.accent, if (rust.isDark) 0xFF83C1FF else 0xFF115EA6)
-        val focus = parseHexColor(rust.focus, accent.value.toLong())
-        val warning = parseHexColor(rust.warning, if (rust.isDark) 0xFFFCD34D else 0xFF9A4708)
-        val warningSurface = parseHexColor(rust.warningSurface, if (rust.isDark) 0xFF382C16 else 0xFFFBF3E6)
-        val danger = parseHexColor(rust.error, if (rust.isDark) 0xFFFF7B86 else 0xFFB51D2B)
-        val dangerSurface = parseHexColor(rust.errorSurface, if (rust.isDark) 0xFF3A1E22 else 0xFFFBECEF)
-        val primary = parseHexColor(rust.primary, if (rust.isDark) 0xFFF1F2F5 else 0xFF15171B)
-        val onPrimary = parseHexColor(rust.primaryForeground, if (rust.isDark) 0xFF15171B else 0xFFFFFFFF)
-        val fg = parseHexColor(rust.foreground, if (rust.isDark) 0xFFF1F2F5 else 0xFF15171B)
-        val fgMuted = parseHexColor(rust.foregroundMuted, if (rust.isDark) 0xFFBCC2CF else 0xFF363E49)
-        val fgTertiary = parseHexColor(rust.foregroundTertiary, if (rust.isDark) 0xFF9BA3B3 else 0xFF555E6B)
-        val statusOnline = parseHexColor(rust.statusOnline, if (rust.isDark) 0xFF6EE7B7 else 0xFF0F6D43)
-        val prOpen = parseHexColor(rust.prOpen, if (rust.isDark) 0xFF6EE7B7 else 0xFF0F6D43)
-        val prOpenSurface = parseHexColor(rust.prOpenSurface, if (rust.isDark) 0xFF132A22 else 0xFFE9F5EF)
+        val surface = parseHexColor(rust.surface, if (rust.isDark) Color(0xFF24262C) else Color(0xFFEFF1F5))
+        val surfaceRaised = parseHexColor(rust.surfaceRaised, if (rust.isDark) Color(0xFF2B2E35) else Color(0xFFFDFDFE))
+        val canvas = parseHexColor(rust.canvas, if (rust.isDark) Color(0xFF16171A) else Color(0xFFFBFCFD))
+        val recessedTray = parseHexColor(rust.recessedTray, if (rust.isDark) Color(0xFF23262D) else Color(0xFFE0E4EB))
+        val accent = parseHexColor(rust.accent, if (rust.isDark) Color(0xFF83C1FF) else Color(0xFF115EA6))
+        val focus = parseHexColor(rust.focus, accent)
+        val warning = parseHexColor(rust.warning, if (rust.isDark) Color(0xFFFCD34D) else Color(0xFF9A4708))
+        val warningSurface = parseHexColor(rust.warningSurface, if (rust.isDark) Color(0xFF382C16) else Color(0xFFFBF3E6))
+        val danger = parseHexColor(rust.error, if (rust.isDark) Color(0xFFFF7B86) else Color(0xFFB51D2B))
+        val dangerSurface = parseHexColor(rust.errorSurface, if (rust.isDark) Color(0xFF3A1E22) else Color(0xFFFBECEF))
+        val primary = parseHexColor(rust.primary, if (rust.isDark) Color(0xFFF1F2F5) else Color(0xFF15171B))
+        val onPrimary = parseHexColor(rust.primaryForeground, if (rust.isDark) Color(0xFF15171B) else Color(0xFFFFFFFF))
+        val fg = parseHexColor(rust.foreground, if (rust.isDark) Color(0xFFF1F2F5) else Color(0xFF15171B))
+        val fgMuted = parseHexColor(rust.foregroundMuted, if (rust.isDark) Color(0xFFBCC2CF) else Color(0xFF363E49))
+        val fgTertiary = parseHexColor(rust.foregroundTertiary, if (rust.isDark) Color(0xFF9BA3B3) else Color(0xFF555E6B))
+        val statusOnline = parseHexColor(rust.statusOnline, if (rust.isDark) Color(0xFF6EE7B7) else Color(0xFF0F6D43))
+        val prOpen = parseHexColor(rust.prOpen, if (rust.isDark) Color(0xFF6EE7B7) else Color(0xFF0F6D43))
+        val prOpenSurface = parseHexColor(rust.prOpenSurface, if (rust.isDark) Color(0xFF132A22) else Color(0xFFE9F5EF))
 
         // Dark stepping: screen (canvas) < card (surface) < groupedCard (surfaceRaised).
         // Light porcelain stepping (P0-16): card (surfaceRaised) > screen (surface, >= 1.08:1 contrast)
-        // > groupedCard (40% recessed step toward recessedTray), keeping all 6 palettes distinct.
+        // > groupedCard (42% recessed step toward recessedTray), keeping all 6 palettes distinct.
         val screenColor = if (rust.isDark) canvas else surface
-        val cardColor = parseHexColor(rust.card, if (rust.isDark) 0xFF24262C else 0xFFFDFDFE)
+        val cardColor = parseHexColor(rust.card, if (rust.isDark) Color(0xFF24262C) else Color(0xFFFDFDFE))
         val groupedCardColor = if (rust.isDark) {
-            parseHexColor(rust.groupedCard, 0xFF2B2E35)
+            parseHexColor(rust.groupedCard, Color(0xFF2B2E35))
         } else {
             lerp(surface, recessedTray, 0.42f)
         }
@@ -447,7 +447,7 @@ object GoatThemePalettes {
             groupedCard = groupedCardColor,
             border = border,
             divider = divider,
-            navSurface = parseHexColor(rust.sidebar, if (rust.isDark) 0xFF101013 else 0xFFF6F6F8),
+            navSurface = parseHexColor(rust.sidebar, if (rust.isDark) Color(0xFF101013) else Color(0xFFF6F6F8)),
             navSelectedIndicator = recessedTray,
             foreground = fg,
             foregroundMuted = fgMuted,
@@ -474,29 +474,29 @@ object GoatThemePalettes {
             dangerBorder = danger.copy(alpha = 0.32f),
             prOpen = prOpen,
             prOpenSurface = prOpenSurface,
-            prClosed = parseHexColor(rust.prClosed, if (rust.isDark) 0xFFFF7B86 else 0xFFB51D2B),
-            prClosedSurface = parseHexColor(rust.prClosedSurface, if (rust.isDark) 0xFF3A1E22 else 0xFFFBECEF),
-            prMerged = parseHexColor(rust.prMerged, if (rust.isDark) 0xFFC1AFFF else 0xFF6242A6),
-            prMergedSurface = parseHexColor(rust.prMergedSurface, if (rust.isDark) 0xFF261F38 else 0xFFF2EEF9),
-            prDraft = parseHexColor(rust.prDraft, if (rust.isDark) 0xFFBCC2CF else 0xFF555E6B),
-            prDraftSurface = parseHexColor(rust.prDraftSurface, if (rust.isDark) 0xFF282C34 else 0xFFEFF1F5),
+            prClosed = parseHexColor(rust.prClosed, if (rust.isDark) Color(0xFFFF7B86) else Color(0xFFB51D2B)),
+            prClosedSurface = parseHexColor(rust.prClosedSurface, if (rust.isDark) Color(0xFF3A1E22) else Color(0xFFFBECEF)),
+            prMerged = parseHexColor(rust.prMerged, if (rust.isDark) Color(0xFFC1AFFF) else Color(0xFF6242A6)),
+            prMergedSurface = parseHexColor(rust.prMergedSurface, if (rust.isDark) Color(0xFF261F38) else Color(0xFFF2EEF9)),
+            prDraft = parseHexColor(rust.prDraft, if (rust.isDark) Color(0xFFBCC2CF) else Color(0xFF555E6B)),
+            prDraftSurface = parseHexColor(rust.prDraftSurface, if (rust.isDark) Color(0xFF282C34) else Color(0xFFEFF1F5)),
             diffAddForeground = if (rust.isDark) statusOnline else Color(0xFF047857),
             diffAddSurface = if (rust.isDark) prOpenSurface else Color(0xFFECFDF5),
             diffRemoveForeground = if (rust.isDark) danger else Color(0xFFB91C1C),
             diffRemoveSurface = if (rust.isDark) Color(0xFF30181A) else Color(0xFFFEF2F2),
             diffHunkForeground = if (rust.isDark) Color(0xFF83C1FF) else Color(0xFF0169CC),
             diffHunkSurface = if (rust.isDark) Color(0xFF192433) else Color(0xFFEFF6FF),
-            terminalCanvas = parseHexColor(rust.terminalBackground, if (rust.isDark) 0xFF101114 else 0xFFF5F6F8),
-            terminalForeground = parseHexColor(rust.terminalForeground, if (rust.isDark) 0xFFF1F2F5 else 0xFF15171B),
-            terminalMuted = parseHexColor(rust.terminalMuted, if (rust.isDark) 0xFF9BA3B3 else 0xFF555E6B),
+            terminalCanvas = parseHexColor(rust.terminalBackground, if (rust.isDark) Color(0xFF101114) else Color(0xFFF5F6F8)),
+            terminalForeground = parseHexColor(rust.terminalForeground, if (rust.isDark) Color(0xFFF1F2F5) else Color(0xFF15171B)),
+            terminalMuted = parseHexColor(rust.terminalMuted, if (rust.isDark) Color(0xFF9BA3B3) else Color(0xFF555E6B)),
         )
     }
 
-    private fun parseHexColor(raw: String, fallbackArgb: Long): Color {
+    private fun parseHexColor(raw: String, fallback: Color): Color {
         val trimmed = raw.trim()
         val hex = trimmed.removePrefix("#")
-        if (hex.length != 6) return Color(fallbackArgb)
-        val rgb = hex.toLongOrNull(16) ?: return Color(fallbackArgb)
+        if (hex.length != 6) return fallback
+        val rgb = hex.toLongOrNull(16) ?: return fallback
         return Color((0xFF000000L or rgb).toInt())
     }
 }

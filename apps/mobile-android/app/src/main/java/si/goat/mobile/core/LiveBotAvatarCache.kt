@@ -41,26 +41,26 @@ internal class LiveBotAvatarCache(
         url: String,
         fetch: suspend () -> ByteArray,
     ): ByteArray {
-        require(isValidBotAvatarPath(url)) { "Invalid bot avatar." }
-        get(environmentId, url)?.let { return it }
-        val key = cacheKey(environmentId, url)
+        val canonicalUrl = requireNotNull(validateBotAvatarPath(url)) { "Invalid bot avatar." }
+        get(environmentId, canonicalUrl)?.let { return it }
+        val key = cacheKey(environmentId, canonicalUrl)
         val mutex = synchronized(lock) { inFlightLocks.getOrPut(key) { Mutex() } }
         return try {
             mutex.withLock {
-                get(environmentId, url)?.let { return@withLock it }
+                get(environmentId, canonicalUrl)?.let { return@withLock it }
                 if (diskNamespace != null) {
                     val dKey = diskKey(key)
                     val diskHit = UnifiedMediaCache.getDisk(dKey)?.file?.let { file ->
                         runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() }
                     }
                     if (diskHit != null) {
-                        put(environmentId, url, diskHit)
+                        put(environmentId, canonicalUrl, diskHit)
                         return@withLock diskHit
                     }
                 }
                 val fetched = fetch()
                 if (fetched.isNotEmpty()) {
-                    put(environmentId, url, fetched)
+                    put(environmentId, canonicalUrl, fetched)
                     if (diskNamespace != null) {
                         val dKey = diskKey(key)
                         UnifiedMediaCache.putDiskBytes(dKey, fetched)

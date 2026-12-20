@@ -131,10 +131,10 @@ internal fun GoatBotFaceMark(
 ) {
     val colors = GoatTheme.colors
     val targetPx = with(LocalDensity.current) { size.roundToPx().coerceIn(64, 256) }
-    val cacheKey = remember(avatarImageUrl, loadAvatarImage, targetPx) {
-        val url = avatarImageUrl?.takeIf { it.isNotBlank() }
-        if (url != null && loadAvatarImage != null) {
-            "${System.identityHashCode(loadAvatarImage)}:${botAvatarBitmapCacheKey(null, url, targetPx)}"
+    val validAvatarUrl = remember(avatarImageUrl) { avatarImageUrl?.let(::validateBotAvatarPath) }
+    val cacheKey = remember(validAvatarUrl, loadAvatarImage, targetPx) {
+        if (validAvatarUrl != null && loadAvatarImage != null) {
+            "${System.identityHashCode(loadAvatarImage)}:${botAvatarBitmapCacheKey(null, validAvatarUrl, targetPx)}"
         } else null
     }
     val cached = remember(cacheKey) {
@@ -143,7 +143,7 @@ internal fun GoatBotFaceMark(
     val photo by produceState<ImageBitmap?>(cached, cacheKey, targetPx) {
         if (cached != null) { value = cached; return@produceState }
         value = null
-        val url = avatarImageUrl?.takeIf { it.isNotBlank() } ?: return@produceState
+        val url = validAvatarUrl ?: return@produceState
         val loader = loadAvatarImage ?: return@produceState
         val key = cacheKey ?: return@produceState
         value = withContext(Dispatchers.IO) {

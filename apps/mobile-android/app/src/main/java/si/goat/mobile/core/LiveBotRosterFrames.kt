@@ -575,7 +575,10 @@ internal object BotFaceContractBridge {
         val paletteIndex = ((hash / shapeCount) % colorCount).toInt()
         val shape = SHAPES.getOrElse(shapeIndex) { "squircle" }
         val (paletteId, accentHex) = COLORS.getOrElse(paletteIndex) { "zinc" to "#18181B" }
-        val fgHex = if (relativeLuminanceHex(accentHex) >= 0.179) "#000000" else "#FFFFFF"
+        val lum = relativeLuminanceHex(accentHex)
+        val contrastBlack = (lum + 0.05) / 0.05
+        val contrastWhite = 1.05 / (lum + 0.05)
+        val fgHex = if (contrastBlack >= contrastWhite) "#000000" else "#FFFFFF"
         return RustDerivedBotFace(
             shape = shape,
             shapeIndex = shapeIndex,

@@ -245,6 +245,12 @@ private fun parseRichBlocksInternal(
                                 markdown = tplSegment.markdown,
                                 baseOffset = segOffset,
                                 budgetedGenUiOffsets = budgetedGenUiOffsets,
+                                options = RustRichMarkdownOptions(
+                                    maskFrontmatter = segOffset == 0 && detailsDepth == 0,
+                                    enableDetails = false,
+                                    enableMath = true,
+                                    enableGithubAlerts = true,
+                                ),
                             )
                             if (rustBlocks != null) {
                                 blocks.addAll(rustBlocks)
