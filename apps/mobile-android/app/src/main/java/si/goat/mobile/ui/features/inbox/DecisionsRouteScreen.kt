@@ -65,8 +65,11 @@ internal fun GoatDestinationRegistry.registerInboxDestinations(client: GoatCoreC
 }
 
 /** RN features/decisions/useDecisionInbox.ts:80-102,137-149 retains drafts and skip order while covered. */
-private class DecisionsSession(client: InboxQueueClient?) : ViewModel() {
-    val actions = client?.let { InboxQueueViewModel(it, viewModelScope) }
+private class DecisionsSession(
+    client: InboxQueueClient?,
+    biometricAuthorizer: InboxBiometricAuthorizer,
+) : ViewModel() {
+    val actions = client?.let { InboxQueueViewModel(it, viewModelScope, biometricAuthorizer = biometricAuthorizer) }
     var skipped by mutableStateOf<List<String>>(emptyList())
     var selectedId by mutableStateOf<String?>(null)
     fun skip(item: InboxQueueItem, items: List<InboxQueueItem>) {
@@ -80,11 +83,13 @@ private class DecisionsSession(client: InboxQueueClient?) : ViewModel() {
 @Composable
 internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
     val navigator = LocalGoatNavigator.current
+    val biometricAuthorizer = LocalInboxBiometricAuthorizer.current
     val client = coreClient as? InboxQueueClient
-    val factory = remember(client) {
+    val factory = remember(client, biometricAuthorizer) {
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = DecisionsSession(client) as T
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                DecisionsSession(client, biometricAuthorizer) as T
         }
     }
     val session: DecisionsSession = viewModel(factory = factory)

@@ -29,14 +29,20 @@ internal class LiveInboxAndThreadsActions(
         openedHandoffIds,
     ) { snap, openedSecrets, openedHandoffs ->
         val hostsById = snap.hosts.associateBy { it.id }
+        val threadTitlesById = snap.threads.associate { it.id to it.title }
         val items = snap.inboxItems.map { item ->
             val meta = runtime.inboxResolutionMeta(item.id)
             val parsed = HostScopedThreadId.parse(item.threadId, meta?.environmentId.orEmpty())
             val transportEnvId = meta?.environmentId?.ifBlank { null } ?: parsed.environmentId.ifBlank { null }
-            val machineId = meta?.remoteMachineNodeId?.ifBlank { null } ?: transportEnvId.orEmpty()
+            val targetEnvId = meta?.remoteMachineNodeId?.ifBlank { null } ?: transportEnvId
+            val machineId = targetEnvId.orEmpty()
             val machineLabel = meta?.remoteMachineName?.ifBlank { null }
+                ?: targetEnvId?.let { hostsById[it]?.name }
                 ?: transportEnvId?.let { hostsById[it]?.name }
                 ?: snap.activeEnvironmentName.orEmpty()
+            val resolvedThreadTitle = meta?.threadTitle?.takeIf { it.isNotBlank() }
+                ?: threadTitlesById[item.threadId]?.takeIf { it.isNotBlank() }
+                ?: item.title
             val rawKind = meta?.rawKind?.lowercase().orEmpty()
             val kind = when (rawKind) {
                 "approval" -> InboxQueueKind.APPROVAL
@@ -68,18 +74,38 @@ internal class LiveInboxAndThreadsActions(
             val decisionOptions = meta?.options.orEmpty().map { (id, label) ->
                 InboxDecisionOption(id = id, label = label, consequence = meta?.optionConsequences?.get(id))
             }
+            val secretProviders = if (kind == InboxQueueKind.SECRET) {
+                extractOnePasswordSecretProviders(
+                    runtime.frames.hostSettingsFor(targetEnvId.orEmpty())
+                        ?: runtime.frames.hostSettingsFor(transportEnvId.orEmpty()),
+                )
+            } else {
+                emptyList()
+            }
+            val secretPrivacyNote = if (kind == InboxQueueKind.SECRET) {
+                val hostLabel = machineLabel.ifBlank { "your computer" }
+                "Stored encrypted on $hostLabel. Never sent to the model or logs."
+            } else {
+                null
+            }
+            val resolvedRequestId = if (meta != null) {
+                meta.requestId.takeIf { it.isNotBlank() }
+            } else {
+                item.id
+            }
             InboxQueueItem(
                 id = item.id,
                 kind = kind,
                 machineId = machineId,
                 machineLabel = machineLabel,
-                threadTitle = item.title,
+                threadTitle = resolvedThreadTitle,
                 title = item.title,
-                environmentId = transportEnvId,
-                requestId = meta?.requestId ?: item.id,
+                environmentId = targetEnvId,
+                requestId = resolvedRequestId,
                 threadId = meta?.threadId?.ifBlank { null } ?: parsed.threadId.ifBlank { item.threadId },
                 detail = item.summary,
                 routing = meta?.routing ?: InboxRouting(),
+                approvalOptions = meta?.approvalOptions,
                 approvalReason = meta?.approvalReason,
                 approvalRequestKind = meta?.approvalRequestKind,
                 questions = meta?.questions.orEmpty(),
@@ -95,8 +121,10 @@ internal class LiveInboxAndThreadsActions(
                 handoffCanTarget = true,
                 secretKind = meta?.secretKind ?: InboxSecretKind.SECRET,
                 secretPendingHandoff = kind == InboxQueueKind.SECRET && meta?.secretPendingHandoff == true && item.id !in openedSecrets,
+                secretProviders = secretProviders,
                 secretPlaceholder = meta?.secretPlaceholder,
                 secretCanAnswer = kind == InboxQueueKind.SECRET,
+                secretPrivacyNote = secretPrivacyNote,
             )
         }
         InboxQueueSnapshot(items = items, isLoading = snap.isLoading)
@@ -364,9 +392,49 @@ internal class LiveInboxAndThreadsActions(
 
     override suspend fun moveThread(threadId: String, direction: ThreadMoveDirection): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)
-        val orderKey = if (direction == ThreadMoveDirection.UP) "0" else "z"
+        val pinnedSiblings = runtime.workspaceFlow.value.threads
+            .filter { it.isPinned && it.environmentId == scoped.environmentId }
+            .sortedWith(
+                compareBy<ThreadSummary> { runtime.frames.pinOrderKeyFor(it.id) ?: "\uFFFF" }
+                    .thenByDescending { it.updatedEpochMs },
+            )
+        val currentIdx = pinnedSiblings.indexOfFirst { it.id == scoped.compositeId }
+        val orderKey = when (direction) {
+            ThreadMoveDirection.UP -> when {
+                currentIdx > 1 -> FractionalOrderKey.between(
+                    runtime.frames.pinOrderKeyFor(pinnedSiblings[currentIdx - 2].id),
+                    runtime.frames.pinOrderKeyFor(pinnedSiblings[currentIdx - 1].id),
+                )
+                currentIdx == 1 -> FractionalOrderKey.between(
+                    null,
+                    runtime.frames.pinOrderKeyFor(pinnedSiblings[0].id),
+                )
+                else -> FractionalOrderKey.between(
+                    null,
+                    pinnedSiblings.firstOrNull { it.id != scoped.compositeId }?.let { runtime.frames.pinOrderKeyFor(it.id) },
+                )
+            }
+            ThreadMoveDirection.DOWN -> when {
+                currentIdx in 0 until pinnedSiblings.lastIndex - 1 -> FractionalOrderKey.between(
+                    runtime.frames.pinOrderKeyFor(pinnedSiblings[currentIdx + 1].id),
+                    runtime.frames.pinOrderKeyFor(pinnedSiblings[currentIdx + 2].id),
+                )
+                currentIdx == pinnedSiblings.lastIndex - 1 -> FractionalOrderKey.between(
+                    runtime.frames.pinOrderKeyFor(pinnedSiblings[pinnedSiblings.lastIndex].id),
+                    null,
+                )
+                else -> FractionalOrderKey.between(
+                    pinnedSiblings.lastOrNull { it.id != scoped.compositeId }?.let { runtime.frames.pinOrderKeyFor(it.id) },
+                    null,
+                )
+            }
+        }
         val params = JSONObject().put("threadId", scoped.threadId).put("orderKey", orderKey)
-        return actions.rpcToAction(scoped.environmentId.ifBlank { null }, "reorder_pinned_thread", params)
+        val result = actions.rpcToAction(scoped.environmentId.ifBlank { null }, "reorder_pinned_thread", params)
+        if (result == CoreActionResult.Accepted) {
+            runtime.frames.setPinOrderKey(scoped.compositeId, orderKey)
+        }
+        return result
     }
 
     override suspend fun setThreadAutoSettle(threadId: String, enabled: Boolean): CoreActionResult {
@@ -399,7 +467,7 @@ internal class LiveInboxAndThreadsActions(
         val params = JSONObject().put("threadId", scoped.threadId).apply {
             if (newWorktree) put("worktree", JSONObject().put("includeUncommitted", true))
         }
-        val res = runtime.performCanonicalRpc(
+        val res = runtime.performRoutedRpc(
             scoped.environmentId.ifBlank { null },
             "fork_thread",
             params,
@@ -419,10 +487,25 @@ internal class LiveInboxAndThreadsActions(
     override suspend fun discardPendingDraft(draftKey: String): CoreActionResult = CoreActionResult.Accepted
 
     override suspend fun readSoftDeleteReceipts(environmentId: String): Boolean? {
-        val res = runtime.performCanonicalRpc(environmentId, "list_delete_receipts", JSONObject(), "crq-${UUID.randomUUID()}")
+        val res = runtime.performRoutedRpc(environmentId, "list_delete_receipts", JSONObject(), "crq-${UUID.randomUUID()}")
         return when (res) {
             is CoreValueResult.Failure -> null
             is CoreValueResult.Success -> true
         }
+    }
+
+    private fun extractOnePasswordSecretProviders(settings: JSONObject?): List<InboxSecretProvider> {
+        val providersObj = settings?.optJSONObject("secretProviders") ?: return emptyList()
+        val result = ArrayList<InboxSecretProvider>()
+        val keys = providersObj.keys()
+        while (keys.hasNext()) {
+            val id = keys.next().trim()
+            if (id.isEmpty()) continue
+            val entry = providersObj.optJSONObject(id) ?: continue
+            if (!entry.optString("kind", "").equals("one_password", ignoreCase = true)) continue
+            val label = entry.optString("label", "").trim().ifEmpty { id }
+            result.add(InboxSecretProvider(id = id, label = label))
+        }
+        return result
     }
 }

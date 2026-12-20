@@ -33,6 +33,7 @@ internal object LiveGoatCoreClientFeedParser {
         val hostRequestIdByItemId = LinkedHashMap<String, String>()
         val coveredInputIds = HashSet<String>()
         val suppressedInputIds = HashSet<String>()
+        val inputHumanByInputId = LinkedHashMap<String, Boolean>()
         val runStartMsById = LinkedHashMap<String, Long>()
         val runFinishMsById = LinkedHashMap<String, Long>()
         val openRunIds = LinkedHashSet<String>()
@@ -43,6 +44,13 @@ internal object LiveGoatCoreClientFeedParser {
             val tag = obj.optNonNullString("type").lowercase()
             val tsMs = extractTimestampMs(obj)
             when {
+                tag == "input.accepted" -> {
+                    val inputId = obj.optNonNullString("inputId").trim()
+                        .ifEmpty { obj.optNonNullString("id").trim() }
+                    if (inputId.isNotEmpty()) {
+                        inputHumanByInputId[inputId] = LiveGoatCoreClientItemParser.isHumanInputAccepted(obj)
+                    }
+                }
                 tag == "run.started" -> {
                     sawRunLifecycle = true
                     val rid = obj.optNonNullString("runId").trim()
@@ -105,7 +113,7 @@ internal object LiveGoatCoreClientFeedParser {
                 applyRequestResolution(obj, result)
                 continue
             }
-            parseLogLine(obj, i, hostRequestIdByItemId, runStartMsById)?.let {
+            parseLogLine(obj, i, hostRequestIdByItemId, runStartMsById, inputHumanByInputId)?.let {
                 insertOrDeduplicateDecisionItem(it, result, prepend = false)
             }
         }
@@ -195,24 +203,26 @@ internal object LiveGoatCoreClientFeedParser {
         val reqId = obj.optNonNullString("requestId").trim()
         if (reqId.isEmpty()) return
         val outcome = obj.optNonNullString("outcome").lowercase()
-        val answerText = formatResolvedAnswer(obj, outcome)
         for (j in target.indices) {
             val existing = target[j]
             if (existing.approval?.approvalId == reqId) {
                 val decision = when (outcome) {
-                    "accept", "acceptforsession", "acceptalways", "approved" -> InlineDecisionState.APPROVED
-                    "decline", "denied", "expired", "cancelled", "cancel" -> InlineDecisionState.DENIED
+                    "accept", "acceptforsession", "acceptalways", "approved", "saved", "resend" -> InlineDecisionState.APPROVED
+                    "decline", "denied", "expired", "cancelled", "cancel", "withdrawn", "dropped" -> InlineDecisionState.DENIED
                     else -> existing.approval.decisionState
                 }
                 target[j] = existing.copy(approval = existing.approval.copy(decisionState = decision))
             }
-            if (existing.ask?.askId == reqId && answerText != null) {
-                target[j] = existing.copy(ask = existing.ask.copy(selectedAnswer = answerText))
+            if (existing.ask?.askId == reqId) {
+                val answerText = formatResolvedAnswer(obj, outcome, existing.ask)
+                if (answerText != null) {
+                    target[j] = existing.copy(ask = existing.ask.copy(selectedAnswer = answerText))
+                }
             }
         }
     }
 
-    fun formatResolvedAnswer(obj: JSONObject, outcome: String): String? {
+    fun formatResolvedAnswer(obj: JSONObject, outcome: String, ask: InlineAskPayload? = null): String? {
         val answersObj = obj.optJSONObject("answers")
         if (answersObj != null && answersObj.length() > 0) {
             val parts = buildList {
@@ -230,8 +240,18 @@ internal object LiveGoatCoreClientFeedParser {
         }
         val text = obj.optNonNullString("text").trim()
         if (text.isNotEmpty()) return text
+        val optionId = obj.optNonNullString("optionId").trim()
+        if (optionId.isNotEmpty()) {
+            val mappedLabel = ask?.optionIdToLabel?.get(optionId)
+                ?: ask?.questions?.asSequence()?.flatMap { it.options.asSequence() }
+                    ?.firstOrNull { it.value == optionId || it.label == optionId }?.label
+            return mappedLabel?.takeIf { it.isNotBlank() } ?: optionId
+        }
         return when (outcome) {
             "cancel", "cancelled", "withdrawn", "expired", "dismissed" -> "Dismissed"
+            "saved" -> "Saved"
+            "resend" -> "Resent"
+            "dropped" -> "Dropped"
             "answered", "decided" -> "Answered"
             else -> null
         }
@@ -305,6 +325,7 @@ internal object LiveGoatCoreClientFeedParser {
                         ?: askId,
                     allowCustomAnswer = existingAsk?.allowCustomAnswer ?: nextAsk.allowCustomAnswer,
                     dismissible = (existingAsk?.dismissible == true) || nextAsk.dismissible,
+                    optionIdToLabel = existingAsk?.optionIdToLabel.orEmpty() + nextAsk.optionIdToLabel,
                 )
                 target[idx] = existing.copy(
                     body = if (existing.body.length >= item.body.length) existing.body else item.body,
@@ -312,6 +333,26 @@ internal object LiveGoatCoreClientFeedParser {
                     runId = existing.runId ?: item.runId,
                     createdAtEpochMs = existing.createdAtEpochMs ?: item.createdAtEpochMs,
                 )
+                return
+            }
+        }
+        // Deduplicate mirrored `user.notified(result)` against `item.completed(assistant_message)` in the same run.
+        if (item.kind == ThreadMessageKind.ASSISTANT && !item.isStreaming && item.body.isNotBlank()) {
+            val normBody = item.body.trim()
+            val mirrorIdx = target.indexOfLast { existing ->
+                existing.kind == ThreadMessageKind.ASSISTANT &&
+                    !existing.isStreaming &&
+                    existing.id != item.id &&
+                    existing.runId != null &&
+                    existing.runId == item.runId &&
+                    existing.body.trim() == normBody &&
+                    (existing.id.startsWith("notified-") || item.id.startsWith("notified-"))
+            }
+            if (mirrorIdx >= 0) {
+                val existing = target[mirrorIdx]
+                if (existing.id.startsWith("notified-") && !item.id.startsWith("notified-")) {
+                    target[mirrorIdx] = item
+                }
                 return
             }
         }
@@ -330,6 +371,7 @@ internal object LiveGoatCoreClientFeedParser {
         index: Int,
         hostRequestIdByItemId: Map<String, String> = emptyMap(),
         runStartMsById: Map<String, Long> = emptyMap(),
+        inputHumanByInputId: Map<String, Boolean> = emptyMap(),
     ): ThreadFeedItem? {
         val lineType = obj.optNonNullString("type").lowercase()
         if (lineType in IGNORED_LOG_LINE_TYPES || lineType == "run.started" || lineType == "run.finished") {
@@ -341,11 +383,57 @@ internal object LiveGoatCoreClientFeedParser {
         val timestampLabel = obj.optNonNullString("timestampLabel").ifBlank {
             if (tsMs != null && tsMs > 0L) LiveGoatCoreClientProjections.formatRelativeTime(tsMs) else "now"
         }
+        if (lineType == "user.notified") {
+            val notifyKind = obj.optNonNullString("kind").trim().lowercase()
+            val text = obj.optNonNullString("text").trim()
+            val stallObj = obj.optJSONObject("stall")
+            if (stallObj == null && (text.isEmpty() || text.equals("NO_REPLY", ignoreCase = true) || text.equals("[SILENT]", ignoreCase = true))) {
+                return null
+            }
+            val itemId = obj.optNonNullString("id").ifBlank {
+                if (seq > 0L) "notified-seq-$seq" else "notified-$index"
+            }
+            if (notifyKind == "notice" || stallObj != null) {
+                val stallPayload = stallObj?.let { s ->
+                    val stallTid = s.optNonNullString("threadId").trim()
+                    if (stallTid.isNotEmpty()) {
+                        WorkStallNoticePayload(
+                            threadId = stallTid,
+                            runId = s.optNonNullString("runId").trim().ifEmpty { null },
+                            lastActivityAt = s.optNonNullString("lastActivityAt").trim().ifEmpty { null },
+                        )
+                    } else null
+                }
+                return ThreadFeedItem(
+                    id = itemId,
+                    kind = ThreadMessageKind.SYSTEM,
+                    authorLabel = "System",
+                    body = text.ifEmpty { "Worker stalled" },
+                    timestampLabel = timestampLabel,
+                    runId = runId,
+                    createdAtEpochMs = tsMs,
+                    seq = seq.takeIf { it > 0L },
+                    stallNotice = stallPayload,
+                )
+            }
+            return ThreadFeedItem(
+                id = itemId,
+                kind = ThreadMessageKind.ASSISTANT,
+                authorLabel = "Assistant",
+                body = text,
+                timestampLabel = timestampLabel,
+                runId = runId,
+                createdAtEpochMs = tsMs,
+                seq = seq.takeIf { it > 0L },
+                isNotificationAck = notifyKind == "ack",
+            )
+        }
         if (lineType == "item.completed") {
             val itemObj = obj.optJSONObject("item") ?: return null
             return LiveGoatCoreClientItemParser.parseCompletedTurnItem(
                 item = itemObj, seq = seq, index = index, timestampLabel = timestampLabel,
-                runId = runId, tsMs = tsMs, hostRequestIdByItemId = hostRequestIdByItemId, runStartMsById = runStartMsById,
+                runId = runId, tsMs = tsMs, hostRequestIdByItemId = hostRequestIdByItemId,
+                runStartMsById = runStartMsById, inputHumanByInputId = inputHumanByInputId,
             )
         }
         if (lineType == "request.opened") {
@@ -354,40 +442,128 @@ internal object LiveGoatCoreClientFeedParser {
             val summary = obj.optNonNullString("summary").trim()
             val context = obj.optNonNullString("context").trim()
             val nestedItem = obj.optJSONObject("item")
-            return if (reqKind == "question" || reqKind == "decision") {
-                val q0 = nestedItem?.optJSONArray("questions")?.optJSONObject(0)
-                    ?: obj.optJSONArray("questions")?.optJSONObject(0)
-                val questionId = q0?.optNonNullString("id")?.trim()?.ifEmpty { null } ?: reqId
-                val allowCustom = q0?.optBoolean("allowCustomAnswer", true) ?: true
-                val dismissible = obj.optBoolean("dismissible", nestedItem?.optBoolean("dismissible", false) ?: false)
-                val opts = LiveGoatCoreClientItemParser.extractAskOptions(obj.optJSONArray("options") ?: q0?.optJSONArray("options"))
-                ThreadFeedItem(
-                    id = reqId, kind = ThreadMessageKind.ASK, authorLabel = "Assistant",
-                    body = summary.ifEmpty { context }, timestampLabel = timestampLabel,
-                    ask = InlineAskPayload(
-                        askId = reqId,
-                        question = summary.ifEmpty { context.ifEmpty { q0?.optNonNullString("question").orEmpty().ifBlank { "Input requested" } } },
-                        options = opts, selectedAnswer = null, questionId = questionId,
-                        allowCustomAnswer = allowCustom, dismissible = dismissible,
-                        questions = nestedItem?.questionDetails().orEmpty().ifEmpty { obj.questionDetails() },
-                        capability = if (obj.has("responseCapability")) obj.responseCapability()
-                            else (nestedItem ?: obj).responseCapability(),
-                    ),
-                    runId = runId, createdAtEpochMs = tsMs, seq = seq.takeIf { it > 0L },
-                )
-            } else {
-                val prompt = nestedItem?.optNonNullString("prompt").orEmpty().trim()
-                ThreadFeedItem(
-                    id = reqId, kind = ThreadMessageKind.APPROVAL, authorLabel = "Assistant",
-                    body = summary.ifEmpty { context }, timestampLabel = timestampLabel,
-                    approval = InlineApprovalPayload(
-                        approvalId = reqId, title = summary.ifEmpty { "Approval requested" },
-                        command = context.ifEmpty { prompt.ifEmpty { summary } },
-                        riskLabel = "Review required", decisionState = InlineDecisionState.PENDING,
-                        request = (nestedItem ?: obj).approvalDetails(reqId, context.ifEmpty { prompt.ifEmpty { summary } }),
-                    ),
-                    runId = runId, createdAtEpochMs = tsMs, seq = seq.takeIf { it > 0L },
-                )
+            return when (reqKind) {
+                "secret" -> {
+                    val secretObj = obj.optJSONObject("secret") ?: nestedItem?.optJSONObject("secret")
+                    val label = secretObj?.optNonNullString("label").orEmpty().trim()
+                    val reason = secretObj?.optNonNullString("reason").orEmpty().trim()
+                    ThreadFeedItem(
+                        id = reqId,
+                        kind = ThreadMessageKind.SYSTEM,
+                        authorLabel = "Secret request",
+                        body = summary.ifEmpty { label.ifEmpty { reason.ifEmpty { context.ifEmpty { "Secret requested" } } } },
+                        timestampLabel = timestampLabel,
+                        runId = runId,
+                        createdAtEpochMs = tsMs,
+                        seq = seq.takeIf { it > 0L },
+                    )
+                }
+                "handoff" -> {
+                    val handoffObj = obj.optJSONObject("handoff") ?: nestedItem?.optJSONObject("handoff")
+                    val location = handoffObj?.optNonNullString("location").orEmpty().trim()
+                    ThreadFeedItem(
+                        id = reqId,
+                        kind = ThreadMessageKind.SYSTEM,
+                        authorLabel = "Handoff",
+                        body = summary.ifEmpty { context.ifEmpty { location.ifEmpty { "Handoff requested" } } },
+                        timestampLabel = timestampLabel,
+                        runId = runId,
+                        createdAtEpochMs = tsMs,
+                        seq = seq.takeIf { it > 0L },
+                    )
+                }
+                "usage_limit" -> {
+                    val msg = summary.ifEmpty { context.ifEmpty { "Usage limit reached." } }
+                    ThreadFeedItem(
+                        id = reqId,
+                        kind = ThreadMessageKind.TOOL,
+                        authorLabel = "Error",
+                        body = "",
+                        timestampLabel = timestampLabel,
+                        toolCall = ToolCallPayload(
+                            toolName = "error",
+                            commandOrPath = "",
+                            summary = msg,
+                            outputPreview = context.ifEmpty { msg },
+                            status = ToolCallStatus.FAILED,
+                            durationLabel = "",
+                            itemType = "error",
+                            isSevereError = true,
+                            isUsageLimit = true,
+                        ),
+                        runId = runId,
+                        createdAtEpochMs = tsMs,
+                        seq = seq.takeIf { it > 0L },
+                    )
+                }
+                "question", "decision", "resend" -> {
+                    val q0 = nestedItem?.optJSONArray("questions")?.optJSONObject(0)
+                        ?: obj.optJSONArray("questions")?.optJSONObject(0)
+                    val questionId = q0?.optNonNullString("id")?.trim()?.ifEmpty { null } ?: reqId
+                    val allowCustom = if (reqKind == "resend") false else (q0?.optBoolean("allowCustomAnswer", true) ?: true)
+                    val dismissible = obj.optBoolean("dismissible", nestedItem?.optBoolean("dismissible", false) ?: false)
+                    val rawOptsArr = obj.optJSONArray("options") ?: q0?.optJSONArray("options")
+                    val idToLabel = LinkedHashMap<String, String>()
+                    if (rawOptsArr != null) {
+                        for (k in 0 until rawOptsArr.length()) {
+                            val o = rawOptsArr.optJSONObject(k) ?: continue
+                            val oid = o.optNonNullString("id").trim().ifEmpty { o.optNonNullString("value").trim() }
+                            val olabel = o.optNonNullString("label").trim().ifEmpty { oid }
+                            if (oid.isNotEmpty() && olabel.isNotEmpty()) idToLabel[oid] = olabel
+                        }
+                    }
+                    val opts = if (reqKind == "resend" && rawOptsArr == null) {
+                        idToLabel["resend"] = "Resend"
+                        idToLabel["dropped"] = "Drop"
+                        listOf("Resend", "Drop")
+                    } else {
+                        LiveGoatCoreClientItemParser.extractAskOptions(rawOptsArr)
+                    }
+                    ThreadFeedItem(
+                        id = reqId, kind = ThreadMessageKind.ASK, authorLabel = "Assistant",
+                        body = summary.ifEmpty { context }, timestampLabel = timestampLabel,
+                        ask = InlineAskPayload(
+                            askId = reqId,
+                            question = summary.ifEmpty { context.ifEmpty { q0?.optNonNullString("question").orEmpty().ifBlank { "Input requested" } } },
+                            options = opts, selectedAnswer = null, questionId = questionId,
+                            allowCustomAnswer = allowCustom, dismissible = dismissible,
+                            questions = nestedItem?.questionDetails().orEmpty().ifEmpty { obj.questionDetails() },
+                            capability = if (obj.has("responseCapability")) obj.responseCapability()
+                                else (nestedItem ?: obj).responseCapability(),
+                            optionIdToLabel = idToLabel,
+                        ),
+                        runId = runId, createdAtEpochMs = tsMs, seq = seq.takeIf { it > 0L },
+                    )
+                }
+                else -> {
+                    val providerReqKind = (nestedItem ?: obj).optNonNullString("requestKind").trim().lowercase()
+                    val prompt = nestedItem?.optNonNullString("prompt").orEmpty().trim()
+                    if (providerReqKind == "codex-hooks") {
+                        ThreadFeedItem(
+                            id = reqId,
+                            kind = ThreadMessageKind.SYSTEM,
+                            authorLabel = "System",
+                            body = summary.ifEmpty { context.ifEmpty { prompt.ifEmpty { "Hooks notice" } } },
+                            timestampLabel = timestampLabel,
+                            runId = runId,
+                            createdAtEpochMs = tsMs,
+                            seq = seq.takeIf { it > 0L },
+                        )
+                    } else {
+                        ThreadFeedItem(
+                            id = reqId, kind = ThreadMessageKind.APPROVAL, authorLabel = "Assistant",
+                            body = summary.ifEmpty { context }, timestampLabel = timestampLabel,
+                            approval = InlineApprovalPayload(
+                                approvalId = reqId, title = summary.ifEmpty { "Approval requested" },
+                                command = context.ifEmpty { prompt.ifEmpty { summary } },
+                                riskLabel = providerReqKind.ifEmpty { "Review required" },
+                                decisionState = InlineDecisionState.PENDING,
+                                request = (nestedItem ?: obj).approvalDetails(reqId, context.ifEmpty { prompt.ifEmpty { summary } }),
+                            ),
+                            runId = runId, createdAtEpochMs = tsMs, seq = seq.takeIf { it > 0L },
+                        )
+                    }
+                }
             }
         }
         return LiveGoatCoreClientItemParser.parseFlatFeedItem(obj, index, timestampLabel, runId, tsMs)

@@ -1,10 +1,14 @@
 package si.goat.mobile
 
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.Choreographer
 import android.view.View
+import java.util.Locale
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -23,11 +27,15 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.GoatCoreLog
+import si.goat.mobile.core.GoatPushMessageHandler
 import si.goat.mobile.core.MobileOAuthContract
 import si.goat.mobile.core.OAuthCallbackClient
 import si.goat.mobile.core.PenChannel
+import si.goat.mobile.core.PhoneAlertPoster
 import si.goat.mobile.cutover.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.cutover.BiometricAuthorizationResult
+import si.goat.mobile.features.cloudprojects.IncomingShareIntentInbox
+import si.goat.mobile.features.settingssuite.AndroidSettingsAppLocaleStore
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatNavigator
@@ -61,9 +69,25 @@ class MainActivity : FragmentActivity() {
     /** Holds the debug demo client above activity recreation; always empty in release (no demo launch). */
     private val demoClients: DemoClientHolder by viewModels()
 
+    private var legacyLocalePrefs: SharedPreferences? = null
+    private val legacyLocaleListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == AndroidSettingsAppLocaleStore.KEY_LOCALE && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            recreate()
+        }
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(wrapLegacyLocaleContext(newBase, Build.VERSION.SDK_INT))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            legacyLocalePrefs = applicationContext
+                .getSharedPreferences(AndroidSettingsAppLocaleStore.PREFS_NAME, Context.MODE_PRIVATE)
+                .also { it.registerOnSharedPreferenceChangeListener(legacyLocaleListener) }
+        }
         enableEdgeToEdge()
         applyOrientation()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
@@ -167,6 +191,12 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        legacyLocalePrefs?.unregisterOnSharedPreferenceChangeListener(legacyLocaleListener)
+        legacyLocalePrefs = null
+        super.onDestroy()
+    }
+
     /** A link delivered to the running app (launchMode singleTask). */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -175,10 +205,29 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun deliverLink(intent: Intent?) {
-        if (intent == null || (intent.action != Intent.ACTION_VIEW && intent.action != null)) return
-        val url = intent.dataString?.trim() ?: return
-        if (url.substringBefore(':').lowercase() !in GoatDeepLink.schemes) return
-        val normalized = normalizeNativeDeepLinkUrl(url)
+        if (intent == null) return
+        val action = intent.action
+        if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+            IncomingShareIntentInbox.ingestIntent(this, intent)
+            return
+        }
+        val extras = intent.extras
+        if (extras != null && extras.getString("kind").equals("dismiss", ignoreCase = true)) {
+            val map = buildMap {
+                for (key in extras.keySet()) {
+                    val v = extras.getString(key) ?: extras.get(key)?.toString() ?: continue
+                    put(key, v)
+                }
+            }
+            PhoneAlertPoster.dismissFromPushData(this, map)
+            return
+        }
+        val rawUrl = intent.dataString?.trim()
+            ?: GoatPushMessageHandler.extractDeepLinkFromPushExtras(extras)
+            ?: return
+        if (action != Intent.ACTION_VIEW && action != Intent.ACTION_MAIN && action != null) return
+        if (rawUrl.substringBefore(':').lowercase() !in GoatDeepLink.schemes) return
+        val normalized = normalizeNativeDeepLinkUrl(rawUrl)
         if (MobileOAuthContract.isOAuthCallbackUrl(normalized)) {
             val oauthClient = activeCoreClient as? OAuthCallbackClient ?: return
             lifecycleScope.launch { oauthClient.handleOAuthCallback(normalized) }
@@ -200,6 +249,28 @@ class MainActivity : FragmentActivity() {
     }
 
     companion object {
+        /**
+         * Applies the stored per-app locale below Android 13 (`S10-07`). On API 33+,
+         * `LocaleManager` handles per-app locales at the OS level and [base] is returned unchanged.
+         */
+        internal fun wrapLegacyLocaleContext(
+            base: Context,
+            sdkInt: Int = Build.VERSION.SDK_INT,
+        ): Context {
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) return base
+            val storedCode = runCatching {
+                base.getSharedPreferences(AndroidSettingsAppLocaleStore.PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(AndroidSettingsAppLocaleStore.KEY_LOCALE, null)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && !it.equals("system", ignoreCase = true) }
+            }.getOrNull() ?: return base
+            val locale = Locale.forLanguageTag(storedCode)
+            Locale.setDefault(locale)
+            val config = Configuration(base.resources.configuration)
+            config.setLocale(locale)
+            return base.createConfigurationContext(config)
+        }
+
         internal fun createInboxBiometricAuthorizer(
             delegate: si.goat.mobile.cutover.BiometricApprovalAuthorizer,
         ): InboxBiometricAuthorizer = InboxBiometricAuthorizer { reason ->
