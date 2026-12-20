@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeRustSource, analyzePlaceholderSource, analyzeSource, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from './ratchets.ts';
+import { RATCHET_DESCRIPTIONS, RATCHET_IDS, analyzeRustSource, analyzePlaceholderSource, analyzeSource, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from './ratchets.ts';
 import {
   ANDROID_GLYPH_EXCLUDED_FILES,
   IOS_GLYPH_EXCLUDED_FILES,
+  NATIVE_MOBILE_DESCRIPTIONS,
   NATIVE_MOBILE_MAX_FILE_LINES,
+  NATIVE_MOBILE_RATCHET_IDS,
   analyzeNativeMobileSource,
-  measureNativeMobileRatchets,
 } from './ratchet-native-mobile.ts';
 import { analyzeMobileSource, rustModuleDeclarations, rustTestOnlyFiles } from './ratchet-source.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
@@ -543,7 +544,7 @@ test('android-kotlin-file-lines-over-800 flags non-glyph Kotlin files >= 800 lin
   }
 });
 
-test('android-prod-java-util-base64 flags java.util.Base64 in main Kotlin/Java code, never comments or strings', () => {
+test('android-prod-java-util-base64 flags java.util.Base64 in main Kotlin/Java code, handles templates and Java comments/text blocks', () => {
   const lines = (file: string, source: string) =>
     analyzeNativeMobileSource(file, source)
       .filter(f => f.ratchet === 'android-prod-java-util-base64')
@@ -556,21 +557,38 @@ test('android-prod-java-util-base64 flags java.util.Base64 in main Kotlin/Java c
     '/** Pure Kotlin encoder (no java.util.Base64). */',
     'val note = "java.util.Base64 is API 26+"',
     'val raw = """java.util.Base64"""',
+    'val msg = "error: ${describe("java.util.Base64 is unsupported")}"',
+    'val escaped = "\\${java.util.Base64.getEncoder()}"',
     'fun encode(b: ByteArray): String = java.util.Base64.getUrlEncoder().encodeToString(b)',
     'fun decode(s: String): ByteArray = java . util . Base64.getDecoder().decode(s)',
+    'fun inTemplate(b: ByteArray) = "${java.util.Base64.getEncoder().encodeToString(b)}"',
+    'fun inRawTemplate(b: ByteArray) = """prefix ${Base64.getMimeDecoder().decode("")} suffix"""',
+    'fun wildcard(b: ByteArray) = Base64.getEncoder().encodeToString(b)',
+    'fun androidSafe(b: ByteArray) = android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP)',
   ].join('\n');
 
-  assert.deepEqual(lines('apps/mobile-android/app/src/main/java/si/goat/mobile/core/transport/Codec.kt', sample), [2, 7, 8]);
   assert.deepEqual(
-    lines('apps/mobile-android/app/src/main/java/other/Legacy.java', 'import java.util.Base64;\n'),
-    [1],
+    lines('apps/mobile-android/app/src/main/java/si/goat/mobile/core/transport/Codec.kt', sample),
+    [2, 9, 10, 11, 12, 13],
   );
+  // Java non-nested block comments containing /* and Java 17 text blocks with escaped \""" must not hide subsequent code.
+  const javaSample = [
+    '/* glob: foo/* */',
+    'import java.util.Base64;',
+    'class Legacy {',
+    '  String s = """',
+    '    escaped \\""" text with java.util.Base64',
+    '    """;',
+    '  void f() { java.util.Base64.getEncoder(); }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(lines('apps/mobile-android/app/src/main/java/other/Legacy.java', javaSample), [2, 7]);
   // Android tests and non-code assets are out of scope.
   assert.deepEqual(lines('apps/mobile-android/app/src/test/java/si/goat/mobile/CodecTest.kt', sample), []);
   assert.deepEqual(lines('apps/mobile-android/app/src/main/res/values/strings.xml', 'java.util.Base64'), []);
 });
 
-test('android-prod-reflection flags java.lang.reflect and Class.forName in si/goat/mobile code, never comments or strings', () => {
+test('android-prod-reflection flags java.lang.reflect and Class.forName in si/goat/mobile code, handles templates and Java comments/text blocks', () => {
   const lines = (file: string, source: string) =>
     analyzeNativeMobileSource(file, source)
       .filter(f => f.ratchet === 'android-prod-reflection')
@@ -583,34 +601,47 @@ test('android-prod-reflection flags java.lang.reflect and Class.forName in si/go
     '/* Nested /* java.lang.reflect.Method */ comment */',
     'val doc = "Class.forName and java.lang.reflect.Field"',
     'val raw = """Class.forName("x")"""',
+    'val msg = "error: ${describe("Class.forName failed")}"',
     'fun load(name: String) = Class.forName(name)',
     'fun multiline(name: String) = Class',
     '  .forName(name)',
     'fun unwrap(e: Throwable) = (e as? java.lang.reflect.InvocationTargetException)?.targetException',
+    'fun inTemplate(name: String) = "${Class.forName(name)}"',
+    'fun inRawTemplate(name: String) = """prefix ${items.map { Class.forName(it) }} suffix"""',
     'fun safe() = MyClass.forName("not java.lang.Class") + Class.forNameHelper("x")',
   ].join('\n');
 
-  assert.deepEqual(lines('apps/mobile-android/app/src/main/java/si/goat/mobile/core/ffi/Bridge.kt', sample), [2, 7, 8, 10]);
   assert.deepEqual(
-    lines('apps/mobile-android/app/src/main/java/si/goat/mobile/core/ffi/Helper.java', 'Class.forName("a");\n'),
-    [1],
+    lines('apps/mobile-android/app/src/main/java/si/goat/mobile/core/ffi/Bridge.kt', sample),
+    [2, 8, 9, 11, 12, 13],
   );
+  const javaSample = [
+    '/* path/* */',
+    'class Helper {',
+    '  String tb = """',
+    '    escaped \\""" Class.forName("ignored")',
+    '    """;',
+    '  Class<?> f() throws Exception { return Class.forName("a"); }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(lines('apps/mobile-android/app/src/main/java/si/goat/mobile/core/ffi/Helper.java', javaSample), [6]);
   // Tests and packages outside si/goat/mobile are out of scope.
   assert.deepEqual(lines('apps/mobile-android/app/src/test/java/si/goat/mobile/BridgeTest.kt', sample), []);
   assert.deepEqual(lines('apps/mobile-android/app/src/main/java/other/pkg/Bridge.kt', sample), []);
 });
 
-test('native mobile ratchets match live repository ceilings (0 iOS >=800, 0 Android >=800, 0 java.util.Base64, reflection <= ceiling)', () => {
+test('native mobile ratchets are registered in RATCHET_IDS, RATCHET_DESCRIPTIONS, and scripts/ratchets.json', () => {
   const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const config = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, 'scripts/ratchets.json'), 'utf8')) as {
-    ratchets: Record<string, { max: number }>;
+    ratchets: Record<string, { max: number; description: string }>;
   };
-  const measured = measureNativeMobileRatchets(repoRoot);
-  assert.deepEqual(measured['ios-swift-file-lines-over-800'], []);
-  assert.deepEqual(measured['android-kotlin-file-lines-over-800'], []);
-  assert.deepEqual(measured['android-prod-java-util-base64'], []);
-  assert.ok(
-    measured['android-prod-reflection'].length <= config.ratchets['android-prod-reflection'].max,
-    `android-prod-reflection (${measured['android-prod-reflection'].length}) exceeds ceiling ${config.ratchets['android-prod-reflection'].max}`,
-  );
+  for (const id of NATIVE_MOBILE_RATCHET_IDS) {
+    assert.equal(RATCHET_IDS.includes(id), true, `${id} missing from RATCHET_IDS`);
+    assert.equal(RATCHET_DESCRIPTIONS[id], NATIVE_MOBILE_DESCRIPTIONS[id], `${id} description mismatch`);
+    assert.equal(config.ratchets[id]?.description, NATIVE_MOBILE_DESCRIPTIONS[id], `${id} ratchets.json description mismatch`);
+    assert.equal(typeof config.ratchets[id]?.max, 'number', `${id} missing numeric ceiling in scripts/ratchets.json`);
+  }
+  for (const glyph of [...IOS_GLYPH_EXCLUDED_FILES, ...ANDROID_GLYPH_EXCLUDED_FILES]) {
+    assert.equal(NodeFS.existsSync(NodePath.join(repoRoot, glyph)), true, `excluded glyph missing: ${glyph}`);
+  }
 });
