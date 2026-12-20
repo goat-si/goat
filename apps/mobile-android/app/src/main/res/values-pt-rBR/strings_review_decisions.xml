@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="review_decisions_title">Caixa de decisões</string>
+    <string name="review_decisions_history_a11y">Histórico de decisões</string>
+    <string name="review_decisions_back">Voltar</string>
+    <string name="review_decisions_intro">Decisões que seus agentes pediram. Responda as abertas na aba Inbox.</string>
+    <string name="review_decisions_show_open_only">Mostrar só abertas</string>
+    <string name="review_decisions_show_answered_expired">Mostrar respondidas e expiradas</string>
+    <string name="review_decisions_pair_prompt">Pareie uma máquina para ver as decisões que os agentes dela pedem.</string>
+    <string name="review_decisions_pair_action">Parear uma máquina</string>
+    <string name="review_decisions_connect_prompt">As decisões aparecem aqui quando uma máquina pareada está conectada.</string>
+    <string name="review_decisions_filter_a11y">Filtrar ambientes e projetos das configurações</string>
+    <string name="review_decisions_all_connected">Todos os ambientes conectados</string>
+    <string name="review_decisions_refresh">Atualizar</string>
+    <string name="review_decisions_loading">Carregando decisões…</string>
+    <string name="review_decisions_some_hidden">Algumas decisões não são exibidas.</string>
+    <string name="review_decisions_empty_all_title">Ainda não há decisões.</string>
+    <string name="review_decisions_empty_open_title">Nenhuma decisão aberta.</string>
+    <string name="review_decisions_empty_all_body">As decisões solicitadas por agentes nesta máquina aparecerão aqui.</string>
+    <string name="review_decisions_empty_open_body">Quando um agente precisar de escolha ou aprovação, ela aparece aqui e na aba Caixa de entrada.</string>
+    <string name="review_decisions_status_open">Aberta</string>
+    <string name="review_decisions_status_answered">Respondida</string>
+    <string name="review_decisions_status_expired">Expirada</string>
+    <string name="review_decisions_status_withdrawn">Retirada</string>
+    <string name="review_inline_ok">OK</string>
+    <string name="review_inline_close">Fechar</string>
+    <string name="review_inline_add_comment">Adicionar comentário</string>
+    <string name="review_inline_select_range_end">Selecionar fim do intervalo</string>
+    <string name="review_inline_no_selection">Nenhuma seleção</string>
+    <string name="review_inline_select_line_first">Selecione uma linha ou intervalo do diff primeiro.</string>
+    <string name="review_inline_comment">Comentar</string>
+    <string name="review_inline_comment_placeholder">Deixe um comentário…</string>
+</resources>

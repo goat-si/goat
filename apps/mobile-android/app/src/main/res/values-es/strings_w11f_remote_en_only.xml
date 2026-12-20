@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_device_default_iphone">iPhone</string>
+    <string name="w11f_device_default_ios_simulator">Simulador de iOS</string>
+    <string name="w11f_device_default_android_physical">Dispositivo Android</string>
+    <string name="w11f_device_default_android_emulator">Emulador de Android</string>
+    <string name="w11f_device_screen_iphone">Pantalla de iPhone</string>
+    <string name="w11f_device_screen_ios_simulator">Pantalla del simulador de iOS</string>
+    <string name="w11f_device_screen_android_physical">Pantalla de dispositivo Android</string>
+    <string name="w11f_device_screen_android_emulator">Pantalla del emulador de Android</string>
+    <string name="w11f_device_reconnecting_controls">Reconectando los controles del dispositivo…</string>
+    <string name="w11f_device_ok">Aceptar</string>
+    <string name="w11f_device_tools_ownership">El servidor GOAT de este entorno elige las versiones de las herramientas de dispositivo para sí mismo y sus hosts SSH. Actualiza ese servidor para recibir versiones más nuevas; actualizar solo tu navegador o la app móvil no actualiza un servidor remoto.</string>
+    <string name="w11f_device_tools_policy_unchecked">Las versiones aún no se han comprobado. Vuelve a conectar el host y comprueba las versiones.</string>
+    <string name="w11f_device_tools_policy_update_pending">Actualización pendiente. Las herramientas necesarias se instalarán automáticamente en el próximo uso. El host necesita acceso a la red; no se usa una instalación anterior como alternativa.</string>
+    <string name="w11f_device_tools_policy_auto">Las herramientas necesarias se instalan automáticamente cuando hacen falta. Comprobar versiones no instala ni inicia nada.</string>
+    <string name="w11f_device_tools_not_checked">No se han comprobado las versiones de las herramientas de dispositivo.</string>
+    <string name="w11f_device_tools_hub_name">Centro de dispositivos</string>
+    <string name="w11f_device_tools_agent_name">Herramientas del agente</string>
+    <string name="w11f_device_tools_none">ninguno</string>
+    <string name="w11f_device_tools_installed_word">instalado</string>
+    <string name="w11f_device_tools_required_word">requerido</string>
+    <string name="w11f_device_tools_running_word">en ejecución</string>
+    <string name="w11f_remote_could_not_release_control">No se pudo liberar el control.</string>
+    <string name="w11f_remote_could_not_take_control">No se pudo tomar el control.</string>
+</resources>
