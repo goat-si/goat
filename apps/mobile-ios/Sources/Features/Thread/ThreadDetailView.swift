@@ -59,7 +59,12 @@ public struct ThreadDetailView: View {
     }
 
     public var body: some View {
-        ThreadComposerColumn(pendingTopReserve: bandReserve) {
+        ThreadComposerColumn(
+            pendingTopReserve: bandReserve,
+            pendingMaxHeight: ThreadPendingRequestsLayout.effectiveMaxHeight(
+                hasSimultaneousCards: ThreadPendingRequestsLayout.hasSimultaneousCards(messages: viewModel.messages)
+            )
+        ) {
             feedBody
                 .environment(\.goatActiveThreadRef, floatingThread)
                 .environment(\.sentAttachmentLoader, SentAttachmentAccess.loader(viewModel.client, for: floatingThread))

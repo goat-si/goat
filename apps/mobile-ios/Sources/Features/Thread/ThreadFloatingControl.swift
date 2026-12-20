@@ -267,10 +267,17 @@ extension ThreadComposerColumn {
     /// slots stay trailing closures.
     init(
         pendingTopReserve: CGFloat,
+        pendingMaxHeight: CGFloat = ThreadPendingRequestsLayout.maxHeight,
         @ViewBuilder feed: @escaping () -> Feed,
         @ViewBuilder pending: @escaping () -> Pending,
         @ViewBuilder composer: @escaping () -> Composer
     ) {
-        self.init(feed: feed, pending: pending, composer: composer, pendingTopReserve: pendingTopReserve)
+        self.init(
+            feed: feed,
+            pending: pending,
+            composer: composer,
+            pendingTopReserve: pendingTopReserve,
+            pendingMaxHeight: pendingMaxHeight
+        )
     }
 }

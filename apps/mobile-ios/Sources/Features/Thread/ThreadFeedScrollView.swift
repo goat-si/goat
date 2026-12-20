@@ -109,6 +109,7 @@ public struct ThreadFeedScrollView: View {
             .scrollPosition(id: $scrolledRowID, anchor: .bottom)
             // RN's feed never dismisses the keyboard on scroll (`keyboardDismissMode="none"`, `ThreadFeed.tsx:844-845`, U3-32).
             .scrollDismissesKeyboard(.never)
+            .modifier(ThreadFeedTopEdgeEffectModifier())
             .onScrollGeometryChange(for: ThreadFeedScrollMetrics.self) { geometry in
                 ThreadFeedScrollMetrics.measure(
                     offsetY: geometry.contentOffset.y, containerHeight: geometry.containerSize.height,
@@ -234,6 +235,20 @@ public struct ThreadFeedScrollView: View {
             guard !Task.isCancelled else { return }
             endFollow.settled()
         }
+    }
+}
+
+private struct ThreadFeedTopEdgeEffectModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            content.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }
 

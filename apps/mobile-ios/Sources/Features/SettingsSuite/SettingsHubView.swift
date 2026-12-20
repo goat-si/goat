@@ -88,8 +88,20 @@ public struct SettingsHubView: View {
     }
 
     private var title: some View {
-        Text(SettingsRouteName.settings.title)
+        SettingsHubLeadingTitle()
+    }
+}
+
+struct SettingsHubLeadingTitle: View {
+    @Environment(\.goatPalette) private var palette
+    var text: String = SettingsRouteName.settings.title
+
+    var body: some View {
+        Text(text)
             .font(.headline.bold())
+            .foregroundStyle(palette.foreground.color)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .accessibilityAddTraits(.isHeader)
     }
 }

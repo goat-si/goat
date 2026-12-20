@@ -28,6 +28,41 @@ final class S8P11ComposerSlotTests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(source.contains(".threadComposerSlotHidden(viewModel.isComposerSlotHidden)"))
+        XCTAssertTrue(source.contains("ThreadPendingRequestsLayout.hasSimultaneousCards(messages: viewModel.messages)"))
+        XCTAssertTrue(source.contains("ThreadPendingRequestsLayout.effectiveMaxHeight("))
+    }
+
+    func testSimultaneousCardsUseCombinedCapWhileSingleCardsKeepFullCap() {
+        let approval = ThreadInlineApprovalCard(decisionID: "a1", title: "Run a command", summary: "swift test", requiresBiometricApproval: false)
+        let resolvedApproval = ThreadInlineApprovalCard(decisionID: "a1", title: "Run a command", summary: "swift test", requiresBiometricApproval: false, resolutionLabel: "Approved")
+        let question = ThreadAskRequestCard(decisionID: "q1", question: "Pick one", options: ["A", "B"])
+        let answered = ThreadAskRequestCard(decisionID: "q1", question: "Pick one", options: ["A", "B"], answeredText: "A")
+
+        XCTAssertFalse(ThreadPendingRequestsLayout.hasSimultaneousCards(messages: []))
+        XCTAssertFalse(ThreadPendingRequestsLayout.hasSimultaneousCards(messages: [message("m1", approval: approval)]))
+        XCTAssertFalse(ThreadPendingRequestsLayout.hasSimultaneousCards(messages: [message("m2", ask: question)]))
+        XCTAssertTrue(ThreadPendingRequestsLayout.hasSimultaneousCards(messages: [message("m1", approval: approval), message("m2", ask: question)]))
+        XCTAssertFalse(ThreadPendingRequestsLayout.hasSimultaneousCards(messages: [message("m1", approval: resolvedApproval), message("m2", ask: question)]))
+        XCTAssertFalse(ThreadPendingRequestsLayout.hasSimultaneousCards(messages: [message("m1", approval: approval), message("m2", ask: answered)]))
+
+        XCTAssertEqual(ThreadPendingRequestsLayout.effectiveMaxHeight(hasSimultaneousCards: false), 560)
+        XCTAssertEqual(ThreadPendingRequestsLayout.effectiveMaxHeight(hasSimultaneousCards: true), 330)
+        // iPhone 17e safe height (710 - 1 top barrier = 709) with 74pt composer: combined caps at 330pt (leaving ~305pt feed),
+        // while a single card still gets the full 560pt cap.
+        XCTAssertEqual(
+            ThreadPendingRequestsLayout.cap(available: 709, composerHeight: 74, maxHeight: ThreadPendingRequestsLayout.combinedMaxHeight),
+            330
+        )
+        XCTAssertEqual(
+            ThreadPendingRequestsLayout.cap(available: 709, composerHeight: 74, maxHeight: ThreadPendingRequestsLayout.maxHeight),
+            560
+        )
+        // A tight keyboard screen still never overflows above the composer, top reserve, or 12pt vertical gap:
+        // 360 - 54 - 74 - 12 = 220.
+        XCTAssertEqual(
+            ThreadPendingRequestsLayout.cap(available: 360, composerHeight: 74, topReserve: 54, maxHeight: ThreadPendingRequestsLayout.combinedMaxHeight),
+            220
+        )
     }
 
     func testTheCardCapLeavesTheReserveAboveTheCard() {

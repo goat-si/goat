@@ -18,7 +18,12 @@ final class S8P11CustomAnswerKeyboardIOSTests: XCTestCase {
         await viewModel.load()
         XCTAssertFalse(ThreadPendingRequests.questions(in: viewModel.messages).isEmpty, "the Keychain thread has a question")
         XCTAssertFalse(ThreadPendingRequests.approvals(in: viewModel.messages).isEmpty, "and an approval")
-        let root = ThreadComposerColumn {
+        let root = ThreadComposerColumn(
+            pendingTopReserve: 0,
+            pendingMaxHeight: ThreadPendingRequestsLayout.effectiveMaxHeight(
+                hasSimultaneousCards: ThreadPendingRequestsLayout.hasSimultaneousCards(messages: viewModel.messages)
+            )
+        ) {
             Color.gray.frame(maxWidth: .infinity, maxHeight: .infinity)
         } pending: {
             ThreadPendingRequestsView(viewModel: viewModel)
