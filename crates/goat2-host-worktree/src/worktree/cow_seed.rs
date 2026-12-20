@@ -25,6 +25,7 @@ use std::path::{Component, Path, PathBuf};
 use super::git::{Git, GitCommandError, GitOptions, LineSink, WORKTREE_ADD_STALL};
 
 const OP: &str = "worktree.cow_seed";
+#[cfg(unix)]
 const TEMPLATE_LOCK_FILE: &str = "goat2-cow-template.lock";
 
 /// Checkout options forwarded into fallback `git checkout --force HEAD` so non-CoW filesystems
@@ -257,7 +258,10 @@ fn clone_dir_walk<C: CowCloner + ?Sized>(
     src_dir: &Path,
     dst_dir: &Path,
 ) -> Result<usize, CowCloneError> {
+    #[cfg(unix)]
     let meta = fs::symlink_metadata(src_dir).map_err(CowCloneError::Io)?;
+    #[cfg(not(unix))]
+    let _ = fs::symlink_metadata(src_dir).map_err(CowCloneError::Io)?;
     fs::create_dir(dst_dir).map_err(CowCloneError::Io)?;
     let mut count = 0usize;
     let entries = fs::read_dir(src_dir).map_err(CowCloneError::Io)?;
