@@ -73,6 +73,8 @@ data class BotSummary(
     val roleSummary: String = "",
     val defaultModelLabel: String = "Claude Sonnet 4",
     val schedules: List<BotScheduleSummary> = emptyList(),
+    val rosterEnvironmentId: String? = null,
+    val sessionThreadId: String? = null,
 )
 
 enum class PullRequestBadgeState {
@@ -100,8 +102,12 @@ data class ThreadSummary(
     val isArchived: Boolean = false,
     val isOwnedByMe: Boolean = true,
     val botId: String? = null,
+    val threadCwd: String? = null,
+    val workspaceRoot: String? = null,
+    val canOpenTerminal: Boolean = false,
     val lastMessagePreview: String = "",
     val updatedEpochMs: Long = 0L,
+    val activeRunStartedAtMs: Long? = null,
 )
 
 data class ThreadPageCursor(

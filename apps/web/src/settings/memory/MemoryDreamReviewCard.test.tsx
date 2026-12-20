@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryDreamReviewCard } from "./MemoryDreamReviewCard.tsx";
-import { cleanups, renderV2ConnectedMemoryPage } from "./memoryPageTestHarness.tsx";
+import { cleanups, renderV2ConnectedMemoryPage } from "./__tests__/memoryPageTestHarness.tsx";
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;

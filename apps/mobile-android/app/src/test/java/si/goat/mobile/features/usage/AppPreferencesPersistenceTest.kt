@@ -1,0 +1,106 @@
+package si.goat.mobile.features.usage
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.core.AppPreferences
+import si.goat.mobile.core.AppThemeMode
+import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.core.NotificationPrivacyMode
+import si.goat.mobile.core.SharedPreferencesAppPreferencesStore
+import si.goat.mobile.core.UnboundGoatCoreClient
+
+/**
+ * Pass-5 N6-105 (A13 half) verification: AppPreferences (themeMode, separate lightThemeId and
+ * darkThemeId, dynamicColorEnabled, notificationPrivacy) persist across UnboundGoatCoreClient
+ * instances via SharedPreferencesAppPreferencesStore.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class AppPreferencesPersistenceTest {
+
+    private lateinit var context: Context
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        SharedPreferencesAppPreferencesStore(context).clear()
+    }
+
+    @After
+    fun tearDown() {
+        SharedPreferencesAppPreferencesStore(context).clear()
+    }
+
+    @Test
+    fun unboundCoreClientPersistsPerAppearanceThemesModeAndPrivacyAcrossRestart() = runTest {
+        val store = SharedPreferencesAppPreferencesStore(context)
+        val firstClient = UnboundGoatCoreClient(preferencesStore = store)
+
+        assertEquals(AppPreferences(), firstClient.preferences.value)
+        assertEquals(CoreActionResult.Accepted, firstClient.updateAppTheme(AppThemeMode.DARK))
+        assertEquals(CoreActionResult.Accepted, firstClient.setThemeIdForAppearance(darkTheme = false, themeId = "grove"))
+        assertEquals(
+            CoreActionResult.Accepted,
+            firstClient.setThemeIdForAppearance(darkTheme = true, themeId = AppPreferences.MATERIAL_YOU_THEME_ID),
+        )
+        assertEquals(
+            CoreActionResult.Accepted,
+            firstClient.setNotificationPrivacy(NotificationPrivacyMode.FULL),
+        )
+
+        // Simulate process restart with a fresh client backed by the same SharedPreferences store.
+        val restartedClient = UnboundGoatCoreClient(preferencesStore = SharedPreferencesAppPreferencesStore(context))
+        val restored = restartedClient.preferences.value
+        assertEquals(AppThemeMode.DARK, restored.themeMode)
+        assertEquals("grove", restored.lightThemeId)
+        assertEquals(AppPreferences.MATERIAL_YOU_THEME_ID, restored.darkThemeId)
+        assertFalse(restored.isMaterialYouActive(darkTheme = false, sdkInt = 34))
+        assertTrue(restored.isMaterialYouActive(darkTheme = true, sdkInt = 34))
+        assertEquals(NotificationPrivacyMode.FULL, restored.notificationPrivacy)
+    }
+
+    @Test
+    fun legacySingleThemeKeyFallsBackIntoBothAppearancesAndIgnoresCorruptValues() {
+        val prefs = context.getSharedPreferences(SharedPreferencesAppPreferencesStore.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("theme_mode", "UNKNOWN_MODE")
+            .putString("theme_id", "ocean")
+            .putString("notification_privacy", "INVALID")
+            .apply()
+
+        val loaded = SharedPreferencesAppPreferencesStore(context).load()
+        assertEquals(AppThemeMode.SYSTEM, loaded.themeMode)
+        assertEquals("ocean", loaded.lightThemeId)
+        assertEquals("ocean", loaded.darkThemeId)
+        assertEquals(NotificationPrivacyMode.SAFE_GENERIC, loaded.notificationPrivacy)
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    @Config(sdk = [34], qualifiers = "night")
+    fun legacySetThemeIdInSystemDarkModeRoutesToDarkAppearanceAndPersists() = runTest {
+        val store = SharedPreferencesAppPreferencesStore(context)
+        assertTrue(store.isSystemDarkTheme())
+        val client = UnboundGoatCoreClient(preferencesStore = store)
+        assertEquals(CoreActionResult.Accepted, client.setThemeIdForAppearance(darkTheme = false, themeId = "grove"))
+        assertEquals(CoreActionResult.Accepted, client.setThemeIdForAppearance(darkTheme = true, themeId = "ember"))
+
+        assertEquals(CoreActionResult.Accepted, client.setThemeId("ocean"))
+        assertEquals("grove", client.preferences.value.lightThemeId)
+        assertEquals("ocean", client.preferences.value.darkThemeId)
+
+        val restored = UnboundGoatCoreClient(preferencesStore = SharedPreferencesAppPreferencesStore(context)).preferences.value
+        assertEquals("grove", restored.lightThemeId)
+        assertEquals("ocean", restored.darkThemeId)
+    }
+}

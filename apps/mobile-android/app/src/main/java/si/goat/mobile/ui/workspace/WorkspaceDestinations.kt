@@ -1,21 +1,43 @@
 package si.goat.mobile.ui.workspace
 
+import androidx.compose.runtime.Composable
+import android.widget.Toast
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
+import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.features.newtask.NewTaskListFilters
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.devicepreview.DevicePreviewDestination
+import si.goat.mobile.features.diffviewer.registerDevToolsDestinations
 import si.goat.mobile.features.devicepreview.DevicePreviewSource
+import si.goat.mobile.features.devicepreview.isGoatEntryOnTop
+import si.goat.mobile.features.domainkit.registerGitNotesMediaDestinations
 import si.goat.mobile.features.goatbotfull.registerGoatBot
+import si.goat.mobile.features.newtask.NewTaskDraftDestination
+import si.goat.mobile.features.newtask.registerNewTaskDestinations
 import si.goat.mobile.features.pullrequests.registerPullRequestDestinations
 import si.goat.mobile.features.remotebrowser.RemoteBrowserDestination
 import si.goat.mobile.features.remotebrowser.RemoteBrowserSource
+import si.goat.mobile.features.richcontent.registerRichContentDestinations
 import si.goat.mobile.features.settingssuite.registerSettingsSuite
 import si.goat.mobile.features.usage.registerUsageDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.features.newtask.startNewTask
+import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.navigation.LocalGoatEntryKey
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.pairing.registerPairingDestinations
+import si.goat.mobile.ui.features.inbox.registerInboxDestinations
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
+import si.goat.mobile.ui.features.thread.registerProjectOverviewDestination
+import si.goat.mobile.ui.features.thread.registerThreadAgentsForClient
+import si.goat.mobile.ui.features.thread.registerThreadSheetDestinations
+import si.goat.mobile.ui.features.thread.threadLinkOpener
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 
 /**
@@ -34,28 +56,37 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
     devicePreviewSource: DevicePreviewSource? = null,
     lastOpenedThreadId: () -> String?,
 ) {
-    // Existing threads only; drafts belong to the thread lane (A3) and stay closed until it registers them.
-    registerPartial(
-        GoatRouteName.Thread,
-        canDraw = { route -> (route as GoatRoute.Thread).target is GoatThreadTarget.Existing },
-    ) { route ->
+    // An existing thread, or a new-thread draft (lane A9, AdaptiveWorkspaceLayout.tsx:547-566).
+    register(GoatRouteName.Thread) { route ->
+        val target = (route as GoatRoute.Thread).target
+        if (target is GoatThreadTarget.Draft) {
+            NewTaskDraftDestination(target.draft, coreClient)
+            return@register
+        }
         val navigator = LocalGoatNavigator.current
+        val ref = checkNotNull(route.threadRef)
         ThreadDetailScreen(
-            threadId = checkNotNull(route.threadRef).threadId,
+            threadId = ref.threadId,
+            threadRef = ref,
             coreClient = coreClient,
             onNavigateBack = { navigator.goBack() },
+            onOpenThread = threadLinkOpener(
+                navigator = navigator,
+                environment = ref.environmentId,
+                workspaceProvider = { coreClient.workspace.value },
+            ),
             draftStore = draftStore,
             isPreviewDemoActive = isPreviewDemoActive,
-            onOpenPullRequests = GoatRoute.ThreadPullRequests(checkNotNull(route.threadRef))
-                .takeIf { navigator.canDraw(it) }
-                ?.let { sheet -> { navigator.navigate(sheet) } },
         )
     }
+    registerNewTaskDestinations(coreClient, draftStore)
     registerPairingDestinations(coreClient)
+    registerInboxDestinations(coreClient)
     registerUsageDestinations(coreClient)
     registerPullRequestDestinations(coreClient, draftStore)
     registerSettingsSuite(coreClient) // Wave 12F: Settings list and pages (N3-01)
     registerGoatBot(coreClient) // Wave 12F: GoatBot chat (N2-09)
+    registerGitNotesMediaDestinations(coreClient) // Lane A8: Git sheets, Notes, Media studio
     if (remoteBrowserSource != null) {
         register(GoatRouteName.ThreadBrowserPreview) { route ->
             val browserRoute = route as GoatRoute.ThreadBrowserPreview
@@ -72,11 +103,117 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
         register(GoatRouteName.ThreadDevicePreview) { route ->
             val deviceRoute = route as GoatRoute.ThreadDevicePreview
             val navigator = LocalGoatNavigator.current
+            val entryKey = LocalGoatEntryKey.current
             DevicePreviewDestination(
                 threadId = deviceRoute.ref.threadId,
                 source = devicePreviewSource,
                 initialDeviceKey = deviceRoute.deviceKey,
+                // RN useIsFocused (DevicePreviewRouteScreen.tsx:105,132): a sheet or page over the preview unfocuses it.
+                isFocused = isGoatEntryOnTop(navigator.stack, entryKey),
             ) { navigator.goBack() }
         }
     }
+    registerRichContentDestinations(coreClient)
+    registerDevToolsDestinations(coreClient)
+    registerThreadAgentsForClient(coreClient)
+    registerThreadSheetDestinations(coreClient)
+    registerProjectOverviewDestination(coreClient)
+}
+
+/**
+ * Dock and header pieces other lanes own, each set with one line here once its screen exists. Unset pieces
+ * stay hidden (lane rule: no entry point without a registered screen).
+ */
+internal class WorkspaceComposerHooks(
+    /** Thread lane (A3): RN `handleStartNewTask` (AdaptiveWorkspaceLayout.tsx:504-566), the dock's New thread. */
+    val startNewTask: (() -> Unit)? = null,
+    /** Terminal lane: RN `NewTerminalSheet` (WorkspaceRootScreen.android.tsx:51-52, 172), the dock's New terminal. */
+    val openTerminalLauncher: (() -> Unit)? = null,
+    /** Tab bodies (A2): the Threads tab's Terminals filter (threadsTabFilter.ts:10). */
+    val terminalsFilterOn: Boolean = false,
+    /** Tab bodies (A2): the fleet selection (FleetSelectionStore) for the account menu's Media Studio row. */
+    val selectedMachineId: String? = null,
+)
+
+/**
+ * The hooks as wired today: New thread is lane A9's `startNewTask` (RN handleStartNewTask), shown while its
+ * destinations (Thread drafts, Choose project) are registered. The terminal launcher, the Terminals filter and
+ * the fleet selection comes from lane A2's FleetSelectionStore.
+ */
+@Composable
+internal fun rememberWorkspaceComposerHooks(
+    navigator: GoatNavigator,
+    coreClient: GoatCoreClient,
+    selectedMachineId: String?,
+    machineName: String?,
+): WorkspaceComposerHooks {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val canStart = navigator.canOpen(GoatRouteName.Thread) && (!coreClient.supportsNewTaskCatalog ||
+        (navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))) &&
+            navigator.canOpen(GoatRouteName.NewTaskProject)))
+    val canOpenTerminal = navigator.canOpen(GoatRouteName.ThreadTerminal)
+    return WorkspaceComposerHooks(
+        startNewTask = if (!canStart) null else ({
+            scope.launch {
+                startWorkspaceThread(navigator, coreClient, machineName) { message ->
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }),
+        openTerminalLauncher = if (!canOpenTerminal) null else ({
+            val ws = coreClient.workspace.value
+            val targetRef = navigator.stack.asReversed()
+                .firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef }
+                ?: ws.threads.firstOrNull()?.let { threadRefFor(it.id, ws) }
+                ?: selectedMachineId?.let { si.goat.mobile.navigation.GoatThreadRef(it, "") }
+                ?: ws.hosts.firstOrNull()?.let { si.goat.mobile.navigation.GoatThreadRef(it.id, "") }
+            if (targetRef != null) {
+                navigator.navigate(GoatRoute.ThreadTerminal(targetRef))
+            }
+        }),
+        selectedMachineId = selectedMachineId,
+    )
+}
+
+/** Pick the action from the capability at tap time. A catalog error must never create a host thread. */
+internal suspend fun startWorkspaceThread(
+    navigator: GoatNavigator,
+    client: GoatCoreClient,
+    machineName: String?,
+    notice: (String) -> Unit,
+) {
+    if (client.supportsNewTaskCatalog) {
+        navigator.startNewTask(
+            client.newTaskCatalog.value,
+            NewTaskListFilters(machineName = machineName),
+            currentThread = navigator.stack.asReversed().firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef },
+        )
+        return
+    }
+    val (result, id) = client.createThread()
+    when (result) {
+        CoreActionResult.Accepted -> if (id.isNullOrBlank()) {
+            notice("Could not create thread: host returned no thread ID.")
+        } else {
+            val ref = threadRefFor(id, client.workspace.value)
+            navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(ref)))
+        }
+        is CoreActionResult.QueuedOffline -> notice(result.message)
+        is CoreActionResult.Unavailable -> notice(result.reason)
+        is CoreActionResult.Rejected -> notice(result.message)
+    }
+}
+
+/**
+ * Each tab's header title and trailing button (RN BotsTabScreen.tsx:758-777, ThreadsTabHeader.tsx:25-90,
+ * InboxTabScreen.tsx:367-390, LibraryTabScreen.tsx:322). Lane A2 returns its composables here; null draws the
+ * plain tab title and an empty trailing slot.
+ */
+internal object WorkspaceTabHeaderSlots {
+    @Suppress("UNUSED_PARAMETER") // A2 reads the tab and its view models when it fills these in.
+    fun title(tab: WorkspaceTab, tabs: WorkspaceTabViewModels): (@Composable () -> Unit)? = null
+
+    @Suppress("UNUSED_PARAMETER") // A2 reads the tab and its view models when it fills these in.
+    fun trailing(tab: WorkspaceTab, tabs: WorkspaceTabViewModels): (@Composable () -> Unit)? = null
 }

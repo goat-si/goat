@@ -1,0 +1,57 @@
+package si.goat.mobile.features.richcontent
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import si.goat.mobile.core.GoatRichContentHost
+import si.goat.mobile.features.richcontent.markdown.CodexArtifactTemplate
+import si.goat.mobile.features.richcontent.markdown.ThreadLinkPlacement
+
+/**
+ * Where rich feed content reads from: the host, the machine and thread of the feed, and the RN
+ * callbacks (`AssistantMarkdownBlocks.tsx:130-131`, `GoatBotMarkdown.tsx:61`). The thread screen
+ * (lane A3) provides it once around its feed with [ProvideRichContent]; renderers that need the
+ * host read it from here.
+ */
+data class RichContentScope(
+    val host: GoatRichContentHost,
+    val environmentId: String,
+    val threadId: String?,
+    /** RN `environmentLabel` of the machine, shown as the artifact viewer subtitle (TurnArtifactChip.tsx:20). */
+    val machineLabel: String,
+    /** RN sends the error back as a follow-up asking the agent to fix the visual; null hides Fix. */
+    val onRequestVisualFix: ((String) -> Unit)? = null,
+    /** RN `onVisualFollowUp` (`GoatBotMarkdown.tsx:61`) -> `LiveVisualCard.onFollowUp`; null hides follow-up actions. */
+    val onVisualFollowUp: ((prompt: String, title: String?) -> Unit)? = null,
+    /** RN `onUseArtifactTemplate` (`AssistantMarkdownBlocks.tsx:130`); null hides the "Use template" button. */
+    val onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)? = null,
+    /** RN `mathRenderingEnabled` (`AppearancePreferencesProvider.tsx:362`); defaults to true unless turned off. */
+    val mathRenderingEnabled: Boolean = true,
+    /**
+     * RN GenUI `onFollowUp` (`send_prompt`, `submit_form`), kept separate from [onVisualFollowUp]:
+     * thread replies wire live-html follow-ups without GenUI follow-ups (`AssistantMarkdownContent.tsx:404-415`).
+     */
+    val onGenUiFollowUp: ((String) -> Unit)? = null,
+    /** RN GenUI `onComposerPrefill` (`run_command_proposal`); returns false when the draft was occupied. */
+    val onGenUiComposerPrefill: ((String) -> Boolean)? = null,
+    /**
+     * RN GenUI `onOpenFile` (`open_file`); when null, `GenUiCardHost` falls back to `GoatRoute.ThreadFile`
+     * navigation under the same gating as `MarkdownFileLinks` (`navigator.canOpen(ThreadFile)` + thread scope).
+     */
+    val onGenUiOpenFile: ((relativePath: String, line: Int?) -> Unit)? = null,
+    /** RN `canOperateHost` (`GenUiCardHost.tsx:12`); false disables host-facing GenUI intents. */
+    val canOperateHost: Boolean = true,
+    /**
+     * Where the feed's turns place a linked thread (RN `placeFeedTurnThread`, useThreadFeedMarkdown.tsx:160-168): the
+     * thread lane supplies it from the turns that started or messaged the thread. Null when the content has no feed.
+     */
+    val placeTurnThread: ((threadId: String) -> ThreadLinkPlacement?)? = null,
+)
+
+/** Null outside a feed: renderers that need the host then show their offline form. */
+val LocalRichContentScope = staticCompositionLocalOf<RichContentScope?> { null }
+
+@Composable
+fun ProvideRichContent(scope: RichContentScope, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalRichContentScope provides scope, content = content)
+}

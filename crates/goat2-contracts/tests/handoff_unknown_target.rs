@@ -67,13 +67,13 @@ fn handoff_take_over_and_cua_stop_resume_accept_optional_machine_ref_and_stay_cl
     }
 
     let val = CommandValue {
-        handoff_take_over: Some(HandoffTakeOverResult {
+        handoff_take_over: Some(Box::new(HandoffTakeOverResult {
             request_id: "req-1".into(),
             target: Some(
                 serde_json::from_value(json!({"kind": "desktop", "controlId": "ctl-1"})).unwrap(),
             ),
             taken_over: true,
-        }),
+        })),
         ..CommandValue::default()
     };
     let encoded = serde_json::to_value(&val).unwrap();

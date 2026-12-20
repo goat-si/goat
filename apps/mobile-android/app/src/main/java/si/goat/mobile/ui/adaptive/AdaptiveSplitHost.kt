@@ -61,6 +61,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRoutePresentation
 import si.goat.mobile.navigation.GoatStackEntry
+import si.goat.mobile.navigation.LocalGoatEntryKey
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.pairing.openAddEnvironment
 import si.goat.mobile.ui.theme.GoatTheme
@@ -192,8 +193,9 @@ private fun DetailColumn(
         if (top != null && backProgress > 0f && below != null) EntryContent(below, navigator, router, holder, fill = true)
         AnimatedContent(
             targetState = top,
+            modifier = Modifier.fillMaxSize(),
             contentKey = { it?.key },
-            transitionSpec = { detailTransition(initialState, targetState) },
+            transitionSpec = { detailTransition(initialState, targetState) using null },
             label = "goat-split-detail",
         ) { entry ->
             if (entry != null) {
@@ -216,7 +218,8 @@ private fun DetailColumn(
 
 /**
  * Home in the detail column (WorkspaceRootScreen.android.tsx:96-121, HomeRouteScreen.tsx:290-312): the Threads
- * tab shows its header and the empty detail; Bots, Inbox and Library show their own page.
+ * and Bots tabs keep their list in the sidebar and show the empty detail beside it (never duplicating the list
+ * in the detail column); Inbox and Library are full-width workspace pages rendered via [homeContent].
  */
 @Composable
 private fun SplitHomeDetail(
@@ -227,7 +230,7 @@ private fun SplitHomeDetail(
     homeContent: @Composable (WorkspaceTab) -> Unit,
 ) {
     val tab = navigator.selectedTab
-    if (tab != WorkspaceTab.THREADS) {
+    if (tab != WorkspaceTab.THREADS && tab != WorkspaceTab.BOTS) {
         homeContent(tab)
         return
     }
@@ -246,7 +249,7 @@ private fun SplitHomeDetail(
             contentAlignment = Alignment.CenterStart,
         ) {
             Text(
-                text = stringResource(R.string.threads_title),
+                text = stringResource(if (tab == WorkspaceTab.BOTS) R.string.bots_title else R.string.threads_title),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.foreground,
@@ -254,10 +257,10 @@ private fun SplitHomeDetail(
             )
         }
         WorkspaceEmptyDetail(
-            kind = EmptyDetailKind.THREADS,
+            kind = if (tab == WorkspaceTab.BOTS) EmptyDetailKind.BOTS else EmptyDetailKind.THREADS,
             hubConnected = hubConnected,
             onAddConnection = addConnection,
-            onStartNewTask = newThread.takeIf { !panes.sidebarVisible },
+            onStartNewTask = newThread.takeIf { !panes.sidebarVisible && tab == WorkspaceTab.THREADS },
         )
     }
 }
@@ -274,13 +277,14 @@ private fun OverlayLayer(
     val opaque = overlays.getOrNull(opaqueIndex)
     AnimatedContent(
         targetState = opaque,
+        modifier = Modifier.fillMaxSize(),
         contentKey = { it?.key },
         transitionSpec = {
-            if ((targetState?.key ?: 0L) > (initialState?.key ?: 0L)) {
+            (if ((targetState?.key ?: 0L) > (initialState?.key ?: 0L)) {
                 (slideInVertically { it / 10 } + fadeIn()) togetherWith ExitTransition.KeepUntilTransitionsFinished
             } else {
                 EnterTransition.None togetherWith (slideOutVertically { it / 10 } + fadeOut())
-            }
+            }).using(null)
         },
         label = "goat-split-overlay",
     ) { entry ->
@@ -309,6 +313,7 @@ private fun OverlayLayer(
                 isTop = entry.key == stackTop,
                 backProgress = if (entry.key == stackTop) router.popProgress else 0f,
                 dismissRequests = router.sheetDismissRequests,
+                blocksDismiss = { navigator.removalBlocked(entry.key) },
                 onDismissed = { navigator.dismissEntry(entry.key) },
             ) {
                 EntryContent(entry, navigator, router, holder, fill = false)
@@ -331,12 +336,20 @@ private fun EntryContent(
         }
     }
     CompositionLocalProvider(
+        LocalGoatEntryKey provides entry.key,
         LocalViewModelStoreOwner provides owner,
         LocalOnBackPressedDispatcherOwner provides router.ownerFor(entry.key),
     ) {
         holder.SaveableStateProvider(entry.key) {
             if (fill) {
-                Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen)) { navigator.registry.Content(entry.route) }
+                val inset = if (entry.route.presentation is GoatRoutePresentation.Card) {
+                    Modifier.windowInsetsPadding(WindowInsets.statusBars)
+                } else {
+                    Modifier
+                }
+                Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen).then(inset)) {
+                    navigator.registry.Content(entry.route)
+                }
             } else {
                 navigator.registry.Content(entry.route)
             }

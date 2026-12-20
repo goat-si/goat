@@ -103,7 +103,7 @@ pub async fn person_worktree_handoff(host: &Host, frame: Command) -> crate::api:
     let bound = match receipt.phase().clone() {
         HandoffPhase::Finished { result } => {
             return Ok(goat2_contracts::CommandValue {
-                worktree_handoff: Some(result),
+                worktree_handoff: Some(Box::new(result)),
                 ..Default::default()
             });
         }
@@ -255,7 +255,7 @@ pub async fn person_worktree_handoff(host: &Host, frame: Command) -> crate::api:
         )
     })??;
     Ok(goat2_contracts::CommandValue {
-        worktree_handoff: Some(result),
+        worktree_handoff: Some(Box::new(result)),
         ..Default::default()
     })
 }

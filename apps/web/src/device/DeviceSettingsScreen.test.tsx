@@ -486,6 +486,51 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
     expect(row?.textContent).toContain("Not detected");
   });
 
+  it("renders the opt-in secure Android screen curtain defaulting OFF and sends phoneSecureScreenCurtain", async () => {
+    let phoneSecureScreenCurtain = false;
+    const configureBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/device-hub/ticket")) {
+        return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
+      }
+      if (url.endsWith("/api/device/physical-ios/devices")) {
+        return Response.json({ devices: [] });
+      }
+      if (url.endsWith("/api/device/configure")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        configureBodies.push(body);
+        if (typeof body.phoneSecureScreenCurtain === "boolean") {
+          phoneSecureScreenCurtain = body.phoneSecureScreenCurtain;
+        }
+      }
+      return Response.json({ ...makeState({ agentAccessEnabled: true }), phoneSecureScreenCurtain });
+    }) as typeof fetch;
+
+    const container = mountScreen();
+    const { row, toggle } = await vi.waitFor(() => {
+      const found = container.querySelector<HTMLElement>("#device-phone-secure-screen-curtain");
+      expect(found).not.toBeNull();
+      const sw = found!.querySelector<HTMLElement>('[role="switch"]');
+      expect(sw).not.toBeNull();
+      expect(sw!.hasAttribute("disabled") || sw!.hasAttribute("data-disabled")).toBe(false);
+      return { row: found!, toggle: sw! };
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(row.textContent).toContain("Curtain secure Android screens");
+    expect(row.textContent).toContain("Allowed by default");
+
+    await act(async () => {
+      toggle.click();
+    });
+    await vi.waitFor(() => {
+      expect(configureBodies).toContainEqual({ phoneSecureScreenCurtain: true });
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(row.textContent).toContain("Curtain enabled");
+    });
+  });
+
+
   it("renders opt-in Block sensitive apps toggle defaulting OFF and sends blockSensitiveApps via /api/device/configure", async () => {
     let blockSensitiveApps = false;
     const configureBodies: Array<Record<string, unknown>> = [];

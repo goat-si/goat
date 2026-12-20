@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_decision_submit">決定を送信</string>
+    <string name="inbox_decision_recommended">（推奨）</string>
+    <string name="inbox_decision_waiting">決定の更新を待っています…</string>
+    <string name="inbox_handoff_review">リクエストを確認</string>
+    <string name="inbox_handoff_completed">この手順を完了しました</string>
+    <string name="inbox_handoff_cancel">リクエストをキャンセル</string>
+    <string name="inbox_secret_username">ユーザー名</string>
+    <string name="inbox_secret_password">パスワード</string>
+    <string name="inbox_secret_setup_key">認証アプリの設定キー（任意）</string>
+    <string name="inbox_secret_card_number">カード番号</string>
+    <string name="inbox_secret_expiry_month">有効期限（月）</string>
+    <string name="inbox_secret_expiry_year">有効期限（年）</string>
+    <string name="inbox_secret_cvc">CVC</string>
+    <string name="inbox_secret_card_name">カード名義人</string>
+    <string name="inbox_secret_save">安全に保存</string>
+    <string name="inbox_decision_unavailable">この接続では判断に回答できません。</string>
+    <string name="inbox_handoff_reconnect">回答するには再接続してください。</string>
+    <string name="inbox_handoff_desktop">GOATを実行中のコンピューターでこの手順を完了してから、下で確定してください。</string>
+    <string name="inbox_handoff_browser">エージェントのブラウザタブでこの手順を完了してから、下で確定してください。</string>
+    <string name="inbox_handoff_key">キーを追加しました</string>
+    <string name="inbox_handoff_update">今すぐ更新</string>
+    <string name="inbox_handoff_session">この会話で許可</string>
+    <string name="inbox_handoff_always">%1$s を常に許可</string>
+    <string name="inbox_handoff_cancel_update">キャンセル</string>
+    <string name="inbox_secret_direct">値を入力</string>
+    <string name="inbox_secret_placeholder">シークレットを貼り付け</string>
+</resources>

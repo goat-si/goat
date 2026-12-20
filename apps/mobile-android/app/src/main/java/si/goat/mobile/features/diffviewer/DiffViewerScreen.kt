@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,21 +25,26 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ArrowCircleDown
+import androidx.compose.material.icons.rounded.ArrowCircleUp
+import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -54,9 +58,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.DiffScope
+import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.ui.components.GoatFeedbackBanner
+import si.goat.mobile.ui.components.GoatMenuAction
+import si.goat.mobile.ui.components.GoatMenuGroup
+import si.goat.mobile.ui.components.GoatMenuItem
 import si.goat.mobile.ui.components.GoatSearchField
 import si.goat.mobile.ui.components.GoatStateCard
 import si.goat.mobile.ui.theme.GoatTheme
@@ -80,6 +89,118 @@ internal class DiffViewerDestinationStoreHolder : ViewModel() {
     }
 }
 
+private fun reviewScopeTitle(scope: DiffScope): String = when (scope) {
+    DiffScope.WORKING_TREE -> "Working tree"
+    DiffScope.STAGED -> "Staged"
+    DiffScope.BRANCH_BASE -> "Branch base"
+}
+
+private fun compactReviewGitStatus(status: GitThreadStatusSnapshot?): String {
+    if (status == null) return "Clean"
+    if (!status.isRepo) return "Not a repo"
+    val parts = mutableListOf<String>()
+    if (status.hasWorkingTreeChanges) {
+        parts += "${status.workingTreeFiles.size} changed"
+    } else if (status.aheadCount == 0 && status.behindCount == 0) {
+        parts += "Clean"
+    }
+    if (status.aheadCount > 0) parts += "${status.aheadCount} ahead"
+    if (status.behindCount > 0) parts += "${status.behindCount} behind"
+    if (status.pr?.state == "open") parts += "PR #${status.pr.number}"
+    return parts.joinToString(" · ")
+}
+
+private fun buildReviewGitControlsMenuItems(
+    status: GitThreadStatusSnapshot?,
+    onRefreshReview: () -> Unit,
+    onOpenGitOverview: (() -> Unit)?,
+): List<GoatMenuItem> {
+    val isRepo = status?.isRepo ?: true
+    val branchTitle = status?.refName ?: status?.threadBranch ?: "main"
+    val hasPrimaryRemote = status?.hasPrimaryRemote ?: false
+    val hasUpstream = status?.hasUpstream ?: false
+    val hasChanges = status?.hasWorkingTreeChanges ?: false
+    val aheadCount = status?.aheadCount ?: 0
+    val behindCount = status?.behindCount ?: 0
+    val canWrite = status?.capabilities?.canWriteSourceControl ?: true
+
+    val (quickTitle, quickSubtitle, quickIcon, quickEnabled) = when {
+        !isRepo -> Quadruple(
+            "Git unavailable",
+            "This workspace is not a git repository.",
+            Icons.AutoMirrored.Rounded.OpenInNew,
+            false,
+        )
+        behindCount > 0 -> Quadruple(
+            "Pull",
+            if (canWrite) "$behindCount behind" else "This connection cannot change source control.",
+            Icons.Rounded.ArrowCircleDown,
+            canWrite && onOpenGitOverview != null,
+        )
+        hasChanges -> Quadruple(
+            "Commit",
+            if (canWrite) "${status?.workingTreeFiles?.size ?: 0} changed" else "This connection cannot change source control.",
+            Icons.Rounded.CheckCircleOutline,
+            canWrite && onOpenGitOverview != null,
+        )
+        !hasUpstream && !hasPrimaryRemote -> Quadruple(
+            "Push",
+            "Add an \"origin\" remote before pushing or creating a PR.",
+            Icons.AutoMirrored.Rounded.OpenInNew,
+            false,
+        )
+        aheadCount > 0 -> Quadruple(
+            "Push",
+            if (canWrite) "$aheadCount ahead" else "This connection cannot change source control.",
+            Icons.Rounded.ArrowCircleUp,
+            canWrite && onOpenGitOverview != null,
+        )
+        else -> Quadruple(
+            "Push",
+            "Everything is up to date.",
+            Icons.AutoMirrored.Rounded.OpenInNew,
+            false,
+        )
+    }
+
+    return listOf(
+        GoatMenuAction(
+            id = "git-status",
+            title = branchTitle,
+            subtitle = compactReviewGitStatus(status),
+            icon = Icons.AutoMirrored.Rounded.CallSplit,
+            enabled = false,
+            onClick = {},
+        ),
+        GoatMenuAction(
+            id = "git-quick-action",
+            title = quickTitle,
+            subtitle = quickSubtitle,
+            icon = quickIcon,
+            enabled = quickEnabled,
+            onClick = { onOpenGitOverview?.invoke() },
+        ),
+        GoatMenuAction(
+            id = "git-review",
+            title = "Review changes",
+            subtitle = "Turn diffs and worktree changes",
+            icon = Icons.Rounded.RateReview,
+            enabled = isRepo,
+            onClick = onRefreshReview,
+        ),
+        GoatMenuAction(
+            id = "git-more",
+            title = "More",
+            subtitle = "Commit, files, branches",
+            icon = Icons.Rounded.MoreHoriz,
+            enabled = onOpenGitOverview != null,
+            onClick = { onOpenGitOverview?.invoke() },
+        ),
+    )
+}
+
+private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
 @Composable
 fun DiffViewerScreen(
     threadId: String?,
@@ -87,6 +208,9 @@ fun DiffViewerScreen(
     onNavigateBack: () -> Unit,
     initialScope: DiffScope = DiffScope.WORKING_TREE,
     modifier: Modifier = Modifier,
+    environmentId: String? = null,
+    onOpenGitOverview: (() -> Unit)? = null,
+    onSubmitReviewComment: ((DiffLineCommentTarget, String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
@@ -113,11 +237,109 @@ fun DiffViewerScreen(
     BackHandler(onBack = dismissDestination)
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+    val resolvedEnvironmentId = environmentId
+        ?: workspace.threads.firstOrNull { it.id == threadId }?.environmentId?.takeIf { it.isNotBlank() }
+        ?: workspace.hosts.firstOrNull { it.isActive }?.id
+        ?: workspace.hosts.firstOrNull()?.id
+
+    var gitStatus by remember(resolvedEnvironmentId, threadId) { mutableStateOf<GitThreadStatusSnapshot?>(null) }
+    var searchVisible by remember { mutableStateOf(false) }
+    var showCommentSheet by remember { mutableStateOf(false) }
+    var commentTarget by remember { mutableStateOf<DiffLineCommentTarget?>(null) }
+    var commentDraft by remember { mutableStateOf("") }
 
     LaunchedEffect(viewModel) {
         if (state.snapshotState is DiffViewerLoadState.Idle) {
             viewModel.load()
         }
+    }
+
+    LaunchedEffect(coreClient, resolvedEnvironmentId, threadId) {
+        val env = resolvedEnvironmentId
+        val tid = threadId
+        if (!env.isNullOrBlank() && !tid.isNullOrBlank()) {
+            val result = coreClient.loadGitStatus(env, tid, refresh = false)
+            if (result is CoreValueResult.Success) {
+                gitStatus = result.value
+            }
+        }
+    }
+
+    val snap = state.snapshot
+    val headerTitle = reviewScopeTitle(state.selectedScope)
+    val additions = snap?.totalAdditions ?: 0
+    val deletions = snap?.totalDeletions ?: 0
+    val pendingComments = state.reviewComments.size
+    val headerSubtitle = buildString {
+        append("+$additions · -$deletions")
+        if (pendingComments > 0) {
+            append(" · $pendingComments comment")
+            if (pendingComments != 1) append('s')
+        }
+    }
+
+    val sectionMenuItems = remember(state.selectedScope, state.reviewFilter, searchVisible) {
+        listOf<GoatMenuItem>(
+            GoatMenuGroup(
+                id = "scopes",
+                inline = true,
+                items = DiffScope.entries.map { scope ->
+                    GoatMenuAction(
+                        id = "scope:${scope.name}",
+                        title = reviewScopeTitle(scope),
+                        selected = scope == state.selectedScope,
+                        onClick = { viewModel.selectScope(scope) },
+                    )
+                },
+            ),
+            GoatMenuGroup(
+                id = "review-filter",
+                title = "Files",
+                inline = true,
+                items = DiffReviewFilter.entries.map { filter ->
+                    GoatMenuAction(
+                        id = "filter:${filter.name}",
+                        title = filter.label,
+                        selected = filter == state.reviewFilter,
+                        onClick = { viewModel.selectReviewFilter(filter) },
+                    )
+                },
+            ),
+            GoatMenuAction(
+                id = "search-files",
+                title = if (searchVisible) "Hide file search" else "Search files",
+                icon = Icons.Rounded.Search,
+                onClick = {
+                    if (searchVisible) viewModel.updateSearchQuery("")
+                    searchVisible = !searchVisible
+                },
+            ),
+            GoatMenuAction(
+                id = "add-comment",
+                title = "Add Comment",
+                icon = Icons.Rounded.RateReview,
+                onClick = {
+                    commentTarget = null
+                    commentDraft = ""
+                    showCommentSheet = true
+                },
+            ),
+            GoatMenuAction(
+                id = "refresh",
+                title = "Refresh",
+                icon = Icons.Rounded.Refresh,
+                onClick = viewModel::load,
+            ),
+        )
+    }
+
+    val gitMenuItems = remember(gitStatus, onOpenGitOverview) {
+        buildReviewGitControlsMenuItems(
+            status = gitStatus,
+            onRefreshReview = viewModel::load,
+            onOpenGitOverview = onOpenGitOverview,
+        )
     }
 
     Column(
@@ -128,62 +350,35 @@ fun DiffViewerScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(GoatTokens.HeaderRowHeight)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = dismissDestination, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.foreground)
-            }
-            Text(
-                text = "Diff Viewer",
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.foreground,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-            )
-            IconButton(onClick = viewModel::load, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh diff", tint = colors.foreground)
-            }
-        }
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+        ReviewScreenHeader(
+            title = headerTitle,
+            subtitle = headerSubtitle,
+            sectionMenuItems = sectionMenuItems,
+            gitMenuItems = gitMenuItems,
+            onBack = dismissDestination,
+        )
 
-        // PHIL-05 + PHIL-06: one primary segmented control + optical spacing + search & fixed-width dropdown.
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            DiffScopeSegmentedBar(
-                selectedScope = state.selectedScope,
-                onSelectScope = viewModel::selectScope,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        if (searchVisible || state.searchQuery.isNotEmpty()) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 GoatSearchField(
                     query = state.searchQuery,
                     placeholder = "Filter changed files",
                     onQueryChange = viewModel::updateSearchQuery,
-                    modifier = Modifier.weight(1f),
-                )
-                DiffReviewFilterDropdown(
-                    selectedFilter = state.reviewFilter,
-                    onSelectFilter = viewModel::selectReviewFilter,
-                )
-            }
-            if (state.actionBannerMessage != null) {
-                GoatFeedbackBanner(
-                    message = state.actionBannerMessage.orEmpty(),
-                    onDismiss = viewModel::dismissActionBanner,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
 
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+        if (state.actionBannerMessage != null) {
+            GoatFeedbackBanner(
+                message = state.actionBannerMessage.orEmpty(),
+                onDismiss = viewModel::dismissActionBanner,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
 
         when (val snapState = state.snapshotState) {
             is DiffViewerLoadState.Idle, is DiffViewerLoadState.Loading -> {
@@ -191,7 +386,7 @@ fun DiffViewerScreen(
                     GoatStateCard(
                         icon = Icons.Rounded.Code,
                         headline = "Loading unified diff",
-                        detail = "Reading changed files for ${state.selectedScope.label}.",
+                        detail = "Reading changed files for ${reviewScopeTitle(state.selectedScope)}.",
                         isLoading = true,
                     )
                 }
@@ -200,7 +395,7 @@ fun DiffViewerScreen(
                 Column(modifier = Modifier.padding(16.dp)) {
                     GoatStateCard(
                         icon = Icons.Rounded.Warning,
-                        headline = "Could not load diff",
+                        headline = "Review unavailable",
                         detail = snapState.message,
                         primaryLabel = "Retry",
                         onPrimaryClick = viewModel::load,
@@ -208,17 +403,9 @@ fun DiffViewerScreen(
                 }
             }
             is DiffViewerLoadState.Loaded -> {
-                val snap = snapState.snapshot
-                if (snap.files.isEmpty()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        GoatStateCard(
-                            icon = Icons.Rounded.CheckCircle,
-                            headline = "Clean working tree",
-                            detail = "No changed files in ${state.selectedScope.label}.",
-                            primaryLabel = "Refresh",
-                            onPrimaryClick = viewModel::load,
-                        )
-                    }
+                val loadedSnap = snapState.snapshot
+                if (loadedSnap.files.isEmpty()) {
+                    ReviewEmptyChangesBanner(scope = state.selectedScope)
                 } else {
                     val density = LocalDensity.current
                     val textMeasurer = rememberTextMeasurer()
@@ -277,15 +464,15 @@ fun DiffViewerScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = "Changed files (${snap.reviewedFiles}/${snap.totalFiles} reviewed)",
+                                        text = "Changed files (${loadedSnap.reviewedFiles}/${loadedSnap.totalFiles} reviewed)",
                                         style = MaterialTheme.typography.titleMedium.copy(
                                             fontFeatureSettings = GoatTokens.TabularFontFeature,
                                         ),
                                         color = colors.foregroundMuted,
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("+${snap.totalAdditions}", style = GoatTokens.TabularNumericStyle, color = colors.diffAddForeground)
-                                        Text("-${snap.totalDeletions}", style = GoatTokens.TabularNumericStyle, color = colors.diffRemoveForeground)
+                                        Text("+${loadedSnap.totalAdditions}", style = GoatTokens.TabularNumericStyle, color = colors.diffAddForeground)
+                                        Text("-${loadedSnap.totalDeletions}", style = GoatTokens.TabularNumericStyle, color = colors.diffRemoveForeground)
                                     }
                                 }
                             }
@@ -294,7 +481,7 @@ fun DiffViewerScreen(
                                     GoatStateCard(
                                         icon = Icons.Rounded.Code,
                                         headline = "No files match filter",
-                                        detail = "Reset search or review filters to show all ${snap.totalFiles} files.",
+                                        detail = "Reset search or review filters to show all ${loadedSnap.totalFiles} files.",
                                         primaryLabel = "Reset filters",
                                         onPrimaryClick = viewModel::resetFilters,
                                     )
@@ -445,6 +632,14 @@ fun DiffViewerScreen(
                                                     sharedRowWidth = (hunkRowWidthsDp[item.hunkId] ?: viewportWidthDp).dp,
                                                     horizontalScrollState = hunkScrollStates[item.hunkId] ?: remember(item.hunkId) { ScrollState(0) },
                                                     isLastInHunk = item.isLastInHunk,
+                                                    onClick = {
+                                                        commentTarget = DiffLineCommentTarget(
+                                                            filePath = detail.summary.path,
+                                                            line = item.line,
+                                                        )
+                                                        commentDraft = ""
+                                                        showCommentSheet = true
+                                                    },
                                                 )
                                                 is DiffVirtualItem.ReviewComment -> DiffHunkCommentRow(
                                                     comment = item.comment,
@@ -461,5 +656,33 @@ fun DiffViewerScreen(
                 }
             }
         }
+    }
+
+    if (showCommentSheet) {
+        ReviewAddCommentModalSheet(
+            target = commentTarget,
+            commentText = commentDraft,
+            onCommentTextChange = { commentDraft = it },
+            onDismiss = {
+                showCommentSheet = false
+                commentTarget = null
+                commentDraft = ""
+            },
+            onSubmit = {
+                val activeTarget = commentTarget
+                val trimmed = commentDraft.trim()
+                if (activeTarget != null && trimmed.isNotEmpty()) {
+                    if (onSubmitReviewComment != null) {
+                        onSubmitReviewComment(activeTarget, trimmed)
+                    } else {
+                        val lineRef = activeTarget.unifiedLineNumber?.let { ":L$it" }.orEmpty()
+                        clipboard.setText(AnnotatedString("${activeTarget.filePath}$lineRef — $trimmed"))
+                    }
+                }
+                showCommentSheet = false
+                commentTarget = null
+                commentDraft = ""
+            },
+        )
     }
 }

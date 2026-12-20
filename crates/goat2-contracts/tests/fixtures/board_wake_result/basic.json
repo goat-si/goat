@@ -1,0 +1,9 @@
+{
+  "boardId": "brd_thr_owner_1",
+  "memberId": "bmb_owner",
+  "threadKey": "thr_owner_1",
+  "urgent": true,
+  "delivered": true,
+  "requestId": "board-wake:brd_thr_owner_1:op:req1:bmb_owner",
+  "inputId": "inp_1"
+}

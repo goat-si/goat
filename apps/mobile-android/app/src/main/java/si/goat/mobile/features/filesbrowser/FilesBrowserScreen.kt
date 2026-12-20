@@ -1,9 +1,10 @@
 package si.goat.mobile.features.filesbrowser
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,24 +26,27 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -53,7 +57,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.core.FileEntryKind
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.ui.components.GoatFeedbackBanner
-import si.goat.mobile.ui.components.GoatSearchField
 import si.goat.mobile.ui.components.GoatStateCard
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -74,16 +77,46 @@ internal class FilesBrowserDestinationStoreHolder : ViewModel() {
     }
 }
 
+/**
+ * Route entry for `GoatRoute.ProjectFiles`, sharing the same RN 1:1 [FilesBrowserScreen] surface
+ * with project-scoped title resolution (RN `ThreadFilesRouteScreen.tsx:256-306`).
+ */
+@Composable
+fun ProjectFilesScreen(
+    environmentId: String,
+    projectId: String,
+    coreClient: GoatCoreClient,
+    onNavigateBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    projectName: String? = null,
+) {
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+    val resolvedName = projectName?.takeIf { it.isNotBlank() }
+        ?: workspace.hosts.firstOrNull { it.id == environmentId }?.name
+        ?: projectId
+    FilesBrowserScreen(
+        threadId = null,
+        coreClient = coreClient,
+        onNavigateBack = onNavigateBack,
+        modifier = modifier,
+        projectSubtitle = resolvedName,
+        scopeKey = "project:$environmentId:$projectId",
+    )
+}
+
 @Composable
 fun FilesBrowserScreen(
     threadId: String?,
     coreClient: GoatCoreClient,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
+    projectSubtitle: String? = null,
+    scopeKey: String? = null,
+    onCreateFolder: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val storeHolder: FilesBrowserDestinationStoreHolder = viewModel()
-    val destinationKey = "files:${coreClient::class.java.name}:${threadId.orEmpty()}"
+    val destinationKey = "files:${coreClient::class.java.name}:${scopeKey ?: threadId.orEmpty()}"
     val viewModel = remember(storeHolder, destinationKey) {
         val store = storeHolder.storeFor(destinationKey)
         ViewModelProvider(
@@ -101,6 +134,16 @@ fun FilesBrowserScreen(
     BackHandler(onBack = dismissDestination)
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+
+    var newFolderDialogOpen by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var newFolderError by remember { mutableStateOf<String?>(null) }
+
+    val resolvedSubtitle = projectSubtitle?.takeIf { it.isNotBlank() }
+        ?: workspace.threads.firstOrNull { it.id == threadId }?.projectName?.takeIf { it.isNotBlank() }
+        ?: workspace.activeEnvironmentName?.takeIf { it.isNotBlank() }
+        ?: workspace.hosts.firstOrNull { it.isActive }?.name
 
     LaunchedEffect(viewModel) {
         if (state.treeState is FilesBrowserLoadState.Idle) {
@@ -116,106 +159,99 @@ fun FilesBrowserScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(GoatTokens.HeaderRowHeight)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = dismissDestination, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.foreground)
-            }
-            Text(
-                text = "Files",
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.foreground,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-            )
-            IconButton(onClick = viewModel::refresh, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh files", tint = colors.foreground)
-            }
-        }
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+        FilesBrowserHeader(
+            subtitle = resolvedSubtitle,
+            onBack = dismissDestination,
+            onNewFolder = if (onCreateFolder != null) {
+                {
+                    newFolderName = ""
+                    newFolderError = null
+                    newFolderDialogOpen = true
+                }
+            } else {
+                null
+            },
+        )
 
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            GoatSearchField(
-                query = state.searchQuery,
-                placeholder = "Search workspace files",
-                onQueryChange = viewModel::updateSearchQuery,
-            )
+        if (state.currentDirectoryPath.isNotEmpty() && !state.isSearchActive) {
             FileBreadcrumbBar(
                 breadcrumbs = state.breadcrumbs,
                 onSelect = { crumb -> viewModel.navigateToDirectory(crumb.path) },
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
             )
-            if (state.actionErrorMessage != null) {
-                GoatFeedbackBanner(
-                    message = state.actionErrorMessage.orEmpty(),
-                    isDanger = true,
-                    onDismiss = viewModel::dismissError,
-                )
-            }
         }
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
-        if (state.isSearchActive) {
-            when {
-                state.isSearching -> Column(modifier = Modifier.padding(16.dp)) {
-                    GoatStateCard(
-                        icon = Icons.Rounded.Search,
-                        headline = "Searching files",
-                        detail = "Querying \"${state.searchQuery}\".",
-                        isLoading = true,
-                    )
-                }
-                state.searchResults.isEmpty() -> Column(modifier = Modifier.padding(16.dp)) {
-                    GoatStateCard(
-                        icon = Icons.Rounded.Search,
-                        headline = "No matching files",
-                        detail = "No workspace files matched \"${state.searchQuery}\".",
-                        primaryLabel = "Clear search",
-                        onPrimaryClick = { viewModel.updateSearchQuery("") },
-                    )
-                }
-                else -> LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(state.searchResults, key = { "match:${it.path}" }) { match ->
-                        val isDir = match.kind == FileEntryKind.DIRECTORY
-                        Surface(
-                            onClick = {
-                                viewModel.updateSearchQuery("")
-                                if (isDir) {
-                                    viewModel.navigateToDirectory(match.path)
-                                } else {
-                                    viewModel.openFilePreview(match.path)
-                                }
-                            },
-                            shape = RoundedCornerShape(GoatTokens.CardRadius),
-                            color = colors.card,
-                            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
+        if (state.actionErrorMessage != null) {
+            GoatFeedbackBanner(
+                message = state.actionErrorMessage.orEmpty(),
+                isDanger = true,
+                onDismiss = viewModel::dismissError,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (state.isSearchActive) {
+                when {
+                    state.isSearching -> Column(modifier = Modifier.padding(16.dp)) {
+                        GoatStateCard(
+                            icon = Icons.Rounded.Search,
+                            headline = "Searching files",
+                            detail = "Querying \"${state.searchQuery}\".",
+                            isLoading = true,
+                        )
+                    }
+                    state.searchResults.isEmpty() -> Column(modifier = Modifier.padding(16.dp)) {
+                        GoatStateCard(
+                            icon = Icons.Rounded.Search,
+                            headline = "No files found",
+                            detail = "Try a different search.",
+                            primaryLabel = "Clear search",
+                            onPrimaryClick = { viewModel.updateSearchQuery("") },
+                        )
+                    }
+                    else -> LazyColumn(
+                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 88.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(state.searchResults, key = { "match:${it.path}" }) { match ->
+                            val isDir = match.kind == FileEntryKind.DIRECTORY
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        viewModel.updateSearchQuery("")
+                                        if (isDir) {
+                                            viewModel.navigateToDirectory(match.path)
+                                        } else {
+                                            viewModel.openFilePreview(match.path)
+                                        }
+                                    }
                                     .heightIn(min = GoatTokens.MinTouchTarget)
-                                    .padding(12.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(
-                                    imageVector = if (isDir) Icons.Rounded.Folder else Icons.Rounded.Description,
-                                    contentDescription = null,
-                                    tint = if (isDir) colors.foreground else colors.foregroundMuted,
-                                )
+                                if (isDir) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Folder,
+                                        contentDescription = null,
+                                        tint = colors.foregroundMuted,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                } else {
+                                    FileEntryTypeGlyph(name = match.name)
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(match.name, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                                    Text(
+                                        text = match.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                     Text(
                                         text = match.path,
                                         style = MaterialTheme.typography.bodySmall,
@@ -228,128 +264,214 @@ fun FilesBrowserScreen(
                         }
                     }
                 }
-            }
-        } else {
-            when (val tState = state.treeState) {
-                is FilesBrowserLoadState.Idle, is FilesBrowserLoadState.Loading -> Column(modifier = Modifier.padding(16.dp)) {
-                    GoatStateCard(
-                        icon = Icons.Rounded.Folder,
-                        headline = "Loading workspace tree",
-                        detail = "Reading directory listing.",
-                        isLoading = true,
-                    )
-                }
-                is FilesBrowserLoadState.Failed -> Column(modifier = Modifier.padding(16.dp)) {
-                    GoatStateCard(
-                        icon = Icons.Rounded.Warning,
-                        headline = "Could not load files",
-                        detail = tState.message,
-                        primaryLabel = "Retry",
-                        onPrimaryClick = viewModel::load,
-                    )
-                }
-                is FilesBrowserLoadState.Loaded -> {
-                    val entries = state.scopedEntries
-                    val baseDepth = if (state.currentDirectoryPath.isEmpty()) {
-                        0
-                    } else {
-                        state.currentDirectoryPath.split("/").count { it.isNotEmpty() }
+            } else {
+                when (val tState = state.treeState) {
+                    is FilesBrowserLoadState.Idle, is FilesBrowserLoadState.Loading -> Column(modifier = Modifier.padding(16.dp)) {
+                        GoatStateCard(
+                            icon = Icons.Rounded.Folder,
+                            headline = "Loading workspace tree",
+                            detail = "Reading directory listing.",
+                            isLoading = true,
+                        )
                     }
-                    val listState = rememberLazyListState()
-
-                    // Consume one-shot scroll request ONLY on intentional file open or page navigation.
-                    LaunchedEffect(state.pendingScrollToPreview) {
-                        if (state.pendingScrollToPreview) {
-                            listState.animateScrollToItem(0)
-                            viewModel.consumeScrollToPreview()
-                        }
+                    is FilesBrowserLoadState.Failed -> Column(modifier = Modifier.padding(16.dp)) {
+                        GoatStateCard(
+                            icon = Icons.Rounded.Warning,
+                            headline = "Files unavailable",
+                            detail = tState.message,
+                            primaryLabel = "Try again",
+                            onPrimaryClick = viewModel::load,
+                        )
                     }
-
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(16.dp),
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        when (val pState = state.previewState) {
-                            is FilePreviewLoadState.Idle -> Unit
-                            is FilePreviewLoadState.Loading -> item(key = "preview-loading") {
-                                GoatStateCard(
-                                    icon = Icons.Rounded.Description,
-                                    headline = "Loading file preview",
-                                    detail = state.selectedFilePath.orEmpty(),
-                                    isLoading = true,
-                                    modifier = Modifier.padding(bottom = 12.dp),
-                                )
-                            }
-                            is FilePreviewLoadState.Failed -> item(key = "preview-error") {
-                                GoatStateCard(
-                                    icon = Icons.Rounded.Warning,
-                                    headline = "Preview failed",
-                                    detail = pState.message,
-                                    primaryLabel = "Retry",
-                                    onPrimaryClick = viewModel::retryFilePreview,
-                                    modifier = Modifier.padding(bottom = 12.dp),
-                                )
-                            }
-                            is FilePreviewLoadState.Loaded -> item(key = "preview-panel") {
-                                val result = pState.result
-                                FilePreviewPanelCard(
-                                    preview = result,
-                                    onClose = viewModel::closePreview,
-                                    onLoadPrevious = if ((result.slice?.startLine ?: 1) > 1) {
-                                        viewModel::loadPreviousPreviewPage
-                                    } else {
-                                        null
-                                    },
-                                    onLoadMore = if (result.slice?.hasMore == true) {
-                                        viewModel::loadNextPreviewPage
-                                    } else {
-                                        null
-                                    },
-                                    modifier = Modifier.padding(bottom = 12.dp),
-                                )
-                            }
-                        }
-
-                        if (entries.isEmpty()) {
-                            item(key = "empty-dir") {
-                                GoatStateCard(
-                                    icon = Icons.Rounded.Folder,
-                                    headline = "Empty directory",
-                                    detail = "No entries found under this folder.",
-                                    primaryLabel = "Back to root",
-                                    onPrimaryClick = { viewModel.navigateToDirectory("") },
-                                )
-                            }
+                    is FilesBrowserLoadState.Loaded -> {
+                        val entries = state.scopedEntries
+                        val baseDepth = if (state.currentDirectoryPath.isEmpty()) {
+                            0
                         } else {
-                            itemsIndexed(entries, key = { _, entry -> "entry:${entry.path}" }) { index, entry ->
-                                FileTreeRowCard(
-                                    entry = entry,
-                                    baseDepth = baseDepth,
-                                    selected = state.selectedFilePath == entry.path,
-                                    isFirst = index == 0,
-                                    isLast = index == entries.lastIndex,
-                                    onTap = {
-                                        if (entry.kind == FileEntryKind.DIRECTORY) {
-                                            viewModel.toggleDirectory(entry)
-                                        } else {
-                                            viewModel.openFilePreview(entry.path)
-                                        }
-                                    },
-                                    onNavigateIntoDirectory = if (entry.kind == FileEntryKind.DIRECTORY) {
-                                        { viewModel.navigateToDirectory(entry.path) }
-                                    } else {
-                                        null
-                                    },
-                                )
+                            state.currentDirectoryPath.split("/").count { it.isNotEmpty() }
+                        }
+                        val listState = rememberLazyListState()
+
+                        // Consume one-shot scroll request ONLY on intentional file open or page navigation.
+                        LaunchedEffect(state.pendingScrollToPreview) {
+                            if (state.pendingScrollToPreview) {
+                                listState.animateScrollToItem(0)
+                                viewModel.consumeScrollToPreview()
                             }
                         }
-                        item(key = "files-bottom-spacer") {
-                            Spacer(modifier = Modifier.height(8.dp))
+
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 88.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            when (val pState = state.previewState) {
+                                is FilePreviewLoadState.Idle -> Unit
+                                is FilePreviewLoadState.Loading -> item(key = "preview-loading") {
+                                    GoatStateCard(
+                                        icon = Icons.Rounded.Description,
+                                        headline = "Loading file preview",
+                                        detail = state.selectedFilePath.orEmpty(),
+                                        isLoading = true,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    )
+                                }
+                                is FilePreviewLoadState.Failed -> item(key = "preview-error") {
+                                    GoatStateCard(
+                                        icon = Icons.Rounded.Warning,
+                                        headline = "Preview failed",
+                                        detail = pState.message,
+                                        primaryLabel = "Retry",
+                                        onPrimaryClick = viewModel::retryFilePreview,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    )
+                                }
+                                is FilePreviewLoadState.Loaded -> item(key = "preview-panel") {
+                                    val result = pState.result
+                                    FilePreviewPanelCard(
+                                        preview = result,
+                                        onClose = viewModel::closePreview,
+                                        onLoadPrevious = if ((result.slice?.startLine ?: 1) > 1) {
+                                            viewModel::loadPreviousPreviewPage
+                                        } else {
+                                            null
+                                        },
+                                        onLoadMore = if (result.slice?.hasMore == true) {
+                                            viewModel::loadNextPreviewPage
+                                        } else {
+                                            null
+                                        },
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
+
+                            if (entries.isEmpty()) {
+                                item(key = "empty-dir") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = "No files found",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.foreground,
+                                        )
+                                        Text(
+                                            text = "The workspace is empty.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.foregroundMuted,
+                                        )
+                                    }
+                                }
+                            } else {
+                                itemsIndexed(entries, key = { _, entry -> "entry:${entry.path}" }) { index, entry ->
+                                    FileTreeRowCard(
+                                        entry = entry,
+                                        baseDepth = baseDepth,
+                                        selected = state.selectedFilePath == entry.path,
+                                        isFirst = index == 0,
+                                        isLast = index == entries.lastIndex,
+                                        onTap = {
+                                            if (entry.kind == FileEntryKind.DIRECTORY) {
+                                                viewModel.toggleDirectory(entry)
+                                            } else {
+                                                viewModel.openFilePreview(entry.path)
+                                            }
+                                        },
+                                        onNavigateIntoDirectory = if (entry.kind == FileEntryKind.DIRECTORY) {
+                                            { viewModel.navigateToDirectory(entry.path) }
+                                        } else {
+                                            null
+                                        },
+                                    )
+                                }
+                            }
+                            item(key = "files-bottom-spacer") {
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
                         }
                     }
                 }
             }
+
+            FilesFloatingBottomSearchBar(
+                query = state.searchQuery,
+                onQueryChange = viewModel::updateSearchQuery,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
+    }
+
+    if (newFolderDialogOpen && onCreateFolder != null) {
+        AlertDialog(
+            onDismissRequest = { newFolderDialogOpen = false },
+            containerColor = colors.card,
+            shape = RoundedCornerShape(GoatTokens.CardRadius),
+            title = {
+                Text(
+                    text = "New folder",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.foreground,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = {
+                            newFolderName = it
+                            newFolderError = null
+                        },
+                        singleLine = true,
+                        placeholder = {
+                            Text("Folder name", color = colors.foregroundTertiary)
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.focus,
+                            unfocusedBorderColor = colors.border,
+                            focusedTextColor = colors.foreground,
+                            unfocusedTextColor = colors.foreground,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (newFolderError != null) {
+                        Text(
+                            text = newFolderError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.danger,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = newFolderName.trim()
+                        val fullPath = if (state.currentDirectoryPath.isEmpty()) {
+                            trimmed
+                        } else {
+                            "${state.currentDirectoryPath}/$trimmed"
+                        }
+                        val validationError = WorkspacePathValidator.validateRelativePath(fullPath, allowEmpty = false)
+                        if (validationError != null) {
+                            newFolderError = validationError
+                        } else {
+                            newFolderDialogOpen = false
+                            onCreateFolder(fullPath)
+                        }
+                    },
+                ) {
+                    Text("Create", color = colors.foreground)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { newFolderDialogOpen = false }) {
+                    Text("Cancel", color = colors.foregroundMuted)
+                }
+            },
+        )
     }
 }

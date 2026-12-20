@@ -210,7 +210,13 @@ async fn issue3_memory_edit_partial_patch_mode_avoids_silent_drop_and_secret_ora
     .await
     .unwrap();
 
-    let sandbox = DreamMemorySandbox::new(svc.clone(), Vec::new(), &AgenticDreamBounds::default());
+    let sandbox = DreamMemorySandbox::for_project(
+        svc.clone(),
+        Vec::new(),
+        &AgenticDreamBounds::default(),
+        "big-project",
+    )
+    .unwrap();
     // 1. append_current adds a new bullet without rewriting the 120 existing bullets (and deduplicates!)
     let res1 = sandbox
         .propose_patch(
@@ -297,6 +303,7 @@ async fn issue3_memory_edit_partial_patch_mode_avoids_silent_drop_and_secret_ora
     assert!(after3.contains("- New architectural invariant #2."));
     assert!(after3.contains("[2026-12-13] Existing architectural invariant #2."));
 
+    let sandbox = DreamMemorySandbox::new(svc.clone(), Vec::new(), &AgenticDreamBounds::default());
     // 4. append_current on L1 MEMORY.md appends L1 bullet directly without injecting ## Current
     svc.write_file(EditRequest {
         path: "MEMORY.md".to_owned(),
@@ -703,38 +710,35 @@ async fn c_gate_r2_p1_stage3_concurrent_edit_preserves_existing_valid_memory_md_
     )
     .unwrap();
 
-    // Use a semantic-only pool (supports_agentic_sandbox = false) + consolidator that edits MEMORY.md
-    // concurrently right after Stage 2 staged pending_l1, causing Stage 3 to skip & empty pending_l1_list.
-    struct SemanticOnlyPool;
-    impl DreamProviderPool for SemanticOnlyPool {
+    // A concurrent write after staging must not erase the prior pending proposal.
+    struct AgentPool;
+    impl DreamProviderPool for AgentPool {
         fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
-            let mut c = cand("claudeAgent", "claudeAgent", &["claude-haiku-5-5"]);
-            c.supports_agentic_sandbox = false;
-            vec![c]
+            vec![cand("codex", "codex", &["gpt-6-luna"])]
         }
     }
     struct ConcurrentEditConsolidator {
         root: std::path::PathBuf,
     }
     #[async_trait]
-    impl DreamSemanticConsolidator for ConcurrentEditConsolidator {
-        async fn propose(
+    impl DreamAgenticRunner for ConcurrentEditConsolidator {
+        async fn run_agentic_dream(
             &self,
-            _req: DreamSemanticRequest,
-        ) -> Result<DreamSemanticProposal, DreamSemanticError> {
+            req: AgenticDreamRequest,
+        ) -> Result<AgenticDreamOutput, DreamSemanticError> {
+            req.sandbox.propose_edit("MEMORY.md".into(),"# Memory\n\n- Keep CI green.\n- Always run pnpm check:i18n after editing translation files.\n".into(),None).await.unwrap();
             fs::write(
                 self.root.join("MEMORY.md"),
                 "# Memory\n\n- Keep CI green.\n- User concurrent edit during dream.\n",
             )
             .unwrap();
-            Ok(DreamSemanticProposal { files: Vec::new() })
+            Ok(AgenticDreamOutput::default())
         }
     }
 
+    svc.dream_engine().set_provider_pool(Arc::new(AgentPool));
     svc.dream_engine()
-        .set_provider_pool(Arc::new(SemanticOnlyPool));
-    svc.dream_engine()
-        .set_semantic_consolidator(Arc::new(ConcurrentEditConsolidator {
+        .set_agentic_runner(Arc::new(ConcurrentEditConsolidator {
             root: root.to_path_buf(),
         }));
 

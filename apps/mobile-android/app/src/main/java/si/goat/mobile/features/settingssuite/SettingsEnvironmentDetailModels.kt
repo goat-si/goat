@@ -133,6 +133,28 @@ data class WorktreeCleanupPreview(
     val seenAt: String? = null,
 )
 
+enum class EnvironmentDirectMode(val label: String) {
+    OFF("Off (relay only)"),
+    TAILNET("Tailnet direct"),
+    LAN_AND_TAILNET("LAN + Tailnet"),
+}
+
+data class EnvironmentDirectAddress(
+    val address: String,
+    val networkLabel: String = "LAN",
+    val addedOnPhone: Boolean = true,
+)
+
+data class EnvironmentDirectConnectionState(
+    val activePath: String = "Relay", // "Direct" | "Relay"
+    val causeCode: String? = "mdns_not_found",
+    val relays: List<String> = emptyList(),
+    val directMode: EnvironmentDirectMode = EnvironmentDirectMode.LAN_AND_TAILNET,
+    val listenerError: String? = null,
+    val listenerAddress: String? = null,
+    val savedAddresses: List<EnvironmentDirectAddress> = emptyList(),
+)
+
 data class EnvironmentDetailData(
     val environmentId: String,
     val label: String,
@@ -159,6 +181,7 @@ data class EnvironmentDetailData(
     val worktreeCleanup: WorktreeCleanupSettings = WorktreeCleanupSettings(),
     val worktreePreview: WorktreeCleanupPreview? = null,
     val providers: List<EnvironmentProviderInfo> = emptyList(),
+    val directConnection: EnvironmentDirectConnectionState = EnvironmentDirectConnectionState(),
 ) {
     fun toSummary(): EnvironmentDetailSummary = EnvironmentDetailSummary(
         environmentId = environmentId,
@@ -300,7 +323,7 @@ fun parseWorktreeCleanupNumber(raw: String, maximum: Int): Result<Int?> {
     }
 }
 
-/** Preview store backing 'Studio Mac' and 'Build Box' for PreviewSettingsSuiteService. */
+/** Preview store backing the Preview machines for PreviewSettingsSuiteService. */
 internal class SettingsEnvironmentDetailPreviewStore(
     private val snapshotProvider: () -> SettingsSuiteSnapshot,
     private val snapshotUpdater: (SettingsSuiteSnapshot) -> Unit,

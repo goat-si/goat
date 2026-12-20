@@ -1,0 +1,954 @@
+{
+ "about": "Fixtures for scripts/lib/regex-linear.test.ts from the Phase 1 rich-content regex audit (V8 and Hermes timing at 1k/4k/16k characters, base origin/goat2 6c9e189b4f; line numbers are from that base). phase1Positives: the 86 regexes Phase 1 measured super-linear (84 on V8, 2 more on Hermes; 11 since replaced by #6789). guardFoundMisses: regexes Phase 1 measured linear that the static check flags and that are super-linear on V8 with the check's own pump text (probe = prefix + pump repeated + tail). linearControls: regexes an earlier draft of the check flagged that are linear; they must stay unflagged. allowCommentCases: flagged regexes that are linear for a reason the check cannot see; the production line carries a regex-linear-ok comment.",
+ "phase1Positives": [
+  {
+   "site": "apps/mobile/src/features/threads/new-task-project-picker.ts:33",
+   "source": "(.)[\\\\/]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/mobile/src/features/threads/new-task-start-locations.ts:40",
+   "source": "[/\\\\]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/mobile/src/features/threads/screenCellPresentation.ts:66",
+   "source": "\\s+at\\s+(?:[A-Za-z0-9_$.<>]+\\s+\\(|\\/|[A-Za-z]:\\\\)",
+   "flags": "u",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/mobile/src/features/threads/screenCellPresentation.ts:771",
+   "source": "\\s+(ms|s)$",
+   "flags": "u",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/mobile/src/lib/markdownDocument.ts:154",
+   "source": "<!--[\\s\\S]*?-->|<\\/?[a-z](?:[^>\"']|\"[^\"]*\"|'[^']*')*>",
+   "flags": "gi",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/mobile/src/lib/markdownDocument.ts:157",
+   "source": "([\\w:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/mobile/src/lib/markdownDocument.ts:178",
+   "source": "(`+)[\\s\\S]*?\\1|\\\\*[[\\]]",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/mobile/src/lib/markdownDocument.ts:183",
+   "source": "\\\\+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/mobile/src/lib/markdownDocument.ts:579",
+   "source": "^([ \\t>]*)([^\\r\\n]*)(\\r\\n|\\r|\\n)([ \\t>]*)",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/mobile/src/lib/markdownDocument.ts:701",
+   "source": "[ \\t]*(?:\\\\?(?:\\r\\n?|\\n)[ \\t]*)?$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/components/chat/ChatMarkdownMedia.tsx:61",
+   "source": "[\\\\/]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/components/chat/markdownStreamBlocks.ts:14",
+   "source": "^(?:[ \\t]*(?:>|[-*+](?=[ \\t])|\\d{1,9}[.)](?=[ \\t])))*[ \\t]*#{1,6}(?:[ \\t]+(.*?))?(?:[ \\t]+#+)?[ \\t]*$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/composer/composerMarkdown.ts:272",
+   "source": "(?<!!)\\[((?:\\\\.|[^\\]\\n])+?)\\]\\(([^\\s)\\n]+)\\)|(?:^|[\\s([\"'])(model:([A-Za-z0-9._-]+)\\/([A-Za-z0-9._:@-]+))(?=$|[\\s.,;:!?)}\\]\"'])|(?:^|[\\s([\"'])(\\$([A-Za-z0-9][A-Za-z0-9._:-]*))(?=$|[\\s.,;:!?)}\\]\"'])",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/files/markdownWysiwygCodec.ts:111",
+   "source": "<[a-zA-Z][\\w-]*(?:\\s[^>\\n]*)?>[^<\\n]*<\\/[a-zA-Z][\\w-]*>|<[a-zA-Z][\\w-]*(?:\\s[^>\\n]*)?\\s*\\/>",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/files/markdownWysiwygCodec.ts:116",
+   "source": "\\[([^\\]\\n]+)\\]\\(([^)\\s\\n]+)\\)",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/files/markdownWysiwygCodec.ts:17",
+   "source": "^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)*\\|?\\s*$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/files/markdownWysiwygCodec.ts:89",
+   "source": "\\[!\\[[^\\]]*\\]\\([^)\\n]+\\)\\]\\([^)\\s\\n]+\\)",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/files/markdownWysiwygCodec.ts:99",
+   "source": "!\\[[^\\]]*\\]\\([^)\\n]+\\)",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/markdown-clipboard.ts:31",
+   "source": "^(\\s*)([\\s\\S]*?)(\\s*)$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/markdown-clipboard.ts:500",
+   "source": "[ \\t]+(?=\\n)",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/markdown-clipboard.ts:672",
+   "source": " +$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/proposedPlan.ts:69",
+   "source": "^-+|-+$",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/settings/memory/memoryMarkdownCodec.ts:30",
+   "source": "!\\[[^\\]\\n]*\\]\\([^)\\n]*\\)",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:21",
+   "source": "^\\s*\\|?(?:\\s*:?-{3,}:?\\s*\\|)+\\s*:?-{3,}:?\\s*\\|?\\s*$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:38",
+   "source": "(`+)([^`]+?)\\1",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:45",
+   "source": "<!--[\\s\\S]*?-->",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:49",
+   "source": "!\\[([^\\]]*)\\]\\([^)]*\\)",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:51",
+   "source": "\\[([^\\]]+)\\]\\([^)]*\\)",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:53",
+   "source": "\\[([^\\]]+)\\]\\[[^\\]]*\\]",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:66",
+   "source": "<\\/?[A-Za-z][^>]*>",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:85",
+   "source": "<!--[\\s\\S]*?-->",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/fileLinks.ts:71",
+   "source": "[\\\\/]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/fileLinks.ts:74",
+   "source": "\\/+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/goatMcpToolLabel.ts:3",
+   "source": "\\s+(?:complete|completed)\\s*$",
+   "flags": "i",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/hostClassification.ts:5",
+   "source": "\\.+$",
+   "flags": "u",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/markdownImages.ts:29",
+   "source": "[\\\\/]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/markdownLinks.ts:227",
+   "source": "[/\\\\]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/markdownLinks.ts:277",
+   "source": "\\/+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/modelShortName.ts:64",
+   "source": "\\(.*?\\)",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/path.ts:146",
+   "source": "-+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/path.ts:159",
+   "source": "[/\\\\]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/path.ts:185",
+   "source": "\\/+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/path.ts:188",
+   "source": "\\/+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/path.ts:247",
+   "source": "[/\\\\]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/path.ts:247",
+   "source": "\\/+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/path.ts:43",
+   "source": "\\/+$",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/path.ts:44",
+   "source": "[\\\\/]+$",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/path.ts:73",
+   "source": "\\\\+$",
+   "flags": "u",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/projectFavicon.ts:69",
+   "source": "\\/+$",
+   "flags": "u",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/providerInstanceIds.ts:7",
+   "source": "^_+|_+$",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/remoteReports.ts:212",
+   "source": "\\[([^\\]]*)\\]\\([^)]*\\)",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/remoteReports.ts:95",
+   "source": "^\\n+|\\s+$",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/threadLinkPaste.ts:122",
+   "source": "[.,;:!?'\"]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/threadLinkPaste.ts:141",
+   "source": "[.,;:!?'\"]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/workspaceFileRead.ts:138",
+   "source": "\\\\+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/workspaceFileRead.ts:138",
+   "source": "\\/+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/workspaceFileRead.ts:140",
+   "source": "[\\\\/]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/workspaceFileRead.ts:151",
+   "source": "[/\\\\]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/zipArchiveSafety.ts:148",
+   "source": "[. ]+$",
+   "flags": "u",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/goat2-client/src/shared/zipArchiveSafety.ts:201",
+   "source": "\\/+$",
+   "flags": "u",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/shared/src/assistantReplyText.ts:11",
+   "source": "^[\\s\\u0085\\uFEFF]+|[\\s\\u0085\\uFEFF]+$",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/shared/src/codexFileCitations.ts:17",
+   "source": "\\/+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/shared/src/composerContextLegacy.ts:22",
+   "source": "\\n*<terminal_context>\\n((?:(?!\\n<\\/terminal_context>)[\\s\\S])*)\\n<\\/terminal_context>\\s*$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/shared/src/composerContextLegacy.ts:24",
+   "source": "\\n*<element_context>\\n((?:(?!\\n<\\/element_context>)[\\s\\S])*)\\n<\\/element_context>\\s*$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/shared/src/composerContextLegacy.ts:26",
+   "source": "\\n*<preview_annotation>\\n((?:(?!\\n<\\/preview_annotation>)[\\s\\S])*)\\n<\\/preview_annotation>\\s*$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/shared/src/composerContextLegacy.ts:29",
+   "source": "([a-zA-Z][a-zA-Z0-9_-]*)=\"([^\"]*)\"",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/shared/src/composerContextReferences.ts:64",
+   "source": "^-+|-+$",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/shared/src/markdownPipeline.ts:168",
+   "source": ",+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/shared/src/markdownPipeline.ts:430",
+   "source": "[ \\t]*(?:\\r\\n|\\r|\\n)[ \\t]*$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/shared/src/markdownPipeline.ts:664",
+   "source": "[!\"'*,.:;?_~]+$",
+   "flags": "",
+   "fixedIn6789": false
+  },
+  {
+   "site": "packages/shared/src/paletteSearch.ts:138",
+   "source": "^\\s*[\"'`“”‘’]+|[\"'`“”‘’]+\\s*$",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/mobile/src/features/conversation-find/conversationFindMatches.ts:41",
+   "source": "!\\[([^\\]]*)\\]\\([^)]*\\)",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/mobile/src/features/conversation-find/conversationFindMatches.ts:42",
+   "source": "\\[([^\\]]+)\\]\\([^)]*\\)",
+   "flags": "g",
+   "fixedIn6789": false
+  },
+  {
+   "site": "apps/mobile/src/features/threads/liveVisualBlocks.ts:91",
+   "source": "^ {0,3}(`{3,}|~{3,})([^\\r\\n]*)$",
+   "flags": "",
+   "fixedIn6789": true
+  },
+  {
+   "site": "apps/mobile/src/lib/markdownDocument.ts:797",
+   "source": "^ {0,3}(`{3,}|~{3,})([^\\n]*)$",
+   "flags": "",
+   "fixedIn6789": true
+  },
+  {
+   "site": "apps/mobile/src/native/codeBlockMarkdown.ts:46",
+   "source": "^ {0,3}(?<marker>`{3,}|~{3,})(?<rest>.*)$",
+   "flags": "",
+   "fixedIn6789": true
+  },
+  {
+   "site": "apps/mobile/src/native/nativeMathMarkdown.ts:19",
+   "source": "^[ \\t]*(?:>[ \\t]*|(?:[-+*]|\\d{1,9}[.)])[ \\t]+)*(`{3,}|~{3,})(.*)$",
+   "flags": "",
+   "fixedIn6789": true
+  },
+  {
+   "site": "apps/web/src/files/markdownWysiwygCodec.ts:176",
+   "source": "^(`{3,}|~{3,})([^\\n]*)$",
+   "flags": "",
+   "fixedIn6789": true
+  },
+  {
+   "site": "apps/web/src/markdown-incremental.ts:63",
+   "source": "^ {0,3}(`{3,}|~{3,})[^\\n]*\\n",
+   "flags": "",
+   "fixedIn6789": true
+  },
+  {
+   "site": "apps/web/src/proposedPlan.ts:29",
+   "source": "^( {0,3})(?:(`{3,})[^`]*|(~{3,}).*)$",
+   "flags": "",
+   "fixedIn6789": true
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:19",
+   "source": "^\\s*(`{3,}|~{3,})([^\\n]*)$",
+   "flags": "",
+   "fixedIn6789": true
+  },
+  {
+   "site": "packages/goat2-client/src/shared/proposedPlanText.ts:12",
+   "source": "^ {0,3}(`{3,}|~{3,})([^\\r\\n]*)$",
+   "flags": "",
+   "fixedIn6789": true
+  },
+  {
+   "site": "packages/shared/src/composerContextLegacy.ts:30",
+   "source": "(`{3,})([^\\s`]*)[^\\n]*\\n([\\s\\S]*?)\\n\\1",
+   "flags": "g",
+   "fixedIn6789": true
+  },
+  {
+   "site": "packages/shared/src/markdownMath.ts:62",
+   "source": "(?:`{3,}|~{3,})[ \\t]*math\\b",
+   "flags": "",
+   "fixedIn6789": true
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:68",
+   "source": "(\\*\\*|__|~~)(.*?)\\1",
+   "flags": "g",
+   "fixedIn6789": false,
+   "hermesOnly": true
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:87",
+   "source": "\\$\\$[\\s\\S]*?\\$\\$",
+   "flags": "g",
+   "fixedIn6789": false,
+   "hermesOnly": true
+  }
+ ],
+ "guardFoundMisses": [
+  {
+   "site": "apps/mobile/src/features/threads/PendingApprovalCard.tsx:77",
+   "source": "accessibility|screen\\s*(?:&|and)?\\s*(?:system\\s+audio\\s+)?recording|computer[\\s-]use\\s+permission|helper\\s+(?:did\\s+not|didn't)\\s+(?:answer|respond)|wayland[_\\s-]*portal|desktop\\s+portal|at[\\s_-]*spi|toolkit-accessibility|uac[_\\s-]*secure[_\\s-]*desktop|secure\\s+desktop|session[\\s_-]*0|uia[_\\s-]*helper|ui\\s+automation",
+   "flags": "i",
+   "probe": {
+    "prefix": "SCREEN ",
+    "pump": " ",
+    "tail": "\u0001\n"
+   }
+  },
+  {
+   "site": "apps/mobile/src/features/threads/screenCellPresentation.ts:64",
+   "source": "(?:bearer\\s+[A-Za-z0-9._~+/-]{8,}|(?:password|passwd|secret|token|api[_-]?key|authorization|typed[_-]?text|auth[_-]?token|pty[_-]?auth[_-]?token|trace[_-]?auth[_-]?token)\\s*[:=]\\s*\\S+|\\b(?:sk-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{12,}\\.[A-Za-z0-9_-]{8,})\\b)",
+   "flags": "iu",
+   "probe": {
+    "prefix": "a",
+    "pump": "EYJ------------",
+    "tail": "x"
+   }
+  },
+  {
+   "site": "apps/mobile/src/native/nativeMathMarkdown.ts:10",
+   "source": "^[ \\t]*(?:>[ \\t]*|(?:[-+*]|\\d{1,9}[.)])[ \\t]+)*(`{3,}|~{3,})([^\\n]*)|^(?: {4}|\\t)[^\\n]*|\\n[ \\t]*\\n|<[^\\s<>`]+[:@][^\\s<>`]*>|(?:https?:\\/\\/|www\\.)[^\\s<>`]+|\\]\\((?:\\\\.|[^()\\\\\\n]|\\([^()\\\\\\n]*\\))*\\)|`+|\\\\.|\\$+",
+   "flags": "gim",
+   "probe": {
+    "prefix": "<!",
+    "pump": ":!",
+    "tail": "x"
+   }
+  },
+  {
+   "site": "apps/web/src/files/markdownWysiwygCodec.ts:21",
+   "source": "^(\\s*)[-*+]\\s+\\[([ xX])\\]\\s+(.*)$",
+   "flags": "",
+   "probe": {
+    "prefix": "* [ ] ",
+    "pump": " ",
+    "tail": "\u0001\n"
+   }
+  },
+  {
+   "site": "apps/web/src/files/markdownWysiwygCodec.ts:22",
+   "source": "^(\\s*)(?:([-*+])|(\\d+)\\.)\\s+(.*)$",
+   "flags": "",
+   "probe": {
+    "prefix": "* ",
+    "pump": " ",
+    "tail": "!\n"
+   }
+  },
+  {
+   "site": "apps/web/src/files/markdownWysiwygCodec.ts:104",
+   "source": "\\[\\^[^\\]\\s]+\\]",
+   "flags": "g",
+   "probe": {
+    "prefix": "\n",
+    "pump": "[^!",
+    "tail": "'"
+   }
+  },
+  {
+   "site": "apps/web/src/files/markdownWysiwygCodec.ts:269",
+   "source": "^(#{1,6})\\s+(.*)$",
+   "flags": "",
+   "probe": {
+    "prefix": "# ",
+    "pump": " ",
+    "tail": "\u0001\n"
+   }
+  },
+  {
+   "site": "apps/web/src/settings/memory/memoryMarkdownCodec.ts:57",
+   "source": "^(\\s*)(?:([-*+])|(\\d+)\\.)\\s+(.*)$",
+   "flags": "",
+   "probe": {
+    "prefix": "-",
+    "pump": " ",
+    "tail": "\u0001\n"
+   }
+  },
+  {
+   "site": "apps/web/src/settings/memory/memoryMarkdownCodec.ts:110",
+   "source": "^(#{1,6})\\s+(.*)$",
+   "flags": "",
+   "probe": {
+    "prefix": "# ",
+    "pump": " ",
+    "tail": "!\n"
+   }
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:47",
+   "source": "<(script|style)\\b[^>]*>[\\s\\S]*?<\\/\\1>",
+   "flags": "gi",
+   "probe": {
+    "prefix": "\n",
+    "pump": "<STYLE> ",
+    "tail": " "
+   }
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:55",
+   "source": "<https?:\\/\\/[^>\\s]+>",
+   "flags": "gi",
+   "probe": {
+    "prefix": "a",
+    "pump": "<HTTP://!",
+    "tail": "x"
+   }
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:59",
+   "source": "\\[\\^[^\\]]+\\]",
+   "flags": "g",
+   "probe": {
+    "prefix": "a",
+    "pump": "[^ ",
+    "tail": "\""
+   }
+  },
+  {
+   "site": "apps/web/src/speech/markdownToSpeech.ts:86",
+   "source": "<(script|style)\\b[^>]*>[\\s\\S]*?<\\/\\1>",
+   "flags": "gi",
+   "probe": {
+    "prefix": "",
+    "pump": "<STYLE>\n",
+    "tail": " "
+   }
+  },
+  {
+   "site": "packages/goat2-client/src/shared/composerTrigger.ts:97",
+   "source": "^\\.?[0-9][0-9,._]*(?:[kKmMbBtT]|[eE][0-9]+)?[.,;:!?)]*$",
+   "flags": "",
+   "probe": {
+    "prefix": "0,",
+    "pump": ",",
+    "tail": "'"
+   }
+  },
+  {
+   "site": "packages/goat2-client/src/shared/diffFileOrder.ts:87",
+   "source": "(?:\\bfrom|\\bimport|\\brequire\\s*\\()\\s*\\(?\\s*[\"']([^\"']+)[\"']",
+   "flags": "g",
+   "probe": {
+    "prefix": "from ",
+    "pump": " ",
+    "tail": " "
+   }
+  },
+  {
+   "site": "packages/goat2-client/src/shared/diffFileOrder.ts:101",
+   "source": "\\?.*$",
+   "flags": "",
+   "probe": {
+    "prefix": "",
+    "pump": "? ",
+    "tail": "\n\u0001"
+   }
+  },
+  {
+   "site": "packages/goat2-client/src/shared/diffFileOrder.ts:138",
+   "source": "\\.(?:test|spec)\\..*$",
+   "flags": "",
+   "probe": {
+    "prefix": "\n",
+    "pump": ".test. ",
+    "tail": "\n\u0001"
+   }
+  },
+  {
+   "site": "packages/goat2-client/src/shared/fleetHostHealth.ts:364",
+   "source": "did not answer .* within \\d+s\\.?$",
+   "flags": "u",
+   "probe": {
+    "prefix": "-",
+    "pump": "did not answer  ",
+    "tail": "\n"
+   }
+  },
+  {
+   "site": "packages/goat2-client/src/shared/htmlRenderLinkGuard.ts:23",
+   "source": "^[\\u0000-\\u0020]+|[\\u0000-\\u0020]+$",
+   "flags": "g",
+   "probe": {
+    "prefix": "a",
+    "pump": " ",
+    "tail": "\nx\n"
+   }
+  },
+  {
+   "site": "packages/goat2-client/src/shared/oklabMix.ts:5",
+   "source": "^oklch\\(\\s*([\\d.]+)(%?)\\s+([\\d.]+)\\s+(-?[\\d.]+)(?:deg)?(?:\\s*\\/[^)]+)?\\s*\\)$",
+   "flags": "i",
+   "probe": {
+    "prefix": "OKLCH(. . ./ ",
+    "pump": " ",
+    "tail": " "
+   }
+  },
+  {
+   "site": "packages/goat2-client/src/shared/oklabMix.ts:36",
+   "source": "^rgba?\\(\\s*([\\d.]+%?)[,\\s]+([\\d.]+%?)[,\\s]+([\\d.]+%?)(?:\\s*[,/][^)]+)?\\s*\\)$",
+   "flags": "i",
+   "probe": {
+    "prefix": "RGB(. . ., ",
+    "pump": " ",
+    "tail": " "
+   }
+  },
+  {
+   "site": "packages/goat2-client/src/shared/path.ts:211",
+   "source": "(?:'((?:[^']|'\\\\'')+)'|\"([^\"]+)\")\\s*$",
+   "flags": "",
+   "probe": {
+    "prefix": "",
+    "pump": "\\'''",
+    "tail": "!"
+   }
+  },
+  {
+   "site": "packages/goat2-client/src/shared/vizChartRuntime.ts:9",
+   "source": "<script\\b[^>]*\\bsrc\\s*=\\s*(?:\"[^\"]*(?:cdn\\.jsdelivr\\.net\\/npm\\/chart\\.js|cdnjs\\.cloudflare\\.com\\/ajax\\/libs\\/Chart\\.js|unpkg\\.com\\/chart\\.js|chart(?:\\.umd)?(?:\\.min)?\\.js)[^\"]*\"|'[^']*(?:cdn\\.jsdelivr\\.net\\/npm\\/chart\\.js|cdnjs\\.cloudflare\\.com\\/ajax\\/libs\\/Chart\\.js|unpkg\\.com\\/chart\\.js|chart(?:\\.umd)?(?:\\.min)?\\.js)[^']*')[^>]*>\\s*<\\/script>",
+   "flags": "gi",
+   "probe": {
+    "prefix": "a",
+    "pump": "<SCRIPT\n",
+    "tail": "\n\n"
+   }
+  },
+  {
+   "site": "packages/shared/src/composerContextLegacy.ts:28",
+   "source": "<review_comment\\b([^>]*)>|^<(terminal_context|element_context|preview_annotation)>\\n[\\s\\S]*?\\n<\\/\\2>",
+   "flags": "gm",
+   "probe": {
+    "prefix": "a",
+    "pump": "<review_comment ",
+    "tail": ")"
+   }
+  },
+  {
+   "site": "packages/shared/src/composerContextLegacy.ts:184",
+   "source": "<element_context>\\n([\\s\\S]*?)\\n<\\/element_context>",
+   "flags": "g",
+   "probe": {
+    "prefix": "",
+    "pump": "<element_context>\n\n",
+    "tail": " "
+   }
+  },
+  {
+   "site": "packages/shared/src/composerContextLegacy.ts:266",
+   "source": "\\n+$",
+   "flags": "",
+   "probe": {
+    "prefix": " ",
+    "pump": "\n",
+    "tail": "\""
+   }
+  },
+  {
+   "site": "packages/shared/src/composerContextReferences.ts:389",
+   "source": "\\n+$",
+   "flags": "",
+   "probe": {
+    "prefix": "-",
+    "pump": "\n",
+    "tail": "!"
+   }
+  },
+  {
+   "site": "packages/shared/src/markdownAssistantInsights.ts:49",
+   "source": "[\\r\\n]+$",
+   "flags": "u",
+   "probe": {
+    "prefix": "a",
+    "pump": "\n",
+    "tail": "]"
+   }
+  },
+  {
+   "site": "packages/shared/src/markdownWindowsPaths.ts:41",
+   "source": "(?:^|\\W)[A-Za-z]:(?:[\\\\/]\\S*)?$",
+   "flags": "",
+   "probe": {
+    "prefix": "",
+    "pump": "!A:/!",
+    "tail": "\n"
+   }
+  },
+  {
+   "site": "packages/shared/src/threadLinks.ts:73",
+   "source": "[\\r\\n]+$",
+   "flags": "u",
+   "probe": {
+    "prefix": "-",
+    "pump": "\n",
+    "tail": "]"
+   }
+  },
+  {
+   "site": "packages/shared/src/threadLinks.ts:241",
+   "source": "\\[\\^[^\\]\\r\\n]+\\]",
+   "flags": "",
+   "probe": {
+    "prefix": "a",
+    "pump": "[^ ",
+    "tail": "x"
+   }
+  },
+  {
+   "site": "packages/goat2-client/src/shared/threadLinkPaste.ts:30",
+   "source": "\\[(?<wrappedLabel>[^[\\]\\n]*)\\]\\(<(?:goat-thread|t3-thread):\\/\\/v1\\/(?<wrappedId>[^<>\\s]+)>\\)|\\[(?<label>[^[\\]\\n]*)\\]\\((?:goat-thread|t3-thread):\\/\\/v1\\/(?<id>[^\\s()<>[\\]]+)\\)|\\[Thread:\\s*(?<chipLabel>[^[\\]\\n]*)\\]\\(thread:(?<chipFirst>[^\\s():]+)(?::(?<chipSecond>[^\\s()]+))?\\)|(?:goat-thread|t3-thread):\\/\\/v1\\/(?<bareId>[^\\s()<>[\\]]+)",
+   "flags": "g",
+   "probe": {
+    "prefix": "[Thread: ",
+    "pump": " ",
+    "tail": "\n"
+   }
+  },
+  {
+   "site": "packages/shared/src/threadLinks.ts:55",
+   "source": "\\\\[!-/:-@[-\\`{-~]|\\[[^[\\]\\n]*\\]\\((?:<(?<angleHref>(?:t3-thread|goat-thread):\\/\\/v1\\/[^\\s<>]+)>|(?<href>(?:t3-thread|goat-thread):\\/\\/v1\\/[^\\s>)]+))\\)|\\[[^[\\]\\n]*\\]\\((?:<[^<>\\n]*>|[^\\s()]*(?:\\([^\\s()]*\\)[^\\s()]*)*)(?:[ \\t]+(?:\"[^\"\\n]*\"|'[^'\\n]*'))?\\)",
+   "flags": "gm",
+   "probe": {
+    "prefix": "-",
+    "pump": "[](t3-thread://v1/!",
+    "tail": ""
+   }
+  },
+  {
+   "site": "packages/shared/src/threadLinks.ts:56",
+   "source": "\\\\[!-/:-@[-\\`{-~]|^[ \\t]*(?:(?:[-*+]|\\d{1,9}[.)])[ \\t]{1,4}(?![ \\t]))*(?<btBq>(?:>(?:[ \\t]*>)*)?)(?:(?<=>)[ \\t]{0,4}(?![ \\t])(?:(?:[-*+]|\\d{1,9}[.)])[ \\t]{1,4}(?![ \\t]))*)?(?<bt>`{3,}(?!`))[^`\\r\\n]*(?=\\r?$)(?:(?:\\r\\n?|\\n)(?![ \\t]*\\k<btBq>(?:(?<=>)[ \\t]*)?\\k<bt>`*(?!`)[ \\t]*\\r?$)[ \\t]*\\k<btBq>[^\\r\\n]*)*(?:(?:\\r\\n?|\\n)[ \\t]*\\k<btBq>(?:(?<=>)[ \\t]*)?\\k<bt>`*(?!`)[ \\t]*\\r?$)?|^[ \\t]*(?:(?:[-*+]|\\d{1,9}[.)])[ \\t]{1,4}(?![ \\t]))*(?<tlBq>(?:>(?:[ \\t]*>)*)?)(?:(?<=>)[ \\t]{0,4}(?![ \\t])(?:(?:[-*+]|\\d{1,9}[.)])[ \\t]{1,4}(?![ \\t]))*)?(?<tl>~{3,}(?!~))[^\\r\\n]*(?=\\r?$)(?:(?:\\r\\n?|\\n)(?![ \\t]*\\k<tlBq>(?:(?<=>)[ \\t]*)?\\k<tl>~*(?!~)[ \\t]*\\r?$)[ \\t]*\\k<tlBq>[^\\r\\n]*)*(?:(?:\\r\\n?|\\n)[ \\t]*\\k<tlBq>(?:(?<=>)[ \\t]*)?\\k<tl>~*(?!~)[ \\t]*\\r?$)?|(?<spanTicks>\\`+)|\\[[^[\\]\\n]*\\]\\((?:<(?<angleHref>(?:t3-thread|goat-thread):\\/\\/v1\\/[^\\s<>]+)>|(?<href>(?:t3-thread|goat-thread):\\/\\/v1\\/[^\\s>)]+))\\)|\\[[^[\\]\\n]*\\]\\((?:<[^<>\\n]*>|[^\\s()]*(?:\\([^\\s()]*\\)[^\\s()]*)*)(?:[ \\t]+(?:\"[^\"\\n]*\"|'[^'\\n]*'))?\\)",
+   "flags": "gm",
+   "probe": {
+    "prefix": "-",
+    "pump": "[](t3-thread://v1/!",
+    "tail": "\r"
+   }
+  }
+ ],
+ "linearControls": [
+  {
+   "site": "apps/mobile/src/features/threads/sideChatCommand.ts:6",
+   "source": "^\\/(?:side|btw)(?:\\s+([\\s\\S]*))?$",
+   "flags": "i"
+  },
+  {
+   "site": "apps/mobile/src/lib/markdownDocument.ts:492",
+   "source": "(?<!`)`+([^`\\r\\n]+)`+",
+   "flags": "g"
+  },
+  {
+   "site": "apps/mobile/src/native/EnrichedMarkdownText.tsx:80",
+   "source": "\\n\\s*\\n",
+   "flags": "g"
+  },
+  {
+   "site": "apps/web/src/components/chat/markdownStreamBlocks.ts:17",
+   "source": "^(?:[ \\t]*(?:>|[-*+](?=[ \\t])|\\d{1,9}[.)](?=[ \\t])))*[ \\t]*(?:=+|-+)[ \\t]*$",
+   "flags": ""
+  },
+  {
+   "site": "apps/web/src/markdown-clipboard.ts:308",
+   "source": "(?<!\\\\)((?:\\\\\\\\)*)([!\\\\])$",
+   "flags": ""
+  },
+  {
+   "site": "apps/web/src/markdown-clipboard.ts:312",
+   "source": "\\S(?:[^\\n]*\\S)?",
+   "flags": "g"
+  },
+  {
+   "site": "apps/mobile/src/features/conversation-find/conversationFindMatches.ts:40",
+   "source": "^[ \\t]*(?:```|~~~)[^\\n]*(?:\\n|$)",
+   "flags": "gm"
+  },
+  {
+   "site": "packages/goat2-client/src/shared/markdownLinks.ts:373",
+   "source": "(```[\\s\\S]*?(?:```|$))",
+   "flags": ""
+  },
+  {
+   "site": "packages/goat2-client/src/shared/pullRequestQuery.ts:26",
+   "source": "(?:[^\\s\"]|\"[^\"]*\")+",
+   "flags": "g"
+  },
+  {
+   "site": "packages/goat2-client/src/shared/pullRequestQuery.ts:36",
+   "source": "(?:[^,\"]|\"[^\"]*\")+",
+   "flags": "g"
+  },
+  {
+   "site": "packages/goat2-client/src/shared/unsentQuestionAnswers.ts:8",
+   "source": "^\\/side(?:\\s+([\\s\\S]*))?$",
+   "flags": "i"
+  },
+  {
+   "site": "packages/shared/src/composerContextLegacy.ts:281",
+   "source": "^(`{3,})([^\\n]*)$|<\\/review_comment>",
+   "flags": "gm"
+  },
+  {
+   "site": "packages/shared/src/markdownLeadingWhitespace.ts:226",
+   "source": "^(?:[ \\t]|\\r?\\n|\\r)+",
+   "flags": ""
+  },
+  {
+   "site": "packages/shared/src/markdownPipeline.ts:89",
+   "source": "<!--[\\s\\S]*?(?:-->|$)|<\\/?[A-Za-z](?:[^\"'<>]|\"[^\"]*\"|'[^']*')*>",
+   "flags": "g"
+  },
+  {
+   "site": "packages/shared/src/markdownTaskList.ts:52",
+   "source": "\\u2028[^]*$",
+   "flags": ""
+  },
+  {
+   "site": "packages/shared/src/markdownTaskList.ts:52",
+   "source": "[\\u2028\\n][^]*$",
+   "flags": ""
+  }
+ ],
+ "allowCommentCases": [
+  {
+   "site": "packages/goat2-client/src/shared/textDirection.ts:47",
+   "source": "(`{3,}|~{3,})[\\s\\S]*?(?:\\1|$)|(`{1,2})(?!`)[\\s\\S]*?(?<!`)\\2(?!`)|https?:\\/\\/\\S+",
+   "flags": "g"
+  }
+ ]
+}

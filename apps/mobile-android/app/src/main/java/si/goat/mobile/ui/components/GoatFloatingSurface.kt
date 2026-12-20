@@ -87,13 +87,15 @@ fun Modifier.goatFloatingSurface(
     colors: GoatColorTokens,
     shape: Shape,
     elevated: Boolean = true,
+    shadowRadius: Dp = GoatGlass.ShadowRadius,
+    shadowOffsetY: Dp = GoatGlass.ShadowOffsetY,
 ): Modifier {
     val shadowed = if (elevated) {
         goatDropShadow(
             shape = shape,
             color = Color.Black.copy(alpha = GoatGlass.shadowAlpha(colors.isDark)),
-            radius = GoatGlass.ShadowRadius,
-            offsetY = GoatGlass.ShadowOffsetY,
+            radius = shadowRadius,
+            offsetY = shadowOffsetY,
         )
     } else {
         this

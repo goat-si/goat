@@ -757,14 +757,18 @@ async fn text_only_mode_requires_audited_driver_version_when_include_ocr_absent(
 
     // Pure OS matrix: only Linux on the audited pinned driver release has zero implicit OCR.
     assert!(!crate::cua::driver::driver_version_confirms_no_implicit_ocr_for_os(
-        "0.76.8-goat.1",
+        "0.79.2-goat.1",
         "windows"
     ));
     assert!(!crate::cua::driver::driver_version_confirms_no_implicit_ocr_for_os(
-        "0.76.8-goat.1",
+        "0.79.2-goat.1",
         "macos"
     ));
     assert!(crate::cua::driver::driver_version_confirms_no_implicit_ocr_for_os(
+        "0.79.2-goat.1",
+        "linux"
+    ));
+    assert!(!crate::cua::driver::driver_version_confirms_no_implicit_ocr_for_os(
         "0.76.8-goat.1",
         "linux"
     ));
@@ -795,7 +799,7 @@ async fn text_only_mode_requires_audited_driver_version_when_include_ocr_absent(
         );
     }
 
-    // Pinned 0.76.8-goat.1 without include_ocr succeeds on Linux (zero OCR in platform-linux),
+    // Pinned 0.79.2-goat.1 without include_ocr succeeds on Linux (zero OCR in platform-linux),
     // and refuses fail-closed on macOS/Windows where omitting include_ocr allows spatial-void OCR.
     if cfg!(target_os = "linux") {
         let calls = run_for_version(super::super::pin::DRIVER_VERSION)

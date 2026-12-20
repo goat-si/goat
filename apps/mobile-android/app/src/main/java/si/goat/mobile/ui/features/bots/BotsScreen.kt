@@ -1,243 +1,127 @@
 package si.goat.mobile.ui.features.bots
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import si.goat.mobile.R
-import si.goat.mobile.core.BotSummary
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.ui.components.GoatFeedbackBanner
-import si.goat.mobile.ui.components.GoatFilterPill
-import si.goat.mobile.ui.components.GoatSearchField
-import si.goat.mobile.ui.components.GoatStateCard
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.core.*
+import si.goat.mobile.ui.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
 
+/** RN features/workspace/BotsTabScreen.tsx:780-976. */
 @Composable
-fun BotsScreen(
-    coreClient: GoatCoreClient,
-    onOpenPairing: () -> Unit,
-    onOpenThread: (String) -> Unit,
-    onSelectBot: (BotSummary) -> Unit = { bot -> onOpenThread("bot:${bot.id}") },
-    viewModel: BotsViewModel? = null,
-    modifier: Modifier = Modifier,
-) {
-    val activeViewModel = viewModel ?: rememberLocalBotsViewModel(coreClient, onOpenThread)
-    val state by activeViewModel.uiState.collectAsStateWithLifecycle()
-    val colors = GoatTheme.colors
-
-    val quickPromptBot = state.quickPromptBot
-    if (quickPromptBot != null) {
-        BotQuickPromptSheet(
-            bot = quickPromptBot,
-            promptText = state.quickPromptText,
-            isLaunching = state.isLaunchingPrompt,
-            errorMessage = state.feedbackMessage,
-            onPromptChange = activeViewModel::updateQuickPromptText,
-            onLaunch = activeViewModel::submitQuickPrompt,
-            onDismiss = activeViewModel::dismissQuickPrompt,
-        )
-    }
-
-    if (state.isLoading && state.allBots.isEmpty()) {
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .background(colors.screen)
-                .padding(24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            GoatStateCard(
-                icon = Icons.Outlined.SmartToy,
-                headline = "Loading bots",
-                detail = "Syncing active agents and schedules from connected environments.",
-                isLoading = true,
-            )
+internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenPairing: (() -> Unit)?,
+    onManageMachines: (() -> Unit)?, modifier: Modifier = Modifier, bottomClearance: Dp = 0.dp) {
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+    val rosterClient = coreClient as? GoatBotRosterClient
+    val emptyRoster = remember { mutableStateOf(BotRosterSnapshot()) }
+    val roster by (rosterClient?.botRoster?.collectAsStateWithLifecycle() ?: emptyRoster)
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(60_000); nowMs = System.currentTimeMillis() } }
+    LaunchedEffect(workspace.hosts, roster.environmentId) { state.synchronizeSelection(workspace) }
+    val machines = workspace.fleetMachines()
+    val computer = roster.environmentId ?: state.fleetState.selectedMachineId.orEmpty()
+    val sections = state.sections(computer, roster.entries)
+    var lastCounts by remember(computer) { mutableStateOf(Triple(3, 0, false)) }
+    SideEffect {
+        if (roster.phase == BotRosterPhase.READY && roster.entries.isNotEmpty()) {
+            lastCounts = Triple(sections.pinned.size, sections.visibleUnpinned.size.coerceAtMost(6), sections.collapsible)
         }
-        return
     }
-
-    if (state.allBots.isEmpty()) {
-        BotsEmptyOrErrorState(
-            connectionState = state.connectionState,
-            feedbackMessage = state.feedbackMessage,
-            onDismissFeedback = activeViewModel::dismissFeedback,
-            onOpenPairing = onOpenPairing,
-            onRetry = activeViewModel::refresh,
-            modifier = modifier,
-        )
-        return
+    val waiting = workspace.hosts.isNotEmpty() && roster.phase == BotRosterPhase.PENDING && roster.entries.isEmpty()
+    var stageExpired by remember(waiting, roster.reading, roster.connecting) { mutableStateOf(false) }
+    var overallExpired by remember(waiting) { mutableStateOf(false) }
+    LaunchedEffect(waiting, roster.reading, roster.connecting) {
+        stageExpired = false
+        if (waiting && !roster.reading) { delay(if (roster.connecting) 45_000 else 3_000); stageExpired = true }
     }
+    LaunchedEffect(waiting) {
+        overallExpired = false
+        if (waiting) { delay(45_000); overallExpired = true }
+    }
+    val timedOut = waiting && !roster.reading && (stageExpired || overallExpired)
+    val resolvedFailure = rosterFailure(roster, timedOut)
+    val retry = roster.canRetry && roster.connected && !roster.reading && roster.phase != BotRosterPhase.REFUSED &&
+        (resolvedFailure != null || waiting)
+    val recoveryLabel = if (retry) stringResource(R.string.bot_roster_retry) else stringResource(R.string.bot_roster_manage)
+    val recover: (() -> Unit)? = if (retry) state::retry else onManageMachines
+    val failure = state.refreshError ?: if (timedOut && roster.error == null && roster.refusedBy == null)
+        stringResource(R.string.bot_roster_timeout) else resolvedFailure
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.screen),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "bots-controls", contentType = "controls") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                GoatSearchField(
-                    query = state.searchQuery,
-                    placeholder = "Search bots or routines",
-                    onQueryChange = activeViewModel::updateSearchQuery,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    GoatFilterPill(
-                        label = "Owned agents only",
-                        selected = state.ownedAgentsOnly,
-                        onClick = activeViewModel::toggleOwnedAgentsOnly,
-                    )
-                    Text(
-                        text = "${state.activeRunningCount} running · ${state.totalScheduleCount} routines",
-                        style = GoatTokens.TabularNumericStyle,
-                        color = colors.foregroundMuted,
-                    )
+    Column(modifier.fillMaxSize().background(GoatTheme.colors.screen).verticalScroll(rememberScrollState())) {
+        if (workspace.hosts.isNotEmpty()) {
+            if (roster.phase == BotRosterPhase.PENDING && !roster.displayOnlyRefresh && failure == null && !workspace.isOffline) {
+                BotsPending(pinned = lastCounts.first, rows = lastCounts.second, more = lastCounts.third, immediateRecovery = retry || roster.environmentId == null,
+                    recoveryLabel = recoveryLabel, onRecover = recover)
+            } else {
+                BotsRosterContent(sections, roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer), nowMs, state.showAll, enabled = !roster.displayOnlyRefresh, canOpenBot = state.canOpenBot(),
+                    canOpenEntry = { bot -> state.canOpenBot() || botTapAction(bot, roster.error, roster.environmentId) is BotTapAction.Alert },
+                    onOpen = { state.openBot(it, roster) }, onPin = { state.pin(computer, roster.entries, it.id) },
+                    onUnpin = { state.unpin(computer, roster.entries, it.id) }, onToggleShowAll = { state.showAll = !state.showAll }, imageClient = rosterClient, environmentId = roster.environmentId)
+            }
+            if (roster.displayOnlyRefresh) BotsRefreshNotice(failure, if (retry) state::retry else null)
+            if (!roster.displayOnlyRefresh && (roster.phase != BotRosterPhase.PENDING || failure != null || workspace.isOffline) && (failure != null || !roster.connected || workspace.isOffline)) {
+                val title = when {
+                    failure != null -> roster.computerLabel ?: stringResource(R.string.bot_roster_goat_bot)
+                    workspace.isOffline -> stringResource(R.string.bot_roster_offline)
+                    roster.computerLabel != null -> stringResource(R.string.bot_roster_computer_offline, roster.computerLabel.orEmpty())
+                    else -> stringResource(R.string.bot_roster_machine_offline)
                 }
+                BotsConnectionStrip(title, failure ?: stringResource(R.string.bot_roster_offline_detail), workspace.isOffline, recoveryLabel, recover)
             }
-        }
-
-        if (state.feedbackMessage != null && state.quickPromptBot == null) {
-            item(key = "bots-feedback", contentType = "feedback") {
-                GoatFeedbackBanner(
-                    message = state.feedbackMessage.orEmpty(),
-                    isWarning = true,
-                    onDismiss = activeViewModel::dismissFeedback,
-                )
-            }
-        }
-
-        if (state.visibleBots.isEmpty()) {
-            item(key = "bots-filtered-empty", contentType = "empty") {
-                GoatStateCard(
-                    icon = Icons.Outlined.SmartToy,
-                    headline = "No matching bots",
-                    detail = "No bots match your current search or ownership filter.",
-                    primaryLabel = "Reset filters",
-                    onPrimaryClick = activeViewModel::clearFilters,
-                )
-            }
+        } else if (workspace.isLoading || roster.catalogLoading) {
+            BotsPending(pinned = 3, rows = 0, more = false, immediateRecovery = false,
+                recoveryLabel = recoveryLabel, onRecover = recover, showRecoveryAction = false)
         } else {
-            items(
-                items = state.visibleBots,
-                key = { bot -> "bot:${bot.id}" },
-                contentType = { "bot-card" },
-            ) { bot ->
-                BotRosterCard(
-                    bot = bot,
-                    onOpenThread = { onSelectBot(bot) },
-                    onQuickPrompt = { activeViewModel.openQuickPrompt(bot) },
-                )
-            }
+            BotsPairCard(onOpenPairing, Modifier.padding(horizontal = 16.dp, vertical = 16.dp))
         }
+        // RN BotsTabScreen.tsx:457-466, 784-787: scroll the final item above floating chrome.
+        Spacer(Modifier.height(bottomClearance))
     }
-}
-
-@Composable
-private fun rememberLocalBotsViewModel(
-    coreClient: GoatCoreClient,
-    onOpenThread: (String) -> Unit,
-): BotsViewModel {
-    val latestOpenThread by rememberUpdatedState(onOpenThread)
-    val vmScope = remember(coreClient) {
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    if (!si.goat.mobile.ui.workspace.LocalWorkspacePaneVisible.current) return
+    if (state.fleetSheetOpen) FleetSwitcherSheet(machines = machines, selectedId = state.fleetState.selectedMachineId,
+        pinnedIds = state.fleetState.pinnedIds, recentIds = state.fleetState.recentIds, allowAllOption = true,
+        onClose = { state.fleetSheetOpen = false }, onSelect = state::selectMachine, onPair = onOpenPairing, onTogglePin = state::toggleMachinePin)
+    state.alert?.let { alert ->
+        val title = when (alert) { is BotsAlert.Member -> alert.title; is BotsAlert.NewBot -> stringResource(R.string.bot_roster_new) }
+        val message = when (alert) { is BotsAlert.Member -> alert.message; is BotsAlert.NewBot -> localizedNewBotUnavailable(alert.roster) }
+        AlertDialog(onDismissRequest = { state.alert = null }, title = { Text(title) }, text = { Text(message) },
+            confirmButton = { TextButton(onClick = { state.alert = null }) { Text(stringResource(android.R.string.ok)) } })
     }
-    DisposableEffect(vmScope) {
-        onDispose { vmScope.cancel() }
-    }
-    return remember(coreClient, vmScope) {
-        BotsViewModel(
-            coreClient = coreClient,
-            scope = vmScope,
-            onOpenThread = { threadId -> latestOpenThread(threadId) },
-        )
-    }
-}
-
-@Composable
-private fun BotsEmptyOrErrorState(
-    connectionState: CoreConnectionState,
-    feedbackMessage: String?,
-    onDismissFeedback: () -> Unit,
-    onOpenPairing: () -> Unit,
-    onRetry: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val isError = connectionState is CoreConnectionState.Error ||
-        connectionState is CoreConnectionState.AuthExpired
-    val headline = when (connectionState) {
-        is CoreConnectionState.Unbound -> "No bots connected yet"
-        is CoreConnectionState.Disconnected -> "Pair a GOAT 2 host"
-        is CoreConnectionState.Connecting -> "Connecting to ${connectionState.targetLabel}"
-        is CoreConnectionState.Reconnecting -> "Reconnecting to ${connectionState.targetLabel}"
-        is CoreConnectionState.AuthExpired -> "Session expired on ${connectionState.environmentName}"
-        is CoreConnectionState.Connected -> "No active bots on ${connectionState.environmentName}"
-        is CoreConnectionState.Error -> "Could not load bot roster"
-    }
-    val detail = when (connectionState) {
-        is CoreConnectionState.Unbound -> connectionState.reason
-        is CoreConnectionState.Error -> connectionState.message
-        is CoreConnectionState.AuthExpired -> connectionState.message
-        else -> "Pair a desktop or cloud environment to monitor bots, schedules, and quick-launch runs."
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.screen)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (feedbackMessage != null) {
-                GoatFeedbackBanner(
-                    message = feedbackMessage,
-                    isWarning = true,
-                    onDismiss = onDismissFeedback,
-                )
-            }
-            GoatStateCard(
-                icon = if (isError) Icons.Outlined.ErrorOutline else Icons.Outlined.SmartToy,
-                headline = headline,
-                detail = detail,
-                primaryLabel = stringResource(R.string.action_pair_machine),
-                onPrimaryClick = onOpenPairing,
-                secondaryLabel = if (isError) "Retry" else null,
-                onSecondaryClick = if (isError) onRetry else null,
-            )
+    state.newBotOn?.let { targetId ->
+        val target = machines.find { it.id == targetId }
+        val availability = rosterClient?.botCreationAvailability(targetId)
+        val reason = when {
+            target == null -> stringResource(R.string.bot_roster_no_computer)
+            target.status != FleetStatus.ONLINE -> stringResource(R.string.bot_roster_computer_offline, target.label)
+            availability?.canCreate == false && targetId == roster.environmentId -> localizedNewBotUnavailable(roster)
+            else -> availability?.reason
         }
+        BotsNewBotSheet(initialName = generatedBotName(roster.entries.map { it.name }),
+            machineName = target?.label ?: roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer),
+            busy = state.creating, error = state.sheetError, onClose = { state.newBotOn = null }, onCreate = state::create,
+            machines = machines, onSelectMachine = { state.newBotOn = it }, canSubmit = availability?.canCreate == true,
+            unavailableReason = reason, service = rosterClient, environmentId = targetId, mainName = if (targetId == roster.environmentId) roster.entries.firstOrNull { it.isMain }?.name ?: "GOAT Bot" else "GOAT Bot", onCreateProfile = state::createProfile)
     }
 }

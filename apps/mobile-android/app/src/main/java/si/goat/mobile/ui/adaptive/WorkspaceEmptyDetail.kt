@@ -32,7 +32,7 @@ import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTheme
 
 /** Which list the empty detail sits beside (RN WorkspaceEmptyDetail tab prop). */
-enum class EmptyDetailKind { THREADS, SETTINGS, PULL_REQUESTS }
+enum class EmptyDetailKind { BOTS, THREADS, SETTINGS, PULL_REQUESTS }
 
 /**
  * RN WorkspaceEmptyDetail (features/layout/WorkspaceEmptyDetail.tsx:12-78) on Android. Without a paired hub it
@@ -103,6 +103,7 @@ fun WorkspaceEmptyDetail(
                 Text(
                     text = stringResource(
                         when (kind) {
+                            EmptyDetailKind.BOTS -> R.string.adaptive_empty_bot_title
                             EmptyDetailKind.THREADS -> R.string.adaptive_empty_thread_title
                             EmptyDetailKind.SETTINGS -> R.string.adaptive_empty_setting_title
                             EmptyDetailKind.PULL_REQUESTS -> R.string.adaptive_empty_pull_request_title
@@ -116,6 +117,7 @@ fun WorkspaceEmptyDetail(
                 Text(
                     text = stringResource(
                         when (kind) {
+                            EmptyDetailKind.BOTS -> R.string.adaptive_empty_bot_detail
                             EmptyDetailKind.THREADS -> R.string.adaptive_empty_thread_detail
                             EmptyDetailKind.SETTINGS -> R.string.adaptive_empty_setting_detail
                             EmptyDetailKind.PULL_REQUESTS -> R.string.adaptive_empty_pull_request_detail

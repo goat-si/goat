@@ -39,7 +39,7 @@ async fn config_defaults_on_lazily_and_persists_atomically() {
             agent_access_enabled: Some(true),
             onboarding_completed: Some(true),
             block_sensitive_apps: Some(true),
-            project_agent_access: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -108,8 +108,8 @@ async fn revocation_blocks_agent_target_and_enforces_project_overrides() {
             enabled: Some(true),
             agent_access_enabled: Some(false),
             onboarding_completed: Some(true),
-            block_sensitive_apps: None,
             project_agent_access: Some(overrides),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -166,11 +166,8 @@ async fn revocation_blocks_agent_target_and_enforces_project_overrides() {
     remove_b.insert("proj-b".to_owned(), None);
     let _ = svc
         .configure(DeviceConfigureInput {
-            enabled: None,
-            agent_access_enabled: None,
-            onboarding_completed: None,
-            block_sensitive_apps: None,
             project_agent_access: Some(remove_b),
+            ..Default::default()
         })
         .await;
     assert!(!svc.agent_access_allowed_for(Some("proj-b")).await);

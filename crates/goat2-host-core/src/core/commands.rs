@@ -90,11 +90,13 @@ use goat2_host_channels::bot_address::route_send_input;
 
 // The command core, by topic, re-exported at its old paths.
 mod admission;
+mod admission_finish;
 mod execute;
 mod helpers;
 mod ws_host;
 mod ws_host_reads;
 use admission::*;
+use admission_finish::*;
 pub use execute::*;
 pub use goat2_host_ports::core::dedupe_cache::*;
 pub use helpers::*;

@@ -23,9 +23,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -35,6 +35,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatType
@@ -42,6 +44,11 @@ import si.goat.mobile.ui.theme.icon
 import si.goat.mobile.ui.theme.iconMuted
 
 private const val DISABLED_ALPHA = 0.45f
+
+// Tight circular halo for 38dp header buttons so Skia's blur stays inside the 16dp edge inset
+// without clipping against the screen edge or header boundary.
+internal val HeaderCircleShadowRadius = 8.dp
+internal val HeaderCircleShadowOffsetY = 2.dp
 
 // Space between a 48dp touch slot's edge and the 38dp circle centred in it.
 private val HeaderSlotInset = (GoatLayout.MinTouchTarget - GoatLayout.HeaderActionButtonSize) / 2
@@ -158,8 +165,18 @@ private fun GoatHeaderCircleButtonFrame(
     ) {
         val circleModifier = Modifier
             .size(GoatLayout.HeaderActionButtonSize)
-            .let { if (enabled) it else it.alpha(DISABLED_ALPHA) }
-            .goatFloatingSurface(colors = colors, shape = CircleShape)
+            .let {
+                if (enabled) it else it.graphicsLayer {
+                    alpha = DISABLED_ALPHA
+                    clip = false
+                }
+            }
+            .goatFloatingSurface(
+                colors = colors,
+                shape = CircleShape,
+                shadowRadius = HeaderCircleShadowRadius,
+                shadowOffsetY = HeaderCircleShadowOffsetY,
+            )
             .then(if (selected) Modifier.background(colors.primary, CircleShape) else Modifier)
 
         Box(
@@ -249,6 +266,7 @@ fun GoatTabHeader(
 
     Box(
         modifier = modifier
+            .zIndex(1f)
             .fillMaxWidth()
             .background(colors.screen)
             .windowInsetsPadding(windowInsets),

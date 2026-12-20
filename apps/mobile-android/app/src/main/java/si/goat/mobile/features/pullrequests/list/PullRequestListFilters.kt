@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -14,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.features.pullrequests.data.PullRequestChecksFilter
 import si.goat.mobile.features.pullrequests.data.PullRequestDraftFilter
@@ -239,15 +242,82 @@ fun PullRequestListFiltersBar(
         )
     }
 
+    val activeCount =
+        (if (value.state != PullRequestListState.OPEN) 1 else 0) +
+            (if (value.involvement != PullRequestInvolvement.ALL) 1 else 0) +
+            (if (author != null) 1 else 0) +
+            selectedLabels.size +
+            (if (value.filters.draft != null) 1 else 0) +
+            (if (value.filters.review != null) 1 else 0) +
+            (if (value.filters.checks != null) 1 else 0) +
+            (if (value.projectId != null) 1 else 0) +
+            (if (value.includeUpstream) 1 else 0)
+
+    val customized = activeCount > 0 || value.sort != PullRequestListSort.UPDATED
+
+    val projectChoices = linkedMapOf("" to "All projects").apply {
+        uiState.projects.forEach { p -> put("${p.environmentId}\u001F${p.id}", p.title) }
+    }
+    val selectedProjectKey = if (value.projectId != null && value.projectEnvironmentId != null) {
+        "${value.projectEnvironmentId}\u001F${value.projectId}"
+    } else {
+        ""
+    }
+    val selectedProjectTitle = uiState.projects.firstOrNull {
+        it.id == value.projectId && it.environmentId == value.projectEnvironmentId
+    }?.title
+
+    val moreFilterNodes = listOf(
+        PullRequestMenuNode(
+            id = "drafts",
+            title = value.filters.draft?.let { DRAFT_LABELS[it.wire] } ?: "Drafts",
+            subactions = buildChoiceNodes("draft", DRAFT_LABELS, value.filters.draft?.wire ?: "all"),
+        ),
+        PullRequestMenuNode(
+            id = "reviews",
+            title = value.filters.review?.let { REVIEW_LABELS[it.wire] } ?: "Reviews",
+            subactions = buildChoiceNodes("review", REVIEW_LABELS, value.filters.review?.wire ?: "all"),
+        ),
+        PullRequestMenuNode(
+            id = "checks",
+            title = when (value.filters.checks) {
+                PullRequestChecksFilter.PASSING -> "Passing checks"
+                PullRequestChecksFilter.FAILING -> "Failing checks"
+                null -> "Checks"
+            },
+            subactions = buildChoiceNodes("checks", CHECKS_LABELS, value.filters.checks?.wire ?: "all"),
+        ),
+        PullRequestMenuNode(
+            id = "projects",
+            title = selectedProjectTitle ?: "Project",
+            subactions = buildChoiceNodes("project", projectChoices, selectedProjectKey),
+        ),
+        PullRequestMenuNode(
+            id = encodeAction("upstream", if (value.includeUpstream) "" else "include"),
+            title = "Include upstream repos",
+            checked = value.includeUpstream,
+        ),
+        PullRequestMenuNode(
+            id = "sort",
+            title = SORT_LABELS[value.sort.wire] ?: "Recently updated",
+            subactions = buildChoiceNodes("sort", SORT_LABELS, value.sort.wire),
+        ),
+        PullRequestMenuNode(
+            id = encodeAction("reset", ""),
+            title = "Reset filters",
+            enabled = customized,
+        ),
+    )
+
     Row(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .padding(
-                start = if (sidebar) 20.dp else 12.dp,
-                end = if (sidebar) 20.dp else 12.dp,
-                top = 8.dp,
-                bottom = 4.dp,
+                start = if (sidebar) 20.dp else 16.dp,
+                end = if (sidebar) 20.dp else 16.dp,
+                top = 4.dp,
+                bottom = 8.dp,
             ),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -260,6 +330,16 @@ fun PullRequestListFiltersBar(
             onUpdateView = onUpdateSavedView,
             onDeleteView = onDeleteSavedView,
             onRequestClearUnreadable = onRequestClearUnreadableViews,
+        )
+
+        FilterMenuChip(
+            label = if (activeCount > 0) activeCount.toString() else "Filters",
+            selected = activeCount > 0,
+            accessibilityLabel = if (activeCount > 0) "Filters, $activeCount active" else "More filters",
+            nodes = moreFilterNodes,
+            leadingIcon = Icons.Rounded.FilterList,
+            trailingChevron = false,
+            onSelect = onSelectAction,
         )
 
         if (uiState.environments.size > 1) {
@@ -320,6 +400,8 @@ private fun FilterMenuChip(
     accessibilityLabel: String,
     nodes: List<PullRequestMenuNode>,
     onSelect: (String) -> Unit,
+    leadingIcon: ImageVector? = null,
+    trailingChevron: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -327,6 +409,8 @@ private fun FilterMenuChip(
             label = label,
             selected = selected,
             accessibilityLabel = accessibilityLabel,
+            leadingIcon = leadingIcon,
+            trailingChevron = trailingChevron,
             onClick = { expanded = true },
         )
         PullRequestNestedMenu(

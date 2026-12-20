@@ -3,6 +3,7 @@
 // the renderer.
 import { parseLiveVisualFenceMeta } from "@goat2/client";
 import type { LiveVisualMode } from "./LiveVisualWebView";
+import { parseFenceOpenerLine } from "@goat2/client/fence-opener";
 
 export type LiveVisualBlockSegment =
   | {
@@ -88,7 +89,6 @@ export function fencedCodeBlock(language: string, code: string): string {
 }
 
 const LIVE_VISUAL_QUICK_CHECK = /live-html|chart-json|genui|interactive-card/i;
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/;
 
 function isClosingFenceLine(line: string, fenceChar: "`" | "~", minLen: number): boolean {
   const len = line.length;
@@ -155,15 +155,15 @@ export function splitLiveVisualBlocks(
       continue;
     }
 
-    const openMatch = FENCE_OPEN_RE.exec(line);
+    const openMatch = parseFenceOpenerLine(line, { forbiddenInInfo: "\r\n" });
     if (!openMatch) {
       cursor = nextCursor;
       continue;
     }
 
-    const fence = openMatch[1]!;
+    const fence = openMatch.fence;
     const fenceChar = fence[0] as "`" | "~";
-    const info = (openMatch[2] ?? "").trim();
+    const info = openMatch.info.trim();
     // CommonMark forbids backticks in a backtick fence's info string.
     if (fenceChar === "`" && info.includes("`")) {
       cursor = nextCursor;

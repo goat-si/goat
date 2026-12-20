@@ -18,6 +18,7 @@ impl MemoryDreamEngine {
             mut pending_l1_list,
         } = stage;
 
+        run.verify_bindings(plans.iter(), &pending_l1_list)?;
         self.stage_tx.send_replace(Some(DreamStage::Gate));
         if self.cancel_flag.load(Ordering::SeqCst) {
             return Ok(cancelled_transactional_result(
@@ -83,7 +84,8 @@ impl MemoryDreamEngine {
                 continue;
             }
             let cleanup_phase_a = CleanupGateOptions {
-                allow_broken_fragments: needs_cleanup_migration,
+                allow_broken_fragments: needs_cleanup_migration
+                    && !plan.path.starts_with("projects/"),
                 cross_file_preserved_claims: None,
             };
             let phase_a_gate = validate_claim_level_diff_gate_with_cleanup(
@@ -234,27 +236,31 @@ impl MemoryDreamEngine {
             }
         }
 
-        // For dry_run preview only, evaluate Phase B relocations against Phase A gated plans
-        // (never against unapproved pending_l1_list). Real commits defer Phase B until Phase A
-        // has actually committed to disk!
+        // Mixed sessions commit under one lock. Validate relocations against additive
+        // destinations first and keep those destinations ahead of their sources.
         let allow_cross_file_relocation = needs_cleanup_migration || executed_mode == "agentic";
-        if opts.dry_run && allow_cross_file_relocation && !deferred_relocation_plans.is_empty() {
-            let mut phase_a_claims = BTreeSet::new();
-            for p in &gated_plans {
-                if !p.is_l1 {
-                    for line in p.new_content.lines() {
-                        if is_bullet_line(line) {
-                            let norm = normalize_for_dedup(strip_bullet_metadata(line));
-                            if !norm.is_empty() {
-                                phase_a_claims.insert(norm);
+        if (opts.dry_run || run.mixed_agentic)
+            && allow_cross_file_relocation
+            && !deferred_relocation_plans.is_empty()
+        {
+            let mut relocations = Vec::new();
+            for mut plan in deferred_relocation_plans.drain(..) {
+                let mut phase_a_claims = BTreeSet::new();
+                for p in &gated_plans {
+                    if !p.is_l1 && agentic::same_scope(&plan.path, &p.path) {
+                        for line in p.new_content.lines() {
+                            if is_bullet_line(line) {
+                                let norm = normalize_for_dedup(strip_bullet_metadata(line));
+                                if !norm.is_empty() {
+                                    phase_a_claims.insert(norm);
+                                }
                             }
                         }
                     }
                 }
-            }
-            for plan in deferred_relocation_plans.drain(..) {
                 let cleanup_b = CleanupGateOptions {
-                    allow_broken_fragments: needs_cleanup_migration,
+                    allow_broken_fragments: needs_cleanup_migration
+                        && !plan.path.starts_with("projects/"),
                     cross_file_preserved_claims: Some(&phase_a_claims),
                 };
                 if let Err(gate_err) = validate_claim_level_diff_gate_with_cleanup(
@@ -294,9 +300,11 @@ impl MemoryDreamEngine {
                         resolution: "rejected_by_anti_wipeout".to_owned(),
                     });
                 } else {
-                    gated_plans.push(plan);
+                    plan.allow_shrink = true;
+                    relocations.push(plan);
                 }
             }
+            gated_plans.extend(relocations);
         }
 
         // Single pages must pass every content check with their original metadata.
@@ -314,14 +322,18 @@ impl MemoryDreamEngine {
 
         // Strict commit ordering: topic pages FIRST, L1 LAST; inside a page family, the order in
         // which every file receiving lines precedes the file losing them.
-        gated_plans.sort_by_key(|p| {
-            (
-                p.is_l1,
-                p.family.clone().unwrap_or_else(|| p.path.clone()),
-                p.family_order,
-                p.path.clone(),
-            )
-        });
+        if run.mixed_agentic {
+            gated_plans.sort_by_key(|p| p.is_l1);
+        } else {
+            gated_plans.sort_by_key(|p| {
+                (
+                    p.is_l1,
+                    p.family.clone().unwrap_or_else(|| p.path.clone()),
+                    p.family_order,
+                    p.path.clone(),
+                )
+            });
+        }
 
         // Stage 3 optimistic base-SHA check for pending L1 approvals so any concurrent L1 edit
         // during gating is detected before Stage 4 commit (Stage 4 re-verifies under lock after
@@ -352,7 +364,7 @@ impl MemoryDreamEngine {
             pending_l1_list = checked_pending;
         }
 
-        if opts.dry_run {
+        if opts.dry_run || run.mixed_agentic {
             let mut gated_pending_l1_dry = Vec::new();
             for pending in pending_l1_list.drain(..) {
                 let target_path = pending.path.as_deref().unwrap_or("MEMORY.md").to_owned();
@@ -400,9 +412,23 @@ impl MemoryDreamEngine {
                     .is_ok()
                 {
                     gated_pending_l1_dry.push(pending);
+                } else {
+                    skipped_paths.insert(target_path);
                 }
             }
             pending_l1_list = gated_pending_l1_dry;
+        }
+        if run.mixed_agentic && (!skipped_paths.is_empty() || !run.deferred_entry_ids.is_empty()) {
+            return Ok(self.agentic_failure(
+                &run.run_id,
+                &run.ts_str,
+                run.cursor.dream_epoch,
+                run.entries.len() as u32,
+                "agentic_batch_rejected".into(),
+                opts.dry_run,
+            ));
+        }
+        if opts.dry_run {
             let mut file_changes = Vec::new();
             let mut facts_written: u32 = 0;
             for plan in &gated_plans {

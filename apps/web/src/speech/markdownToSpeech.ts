@@ -1,4 +1,5 @@
 import type { WebLocale } from "../i18n/index.ts";
+import { parseFenceOpenerLine } from "@goat2/client/fence-opener";
 
 export interface MarkdownToSpeechOptions {
   readonly codeBlockSummary?: (language: string | null) => string;
@@ -16,7 +17,6 @@ const LOCALE_TO_BCP47: Readonly<Record<WebLocale, string>> = {
   zh: "zh-CN",
 };
 
-const FENCE_CANDIDATE = /^\s*(`{3,}|~{3,})([^\n]*)$/;
 const FENCE_LANG_RE = /^([A-Za-z0-9_+.#-]*)/;
 const TABLE_SEPARATOR = /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/;
 const HORIZONTAL_RULE = /^\s*(?:[-*_]\s*){3,}$/;
@@ -107,10 +107,10 @@ export function markdownToSpokenText(
       continue;
     }
 
-    const fenceMatch = FENCE_CANDIDATE.exec(rawLine);
+    const fenceMatch = parseFenceOpenerLine(rawLine, { indent: "whitespace", forbiddenInInfo: "\n" });
     if (fenceMatch) {
-      const marker = fenceMatch[1] ?? "```";
-      const rest = fenceMatch[2] ?? "";
+      const marker = fenceMatch.fence;
+      const rest = fenceMatch.info;
       // CommonMark §4.5: backtick code fence info strings cannot contain backticks (avoids swallowing inline ```code```).
       const isBacktickWithInnerTicks = marker.startsWith("`") && rest.includes("`");
       if (!isBacktickWithInnerTicks) {

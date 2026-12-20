@@ -374,3 +374,104 @@ fn genui_relative_path_refuses_home_folder_paths() {
     }
     assert!(super::validate_genui_relative_path("docs/~draft.md").is_ok());
 }
+
+/// Shared with packages/goat2-client/src/genui/genui.test.ts: both validators must agree on every
+/// vector (ASCII-only case folding, the same protocol-relative host scan, the same path rules).
+const CONFORMANCE_VECTORS: &str = include_str!("text_vectors.json");
+
+#[test]
+fn shared_zero_egress_text_vectors_match_the_typescript_validator() {
+    let vectors: serde_json::Value = serde_json::from_str(CONFORMANCE_VECTORS).unwrap();
+    for vector in vectors["text"].as_array().unwrap() {
+        let text = vector["text"].as_str().unwrap();
+        let blocked = vector["blocked"].as_bool().unwrap();
+        let mut card = sample_all_features_card();
+        card.title = Some(text.to_owned());
+        let result = validate_genui_card(&card);
+        if blocked {
+            assert_eq!(
+                result.unwrap_err().code,
+                "egress_or_script_blocked",
+                "{text:?}"
+            );
+        } else {
+            assert!(result.is_ok(), "{text:?}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn shared_relative_path_vectors_match_the_typescript_validator() {
+    let vectors: serde_json::Value = serde_json::from_str(CONFORMANCE_VECTORS).unwrap();
+    for vector in vectors["paths"].as_array().unwrap() {
+        let path = vector["path"].as_str().unwrap();
+        let ok = vector["ok"].as_bool().unwrap();
+        assert_eq!(
+            super::validate_genui_relative_path(path).is_ok(),
+            ok,
+            "{path:?}"
+        );
+    }
+    // Lengths are UTF-8 bytes: 300 two-byte characters exceed 512.
+    assert!(super::validate_genui_relative_path(&"\u{e9}".repeat(256)).is_ok());
+    assert!(super::validate_genui_relative_path(&"\u{e9}".repeat(257)).is_err());
+}
+
+#[test]
+fn text_length_counts_characters_like_the_typescript_validator() {
+    let mut card = sample_all_features_card();
+    card.title = Some("\u{1F642}".repeat(MAX_GENUI_STRING_CHARS));
+    assert!(validate_genui_card(&card).is_ok());
+    card.title = Some("\u{1F642}".repeat(MAX_GENUI_STRING_CHARS + 1));
+    assert_eq!(
+        validate_genui_card(&card).unwrap_err().code,
+        "string_too_long"
+    );
+}
+
+/// Pinned in packages/goat2-client/src/genui/validate.test.ts too: neither suite can drop, edit or
+/// fork the shared vectors without failing both.
+const CONFORMANCE_VECTORS_SHA256: &str =
+    "6aacdcd8957cc78a13c9fa1bb8d0e597f82a321e1b453732dc47975252c0ae72";
+
+#[test]
+fn shared_vector_file_is_the_pinned_one() {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(CONFORMANCE_VECTORS.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, CONFORMANCE_VECTORS_SHA256);
+    let vectors: serde_json::Value = serde_json::from_str(CONFORMANCE_VECTORS).unwrap();
+    assert_eq!(vectors["text"].as_array().unwrap().len(), 52);
+    assert_eq!(vectors["paths"].as_array().unwrap().len(), 12);
+    assert_eq!(vectors["whitespace"].as_array().unwrap().len(), 25);
+}
+
+#[test]
+fn every_unicode_white_space_scalar_is_a_protocol_relative_boundary() {
+    let vectors: serde_json::Value = serde_json::from_str(CONFORMANCE_VECTORS).unwrap();
+    let listed: Vec<u32> = vectors["whitespace"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| u32::try_from(v.as_u64().unwrap()).unwrap())
+        .collect();
+    // The listed scalars are exactly Rust's char::is_whitespace (Unicode White_Space).
+    let rust: Vec<u32> = (0..=0x10_FFFF_u32)
+        .filter_map(char::from_u32)
+        .filter(|c| c.is_whitespace())
+        .map(u32::from)
+        .collect();
+    assert_eq!(listed, rust);
+    for scalar in listed {
+        let ws = char::from_u32(scalar).unwrap();
+        let mut card = sample_all_features_card();
+        card.title = Some(format!("{ws}//evil.example"));
+        assert_eq!(
+            validate_genui_card(&card).unwrap_err().code,
+            "egress_or_script_blocked",
+            "U+{scalar:04X}"
+        );
+        card.title = Some(format!("note{ws}// comment"));
+        assert!(validate_genui_card(&card).is_ok(), "U+{scalar:04X}");
+    }
+}

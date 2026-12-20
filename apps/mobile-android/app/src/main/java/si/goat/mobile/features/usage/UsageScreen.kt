@@ -30,7 +30,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,7 +49,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import si.goat.mobile.BuildConfig
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.UsageChartKind
 import si.goat.mobile.core.UsageLimitWindowKind
@@ -55,8 +56,10 @@ import si.goat.mobile.core.UsageLongRangeView
 import si.goat.mobile.core.UsageMetric
 import si.goat.mobile.core.UsageRange
 import si.goat.mobile.core.UsageTab
+import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetProvider
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetStore
 import si.goat.mobile.features.usage.widget.buildWidgetSnapshot
+import si.goat.mobile.features.usage.widget.buildWidgetTheme
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -71,9 +74,10 @@ fun UsageScreen(
         windowKind: UsageLimitWindowKind?,
         environmentIds: Set<String>?,
     ) -> Unit = { _, _, _, _ -> },
-    onOpenConnections: () -> Unit = {},
-    onOpenThread: (environmentId: String, threadId: String) -> Unit = { _, _ -> },
-    onNewThread: () -> Unit = {},
+    onOpenConnections: (() -> Unit)? = null,
+    onOpenScanQr: ((environmentId: String) -> Unit)? = null,
+    onOpenThread: ((environmentId: String, threadId: String) -> Unit)? = null,
+    onNewThread: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -88,16 +92,18 @@ fun UsageScreen(
         factory = factory,
     )
     val state by usageViewModel.uiState.collectAsStateWithLifecycle()
+    val preferences by coreClient.preferences.collectAsStateWithLifecycle()
 
-    LaunchedEffect(state.snapshot) {
+    LaunchedEffect(state.snapshot, preferences) {
         val snap = state.snapshot ?: return@LaunchedEffect
         runCatching {
             val nowMs = state.nowEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
             val widgetSnapshot = buildWidgetSnapshot(
                 environments = snap.environments,
                 nowEpochMs = nowMs,
-                deepLinkUrl = usageWidgetDeepLinkUrl(),
+                deepLinkUrl = SubscriptionUsageWidgetProvider.defaultWidgetDeepLinkUrl(),
                 zoneId = state.zoneId,
+                theme = buildWidgetTheme(preferences = preferences, context = context),
             )
             SubscriptionUsageWidgetStore.publishSnapshot(
                 context = context,
@@ -154,6 +160,7 @@ fun UsageScreen(
         onOpenExternalUrl = openExternalUrl,
         onOpenAccount = onOpenAccount,
         onOpenConnections = onOpenConnections,
+        onOpenScanQr = onOpenScanQr,
         onOpenThread = onOpenThread,
         onNewThread = onNewThread,
         modifier = modifier,
@@ -184,9 +191,10 @@ fun UsageScreenContent(
         windowKind: UsageLimitWindowKind?,
         environmentIds: Set<String>?,
     ) -> Unit = { _, _, _, _ -> },
-    onOpenConnections: () -> Unit = {},
-    onOpenThread: (environmentId: String, threadId: String) -> Unit = { _, _ -> },
-    onNewThread: () -> Unit = {},
+    onOpenConnections: (() -> Unit)? = null,
+    onOpenScanQr: ((environmentId: String) -> Unit)? = null,
+    onOpenThread: ((environmentId: String, threadId: String) -> Unit)? = null,
+    onNewThread: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -242,16 +250,16 @@ fun UsageScreenContent(
                             Icon(
                                 imageVector = Icons.Rounded.FilterList,
                                 contentDescription = "Filter usage environments",
-                                tint = if (allSelected) colors.foreground else colors.focus,
+                                tint = colors.foreground,
                             )
                             if (!allSelected) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .offset(x = 3.dp, y = (-2).dp)
-                                        .size(7.dp)
+                                        .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(colors.focus),
+                                        .background(colors.foreground),
                                 )
                             }
                         }
@@ -281,12 +289,11 @@ fun UsageScreenContent(
                 }
             }
         }
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 20.dp, vertical = 10.dp),
         ) {
             UsageSegmentedControl(
                 options = state.availableTabs,
@@ -307,6 +314,7 @@ fun UsageScreenContent(
                     },
                     onOpenThread = onOpenThread,
                     onOpenConnections = onOpenConnections,
+                    onOpenScanQr = onOpenScanQr,
                     onNewThread = onNewThread,
                     modifier = Modifier
                         .weight(1f)
@@ -315,12 +323,17 @@ fun UsageScreenContent(
             }
 
             UsageTab.LIMITS -> {
-                PullToRefreshBox(
-                    isRefreshing = state.isRefreshing,
-                    onRefresh = onRefresh,
+                val pullState = rememberPullToRefreshState()
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .pullToRefresh(
+                            isRefreshing = state.isRefreshing,
+                            state = pullState,
+                            enabled = state.canPullToRefresh,
+                            onRefresh = onRefresh,
+                        ),
                 ) {
                     UsageLimitsPane(
                         state = state,
@@ -329,18 +342,31 @@ fun UsageScreenContent(
                         },
                         onEnableCursorKeychain = onEnableCursorKeychain,
                         onOpenExternalUrl = onOpenExternalUrl,
+                        onRetry = onRefresh,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    if (state.canPullToRefresh) {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullState,
+                            isRefreshing = state.isRefreshing,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
+                    }
                 }
             }
 
             UsageTab.USAGE -> {
-                PullToRefreshBox(
-                    isRefreshing = state.isRefreshing,
-                    onRefresh = onRefresh,
+                val pullState = rememberPullToRefreshState()
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .pullToRefresh(
+                            isRefreshing = state.isRefreshing,
+                            state = pullState,
+                            enabled = state.canPullToRefresh,
+                            onRefresh = onRefresh,
+                        ),
                 ) {
                     UsageTokensPane(
                         state = state,
@@ -357,6 +383,13 @@ fun UsageScreenContent(
                         onOpenExternalUrl = onOpenExternalUrl,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    if (state.canPullToRefresh) {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullState,
+                            isRefreshing = state.isRefreshing,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
+                    }
                 }
             }
         }
@@ -522,10 +555,4 @@ private fun UsageEnvironmentFilterMenu(
             )
         }
     }
-}
-
-private fun usageWidgetDeepLinkUrl(): String = when (BuildConfig.GOAT_APP_CHANNEL) {
-    "preview" -> "goat2-native://settings/usage?tab=limits"
-    "dev" -> "goat2-native-dev://settings/usage?tab=limits"
-    else -> "goat2://settings/usage?tab=limits"
 }

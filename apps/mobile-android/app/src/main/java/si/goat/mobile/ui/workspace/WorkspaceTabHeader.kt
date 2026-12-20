@@ -1,47 +1,27 @@
 package si.goat.mobile.ui.workspace
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import si.goat.mobile.R
+import si.goat.mobile.ui.components.GoatAccountAvatarButton
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
+import si.goat.mobile.ui.components.GoatHeaderTitle
+import si.goat.mobile.ui.components.GoatTabHeader
 import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
 
 /**
- * Shared 52dp top bar across Bots, Threads, Inbox, and Library tabs.
- *
- * Leading account button (`48dp` slot), centered title, and trailing action (`48dp` slot) keep
- * identical geometry on every tab so switching tabs never shifts chrome (`PHIL-04`).
- * Top-bar icons stay flat and borderless monochrome (`DESIGN.md` §3.4 NO 5).
+ * The one top bar of Bots, Threads, Inbox and Library (RN WorkspaceTabHeader.tsx:21-91), drawn by lane A4's
+ * shared [GoatTabHeader] (the iOS header's shape, no divider: pass-2 U1-24). The account avatar leads and opens
+ * the account menu, spoken "Account menu" (AccountMenuPopover.tsx:36); the tab's title is centered and one
+ * trailing button follows. The title and the trailing button belong to each tab (lane A2: [titleSlot],
+ * [trailingAction]); [subRow] is a row under the bar, such as RN's Threads search field (ThreadsTabHeader.tsx:91-116).
  */
 @Composable
 fun WorkspaceTabHeader(
@@ -51,109 +31,37 @@ fun WorkspaceTabHeader(
     trailingAction: (@Composable () -> Unit)? = null,
     subRow: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
+    titleSlot: (@Composable () -> Unit)? = null,
 ) {
-    val colors = GoatTheme.colors
-    val accountDescription = stringResource(R.string.action_open_account)
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(colors.screen)
-            .windowInsetsPadding(WindowInsets.statusBars),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(GoatTokens.HeaderRowHeight)
-                .padding(horizontal = GoatTokens.HeaderEdgePadding),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(GoatTokens.HeaderActionGap),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(GoatTokens.MinTouchTarget)
-                    .semantics(mergeDescendants = true) { contentDescription = accountDescription }
-                    .clickable(role = Role.Button, onClick = onOpenAccount),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.groupedCard),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = accountInitial.take(1).uppercase(),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.foreground,
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() },
+    Column(modifier.zIndex(1f).fillMaxWidth().background(GoatTheme.colors.screen)) {
+        GoatTabHeader(
+            leading = {
+                // RN shows one initial (AccountMenuPopover.tsx:25-56).
+                GoatAccountAvatarButton(
+                    initials = accountInitial.trim().take(1).ifEmpty { "G" },
+                    contentDescription = stringResource(R.string.account_menu),
+                    onClick = onOpenAccount,
                 )
-            }
-
-            Box(
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                if (trailingAction != null) {
-                    trailingAction()
-                } else {
-                    Spacer(modifier = Modifier.size(GoatTokens.MinTouchTarget))
-                }
-            }
-        }
-
-        if (subRow != null) {
-            subRow()
-        }
-
-        HorizontalDivider(
-            thickness = GoatTokens.BorderWidth,
-            color = colors.divider,
+            },
+            trailing = trailingAction,
+            center = { titleSlot?.invoke() ?: GoatHeaderTitle(title) },
         )
+        subRow?.invoke()
     }
 }
 
+/** A header trailing button with a drawable: lane A4's shared circle button. */
 @Composable
 fun WorkspaceHeaderIconButton(
-    iconRes: Int,
+    @DrawableRes iconRes: Int,
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = GoatTheme.colors
-    Box(
-        modifier = modifier
-            .size(GoatTokens.MinTouchTarget)
-            .semantics(mergeDescendants = true) { this.contentDescription = contentDescription }
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.CenterEnd,
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = colors.foreground,
-            modifier = Modifier
-                .padding(end = 4.dp)
-                .size(20.dp),
-        )
-    }
+    GoatHeaderCircleButton(iconRes = iconRes, contentDescription = contentDescription, onClick = onClick, modifier = modifier)
 }
 
+/** A header trailing button with a vector icon: lane A4's shared circle button. */
 @Composable
 fun WorkspaceHeaderIconButton(
     imageVector: ImageVector,
@@ -161,21 +69,5 @@ fun WorkspaceHeaderIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = GoatTheme.colors
-    Box(
-        modifier = modifier
-            .size(GoatTokens.MinTouchTarget)
-            .semantics(mergeDescendants = true) { this.contentDescription = contentDescription }
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.CenterEnd,
-    ) {
-        Icon(
-            imageVector = imageVector,
-            contentDescription = null,
-            tint = colors.foreground,
-            modifier = Modifier
-                .padding(end = 4.dp)
-                .size(20.dp),
-        )
-    }
+    GoatHeaderCircleButton(icon = imageVector, contentDescription = contentDescription, onClick = onClick, modifier = modifier)
 }

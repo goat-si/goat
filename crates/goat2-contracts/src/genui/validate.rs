@@ -76,35 +76,58 @@ fn validate_identifier(kind: &str, value: &str) -> Result<(), GenUiValidationErr
     Ok(())
 }
 
+/// A character after which `//` starts a protocol-relative URL (the start of the text counts too):
+/// Unicode White_Space (`char::is_whitespace`), U+FEFF and `( " ' =`.
+fn is_protocol_relative_boundary(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}' || matches!(c, '(' | '"' | '\'' | '=')
+}
+
+fn is_ascii_host_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':')
+}
+
+/// A dot, or a full stop that hostnames treat as a dot (U+3002, U+FF0E, U+FF61).
+fn is_host_dot(c: char) -> bool {
+    matches!(c, '.' | '\u{3002}' | '\u{ff0e}' | '\u{ff61}')
+}
+
+/// Same scan as `hasProtocolRelativeUrl` in packages/goat2-client/src/genui/validate.ts. After a
+/// boundary `//`, the ASCII host token is refused when it has a dot or is `localhost`, starts with
+/// `localhost:` or `[::1]`. The wider token that also takes non-ASCII scalars (up to White_Space)
+/// is refused when it has a non-ASCII scalar and a dot: there is no IDNA mapping here.
 fn has_protocol_relative_url(lower: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let mut i = 0;
-    while i + 2 < bytes.len() {
-        if bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            let boundary = i == 0
-                || matches!(
-                    bytes[i - 1],
-                    b' ' | b'\t' | b'\n' | b'\r' | b'(' | b'"' | b'\'' | b'='
-                );
-            if boundary {
-                let rest = &lower[i + 2..];
-                let host: String = rest
-                    .chars()
-                    .take_while(|c| {
-                        c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':')
-                    })
-                    .collect();
-                if !host.is_empty()
-                    && (host.contains('.')
-                        || host == "localhost"
-                        || host.starts_with("localhost:")
-                        || host.starts_with("[::1]"))
-                {
-                    return true;
-                }
-            }
+    let chars: Vec<char> = lower.chars().collect();
+    for i in 0..chars.len() {
+        if chars[i] != '/' || chars.get(i + 1) != Some(&'/') {
+            continue;
         }
-        i += 1;
+        if i > 0 && !is_protocol_relative_boundary(chars[i - 1]) {
+            continue;
+        }
+        let rest = &chars[i + 2..];
+        let host: String = rest
+            .iter()
+            .take_while(|c| is_ascii_host_char(**c))
+            .collect();
+        if !host.is_empty()
+            && (host.contains('.')
+                || host == "localhost"
+                || host.starts_with("localhost:")
+                || host.starts_with("[::1]"))
+        {
+            return true;
+        }
+        let token = rest
+            .iter()
+            .take_while(|c| is_ascii_host_char(**c) || (!c.is_ascii() && !c.is_whitespace()));
+        let (mut non_ascii, mut dot) = (false, false);
+        for c in token {
+            non_ascii |= !c.is_ascii();
+            dot |= is_host_dot(*c);
+        }
+        if non_ascii && dot {
+            return true;
+        }
     }
     false
 }
@@ -140,6 +163,29 @@ fn validate_zero_egress_text(field: &str, value: &str) -> Result<(), GenUiValida
     Ok(())
 }
 
+/// Whether `lower` starts with a URI scheme (`[a-z][a-z0-9+.-]*:`), as the TypeScript validator
+/// refuses. U+212A (Kelvin sign) counts as `k`: Unicode lowercasing turns it into one.
+fn has_uri_scheme(lower: &str) -> bool {
+    let scheme_char =
+        |c: char| c == '\u{212a}' || c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-');
+    let mut chars = lower.chars();
+    if !chars
+        .next()
+        .is_some_and(|c| c == '\u{212a}' || c.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    for c in chars {
+        if c == ':' {
+            return true;
+        }
+        if !scheme_char(c) {
+            return false;
+        }
+    }
+    false
+}
+
 /// Validates that an `open_file` path is strictly workspace-relative with no traversal.
 pub fn validate_genui_relative_path(path: &str) -> Result<(), GenUiValidationError> {
     if path.is_empty() || path.len() > 512 {
@@ -159,6 +205,7 @@ pub fn validate_genui_relative_path(path: &str) -> Result<(), GenUiValidationErr
     if normalized.starts_with('/')
         || normalized.starts_with("//")
         || lower.starts_with("file:")
+        || has_uri_scheme(&lower)
         || lower.contains("%2e")
         || lower.contains("%2f")
         || lower.contains("%5c")

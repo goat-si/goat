@@ -16,6 +16,7 @@ import { resolvePopoutWindowChromeOptions, sanitizeDisplayWorkAreas } from "./li
 import { mainWindowWebPreferences } from "./mainWindowWebPreferences.ts";
 import { createRendererRecovery } from "./rendererLoadPolicy.ts";
 import { createSubframeNavigationGuard, isTrustedMainFrameWindowOpen } from "./rendererNavigation.ts";
+import { isAllowedSubframeNavigation } from "./subframeNavigationPolicy.ts";
 import {
   createThreadPopoutManager,
   THREAD_POPOUT_MIN_SIZE,
@@ -45,6 +46,7 @@ export interface ThreadPopoutWindowOptions {
 export interface ThreadPopoutInstallDeps extends ThreadPopoutWindowOptions {
   readonly applicationUrl: string;
   readonly isAppUrl: (url: string | undefined) => boolean;
+  readonly isAllowedSubframeUrl?: (url: string | undefined) => boolean;
   readonly openExternalIfSafe: (url: unknown) => Promise<boolean>;
   /** Opens a page of the app in the main window (mainIpcHandlers openAppLink). */
   readonly openAppUrl: (url: string) => void;
@@ -122,23 +124,34 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
   const ownUrl = threadPopoutUrl(deps.applicationUrl, request);
   const guard =
     (kind: "navigate" | "redirect") =>
-    (event: { preventDefault(): void; readonly isMainFrame?: boolean }, url: string) => {
+    (event: { preventDefault(): void; readonly isMainFrame?: boolean; readonly url?: string }, url?: string) => {
+      const targetUrl = typeof url === "string" ? url : (event.url ?? "");
       if (event.isMainFrame === false) {
-        if (!deps.isAppUrl(url)) {
+        if (!deps.isAppUrl(targetUrl)) {
           event.preventDefault();
           deps.log("thread popout: stopped a subframe navigation away from its page; nothing was opened");
         }
         return;
       }
-      const target = threadPopoutNavigation(url, ownUrl, deps.isAppUrl);
+      const target = threadPopoutNavigation(targetUrl, ownUrl, deps.isAppUrl);
       if (target === "stay") return;
       event.preventDefault();
       if (kind === "redirect" || target === "refuse") deps.log("thread popout: stopped a " + kind + " away from its page; nothing was opened");
-      else if (target === "main-window") deps.openAppUrl(url);
-      else void deps.openExternalIfSafe(url);
+      else if (target === "main-window") deps.openAppUrl(targetUrl);
+      else void deps.openExternalIfSafe(targetUrl);
     };
+  const isAllowedSubframeUrl =
+    deps.isAllowedSubframeUrl ??
+    ((url: string) => isAllowedSubframeNavigation({ applicationUrl: deps.applicationUrl, navigationUrl: url }));
   contents.on("will-navigate", guard("navigate"));
-  contents.on("will-frame-navigate", createSubframeNavigationGuard({ isAppUrl: deps.isAppUrl, log: (m) => deps.log(`thread popout: ${m}`) }));
+  contents.on(
+    "will-frame-navigate",
+    createSubframeNavigationGuard({
+      isAppUrl: deps.isAppUrl,
+      isAllowedSubframeUrl,
+      log: (m) => deps.log(`thread popout: ${m}`),
+    }),
+  );
   contents.on("will-redirect", guard("redirect"));
   // #5630: trackpad scroll end, the update quit past beforeunload, wheel zoom and its traffic lights, as the main window.
   attachAppWindowLifecycle(win, {

@@ -36,6 +36,8 @@ import {
 } from "./codexMarkdownDirectives.ts";
 import { absoluteFilePathMatches, isWindowsDrivePathHref } from "./markdownLinks.ts";
 import { isWindowsAbsolutePath } from "./path.ts";
+import { trimEndChars } from "@goat2/client/linear-text";
+import { trimTrailingMarkdownLineBreak } from "./markdownPipelineLinear.ts";
 
 export { remarkEnableOrderedListNumbers } from "./markdownOrderedListNumbers.ts";
 
@@ -165,7 +167,7 @@ function moveColorSchemeSourcesToImage(picture: MarkdownImageHastNode) {
     const candidate = Array.isArray(srcSet) ? srcSet[0] : srcSet;
     // A candidate's URL runs to the first space (a descriptor such as `2x` may follow).
     const url =
-      typeof candidate === "string" ? candidate.trim().split(/\s/, 1)[0]?.replace(/,+$/, "") : "";
+      typeof candidate === "string" ? trimEndChars(candidate.trim().split(/\s/, 1)[0] ?? "", ",") : "";
     const key = scheme?.toLowerCase() === "dark" ? "dataDarkSrc" : "dataLightSrc";
     // As in a browser, the first source that matches a scheme is the one shown.
     if (scheme && url && image.properties?.[key] === undefined) {
@@ -427,7 +429,7 @@ function breakLinesAroundImages(paragraph: Paragraph) {
       parts.push({ type: "break" });
     }
     const breakAfter = beforeImage && /(?:\r\n|\r|\n)[ \t]*$/.test(value);
-    if (breakAfter) value = value.replace(/[ \t]*(?:\r\n|\r|\n)[ \t]*$/, "");
+    if (breakAfter) value = trimTrailingMarkdownLineBreak(value);
     if (value) parts.push({ type: "text", value });
     if (breakAfter) parts.push({ type: "break" });
     return parts;
@@ -661,7 +663,7 @@ function splitAtScriptPunctuation(node: RootContent, source: string) {
     const label = child.children[0];
     if (at < 0 || label?.type !== "text") continue;
     // GFM drops this punctuation from the end of a URL; remarkKeepAutolinkSuffixes restores `_` and `~`.
-    const length = label.value.slice(0, at).replace(/[!"'*,.:;?_~]+$/, "").length;
+    const length = trimEndChars(label.value.slice(0, at), "!\"'*,.:;?_~").length;
     const tail: Text = { type: "text", value: label.value.slice(length) };
     const start = child.position?.start;
     if (child.position && start?.offset !== undefined) {

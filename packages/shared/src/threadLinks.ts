@@ -5,6 +5,8 @@ import * as Schema from "effect/Schema";
 import type { Nodes } from "mdast";
 
 import { parseThreadLinkMarkdown } from "./threadLinkMarkdownParser.ts";
+import { trimEndChars } from "@goat2/client/linear-text";
+import { hasThreadLinkFootnote, ThreadLinkScanner } from "./threadLinkScanner.ts";
 
 /**
  * Agents mention another thread in Markdown as `[title](goat-thread://v1/<threadId>)`. The id is
@@ -14,9 +16,6 @@ import { parseThreadLinkMarkdown } from "./threadLinkMarkdownParser.ts";
 const THREAD_LINK_PROTOCOL = GOAT_THREAD_LINK_PROTOCOL;
 const THREAD_LINK_HREF_PREFIX = `${THREAD_LINK_PROTOCOL}://v1/`;
 const THREAD_LINK_HREF_PREFIXES = THREAD_LINK_PROTOCOLS.map((protocol) => `${protocol}://v1/`);
-const THREAD_HREF = String.raw`(?:${THREAD_LINK_PROTOCOLS.join("|")}):\/\/v1\/`;
-// A label stops at any bracket, so a run of unclosed brackets is scanned once, not once per bracket.
-const LABEL = String.raw`[^[\]\n]*`;
 const LIST_MARKERS = String.raw`(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*`;
 const QUOTE_PREFIX = new RegExp(String.raw`^([ \t]*${LIST_MARKERS})(>(?:[ \t]*>)+)`, "gm");
 // Move inter-marker spacing before the quote so fence depth matches and offsets stay intact. A label
@@ -26,18 +25,6 @@ const threadLinkSource = (markdown: string) =>
     const markers = quote.replace(/[ \t]/g, "");
     return indent + " ".repeat(quote.length - markers.length) + markers;
   });
-// CommonMark fences start on their own line (optional blockquotes, indentation, or list markers)
-// and close on a line with at least as many of the same marker; backtick info strings hold no `.
-// Quote markers are compared from the first `>`, so lines may indent them differently.
-// Space after the markers is matched only after a `>`: two adjacent `[ \t]*` backtrack quadratically.
-const AFTER_QUOTE = String.raw`(?:(?<=>)[ \t]*)?`;
-const OPENER_LIST_MARKERS = String.raw`(?:(?:[-*+]|\d{1,9}[.)])[ \t]{1,4}(?![ \t]))*`;
-const fencedCode = (char: "`" | "~", name: string) => {
-  const bq = `${name}Bq`;
-  const info = char === "`" ? "[^`\\r\\n]*" : "[^\\r\\n]*";
-  const closer = String.raw`[ \t]*\k<${bq}>${AFTER_QUOTE}\k<${name}>${char}*(?!${char})[ \t]*\r?$`;
-  return String.raw`^[ \t]*${OPENER_LIST_MARKERS}(?<${bq}>(?:>(?:[ \t]*>)*)?)(?:(?<=>)[ \t]{0,4}(?![ \t])${OPENER_LIST_MARKERS})?(?<${name}>${char}{3,}(?!${char}))${info}(?=\r?$)(?:(?:\r\n?|\n)(?!${closer})[ \t]*\k<${bq}>[^\r\n]*)*(?:(?:\r\n?|\n)${closer})?`;
-};
 // A code span may wrap lines until its paragraph ends: a blank line, heading, list item, fence, rule,
 // setext underline, or deeper blockquote.
 const SPAN_BREAK_LINE =
@@ -47,30 +34,13 @@ const THEMATIC_BREAK = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})\r?
 const SETEXT_UNDERLINE = /^(?:-+|=+)[ \t]*\r?$/;
 // Earlier alternatives claim text so later ones cannot match inside it: an escaped character opens
 // Escapes and links are matched separately when Markdown supplies code ranges.
-const ESCAPED_CHARACTER = String.raw`\\[!-/:-@[-\`{-~]`;
-const LINK_PATTERNS = [
-  String.raw`\[${LABEL}\]\((?:<(?<angleHref>${THREAD_HREF}[^\s<>]+)>|(?<href>${THREAD_HREF}[^\s>)]+))\)`,
-  String.raw`\[${LABEL}\]\((?:<[^<>\n]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?\)`,
-].join("|");
-const THREAD_LINK = new RegExp(`${ESCAPED_CHARACTER}|${LINK_PATTERNS}`, "gm");
-const THREAD_LINK_OUTSIDE_CODE = new RegExp(
-  [
-    ESCAPED_CHARACTER,
-    fencedCode("`", "bt"),
-    fencedCode("~", "tl"),
-    String.raw`(?<spanTicks>\`+)`,
-    LINK_PATTERNS,
-  ].join("|"),
-  "gm",
-);
-
 function codeSpanLines(markdown: string) {
   const lines: Array<{ start: number; depth: number; breaksSpan: boolean }> = [];
   const listIndents: number[] = [];
   let paragraphDepth: number | undefined;
   let start = 0;
   for (const rawLine of markdown.split(/(?<=\n)|(?<=\r)(?!\n)/u)) {
-    const line = rawLine.replace(/[\r\n]+$/u, "");
+    const line = trimEndChars(rawLine, "\r\n");
     let offset = 0;
     let depth = 0;
     let hasList = false;
@@ -238,7 +208,7 @@ function parsedCodeRanges(markdown: string) {
 
   const ranges: Array<{ start: number; end: number }> = [];
   const pending: Nodes[] = [
-    parseThreadLinkMarkdown(markdown, /\[\^[^\]\r\n]+\]/.test(markdown)),
+    parseThreadLinkMarkdown(markdown, hasThreadLinkFootnote(markdown)),
   ];
   while (pending.length > 0) {
     const node = pending.pop();
@@ -280,22 +250,27 @@ export function threadLinkIds(markdown: string): ReadonlyArray<ThreadId> {
 
 function* threadLinkMatches(markdown: string) {
   const codeRanges = parsedCodeRanges(markdown);
-  const pattern = new RegExp(codeRanges ? THREAD_LINK : THREAD_LINK_OUTSIDE_CODE);
   const source = codeRanges ? markdown : threadLinkSource(markdown);
+  const scanner = new ThreadLinkScanner(source, codeRanges === undefined, [
+    "t3-thread",
+    THREAD_LINK_PROTOCOL,
+  ]);
 
   let lines: ReturnType<typeof codeSpanLines> | undefined;
   let lineIndex = 0;
   let rangeIndex = 0;
-  for (let match = pattern.exec(source); match !== null; match = pattern.exec(source)) {
+  let from = 0;
+  for (let match = scanner.next(from); match !== null; match = scanner.next(from)) {
+    from = match.end;
     while ((codeRanges?.[rangeIndex]?.end ?? Infinity) <= match.index) {
       rangeIndex++;
     }
     const range = codeRanges?.[rangeIndex];
     if (range && range.start <= match.index) {
-      pattern.lastIndex = range.end;
+      from = range.end;
       continue;
     }
-    const spanTicks = match.groups?.spanTicks;
+    const spanTicks = match.spanTicks;
     if (spanTicks !== undefined) {
       lines ??= codeSpanLines(markdown);
       while (
@@ -304,17 +279,17 @@ function* threadLinkMatches(markdown: string) {
       )
         lineIndex++;
       const spanEnd = findCodeSpanEnd(markdown, match.index, spanTicks.length, lines, lineIndex);
-      if (spanEnd !== -1) pattern.lastIndex = spanEnd;
+      if (spanEnd !== -1) from = spanEnd;
       continue;
     }
-    if (match.groups?.angleHref !== undefined || match.groups?.href !== undefined) yield match;
+    if (match.angleHref !== undefined || match.href !== undefined) yield match;
   }
 }
 
 function scanThreadLinkIds(markdown: string): ReadonlyArray<ThreadId> {
   const ids = new Set<ThreadId>();
   for (const match of threadLinkMatches(markdown)) {
-    const href = match.groups?.angleHref ?? match.groups?.href;
+    const href = match.angleHref ?? match.href;
     const written = href === undefined ? null : parseThreadLinkHref(href);
     if (written === null) continue;
     ids.add(written);
@@ -332,7 +307,7 @@ export function relabelThreadLinks(
   const parts: string[] = [];
   let cursor = 0;
   for (const match of threadLinkMatches(markdown)) {
-    const href = match.groups?.angleHref ?? match.groups?.href;
+    const href = match.angleHref ?? match.href;
     const written = href === undefined ? null : parseThreadLinkHref(href);
     if (written === null) continue;
     const decoded = percentDecodedThreadLinkId(written);
@@ -344,7 +319,7 @@ export function relabelThreadLinks(
     if (!label) continue;
     parts.push(markdown.slice(cursor, match.index), formatThreadLink(threadId, label));
 
-    cursor = match.index + match[0].length;
+    cursor = match.end;
   }
   if (cursor === 0) return markdown;
   parts.push(markdown.slice(cursor));

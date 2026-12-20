@@ -63,6 +63,12 @@ export function readBlockSensitiveApps(state: DeviceServiceState): boolean {
   return raw === true;
 }
 
+/** Read the opt-in Android FLAG_SECURE privacy curtain flag on `DeviceServiceState` (defaults to false). */
+export function readPhoneSecureScreenCurtain(state: DeviceServiceState): boolean {
+  const raw = (state as { readonly phoneSecureScreenCurtain?: unknown }).phoneSecureScreenCurtain;
+  return raw === true;
+}
+
 /** Read the host-persisted per-project agent access override map carried on `DeviceServiceState`. */
 export function readProjectAgentAccess(
   state: DeviceServiceState,
@@ -410,6 +416,9 @@ export async function deviceConfigure(
         : {}),
       ...(input.blockSensitiveApps !== undefined
         ? { blockSensitiveApps: input.blockSensitiveApps }
+        : {}),
+      ...(input.phoneSecureScreenCurtain !== undefined
+        ? { phoneSecureScreenCurtain: input.phoneSecureScreenCurtain }
         : {}),
     },
   });

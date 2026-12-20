@@ -1,3 +1,4 @@
 {
-  "blockSensitiveApps": false
+  "blockSensitiveApps": false,
+  "phoneSecureScreenCurtain": false
 }

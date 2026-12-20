@@ -4,7 +4,6 @@
 
 use super::*;
 use serde_json::json;
-
 // v1 DesktopInputGuards.strict.test.ts:62-78.
 #[test]
 fn strict_modes_and_replace() {
@@ -32,7 +31,7 @@ fn strict_modes_and_replace() {
             let input = build_guard_input(method, &a, &bound, None, |_| None).unwrap();
             assert_eq!(
                 admit_desktop_input(&input).refused.is_some(),
-                strict != Some(false)
+                strict == Some(true)
             );
         }
     }
@@ -74,7 +73,7 @@ fn strict_modes_and_replace() {
             };
             assert_eq!(
                 admit_desktop_input(&input).refused.is_some(),
-                strict != Some(false)
+                strict == Some(true)
             );
         }
     }
@@ -114,7 +113,7 @@ fn table_cell_and_menu_bounds() {
         window_bounds: None,
         last_clicked_table_cell: None,
         drag_endpoints: None,
-        strict: None,
+        strict: Some(true),
         clipboard_owned_by_cell: false,
     };
     assert_eq!(
@@ -183,7 +182,7 @@ fn batch_preflight_stops_all_calls() {
                     window_bounds: None,
                     last_clicked_table_cell: None,
                     drag_endpoints: None,
-                    strict: None,
+                    strict: Some(true),
                     clipboard_owned_by_cell: false,
                 },
             ))

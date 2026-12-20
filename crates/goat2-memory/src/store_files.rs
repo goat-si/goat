@@ -2,6 +2,14 @@
 
 use super::*;
 
+struct PreparedEdit {
+    info: MemoryPathInfo,
+    existing: Option<String>,
+    previous_revision: Option<String>,
+    content: String,
+    now_str: String,
+}
+
 impl MemoryStore {
     /// Lists memory files (including virtual merged `episodic/YYYY-MM-DD.md` views).
     pub fn list_files(
@@ -262,13 +270,45 @@ impl MemoryStore {
         Ok(res)
     }
 
-    /// Memory v2 write supporting optional ULID injection, external autosave coalescing,
-    /// pinned dream/revert pre-images, and typed `.history/runs.jsonl` recording.
-    pub fn write_file_v2(
-        &mut self,
-        req: EditRequest,
-        opts: WriteV2Options,
-    ) -> Result<(MemoryEditResult, Option<MemoryHistoryRun>), MemoryError> {
+    /// Validate a set of distinct page edits before publishing any history or sync
+    /// operations. Call under the same store lock as the subsequent writes. Each
+    /// write still runs every check again to defend against external file edits.
+    pub fn preflight_edits<'a>(
+        &self,
+        edits: impl Iterator<Item = &'a EditRequest>,
+        opts: &WriteV2Options,
+    ) -> Result<(), MemoryError> {
+        let mut paths = BTreeMap::new();
+        let mut old = 0u64;
+        let mut new = 0u64;
+        let mut peak = 0u64;
+        for req in edits {
+            let edit = self.prepare_edit(req, opts)?;
+            let mut prefix = String::new();
+            for segment in edit.info.path.split('/') {
+                prefix.push('/');
+                prefix.push_str(segment);
+                if let Some(other) = paths.insert(prefix.to_lowercase(), prefix.clone())
+                    && other != prefix
+                {
+                    return Err(MemoryError::InvalidPath {
+                        path: edit.info.path,
+                        reason: "case collision within write batch".into(),
+                    });
+                }
+            }
+            old += edit.existing.as_ref().map_or(0, |s| s.len() as u64);
+            new += edit.content.len() as u64;
+            peak = peak.max(new.saturating_sub(old));
+        }
+        check_file_write_budget(&self.root, 0, peak, self.config.files_hard_bytes)
+    }
+
+    fn prepare_edit(
+        &self,
+        req: &EditRequest,
+        opts: &WriteV2Options,
+    ) -> Result<PreparedEdit, MemoryError> {
         let info = classify_path(&req.path)?;
         if !info.writable_by_edit {
             return Err(MemoryError::ReadOnlyPath { path: info.path });
@@ -280,7 +320,6 @@ impl MemoryStore {
         // Read existing content early so `ensure_ulid` preserves an existing page's ULID rather
         // than minting a new ID when an edit omits frontmatter.
         let existing = safe_read_to_string(&self.root, Path::new(&info.path))?;
-        let created = existing.is_none();
         let old_bytes = existing.as_ref().map_or(0usize, String::len);
         let existing_with_revision = existing.as_ref().map(|c| (c, revision_for(c.as_bytes())));
         let previous_revision = existing_with_revision
@@ -396,6 +435,32 @@ impl MemoryStore {
             }
         }
 
+        Ok(PreparedEdit {
+            info,
+            existing,
+            previous_revision,
+            content,
+            now_str,
+        })
+    }
+
+    /// Memory v2 write supporting optional ULID injection, external autosave coalescing,
+    /// pinned dream/revert pre-images, and typed `.history/runs.jsonl` recording.
+    pub fn write_file_v2(
+        &mut self,
+        req: EditRequest,
+        opts: WriteV2Options,
+    ) -> Result<(MemoryEditResult, Option<MemoryHistoryRun>), MemoryError> {
+        let PreparedEdit {
+            info,
+            existing,
+            previous_revision,
+            content,
+            now_str,
+        } = self.prepare_edit(&req, &opts)?;
+        let created = existing.is_none();
+        let old_bytes = existing.as_ref().map_or(0, String::len);
+        let new_bytes = content.len();
         // 7. Hard file budget (64 MiB): shrinking writes (new_bytes <= old_bytes) ALWAYS allowed!
         check_file_write_budget(
             &self.root,

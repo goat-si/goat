@@ -491,7 +491,12 @@ mod tests {
         }
         if stale {
             assert!(factory.started_specs.lock().unwrap().is_empty());
-            assert_eq!(out.executed_mode, "deterministic");
+            assert_eq!(
+                out.report.status,
+                goat2_contracts::MemoryDreamStatus::Failed
+            );
+            assert_eq!(out.executed_mode, "agentic");
+            assert_eq!(out.entries_consumed, 0);
             return;
         }
         assert_eq!(

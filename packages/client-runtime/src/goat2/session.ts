@@ -797,9 +797,8 @@ interface Goat2ServerSettingsInput {
   readonly disabledGlobalSkills: ReadonlyArray<string>;
 }
 
-// Every person switch the host reports is projected; a missing key would decode to the v1
-// default instead (cuaStrictInputGuards: false), so mobile showed the opposite of the host.
-// Absent keys take the GOAT 2 host defaults (crates/goat2-contracts/src/settings.rs).
+// Every person switch the host reports is projected, so mobile shows what the host runs. Absent
+// keys take the GOAT 2 host defaults (crates/goat2-contracts/src/settings.rs).
 function toV1ServerSettingsInput(
   hostSettings: HostSettings,
   keepsFavorites: boolean,
@@ -818,7 +817,7 @@ function toV1ServerSettingsInput(
         }
       : {}),
     enableCua: hostSettings.computerUseEnabled ?? true,
-    cuaStrictInputGuards: hostSettings.cuaStrictInputGuards ?? true,
+    cuaStrictInputGuards: hostSettings.cuaStrictInputGuards ?? false,
     finalConfirm: hostSettings.finalConfirm ?? false,
     enableAgentBrowserAccess: hostSettings.enableAgentBrowserAccess ?? true,
     blockedBrowserHosts: [...(hostSettings.blockedBrowserHosts ?? [])],
@@ -1222,7 +1221,7 @@ export const makeGoat2RpcSession = (
       providerHandoff: false,
       settingsInput: {
         enableCua: true,
-        cuaStrictInputGuards: true,
+        cuaStrictInputGuards: false,
         finalConfirm: false,
         enableAgentBrowserAccess: true,
         blockedBrowserHosts: [],

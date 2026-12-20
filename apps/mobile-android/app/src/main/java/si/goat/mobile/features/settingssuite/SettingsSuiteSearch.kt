@@ -22,6 +22,7 @@ object SettingsSearch {
         "SettingsEnvironments" to listOf("paired hosts", "direct host", "hosts", "devices", "fleet", "machines", "default machine", "environments", "servers", "connections", "pair", "add environment", "remote", "tailscale"),
         "SettingsNotifications" to listOf("push", "alerts", "live activity", "agent activity"),
         "SettingsAppearance" to listOf("theme", "dark mode", "light mode", "colors", "font size", "text size", "code", "diffs", "terminal", "word break", "math"),
+        "SettingsKeyboard" to listOf("keyboard", "return", "enter", "send message", "new line", "prompt suggestions", "composer"),
         "SettingsLanguage" to listOf("language", "locale", "translation", "english"),
         "SettingsNavigation" to listOf("tabs", "tab order", "reorder", "hide tabs"),
         "SettingsMicrophone" to listOf("voice", "dictation", "audio input", "bluetooth"),

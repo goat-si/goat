@@ -149,7 +149,7 @@ impl Host {
             })?;
         match opened {
             Ok(render) => Ok(goat2_contracts::CommandValue {
-                artifact_render: Some(render),
+                artifact_render: Some(Box::new(render)),
                 ..Default::default()
             }),
             Err(error) => Err(render_error(error)),

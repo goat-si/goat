@@ -28,6 +28,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
 import type { PendingApproval } from "../../lib/threadActivity";
 import { approvalActionsFitPinned } from "./approvalCardLayout";
+import { hasCuaPermissionText } from "./cuaPermissionText";
 
 export interface PendingApprovalCardProps {
   readonly canOperateThread: boolean;
@@ -73,8 +74,6 @@ const CUA_PERMISSION_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
 
 const CUA_HUMAN_PAUSE_PATTERN =
   /paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard/i;
-const CUA_PERMISSION_TEXT_PATTERN =
-  /accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|wayland[_\s-]*portal|desktop\s+portal|at[\s_-]*spi|toolkit-accessibility|uac[_\s-]*secure[_\s-]*desktop|secure\s+desktop|session[\s_-]*0|uia[_\s-]*helper|ui\s+automation/i;
 const SINGLE_CALL_APPROVAL_TEXT_PATTERN = /this\s+exact\s+single\s+call\s+only|code[\s_-]*cell/i;
 
 const APPROVAL_TITLE: Record<ProviderRequestKind, string> = {
@@ -115,7 +114,7 @@ function resolveApprovalPresentation(approval: PendingApproval): ApprovalPresent
   }
   if (
     appName === "Computer use permission" ||
-    (isCuaId && CUA_PERMISSION_TEXT_PATTERN.test(combined))
+    (isCuaId && hasCuaPermissionText(combined))
   ) {
     return {
       badge: "Computer use permission",

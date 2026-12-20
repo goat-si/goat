@@ -249,6 +249,7 @@ async fn home_escape_keeps_refusing_an_app_last_seen_as_denied() {
         observed_bundle: Some("com.1password.1password"),
         ..hung(Some("unlocked"))
     });
+    fake.adapter.guard_toggles().set_block_sensitive_apps(true);
     let first = fake.adapter.act(target(), button("home")).await;
     assert_eq!(
         first.error_code.as_deref(),
@@ -310,6 +311,7 @@ async fn a_read_naming_no_app_keeps_the_denied_app_seen_before() {
         observed_bundle: Some("com.1password.1password"),
         ..hung(Some("unlocked"))
     });
+    fake.adapter.guard_toggles().set_block_sensitive_apps(true);
     let first = fake.adapter.act(target(), button("home")).await;
     assert_eq!(
         first.error_code.as_deref(),

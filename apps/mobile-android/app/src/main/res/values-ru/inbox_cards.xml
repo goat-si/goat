@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_decision_submit">Отправить решение</string>
+    <string name="inbox_decision_recommended">" (рекомендуется)"</string>
+    <string name="inbox_decision_waiting">Ожидание обновления решения…</string>
+    <string name="inbox_handoff_review">Проверить запрос</string>
+    <string name="inbox_handoff_completed">Этот шаг выполнен</string>
+    <string name="inbox_handoff_cancel">Отменить запрос</string>
+    <string name="inbox_secret_username">Имя пользователя</string>
+    <string name="inbox_secret_password">Пароль</string>
+    <string name="inbox_secret_setup_key">Ключ настройки аутентификатора (необязательно)</string>
+    <string name="inbox_secret_card_number">Номер карты</string>
+    <string name="inbox_secret_expiry_month">Месяц окончания срока действия</string>
+    <string name="inbox_secret_expiry_year">Год окончания срока действия</string>
+    <string name="inbox_secret_cvc">CVC</string>
+    <string name="inbox_secret_card_name">Имя на карте</string>
+    <string name="inbox_secret_save">Сохранить безопасно</string>
+    <string name="inbox_decision_unavailable">Это подключение не может отвечать на решения.</string>
+    <string name="inbox_handoff_reconnect">Переподключитесь, чтобы ответить.</string>
+    <string name="inbox_handoff_desktop">Завершите этот шаг на компьютере с запущенным GOAT, затем подтвердите ниже.</string>
+    <string name="inbox_handoff_browser">Завершите этот шаг во вкладке браузера агента, затем подтвердите ниже.</string>
+    <string name="inbox_handoff_key">Я добавил(а) ключ</string>
+    <string name="inbox_handoff_update">Обновить сейчас</string>
+    <string name="inbox_handoff_session">Разрешить для этого диалога</string>
+    <string name="inbox_handoff_always">Всегда разрешать %1$s</string>
+    <string name="inbox_handoff_cancel_update">Отмена</string>
+    <string name="inbox_secret_direct">Ввести значение</string>
+    <string name="inbox_secret_placeholder">Вставить секрет</string>
+</resources>

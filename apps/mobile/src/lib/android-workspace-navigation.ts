@@ -57,13 +57,30 @@ export function linkedThreadStep(
 }
 
 export function returnToAndroidWorkspaceList(
-  navigation: RootStackNavigation & { readonly goBack: () => void },
-) {
+  navigation: RootStackNavigation & {
+    readonly goBack: () => void;
+    readonly canGoBack?: () => boolean;
+  },
+): boolean {
   const state = navigation.getState();
+  if (state && state.index === 0 && state.routes.length === 1 && state.routes[0]?.name === "Home") {
+    return false;
+  }
   const index = state ? androidWorkspaceBackTarget(state) : -1;
-  if (!state || index < 0) return resetAndroidWorkspace(navigation);
-  if (index === state.index - 1) return navigation.goBack();
+  if (!state || index < 0) {
+    resetAndroidWorkspace(navigation);
+    return true;
+  }
+  if (index === state.index - 1) {
+    if (typeof navigation.canGoBack !== "function" || navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      resetAndroidWorkspace(navigation);
+    }
+    return true;
+  }
   resetRootStack(navigation, () => ({ ...state, index, routes: state.routes.slice(0, index + 1) }));
+  return true;
 }
 
 // In the split view these destinations swap the detail pane beside the sidebar instead of

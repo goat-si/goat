@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_decision_submit">Submit decision</string>
+    <string name="inbox_decision_recommended">" (recommended)"</string>
+    <string name="inbox_decision_waiting">Waiting for the decision to update…</string>
+    <string name="inbox_handoff_review">Review request</string>
+    <string name="inbox_handoff_completed">I\'ve completed this step</string>
+    <string name="inbox_handoff_cancel">Cancel request</string>
+    <string name="inbox_secret_username">Username</string>
+    <string name="inbox_secret_password">Password</string>
+    <string name="inbox_secret_setup_key">Authenticator setup key (optional)</string>
+    <string name="inbox_secret_card_number">Card number</string>
+    <string name="inbox_secret_expiry_month">Expiry month</string>
+    <string name="inbox_secret_expiry_year">Expiry year</string>
+    <string name="inbox_secret_cvc">CVC</string>
+    <string name="inbox_secret_card_name">Name on card</string>
+    <string name="inbox_secret_save">Save securely</string>
+    <string name="inbox_decision_unavailable">This connection cannot answer decisions.</string>
+    <string name="inbox_handoff_reconnect">Reconnect to answer.</string>
+    <string name="inbox_handoff_desktop">Finish this step on the computer running GOAT, then confirm below.</string>
+    <string name="inbox_handoff_browser">Finish this step in the agent\'s browser tab, then confirm below.</string>
+    <string name="inbox_handoff_key">I\'ve added the key</string>
+    <string name="inbox_handoff_update">Update now</string>
+    <string name="inbox_handoff_session">Allow for this conversation</string>
+    <string name="inbox_handoff_always">Always allow %1$s</string>
+    <string name="inbox_handoff_cancel_update">Cancel</string>
+    <string name="inbox_secret_direct">Enter value</string>
+    <string name="inbox_secret_placeholder">Paste the secret</string>
+</resources>

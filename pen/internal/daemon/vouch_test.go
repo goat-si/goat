@@ -217,6 +217,16 @@ func TestSignedInLeaderVouchesInviteMember(t *testing.T) {
 	}
 }
 
+func vouchEntitlement(t *testing.T, priv ed25519.PrivateKey, issuer, nodeID string) string {
+	t.Helper()
+	now := time.Now()
+	tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{AccountID: testSub, NodeID: nodeID, Scopes: []string{"uplink", "client"}, Tier: "free", RelayAllowed: true, Issuer: issuer, IssuedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
 func TestVouchedInviteMemberConnectsStrictEntitledRelay(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -232,14 +242,6 @@ func TestVouchedInviteMemberConnectsStrictEntitledRelay(t *testing.T) {
 	strict.Relay.Entitlements = &relayserver.EntitlementVerifier{Keys: map[string]ed25519.PublicKey{"k1": pub}, Issuer: f.URL}
 	strict.Start()
 	defer strict.Close()
-	mint := func(nodeID string) string {
-		now := time.Now()
-		tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{AccountID: testSub, NodeID: nodeID, Scopes: []string{"uplink", "client"}, Tier: "free", RelayAllowed: true, Issuer: f.URL, IssuedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix()})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tok
-	}
 	invite := a.invite(t, time.Minute)
 	st := shortDir(t)
 	id := identity(t, st, bootstrap.URL, "member")
@@ -253,7 +255,8 @@ func TestVouchedInviteMemberConnectsStrictEntitledRelay(t *testing.T) {
 	if err := st.SaveConfig(state.Config{Relays: []string{strict.URL}, Name: "member"}); err != nil {
 		t.Fatal(err)
 	}
-	leaderToken, memberToken := mint(a.id.NodeID()), mint(id.NodeID())
+	leaderToken := vouchEntitlement(t, priv, f.URL, a.id.NodeID())
+	memberToken := vouchEntitlement(t, priv, f.URL, id.NodeID())
 	f.SetRefreshEntitlement(func(account, nodeID string) (string, int64) {
 		if nodeID == id.NodeID() {
 			return memberToken, time.Now().Add(time.Hour).Unix()
@@ -280,7 +283,13 @@ func TestVouchedInviteMemberConnectsStrictEntitledRelay(t *testing.T) {
 func TestBoundInviteMemberRefreshesAfterVouch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	rs := relaytest.New()
+	// The leader can refresh before pushing the binding. Allow anonymous bootstrap,
+	// then verify the node-specific tokens used by both the push and uplink redials.
+	f := loginFake(t)
+	pub, priv := genEntKey(t)
+	rs := relaytest.NewUnstarted()
+	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{Keys: map[string]ed25519.PublicKey{"k1": pub}, Issuer: f.URL}
+	rs.Start()
 	defer rs.Close()
 	a := founder(t, ctx, rs, "leader", nil)
 	tok := a.invite(t, time.Minute)
@@ -295,15 +304,20 @@ func TestBoundInviteMemberRefreshesAfterVouch(t *testing.T) {
 	}
 	b := startDaemonNoWait(t, ctx, Options{Store: st, MDNSDisabled: true, ZeroRelayAnonymous: true, EntitlementRefreshMinBackoff: 50 * time.Millisecond, EntitlementRefreshMaxBackoff: 100 * time.Millisecond})
 	eventually(t, 10*time.Second, "member version missing", func() bool { a.d.mu.Lock(); defer a.d.mu.Unlock(); return a.d.versions[noiseText(b.id)] != "" })
-	f := loginFake(t)
 	f.RegisterNode(testSub, a.d.view().MeshID, a.id, "leader")
-	token := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"tier":"free","relayAllowed":true}`)) + ".sig"
-	f.SetRefreshEntitlement(func(accountID, nodeID string) (string, int64) { return token, time.Now().Add(time.Hour).Unix() })
+	leaderToken := vouchEntitlement(t, priv, f.URL, a.id.NodeID())
+	memberToken := vouchEntitlement(t, priv, f.URL, id.NodeID())
+	f.SetRefreshEntitlement(func(accountID, nodeID string) (string, int64) {
+		if nodeID == id.NodeID() {
+			return memberToken, time.Now().Add(time.Hour).Unix()
+		}
+		return leaderToken, time.Now().Add(time.Hour).Unix()
+	})
 	bindTo(t, a, f, f.Key())
 	eventually(t, 10*time.Second, "binding did not reach member", func() bool { return b.d.view().Account != nil })
-	a.d.SetLocalAccountState(&LocalAccountState{AccountID: testSub, LoginURL: f.URL, EntitlementRaw: []byte(token)})
+	a.d.SetLocalAccountState(&LocalAccountState{AccountID: testSub, LoginURL: f.URL, EntitlementRaw: []byte(leaderToken)})
 	eventually(t, 3*time.Second, "member was not vouched", func() bool { _, members := f.Registry(testSub); return len(members) == 2 })
-	eventually(t, 15*time.Second, "bound member did not refresh", func() bool { return b.d.entitlementToken() == token })
+	eventually(t, 15*time.Second, "bound member did not refresh", func() bool { return b.d.entitlementToken() == memberToken })
 	b.d.mu.Lock()
 	memberOnly := b.d.localAcct != nil && b.d.localAcct.MeshVouched
 	b.d.mu.Unlock()

@@ -276,6 +276,14 @@ class GoatAndroidLifecycleDriver(
         memoryParticipants.any { it.participant === participant && it.token == token }
     }
 
+    private val sharedNativeSuspension: Any? by lazy {
+        val clazz = runCatching {
+            Class.forName("si.goat.mobile.platform.NativeSuspension")
+        }.getOrNull() ?: return@lazy null
+        val companion = runCatching { clazz.getField("Companion").get(null) }.getOrNull() ?: return@lazy null
+        runCatching { companion.javaClass.getMethod("getShared").invoke(companion) }.getOrNull()
+    }
+
     private fun dispatchLifecycle(
         what: String,
         nextState: (ProcessAppState) -> ProcessAppState,
@@ -285,8 +293,14 @@ class GoatAndroidLifecycleDriver(
             state = nextState(state)
             lifecycleParticipants.toList()
         }
-        if (snapshot.isEmpty()) return
+        val shared = sharedNativeSuspension
+        if (snapshot.isEmpty() && shared == null) return
         executor.execute {
+            if (shared != null) {
+                guarded("nativeSuspension.$what") {
+                    runCatching { shared.javaClass.getMethod(what).invoke(shared) }
+                }
+            }
             snapshot.forEach { entry ->
                 if (isLifecycleRegistrationActive(entry.participant, entry.token)) {
                     guarded(what) { invoke(entry.participant) }

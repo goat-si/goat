@@ -100,7 +100,7 @@ pub async fn write_in_thread(
     })
     .await?;
     Ok(CommandValue {
-        workspace_file_written: Some(written),
+        workspace_file_written: Some(Box::new(written)),
         ..Default::default()
     })
 }
@@ -134,7 +134,7 @@ pub async fn create_browsed_directory(
     .map_err(|_| command_error(Reason::Internal, "making the folder did not finish"))?;
     match made {
         Ok(entry) => Ok(CommandValue {
-            directory_created: Some(entry),
+            directory_created: Some(Box::new(entry)),
             ..Default::default()
         }),
         Err(failure) => Err(failure.to_command_error()),

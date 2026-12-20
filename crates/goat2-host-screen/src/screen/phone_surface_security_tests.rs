@@ -65,6 +65,7 @@ fn phone_open_url_and_clipboard_are_exposed_and_cursor_classified() {
 #[tokio::test]
 async fn phone_open_url_enforces_scheme_handler_lock_and_curtain_end_to_end() {
     let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    adapter.guard_toggles().set_block_sensitive_apps(true); // Tier A is opt-in (blockSensitiveApps).
     driver.set_locked(false);
     let device_id = adapter.default_device_id().await.unwrap();
     let adapter = Arc::new(adapter);
@@ -223,6 +224,7 @@ async fn phone_open_url_enforces_scheme_handler_lock_and_curtain_end_to_end() {
 #[tokio::test]
 async fn phone_clipboard_enforces_capability_scope_and_sensitive_surface_fences() {
     let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    adapter.guard_toggles().set_block_sensitive_apps(true); // Tier A is opt-in (blockSensitiveApps).
     driver.set_locked(false);
     driver.set_clipboard_text("initial-secret-token");
     let device_id = adapter.default_device_id().await.unwrap();

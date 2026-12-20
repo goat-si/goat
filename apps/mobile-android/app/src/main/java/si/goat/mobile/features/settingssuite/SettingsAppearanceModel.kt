@@ -87,30 +87,48 @@ internal fun applyAppearancePreviewMutation(
         is SettingsMutation.Choose -> when (mutation.id) {
             SettingsControlIds.APPEARANCE_LIGHT_THEME,
             SettingsControlIds.APPEARANCE_DARK_THEME,
+            SettingsControlIds.APPEARANCE_BOTH_THEMES,
             -> {
                 val options = SettingsAppearanceModel.availableThemeOptions(snapshot.dynamicColorAvailable)
                 val picked = options.getOrNull(mutation.index)
                     ?: return M4CResult.Failure(
                         M4CServiceError.ValidationFailed("Choice ${mutation.id} is outside the available options."),
                     )
-                val dark = mutation.id == SettingsControlIds.APPEARANCE_DARK_THEME
-                val next = SettingsAppearanceModel.selectForAppearance(snapshot.appearance, dark, picked.id)
+                val next = if (mutation.id == SettingsControlIds.APPEARANCE_BOTH_THEMES) {
+                    SettingsAppearanceModel.selectForBoth(snapshot.appearance, picked.id)
+                } else {
+                    val dark = mutation.id == SettingsControlIds.APPEARANCE_DARK_THEME
+                    SettingsAppearanceModel.selectForAppearance(snapshot.appearance, dark, picked.id)
+                }
                 M4CResult.Success(snapshot.copy(appearance = next))
             }
             else -> null
         }
-        is SettingsMutation.Step -> if (mutation.id == SettingsControlIds.APPEARANCE_TERMINAL_SIZE) {
-            if (mutation.value !in SettingsAppearanceModel.TERMINAL_SIZE_RANGE) {
-                M4CResult.Failure(
-                    M4CServiceError.ValidationFailed("Choice ${mutation.id} is outside the available options."),
-                )
-            } else {
-                M4CResult.Success(
-                    snapshot.copy(appearance = snapshot.appearance.copy(terminalFontPt = mutation.value.toDouble())),
-                )
+        is SettingsMutation.Step -> when (mutation.id) {
+            SettingsControlIds.APPEARANCE_TERMINAL_SIZE -> {
+                if (mutation.value !in SettingsAppearanceModel.TERMINAL_SIZE_RANGE) {
+                    M4CResult.Failure(
+                        M4CServiceError.ValidationFailed("Choice ${mutation.id} is outside the available options."),
+                    )
+                } else {
+                    M4CResult.Success(
+                        snapshot.copy(appearance = snapshot.appearance.copy(terminalFontPt = mutation.value.toDouble())),
+                    )
+                }
             }
-        } else {
-            null
+            SettingsControlIds.APPEARANCE_TERMINAL_SIZE_HALF -> {
+                val halfRange = (SettingsAppearanceModel.TERMINAL_SIZE_RANGE.first * 2)..(SettingsAppearanceModel.TERMINAL_SIZE_RANGE.last * 2)
+                if (mutation.value !in halfRange) {
+                    M4CResult.Failure(
+                        M4CServiceError.ValidationFailed("Choice ${mutation.id} is outside the available options."),
+                    )
+                } else {
+                    M4CResult.Success(
+                        snapshot.copy(appearance = snapshot.appearance.copy(terminalFontPt = mutation.value / 2.0)),
+                    )
+                }
+            }
+            else -> null
         }
         else -> null
     }

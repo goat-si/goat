@@ -45,6 +45,7 @@ mod types;
 mod service_build;
 mod service_control;
 mod service_ops;
+mod service_phone_guards;
 mod service_physical_ios;
 mod service_sessions;
 mod service_state;
@@ -60,9 +61,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
-
-use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
-use tokio::task::AbortHandle;
+use tokio::{sync::Mutex as AsyncMutex, sync::broadcast, sync::watch, task::AbortHandle};
 
 use self::config::{
     ANDROID_UNIDENTIFIED_PREFIX, PersistedDeviceConfig, android_control_key, android_hardware_key,
@@ -281,7 +280,7 @@ pub struct DeviceService {
     #[cfg(feature = "native-rust-ios")]
     shared_phone_daemon: Option<Arc<crate::physical_ios::NativeDaemon>>,
     allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool,
-    block_sensitive_apps: std::sync::atomic::AtomicBool,
+    phone_guards: service_phone_guards::PhoneGuardState,
     data_dir: PathBuf,
     local_host_base_url: StdMutex<Option<String>>,
     ui_token: String,

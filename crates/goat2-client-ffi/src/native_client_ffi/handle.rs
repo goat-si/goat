@@ -223,7 +223,7 @@ impl NativeClientHandle {
     }
 
     /// Cancel an in-flight RPC request by ID, freeing its `rpc_pending_requests` slot immediately
-    /// when a caller times out or cancels its async task.
+    /// when a caller times out or cancels its in-flight task.
     pub fn cancel_rpc_request(&self, request_id: String) -> Result<bool, FfiNativeClientError> {
         self.inner.metrics.inc_ffi_call();
         guard_ffi(|| {

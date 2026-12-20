@@ -1,7 +1,9 @@
 package si.goat.mobile.navigation
 
+import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
+import si.goat.mobile.BuildConfig
 
 /**
  * Maps RN route names to the native screens that draw them. A feature lane registers its screen with one
@@ -13,6 +15,10 @@ import androidx.compose.runtime.mutableStateMapOf
  *
  * The navigator refuses a route with no registration ([GoatNavigator.onUnregisteredRoute]): nothing opens,
  * and debug builds throw, so a missing screen is never covered by a placeholder.
+ *
+ * One lane owns each route. A second registration of a registered route throws in debug builds and unit tests,
+ * so two lanes can never silently replace each other's screen by merge order (pass-4 N5-304); a release build
+ * logs it and keeps the last one. A test that swaps a screen unregisters the route first.
  */
 class GoatDestinationRegistry {
     private class Destination(
@@ -25,7 +31,7 @@ class GoatDestinationRegistry {
 
     /** Registers a screen that draws every route with this name. */
     fun register(name: GoatRouteName, content: @Composable (GoatRoute) -> Unit) {
-        destinations[name] = Destination({ true }, content)
+        put(name, Destination({ true }, content))
     }
 
     /**
@@ -37,7 +43,16 @@ class GoatDestinationRegistry {
         canDraw: (GoatRoute) -> Boolean,
         content: @Composable (GoatRoute) -> Unit,
     ) {
-        destinations[name] = Destination(canDraw, content)
+        put(name, Destination(canDraw, content))
+    }
+
+    private fun put(name: GoatRouteName, destination: Destination) {
+        if (destinations.containsKey(name)) {
+            val message = "RN route ${name.rnName} is already registered; one lane owns each route"
+            check(!BuildConfig.DEBUG) { message }
+            Log.e("GoatDestinationRegistry", message)
+        }
+        destinations[name] = destination
     }
 
     fun unregister(name: GoatRouteName) {

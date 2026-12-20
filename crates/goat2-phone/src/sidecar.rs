@@ -19,10 +19,10 @@ use std::time::Duration;
 use goat2_engine_api::owned_groups::{OwnedGroup, register_child};
 use goat2_engine_api::process::scrub_host_runtime_env;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree, spawn_locked};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+use crate::guards::PhoneGuardToggles;
 use crate::protocol::{
     ActionEffect, BatchActionReceipt, BatchActionRequest, CommandReceipt, CommandTarget,
     DeviceDescriptor, LiveInputEvent, PhoneCommand, PhoneError,
@@ -34,11 +34,13 @@ use crate::provision::{
 };
 
 mod control_rpc;
+mod envelope;
 mod ios_handle;
 mod lifecycle;
 mod secret_fill;
 pub(crate) mod uds;
 pub mod winpipe;
+pub use envelope::{UdsError, UdsRequest, UdsResponse};
 pub use ios_handle::PhysicalIosSidecarHandle;
 pub use lifecycle::{GRACEFUL_SHUTDOWN_GRACE, SIDECAR_STDERR_RING_BYTES, StderrRingBuffer};
 use lifecycle::{graceful_shutdown_child, kill_child_tree_now, spawn_stderr_drain};
@@ -84,47 +86,6 @@ pub(crate) fn observe_request_timeout(configured: Duration) -> Duration {
 /// Startup readiness timeout waiting for a lazily spawned sidecar to bind its UDS socket.
 pub const SIDECAR_START_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// NDJSON request envelope matching `agent-iphone`'s `uds.rs` wire protocol.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UdsRequest {
-    #[serde(default)]
-    pub id: Value,
-    pub method: String,
-    #[serde(default)]
-    pub params: Value,
-}
-
-impl UdsRequest {
-    pub fn new(id: impl Into<Value>, method: impl Into<String>, params: Value) -> Self {
-        Self {
-            id: id.into(),
-            method: method.into(),
-            params,
-        }
-    }
-}
-
-/// Structured error payload returned inside [`UdsResponse`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UdsError {
-    pub code: String,
-    pub message: String,
-}
-
-/// NDJSON response envelope matching `agent-iphone`'s `uds.rs` wire protocol.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UdsResponse {
-    pub id: Value,
-    pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<UdsError>,
-}
-
 /// Shared lazy supervisor for a single `agent-iphone serve` daemon process.
 ///
 /// Allows host subsystems (`PhysicalIosService` and `Goat2PhoneEngine`) to share one
@@ -146,6 +107,11 @@ pub trait SidecarDaemonProvider: Send + Sync + std::fmt::Debug {
     fn privacy_curtain(&self) -> Option<Arc<crate::guards::PrivacyCurtainGate>> {
         None
     }
+
+    /// Optional host-shared Phone Use guard toggles the daemon was started with.
+    fn guard_toggles(&self) -> Option<Arc<PhoneGuardToggles>> {
+        None
+    }
 }
 
 /// Configuration for [`SidecarTransport`].
@@ -162,6 +128,8 @@ pub struct SidecarConfig {
     pub dex_path: Option<PathBuf>,
     pub auto_install: bool,
     pub request_timeout: Duration,
+    /// The person's Phone Use guard choices: read for `serve` arguments and applied to replies.
+    pub guard_toggles: Arc<PhoneGuardToggles>,
 }
 
 impl Default for SidecarConfig {
@@ -175,6 +143,7 @@ impl Default for SidecarConfig {
             dex_path: None,
             auto_install: auto_install_enabled_from_env(),
             request_timeout: DEFAULT_RPC_TIMEOUT,
+            guard_toggles: Arc::default(),
         }
     }
 }
@@ -204,6 +173,7 @@ impl SidecarConfig {
     /// Delegates lazy daemon lifecycle to a shared [`SidecarDaemonProvider`].
     pub fn with_daemon_provider(provider: Arc<dyn SidecarDaemonProvider>) -> Self {
         Self {
+            guard_toggles: provider.guard_toggles().unwrap_or_default(),
             daemon_provider: Some(provider),
             ..Self::default()
         }
@@ -214,6 +184,8 @@ struct SpawnedSidecar {
     child: tokio::process::Child,
     /// Process tree owner (Windows kill-on-close Job Object; no-op on Unix).
     tree: ProcessTree,
+    /// Guard arguments it was started with ([PhoneGuardToggles::serve_args]).
+    serve_args: Vec<&'static str>,
     socket_path: PathBuf,
     owned_socket_dir: Option<PathBuf>,
     stderr_drain: Option<tokio::task::JoinHandle<()>>,
@@ -343,6 +315,11 @@ impl SidecarTransport {
         self.stderr_ring.snapshot()
     }
 
+    /// The person's Phone Use guard choices this transport and its sidecar follow.
+    pub fn guard_toggles(&self) -> Arc<PhoneGuardToggles> {
+        Arc::clone(&self.config.guard_toggles)
+    }
+
     fn peer_state(&self) -> std::sync::MutexGuard<'_, PeerState> {
         self.peer.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -449,10 +426,16 @@ impl SidecarTransport {
         let mut guard = self.spawned.lock().await;
         if let Some(existing) = guard.as_mut() {
             match existing.child.try_wait() {
-                Ok(None) => return Ok(existing.socket_path.clone()),
-                Ok(Some(_)) | Err(_) => {
+                Ok(None) if existing.serve_args == self.config.guard_toggles.serve_args() => {
+                    return Ok(existing.socket_path.clone());
+                }
+                status => {
                     self.bump_daemon_generation();
                     if let Some(mut dead) = guard.take() {
+                        if matches!(status, Ok(None)) {
+                            // A guard the sidecar reads at start changed: restart it.
+                            graceful_shutdown_child(&mut dead.child, &dead.tree).await;
+                        }
                         if let Some(drain) = dead.stderr_drain.take() {
                             drain.abort();
                         }
@@ -515,6 +498,8 @@ impl SidecarTransport {
         if let Some(adb_addr) = crate::adb_addr::resolve_adb_server_addr() {
             cmd.arg("--adb-addr").arg(adb_addr);
         }
+        let serve_args = self.config.guard_toggles.serve_args();
+        cmd.args(&serve_args);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -598,6 +583,7 @@ impl SidecarTransport {
         *guard = Some(SpawnedSidecar {
             child,
             tree,
+            serve_args,
             socket_path: socket_path.clone(),
             owned_socket_dir,
             stderr_drain,
@@ -618,7 +604,17 @@ impl SidecarTransport {
         let socket_path = self.ensure_socket().await?;
         let req = UdsRequest::new(self.alloc_id(), method, params);
         match uds_roundtrip(&socket_path, &req, timeout, expected_peer).await {
-            Ok((resp, peer_id)) => {
+            Ok((mut resp, peer_id)) => {
+                let toggles = &self.config.guard_toggles;
+                if toggles.reply_skips_curtain(resp.result.as_ref()) {
+                    self.bump_daemon_generation();
+                    return Err(PhoneError::Transport(
+                        "agent-iphone left a FLAG_SECURE screen uncurtained after the curtain was \
+                         turned on; it restarts with the curtain on the next call"
+                            .to_owned(),
+                    ));
+                }
+                toggles.relax_sidecar_result(resp.result.as_mut());
                 let mut peer = self.peer_state();
                 if peer
                     .identity
