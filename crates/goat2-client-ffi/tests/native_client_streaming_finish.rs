@@ -777,3 +777,379 @@ fn subscribe_cards_preserves_include_remote_flag_in_host_ws_frame() {
     assert_eq!(frame["includeRemote"], true);
     assert!(frame["after"].is_null());
 }
+
+#[test]
+fn replace_true_preserves_other_buffered_item_and_handles_empty_replace() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let env_id = "env-rep";
+    let sock = "sock-rep";
+    let epoch = attach(&handle, env_id, sock, 7_000);
+
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env_id.into(),
+                thread_id: "thr-rep".into(),
+            },
+            7_010,
+        )
+        .expect("focus");
+    let _ = handle.drain_changes(0).expect("drain");
+
+    // Buffer item-a1 (assistant) inside the 48ms OPT-7 coalescing window.
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            text_append_wire("thr-rep", "item-a1", 0, "Keep me"),
+            7_020,
+        )
+        .expect("chunk a1");
+
+    // Different item (cmd-1) arrives with replace: true -> MUST flush item-a1 first, NOT drop it!
+    let cmd_replace = json!({
+        "type": "text_append",
+        "subId": "s1",
+        "threadId": "thr-rep",
+        "itemId": "cmd-1",
+        "offset": 0,
+        "streamKind": "command_output",
+        "text": "tail output",
+        "replace": true
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(env_id.into(), sock.into(), epoch, cmd_replace, 7_025)
+        .expect("cmd replace");
+
+    let batch = handle.drain_changes(0).expect("drain");
+    let deltas: Vec<_> = batch
+        .changes
+        .iter()
+        .filter_map(|c| match c {
+            FfiNativeClientChange::VisibleThreadDelta { item_id, text, .. } => {
+                Some((item_id.clone(), text.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        deltas,
+        vec![
+            ("item-a1".to_owned(), "Keep me".to_owned()),
+            ("cmd-1".to_owned(), "tail output".to_owned()),
+        ],
+        "replace: true on cmd-1 must flush buffered item-a1 instead of dropping it"
+    );
+
+    // Active markdown holds item-a1; an empty replace: true on item-a1 MUST reset it to empty!
+    let empty_replace = json!({
+        "type": "text_append",
+        "subId": "s1",
+        "threadId": "thr-rep",
+        "itemId": "item-a1",
+        "offset": 0,
+        "text": "",
+        "replace": true
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(env_id.into(), sock.into(), epoch, empty_replace, 7_030)
+        .expect("empty replace");
+
+    let snap = handle
+        .active_markdown_snapshot()
+        .expect("snap")
+        .expect("slot exists after empty replace");
+    assert!(
+        snap.committed_blocks.is_empty() && snap.tail_blocks.is_empty(),
+        "empty replace: true must reset active_markdown blocks to empty"
+    );
+}
+
+#[test]
+fn finish_run_with_buffered_command_output_also_finalizes_active_assistant_slot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let env_id = "env-mix";
+    let sock = "sock-mix";
+    let epoch = attach(&handle, env_id, sock, 8_000);
+
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env_id.into(),
+                thread_id: "thr-mix".into(),
+            },
+            8_010,
+        )
+        .expect("focus");
+    let _ = handle.drain_changes(0).expect("drain");
+
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame("thr-mix", run_started_line(1, "run-mix")),
+            8_020,
+        )
+        .expect("run.started");
+    // Stream assistant text and flush it into active_markdown.
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            text_append_wire("thr-mix", "item-a1", 0, "Working on it..."),
+            8_030,
+        )
+        .expect("assistant chunk");
+    handle.flush_coalesced(8_100).expect("flush assistant");
+    let _ = handle.drain_changes(0).expect("drain assistant");
+
+    // Buffer command_output in OPT-7 (not flushed yet).
+    let cmd_chunk = json!({
+        "type": "text_append",
+        "subId": "s1",
+        "threadId": "thr-mix",
+        "itemId": "cmd-1",
+        "offset": 0,
+        "streamKind": "command_output",
+        "text": "$ echo ok\n"
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(env_id.into(), sock.into(), epoch, cmd_chunk, 8_110)
+        .expect("cmd chunk");
+
+    // run.finished arrives while cmd-1 is buffered AND item-a1 is unfinished in active_markdown.
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame("thr-mix", run_finished_line(2, "run-mix", "completed")),
+            8_120,
+        )
+        .expect("run.finished");
+
+    assert!(
+        handle.active_markdown_snapshot().expect("snap").is_none(),
+        "active_markdown must be cleared on run.finished"
+    );
+
+    let batch = handle.drain_changes(0).expect("drain final");
+    let final_items: Vec<_> = batch
+        .changes
+        .iter()
+        .filter_map(|c| match c {
+            FfiNativeClientChange::VisibleThreadDelta {
+                item_id,
+                is_final: true,
+                ..
+            } => Some(item_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        final_items.contains(&"cmd-1".to_owned()),
+        "buffered cmd-1 must emit final delta: {final_items:?}"
+    );
+    assert!(
+        final_items.contains(&"item-a1".to_owned()),
+        "unfinished assistant item-a1 must ALSO emit final delta: {final_items:?}"
+    );
+}
+
+#[test]
+fn metadata_only_thread_status_and_reconnect_after_socket_close_behave_cleanly() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let env_id = "env-rec";
+    let sock1 = "sock-rec-1";
+    let epoch1 = attach(&handle, env_id, sock1, 9_000);
+
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env_id.into(),
+                thread_id: "thr-rec".into(),
+            },
+            9_010,
+        )
+        .expect("focus");
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock1.into(),
+            epoch1,
+            thread_event_frame("thr-rec", run_started_line(5, "run-old")),
+            9_020,
+        )
+        .expect("run.started");
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock1.into(),
+            epoch1,
+            text_append_wire("thr-rec", "a-old", 0, "Still streaming"),
+            9_030,
+        )
+        .expect("chunk");
+    handle.flush_coalesced(9_100).expect("flush");
+
+    // Metadata-only activity_upsert without isRunning must NOT kill active_markdown!
+    let title_only = json!({
+        "type": "activity_upsert",
+        "threadId": "thr-rec",
+        "title": "Updated Title"
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(env_id.into(), sock1.into(), epoch1, title_only, 9_110)
+        .expect("title only");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap")
+            .is_some_and(|s| !s.finished),
+        "metadata-only activity_upsert omitting isRunning must keep active_markdown alive"
+    );
+
+    // Close socket -> clears active_markdown AND resets runtime run-lifecycle guards.
+    handle
+        .on_socket_closed(
+            env_id.into(),
+            sock1.into(),
+            epoch1,
+            Some(1006),
+            "dropped".into(),
+            9_120,
+        )
+        .expect("close");
+    assert!(handle.active_markdown_snapshot().expect("snap").is_none());
+
+    // Reconnect on new socket with fresh run starting at seq 1 -> must NOT be rejected by old seq 5!
+    let sock2 = "sock-rec-2";
+    let epoch2 = attach(&handle, env_id, sock2, 9_200);
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock2.into(),
+            epoch2,
+            thread_event_frame("thr-rec", run_started_line(1, "run-new")),
+            9_210,
+        )
+        .expect("new run.started");
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock2.into(),
+            epoch2,
+            text_append_wire("thr-rec", "a-new", 0, "Fresh after reconnect"),
+            9_220,
+        )
+        .expect("new chunk");
+    handle.flush_coalesced(9_300).expect("flush new");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap new")
+            .is_some_and(|s| !s.finished)
+    );
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock2.into(),
+            epoch2,
+            thread_event_frame("thr-rec", run_finished_line(2, "run-new", "completed")),
+            9_310,
+        )
+        .expect("new run.finished");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap done")
+            .is_none()
+    );
+}
+
+#[test]
+fn concurrent_flush_coalesced_and_run_finished_never_resurrect_active_markdown() {
+    use std::sync::Barrier;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let env_id = "env-race";
+    let sock = "sock-race";
+    let epoch = attach(&handle, env_id, sock, 10_000);
+
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env_id.into(),
+                thread_id: "thr-race".into(),
+            },
+            10_010,
+        )
+        .expect("focus");
+
+    for round in 0..40u64 {
+        let base_t = 20_000 + round * 1_000;
+        let run_id = format!("run-race-{round}");
+        let item_id = format!("item-race-{round}");
+        let seq_start = round * 2 + 1;
+        let seq_fin = round * 2 + 2;
+
+        handle
+            .ingest_raw_frame(
+                env_id.into(),
+                sock.into(),
+                epoch,
+                thread_event_frame("thr-race", run_started_line(seq_start, &run_id)),
+                base_t,
+            )
+            .expect("run.started");
+        handle
+            .ingest_raw_frame(
+                env_id.into(),
+                sock.into(),
+                epoch,
+                text_append_wire("thr-race", &item_id, 0, "Racing tokens"),
+                base_t + 5,
+            )
+            .expect("text_append");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let h_flush = Arc::clone(&handle);
+        let b_flush = Arc::clone(&barrier);
+        let t_flush = std::thread::spawn(move || {
+            b_flush.wait();
+            let _ = h_flush.flush_coalesced(base_t + 100);
+        });
+
+        let h_fin = Arc::clone(&handle);
+        let b_fin = Arc::clone(&barrier);
+        let fin_frame =
+            thread_event_frame("thr-race", run_finished_line(seq_fin, &run_id, "completed"));
+        let t_fin = std::thread::spawn(move || {
+            b_fin.wait();
+            let _ =
+                h_fin.ingest_raw_frame(env_id.into(), sock.into(), epoch, fin_frame, base_t + 100);
+        });
+
+        t_flush.join().expect("join flush");
+        t_fin.join().expect("join finish");
+
+        assert!(
+            handle
+                .active_markdown_snapshot()
+                .expect("snap after race")
+                .is_none(),
+            "round {round}: concurrent flush_coalesced must NEVER resurrect active_markdown after run.finished"
+        );
+    }
+}

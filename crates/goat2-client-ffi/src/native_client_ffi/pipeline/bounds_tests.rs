@@ -36,6 +36,7 @@ fn runtime_state_maps_enforce_hard_caps() {
             "item".into(),
             0,
             None,
+            0,
             false,
         );
     }
@@ -43,7 +44,27 @@ fn runtime_state_maps_enforce_hard_caps() {
 
     let mut md = ActiveMarkdownMap::new();
     for i in 0..(MAX_ACTIVE_MARKDOWN_SLOTS + 25) {
-        let _ = md.upsert_for_chunk(("e".into(), format!("m-{i}")), "item", 10);
+        assert!(
+            md.upsert_for_chunk_fenced(("e".into(), format!("m-{i}")), "item", 10, 1)
+                .is_some()
+        );
     }
     assert_eq!(md.len(), MAX_ACTIVE_MARKDOWN_SLOTS);
+
+    // Fencing rejects stale epochs atomically while accepting newer epochs.
+    let key = ("e".to_owned(), "m-fenced".to_owned());
+    assert!(
+        md.upsert_for_chunk_fenced(key.clone(), "a1", 5, 1)
+            .is_some()
+    );
+    assert!(md.fence_key(&key, 2).is_some());
+    assert!(
+        md.upsert_for_chunk_fenced(key.clone(), "a1", 10, 1)
+            .is_none(),
+        "stale epoch < fence must be rejected"
+    );
+    assert!(
+        md.upsert_for_chunk_fenced(key, "a2", 4, 2).is_some(),
+        "new epoch >= fence must be accepted"
+    );
 }
