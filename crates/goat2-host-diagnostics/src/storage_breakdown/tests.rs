@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use super::*;
@@ -215,6 +216,11 @@ fn bounded_cleanup_refuses_boundary_escapes_and_non_scratch_roots() {
     assert!(data_dir.join("worktrees/p/wt/a.txt").exists());
 
     // Cache root overlapping data_dir or HOME must also be refused.
+    #[cfg(unix)]
+    let expected_overlap_outcome = CleanupOutcome::RefusedOutsideBoundary;
+    #[cfg(not(unix))]
+    let expected_overlap_outcome = CleanupOutcome::RefusedUnsupportedPlatform;
+
     let bad_svc = StorageBreakdownService::with_home_dir(
         data_dir.clone(),
         Some(data_dir.clone()),
@@ -227,11 +233,7 @@ fn bounded_cleanup_refuses_boundary_escapes_and_non_scratch_roots() {
         )],
         &policy,
     );
-    #[cfg(unix)]
-    assert_eq!(
-        overlap_res.items[0].outcome,
-        CleanupOutcome::RefusedOutsideBoundary
-    );
+    assert_eq!(overlap_res.items[0].outcome, expected_overlap_outcome);
 
     let home_svc = StorageBreakdownService::with_home_dir(data_dir, Some(home.clone()), Some(home));
     let home_res = home_svc.bounded_cleanup(
@@ -241,11 +243,7 @@ fn bounded_cleanup_refuses_boundary_escapes_and_non_scratch_roots() {
         )],
         &policy,
     );
-    #[cfg(unix)]
-    assert_eq!(
-        home_res.items[0].outcome,
-        CleanupOutcome::RefusedOutsideBoundary
-    );
+    assert_eq!(home_res.items[0].outcome, expected_overlap_outcome);
 }
 
 #[cfg(unix)]

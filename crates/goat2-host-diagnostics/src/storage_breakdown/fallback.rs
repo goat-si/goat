@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use super::{
     BreakdownStatus, CleanupItemReport, CleanupOutcome, CleanupScope, DiskUsageBreakdown,
-    DiskUsageCategory, RemainingBudget, StorageBreakdownService, ThreadDiskUsage, TraversalLimits,
+    DiskUsageCategory, StorageBreakdownService, ThreadDiskUsage, TraversalLimits,
     is_root_db_or_wal_name, is_symlink_or_reparse, is_valid_thread_id,
 };
 
@@ -271,11 +271,7 @@ fn walk_non_unix(
     }
 }
 
-pub(super) fn cleanup_target(
-    scope: CleanupScope,
-    rel_display: &str,
-    _budget: RemainingBudget,
-) -> CleanupItemReport {
+pub(super) fn cleanup_target(scope: CleanupScope, rel_display: &str) -> CleanupItemReport {
     CleanupItemReport {
         scope,
         relative_path: rel_display.to_owned(),

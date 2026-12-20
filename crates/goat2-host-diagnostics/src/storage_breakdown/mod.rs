@@ -376,8 +376,11 @@ impl StorageBreakdownService {
         let normalized_active = normalize_active_ids(&policy.active_thread_ids);
         let mut items = Vec::with_capacity(targets.len());
         let mut seen_paths: Vec<(CleanupScope, Vec<String>)> = Vec::new();
+        #[cfg(unix)]
         let mut remaining_entries = policy.bounds.max_entries;
+        #[cfg(unix)]
         let mut remaining_files = policy.bounds.max_files;
+        #[cfg(unix)]
         let mut remaining_bytes = policy.bounds.max_bytes;
         let mut freed_bytes = 0u64;
         let mut removed_files = 0usize;
@@ -424,34 +427,38 @@ impl StorageBreakdownService {
             }
             seen_paths.push((target.scope, parsed.clone()));
 
-            let budget = RemainingBudget {
-                entries: remaining_entries,
-                files: remaining_files,
-                bytes: remaining_bytes,
-                max_depth: policy.bounds.max_depth,
-            };
-
             #[cfg(unix)]
-            let report = unix_cleanup::cleanup_target(
-                self,
-                target.scope,
-                &rel_display,
-                &parsed,
-                policy.dry_run,
-                budget,
-                &normalized_active,
-            );
+            let report = {
+                let budget = RemainingBudget {
+                    entries: remaining_entries,
+                    files: remaining_files,
+                    bytes: remaining_bytes,
+                    max_depth: policy.bounds.max_depth,
+                };
+                unix_cleanup::cleanup_target(
+                    self,
+                    target.scope,
+                    &rel_display,
+                    &parsed,
+                    policy.dry_run,
+                    budget,
+                    &normalized_active,
+                )
+            };
             #[cfg(not(unix))]
-            let report = fallback::cleanup_target(target.scope, &rel_display, budget);
+            let report = fallback::cleanup_target(target.scope, &rel_display);
 
             if matches!(
                 report.outcome,
                 CleanupOutcome::Removed | CleanupOutcome::Previewed
             ) {
-                let consumed_entries = report.removed_files.saturating_add(report.removed_dirs);
-                remaining_entries = remaining_entries.saturating_sub(consumed_entries);
-                remaining_files = remaining_files.saturating_sub(report.removed_files);
-                remaining_bytes = remaining_bytes.saturating_sub(report.bytes);
+                #[cfg(unix)]
+                {
+                    let consumed_entries = report.removed_files.saturating_add(report.removed_dirs);
+                    remaining_entries = remaining_entries.saturating_sub(consumed_entries);
+                    remaining_files = remaining_files.saturating_sub(report.removed_files);
+                    remaining_bytes = remaining_bytes.saturating_sub(report.bytes);
+                }
                 if report.outcome == CleanupOutcome::Removed {
                     freed_bytes = freed_bytes.saturating_add(report.bytes);
                     removed_files = removed_files.saturating_add(report.removed_files);
@@ -471,6 +478,7 @@ impl StorageBreakdownService {
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RemainingBudget {
     pub entries: usize,
@@ -672,6 +680,7 @@ pub(crate) fn validate_relative_target(
 
 /// Validates that an external `cache_root` is a non-symlink directory that does not overlap
 /// `data_dir`, `HOME`, the filesystem root, or any `.goat2*` live data home.
+#[cfg(unix)]
 pub(crate) fn validate_external_cache_root(
     cache_root: &Path,
     data_dir: &Path,
