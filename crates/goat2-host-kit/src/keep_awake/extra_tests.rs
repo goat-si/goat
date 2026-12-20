@@ -1,19 +1,25 @@
 //! Deterministic unit tests for KeepAwake ActivityLease, low-battery <20% guard, and Level::Display setting.
 
+#[cfg(unix)]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::{mpsc, watch};
+#[cfg(unix)]
+use tokio::sync::mpsc;
+use tokio::sync::watch;
 
 use super::*;
+#[cfg(unix)]
 use crate::power::{PowerState, PowerStateProvider};
 
+#[cfg(unix)]
 struct MockPower {
     state: Mutex<PowerState>,
     polls: Mutex<usize>,
     poll_tx: mpsc::UnboundedSender<PowerState>,
 }
 
+#[cfg(unix)]
 impl MockPower {
     fn new(
         on_battery: Option<bool>,
@@ -43,6 +49,7 @@ impl MockPower {
     }
 }
 
+#[cfg(unix)]
 impl PowerStateProvider for MockPower {
     fn power_state(&self) -> PowerState {
         let state = *self.state.lock().unwrap();

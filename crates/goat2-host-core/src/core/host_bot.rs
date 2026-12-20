@@ -2,6 +2,12 @@
 //! runtime and scheduled tasks, held once as `Inner.bot` (PART_HOT W4 A7).
 
 use super::*;
+use goat2_host_channels::unified_manager::{
+    ChannelOpContext, LoopbackOAuthCallback, UnifiedBotChannelsManager, UnifiedChannelError,
+};
+use goat2_host_channels::unified_runtime::{
+    ReplyItems, UnifiedChannelInboundSink, UnifiedInboundMessage,
+};
 
 /// Bot state, held once as `Inner.bot` (PART_HOT W4 A7). The fields and their three locks
 /// (`bots`, `reconcile_lock`, `slack`) are private to this module; the rest of the crate goes
@@ -23,8 +29,7 @@ pub struct BotState {
     /// before start or when its state could not open.
     slack: Mutex<Option<Arc<dyn crate::channels::slack_runtime::SlackRuntimeHandle>>>,
     /// Unified multi-platform bot channels manager (Slack, Discord, Telegram), opened at host start.
-    bot_channels:
-        Mutex<Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>>>,
+    bot_channels: Mutex<Option<Arc<UnifiedBotChannelsManager>>>,
     /// Persistent scheduled tasks (interval, fixed_time, webhook) and background ticker.
     scheduled_tasks: Arc<crate::scheduled_tasks::ScheduledTaskService>,
     /// Multi-client surface presence registry (WS UI & paired phones; 0 new Inner fields).
@@ -97,10 +102,7 @@ impl BotState {
 
     pub(crate) fn lock_bot_channels(
         &self,
-    ) -> std::sync::MutexGuard<
-        '_,
-        Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>>,
-    > {
+    ) -> std::sync::MutexGuard<'_, Option<Arc<UnifiedBotChannelsManager>>> {
         self.bot_channels.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -166,16 +168,14 @@ impl Host {
         self.inner.mesh.control_plane()
     }
 
-    pub fn bot_channels(
-        &self,
-    ) -> Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>> {
+    pub fn bot_channels(&self) -> Option<Arc<UnifiedBotChannelsManager>> {
         self.inner.bot.lock_bot_channels().clone()
     }
     pub fn start_bot_channels(&self) {
         let Some(rt) = crate::channels::slack_runtime::runtime(self) else {
             return;
         };
-        match goat2_host_channels::unified_manager::UnifiedBotChannelsManager::open(
+        match UnifiedBotChannelsManager::open(
             self.inner.opts.data_dir.clone(),
             rt.manager().clone(),
         ) {
@@ -198,35 +198,24 @@ impl Host {
     pub async fn pause_for_channel_unlink(
         &self,
     ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, crate::api::CommandError> {
-        let fence = self
-            .inner
-            .secrets
-            .memory()
-            .send_fence_pause()
-            .await
-            .ok_or_else(|| {
-                crate::api::command_error(
-                    crate::api::Reason::NotAvailable,
-                    "a policy-protected send is still in progress",
-                )
-            })?;
-        self.inner
-            .secrets
-            .memory()
-            .invalidate_capability_policy()
+        let mem = self.inner.secrets.memory();
+        let fence = mem.send_fence_pause().await.ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::NotAvailable,
+                "a policy-protected send is still in progress",
+            )
+        })?;
+        mem.invalidate_capability_policy()
             .map_err(|e| crate::api::command_error(crate::api::Reason::Internal, e))?;
         Ok(fence)
     }
-    fn bot_channel_ctx(&self) -> goat2_host_channels::unified_manager::ChannelOpContext {
+    fn bot_channel_ctx(&self) -> ChannelOpContext {
         let base = self.inner.mcp.mcp_url().get().map(|u| {
-            u.trim()
-                .trim_end_matches('/')
-                .strip_suffix("/mcp")
-                .unwrap_or(u.trim().trim_end_matches('/'))
-                .to_owned()
+            let s = u.trim().trim_end_matches('/');
+            s.strip_suffix("/mcp").unwrap_or(s).to_owned()
         });
         let holder = crate::channels::slack_runtime::runtime(self).map(|r| r.holder().to_owned());
-        goat2_host_channels::unified_manager::ChannelOpContext {
+        ChannelOpContext {
             local_host_base_url: base,
             holder_machine_id: holder,
             slack_bridge: crate::channels::slack_runtime::bridge(self),
@@ -237,7 +226,7 @@ impl Host {
         &self,
         request: goat2_contracts::BotChannelOp,
     ) -> crate::api::CommandReply {
-        use goat2_host_channels::unified_manager::UnifiedChannelError as E;
+        use UnifiedChannelError as E;
         let mgr = self.bot_channels().ok_or_else(|| {
             crate::api::command_error(
                 crate::api::Reason::NotAvailable,
@@ -281,7 +270,7 @@ impl goat2_host_ports::api::ChannelOAuthCallbackApi for Host {
         &self,
         q: goat2_host_ports::api::ChannelOAuthCallbackQuery,
     ) -> Result<String, goat2_host_ports::api::ChannelOAuthCallbackError> {
-        use goat2_host_channels::unified_manager::UnifiedChannelError as E;
+        use UnifiedChannelError as E;
         use goat2_host_ports::api::ChannelOAuthCallbackError as Out;
         if !self.bot_channels_enabled() {
             return Err(Out::Disabled);
@@ -289,7 +278,7 @@ impl goat2_host_ports::api::ChannelOAuthCallbackApi for Host {
         let mgr = self
             .bot_channels()
             .ok_or_else(|| Out::Upstream("bot channels runtime unavailable".into()))?;
-        let cb = goat2_host_channels::unified_manager::LoopbackOAuthCallback {
+        let cb = LoopbackOAuthCallback {
             state: q.state.as_deref(),
             state_ref: q.state_ref.as_deref(),
             handoff: q.handoff.as_deref(),
@@ -308,15 +297,17 @@ impl goat2_host_ports::api::ChannelOAuthCallbackApi for Host {
 }
 
 struct HostUnifiedChannelSink(std::sync::Weak<Inner>);
-#[async_trait::async_trait]
-impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUnifiedChannelSink {
-    async fn deliver_inbound(
-        &self,
-        m: goat2_host_channels::unified_runtime::UnifiedInboundMessage,
-    ) -> Result<ThreadId, String> {
-        let h = Host {
+impl HostUnifiedChannelSink {
+    fn host(&self) -> Result<Host, String> {
+        Ok(Host {
             inner: self.0.upgrade().ok_or("host closed")?,
-        };
+        })
+    }
+}
+#[async_trait::async_trait]
+impl UnifiedChannelInboundSink for HostUnifiedChannelSink {
+    async fn deliver_inbound(&self, m: UnifiedInboundMessage) -> Result<ThreadId, String> {
+        let h = self.host()?;
         // Keep staging and accepted input in one revision. The connector
         // commits its external deduplication record only after the seal.
         let write = h.bot_runtime().begin_bot_write(&h).await?;
@@ -416,10 +407,8 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
         &self,
         tid: &ThreadId,
         after: u64,
-    ) -> Result<goat2_host_channels::unified_runtime::ReplyItems, String> {
-        let host = Host {
-            inner: self.0.upgrade().ok_or("host closed")?,
-        };
+    ) -> Result<ReplyItems, String> {
+        let host = self.host()?;
         crate::bot::output_allowed(&host, tid).await?;
         let st = host.store().clone();
         let id = tid.clone();
@@ -440,11 +429,9 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
         ceiling: goat2_contracts::RuntimeMode,
         reason: String,
     ) -> Result<bool, String> {
-        let host = Host {
-            inner: self.0.upgrade().ok_or("host closed")?,
-        };
         let args = crate::api::InterruptArgs::person_stop(tid.clone(), reason);
-        let out = host
+        let out = self
+            .host()?
             .interrupt_thread_with_ceiling(args, false, ceiling)
             .await
             .map_err(|r| r.message)?;
@@ -457,7 +444,6 @@ mod bot_channel_sink_tests {
     use super::*;
     use goat2_contracts::{ChannelPlatform, InputSource, LogEvent, RuntimeMode};
     use goat2_host_channels::attachments::ChannelAttachmentRef;
-    use goat2_host_channels::unified_runtime::{UnifiedChannelInboundSink, UnifiedInboundMessage};
 
     #[tokio::test]
     async fn host_unified_channel_sink_wires_attachments_and_preserves_text_on_disallowed_url() {

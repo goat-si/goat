@@ -46,16 +46,15 @@ enum Battery {
     Unknown,
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct BatterySample {
-    status: Battery,
     capacity: Option<u8>,
     energy_now: Option<u64>,
     energy_full: Option<u64>,
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn aggregate_battery_percent(samples: &[BatterySample]) -> Option<u8> {
     let mut energy_now_sum: u128 = 0;
     let mut energy_full_sum: u128 = 0;
@@ -196,7 +195,6 @@ mod linux {
                     };
                     batteries.push(status);
                     samples.push(BatterySample {
-                        status,
                         capacity,
                         energy_now,
                         energy_full,

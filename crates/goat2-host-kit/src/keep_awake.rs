@@ -280,7 +280,7 @@ pub fn spawn_host_keep_awake(
     (stop_tx, task)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 async fn run_with<F>(
     enabled: &mut watch::Receiver<bool>,
     active: &mut watch::Receiver<bool>,
