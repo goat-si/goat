@@ -5,10 +5,6 @@ import java.text.Normalizer
 import java.text.NumberFormat
 import java.util.Locale
 import si.goat.mobile.R
-import si.goat.mobile.core.GitBranchRef
-import si.goat.mobile.core.GitSourceControlProviderKind
-import si.goat.mobile.core.GitStackedAction
-import si.goat.mobile.core.GitThreadStatusSnapshot
 
 /** Verbatim RN `GIT_PULL_UNAVAILABLE_HINT` (`features/threads/git/gitPullAvailability.ts:9`). */
 val GIT_PULL_UNAVAILABLE_HINT: GitText = GitText.Res(R.string.a8_git_pull_unavailable_hint)

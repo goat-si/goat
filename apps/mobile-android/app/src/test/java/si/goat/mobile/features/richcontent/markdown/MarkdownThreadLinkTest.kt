@@ -6,11 +6,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HeldThreadRef
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HeldThreadRef
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.richcontent.RichContentScope
-import si.goat.mobile.features.threadboard.encodeRemoteMachineThreadId
+import si.goat.mobile.features.threads.board.encodeRemoteMachineThreadId
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator

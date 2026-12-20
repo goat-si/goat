@@ -8,6 +8,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.core.media.LiveAttachmentUpload
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])

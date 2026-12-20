@@ -2,9 +2,10 @@ package si.goat.mobile.features.newtask
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.NewTaskConnectionPhase
-import si.goat.mobile.core.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.features.threads.newtask.promptLinkWaitsForMachines
 
 /** Review finding 5: a cold prompt link waits for the machines that may hold its repository (usePromptLinkResolver.ts:71-79). */
 class NewTaskLinkWaitTest {

@@ -2,13 +2,14 @@ package si.goat.mobile.features.pullrequests.list
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.features.prs.list.PullRequestListNavigation
 
 /** N7-301: a pushed pull request list keeps its place on the stack on wide screens too. */
 class PullRequestListNavigationTest {

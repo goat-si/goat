@@ -14,17 +14,17 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.features.goatbotfull.GoatBotChatScreen
-import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
-import si.goat.mobile.features.goatbotfull.GoatBotFullService
-import si.goat.mobile.features.goatbotfull.GoatBotFullSnapshot
-import si.goat.mobile.features.goatbotfull.GoatBotFullViewModel
-import si.goat.mobile.features.goatbotfull.GoatBotTaskPeek
-import si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService
+import si.goat.mobile.features.bots.chat.GoatBotChatScreen
+import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
+import si.goat.mobile.features.bots.chat.GoatBotFullService
+import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
+import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.GoatBotTaskPeek
+import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 /**
  * Headless Light and Dark renders of the two GOAT Bot Home states the Wave 12F3 review follow-up changed: a failed

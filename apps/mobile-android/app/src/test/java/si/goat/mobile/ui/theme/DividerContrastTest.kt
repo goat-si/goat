@@ -6,6 +6,10 @@ import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatThemePaletteId
+import si.goat.mobile.designsystem.theme.GoatThemePalettes
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
  * Row dividers stay visible where they are drawn: on the card and on the page, in Light and Dark,

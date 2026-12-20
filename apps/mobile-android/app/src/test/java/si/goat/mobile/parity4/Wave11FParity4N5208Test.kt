@@ -10,18 +10,18 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.R
-import si.goat.mobile.features.voiceinput.EdgeDictationTrailingAction
-import si.goat.mobile.features.voiceinput.GlobalVoiceInputRegistry
-import si.goat.mobile.features.voiceinput.VoiceDraftBinding
-import si.goat.mobile.features.voiceinput.VoiceDraftSnapshot
-import si.goat.mobile.features.voiceinput.VoiceInputMessages
-import si.goat.mobile.features.voiceinput.VoiceInputViewModel
-import si.goat.mobile.features.voiceinput.VoiceLocation
-import si.goat.mobile.features.voiceinput.VoicePermission
-import si.goat.mobile.features.voiceinput.VoicePhase
-import si.goat.mobile.features.voiceinput.VoiceTranscriber
-import si.goat.mobile.features.voiceinput.edgeDictationPillPresentation
-import si.goat.mobile.features.wave11f.Wave11FText
+import si.goat.mobile.features.voice.EdgeDictationTrailingAction
+import si.goat.mobile.features.voice.GlobalVoiceInputRegistry
+import si.goat.mobile.features.voice.VoiceDraftBinding
+import si.goat.mobile.features.voice.VoiceDraftSnapshot
+import si.goat.mobile.features.voice.VoiceInputMessages
+import si.goat.mobile.features.voice.VoiceInputViewModel
+import si.goat.mobile.features.voice.VoiceLocation
+import si.goat.mobile.features.voice.VoicePermission
+import si.goat.mobile.features.voice.VoicePhase
+import si.goat.mobile.features.voice.VoiceTranscriber
+import si.goat.mobile.features.voice.edgeDictationPillPresentation
+import si.goat.mobile.features.liveview.overlay.Wave11FText
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave11FParity4N5208Test {

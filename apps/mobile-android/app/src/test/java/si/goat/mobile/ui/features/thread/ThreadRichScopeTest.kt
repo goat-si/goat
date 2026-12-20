@@ -2,11 +2,13 @@ package si.goat.mobile.ui.features.thread
 
 import org.junit.Assert.*
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.*
 import si.goat.mobile.features.richcontent.genui.card.GenUiIntentKind
 import si.goat.mobile.features.richcontent.genui.card.genUiCanHandleIntentKind
 import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.threads.detail.forReply
+import si.goat.mobile.features.threads.detail.threadRichScope
 
 class ThreadRichScopeTest {
     private val registry = GoatDestinationRegistry()

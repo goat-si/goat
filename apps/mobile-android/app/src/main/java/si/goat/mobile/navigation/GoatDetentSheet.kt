@@ -31,9 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Surface
-import si.goat.mobile.ui.components.GoatSheetGrabber
-import si.goat.mobile.ui.theme.GoatRadius
-import si.goat.mobile.ui.theme.sheet
+import si.goat.mobile.designsystem.components.GoatSheetGrabber
+import si.goat.mobile.designsystem.theme.GoatRadius
+import si.goat.mobile.designsystem.theme.sheet
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,7 +67,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 /** A sheet position: hidden, or one of the route's detents by index. */
 internal sealed interface SheetAnchor {

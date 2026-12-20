@@ -3,7 +3,8 @@ package si.goat.mobile.ui.features.thread
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.detail.threadLocalWorkspaceAvailable
 
 /** Pass 7 N8-304: "Open git controls" shows only for a thread with a local workspace (RN ThreadHeader.tsx:171-177). */
 class ThreadLocalWorkspaceTest {

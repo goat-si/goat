@@ -13,9 +13,9 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 import si.goat.mobile.R
-import si.goat.mobile.core.ArtifactDetail
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.ArtifactVersionRecord
+import si.goat.mobile.core.media.ArtifactDetail
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.ArtifactVersionRecord
 
 /** The host's cap on pinned versions per artifact (goat2-contracts ARTIFACT_MAX_PINNED_VERSIONS). */
 const val ARTIFACT_MAX_PINNED_VERSIONS: Int = 25

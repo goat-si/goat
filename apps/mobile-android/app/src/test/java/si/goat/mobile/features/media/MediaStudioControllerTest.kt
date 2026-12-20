@@ -10,22 +10,28 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.MediaCapabilitiesResponse
-import si.goat.mobile.core.MediaGenerateImageArgs
-import si.goat.mobile.core.MediaGenerationResult
-import si.goat.mobile.core.MediaHostCalls
-import si.goat.mobile.core.MediaInputUploadResult
-import si.goat.mobile.core.MediaKind
-import si.goat.mobile.core.MediaLibraryFilter
-import si.goat.mobile.core.MediaLibraryItem
-import si.goat.mobile.core.MediaLibraryPage
-import si.goat.mobile.core.MediaLibraryQuery
-import si.goat.mobile.core.MediaLibraryUpdateArgs
-import si.goat.mobile.core.MediaModelCapability
-import si.goat.mobile.core.MediaOperation
-import si.goat.mobile.core.MediaProviderStatus
-import si.goat.mobile.core.MediaRouteKind
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.media.MediaCapabilitiesResponse
+import si.goat.mobile.core.media.MediaGenerateImageArgs
+import si.goat.mobile.core.media.MediaGenerationResult
+import si.goat.mobile.core.media.MediaHostCalls
+import si.goat.mobile.core.media.MediaInputUploadResult
+import si.goat.mobile.core.media.MediaKind
+import si.goat.mobile.core.media.MediaLibraryFilter
+import si.goat.mobile.core.media.MediaLibraryItem
+import si.goat.mobile.core.media.MediaLibraryPage
+import si.goat.mobile.core.media.MediaLibraryQuery
+import si.goat.mobile.core.media.MediaLibraryUpdateArgs
+import si.goat.mobile.core.media.MediaModelCapability
+import si.goat.mobile.core.media.MediaOperation
+import si.goat.mobile.core.media.MediaProviderStatus
+import si.goat.mobile.core.media.MediaRouteKind
+import si.goat.mobile.features.media.studio.MEDIA_MAX_IMAGE_BYTES
+import si.goat.mobile.features.media.studio.MediaGenerateOutcome
+import si.goat.mobile.features.media.studio.MediaPendingStatus
+import si.goat.mobile.features.media.studio.MediaStudioController
+import si.goat.mobile.features.media.studio.MediaStudioDraftRegistry
+import si.goat.mobile.features.media.studio.resolveMediaStudioModel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MediaStudioControllerTest {

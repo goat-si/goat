@@ -6,12 +6,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.A8TestStringResolver
-import si.goat.mobile.core.GitBranchPrInfo
-import si.goat.mobile.core.GitBranchRef
-import si.goat.mobile.core.GitChangedFile
-import si.goat.mobile.core.GitSourceControlProviderKind
-import si.goat.mobile.core.GitStackedAction
-import si.goat.mobile.core.GitThreadStatusSnapshot
 
 internal fun GitText.resolveEnglish(): String = when (this) {
     is GitText.Res -> {

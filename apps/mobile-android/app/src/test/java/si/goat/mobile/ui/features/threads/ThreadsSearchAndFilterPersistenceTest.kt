@@ -11,16 +11,23 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.FleetSelectionStore
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.InMemoryFleetKeyValueStore
-import si.goat.mobile.core.PaletteProject
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.TerminalStatus
-import si.goat.mobile.core.ThreadsFilterStore
-import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.core.models.PaletteProject
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.devtools.TerminalStatus
+import si.goat.mobile.core.storage.ThreadsFilterStore
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.threads.list.ThreadsConnectionPill
+import si.goat.mobile.features.threads.list.ThreadsConnectionPillKind
+import si.goat.mobile.features.threads.list.ThreadsTabFilterState
+import si.goat.mobile.features.threads.list.ThreadsViewModel
+import si.goat.mobile.features.threads.list.countRunningTerminals
+import si.goat.mobile.features.threads.list.resolveThreadsConnectionPill
+import si.goat.mobile.features.threads.list.usesProjectSheet
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

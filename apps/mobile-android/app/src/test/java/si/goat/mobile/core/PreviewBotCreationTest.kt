@@ -4,6 +4,7 @@ import java.nio.ByteBuffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import si.goat.mobile.preview.PreviewBotCreation
 
 class PreviewBotCreationTest {
     @Test fun generatedAndUploadedPreviewImagesCanBeRead() {

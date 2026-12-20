@@ -1,11 +1,11 @@
 package si.goat.mobile.features.usage.widget
 
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsageLimitAccount
-import si.goat.mobile.core.UsageLimitAccountStatus
-import si.goat.mobile.core.UsageLimitWindow
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsageProviderKind
+import si.goat.mobile.features.usage.UsageEnvironmentSummary
+import si.goat.mobile.features.usage.UsageLimitAccount
+import si.goat.mobile.features.usage.UsageLimitAccountStatus
+import si.goat.mobile.features.usage.UsageLimitWindow
+import si.goat.mobile.features.usage.UsageLimitWindowKind
+import si.goat.mobile.features.usage.UsageProviderKind
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter

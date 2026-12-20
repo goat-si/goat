@@ -8,10 +8,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import si.goat.mobile.core.ArtifactDetail
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallResult
+import si.goat.mobile.core.media.ArtifactDetail
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallResult
 
 /**
  * State holder reproducing RN `ScopedArtifacts` (ArtifactsBrowser.tsx:222-534): list/viewer phases,
@@ -150,8 +150,9 @@ class ArtifactsController(
         artifact: ArtifactRecord,
         connected: Boolean,
         initialVersion: Int? = null,
+        forceInitialVersion: Boolean = false,
     ) {
-        scope.launch(dispatcher) { openArtifactInternal(artifact, connected, initialVersion) }
+        scope.launch(dispatcher) { openArtifactInternal(artifact, connected, initialVersion, forceInitialVersion) }
     }
 
     /** RN `showVersion` (ArtifactsBrowser.tsx:328-363). */
@@ -195,6 +196,123 @@ class ArtifactsController(
     fun performRestore(version: Int, connected: Boolean) {
         val currentViewer = mutableState.value.viewer ?: return
         scope.launch(dispatcher) { runRestore(currentViewer, version, connected) }
+    }
+
+    /** PAR-10: creates a new artifact via `artifact_create` and updates list + cache. */
+    fun createArtifact(
+        title: String,
+        kind: String,
+        text: String,
+        threadId: String? = null,
+        projectId: String? = null,
+        connected: Boolean = true,
+        onCreated: ((ArtifactRecord) -> Unit)? = null,
+    ) {
+        val validTitle = validateArtifactTitle(title)
+        if (validTitle == null) {
+            mutableState.update { it.copy(actionError = strings.renameFailed()) }
+            return
+        }
+        scope.launch(dispatcher) {
+            runCreate(validTitle, kind, text, threadId, projectId, connected, onCreated)
+        }
+    }
+
+    /** PAR-10: updates the currently viewed artifact via `artifact_update` with `expectedVersion`. */
+    fun updateArtifact(text: String, connected: Boolean = true) {
+        val currentViewer = mutableState.value.viewer ?: return
+        scope.launch(dispatcher) { runUpdate(currentViewer, text, connected) }
+    }
+
+    /** PAR-10: promotes a workspace file into a versioned artifact via `artifact_promote`. */
+    fun promoteArtifact(
+        threadId: String,
+        path: String,
+        title: String? = null,
+        kind: String? = null,
+        onPromoted: ((ArtifactRecord) -> Unit)? = null,
+    ) {
+        scope.launch(dispatcher) { runPromote(threadId, path, title, kind, onPromoted) }
+    }
+
+    /**
+     * PAR-10: applies a live `artifact_updated` / `artifact_changed` invalidation event to cache,
+     * list state, and open viewer without marking the cache denied.
+     */
+    fun applyLiveInvalidation(event: ArtifactInvalidationEvent) {
+        if (event.environmentId != environmentId || !cache.current()) return
+        val id = event.artifact.artifactId
+        if (event.deleted) {
+            cache.remove(id)
+            val viewerDeleted = mutableState.value.viewer?.artifact?.artifactId == id
+            if (viewerDeleted) {
+                openSeq += 1
+                readSeq += 1
+                selectedVersion = null
+            }
+            mutableState.update { prev ->
+                val nextList = when (val currentList = prev.list) {
+                    is ArtifactListState.Ready -> currentList.copy(
+                        records = currentList.records.filterNot { it.artifactId == id },
+                    )
+                    else -> currentList
+                }
+                val isCurrentlyViewed = prev.viewer?.artifact?.artifactId == id
+                prev.copy(
+                    list = nextList,
+                    viewer = if (isCurrentlyViewed) null else prev.viewer,
+                    sheet = if (isCurrentlyViewed) null else prev.sheet,
+                    renameOpen = if (isCurrentlyViewed) false else prev.renameOpen,
+                    confirmDelete = if (isCurrentlyViewed) false else prev.confirmDelete,
+                    actionBusy = if (isCurrentlyViewed) false else prev.actionBusy,
+                    actionError = if (isCurrentlyViewed) null else prev.actionError,
+                )
+            }
+            return
+        }
+
+        // Evict stale cached detail when metadata or latestVersion changed so reloading never reverts backwards.
+        val cachedDetail = cache.readDetail(id)?.value
+        if (
+            cachedDetail != null &&
+            (
+                cachedDetail.artifact.latestVersion != event.artifact.latestVersion ||
+                    cachedDetail.artifact.latestVersionId != event.artifact.latestVersionId ||
+                    cachedDetail.artifact.title != event.artifact.title ||
+                    cachedDetail.artifact.starred != event.artifact.starred
+            )
+        ) {
+            cache.removeDetail(id)
+        }
+        val cachedList = cache.readList()
+        if (cachedList != null) {
+            val exists = cachedList.value.any { it.artifactId == id }
+            val updatedRecords = if (exists) {
+                cachedList.value.map { if (it.artifactId == id) event.artifact else it }
+            } else {
+                listOf(event.artifact) + cachedList.value
+            }
+            cache.writeList(updatedRecords, now = clock())
+        }
+        mutableState.update { prev ->
+            val nextList = when (val currentList = prev.list) {
+                is ArtifactListState.Ready -> {
+                    val exists = currentList.records.any { it.artifactId == id }
+                    val records = if (exists) {
+                        currentList.records.map { if (it.artifactId == id) event.artifact else it }
+                    } else {
+                        listOf(event.artifact) + currentList.records
+                    }
+                    currentList.copy(records = records)
+                }
+                else -> currentList
+            }
+            val nextViewer = prev.viewer?.let { v ->
+                if (v.artifact.artifactId == id) v.copy(artifact = event.artifact) else v
+            }
+            prev.copy(list = nextList, viewer = nextViewer)
+        }
+        onArtifactChange?.invoke(event.artifact)
     }
 
     internal fun stopOnDenial(result: HostCallResult<*>): Boolean {
@@ -342,12 +460,13 @@ class ArtifactsController(
         artifact: ArtifactRecord,
         connected: Boolean,
         initialVersion: Int?,
+        forceInitialVersion: Boolean = false,
     ) {
         val seq = ++openSeq
         // Actions on the artifact shown before belong to it: the newly opened one starts idle.
         mutableState.update { it.copy(actionBusy = false, actionError = null) }
         val cached = cache.readDetail(artifact.artifactId)
-        val wanted = if (selectedVersion?.first == artifact.artifactId) {
+        val wanted = if (!forceInitialVersion && selectedVersion?.first == artifact.artifactId) {
             selectedVersion?.second
         } else {
             initialVersion

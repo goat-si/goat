@@ -9,6 +9,20 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.features.devtools.mcpapp.GOAT_MCP_APP_RECEIVE_GLOBAL
+import si.goat.mobile.features.devtools.mcpapp.LEGACY_MCP_APP_RECEIVE_GLOBAL
+import si.goat.mobile.features.devtools.mcpapp.MCP_APP_ANDROID_BRIDGE_NAME
+import si.goat.mobile.features.devtools.mcpapp.MCP_APP_MAX_DOWNLOAD_BYTES
+import si.goat.mobile.features.devtools.mcpapp.McpAppConfirmCopy
+import si.goat.mobile.features.devtools.mcpapp.ResourcesMcpAppStrings
+import si.goat.mobile.features.devtools.mcpapp.buildMcpAppOuterDocument
+import si.goat.mobile.features.devtools.mcpapp.buildMcpAppReceiveScript
+import si.goat.mobile.features.devtools.mcpapp.isAllowedMcpAppExternalUrl
+import si.goat.mobile.features.devtools.mcpapp.mcpAppClosedText
+import si.goat.mobile.features.devtools.mcpapp.mcpAppNavigatedAwayText
+import si.goat.mobile.features.devtools.mcpapp.mcpAppUnableToLoadText
+import si.goat.mobile.features.devtools.mcpapp.mcpAppWebViewLabel
+import si.goat.mobile.features.devtools.mcpapp.shouldAllowMcpAppNavigation
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

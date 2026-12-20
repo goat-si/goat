@@ -17,14 +17,14 @@ import javax.xml.parsers.DocumentBuilderFactory
 class Wave11FParity4N5209VoiceFindTest {
 
     private val scopedKotlinFiles = listOf(
-        "features/conversationfind/ConversationFindBar.kt",
-        "features/conversationfind/ConversationFindModels.kt",
-        "features/voiceinput/GlobalVoiceInputControl.kt",
-        "features/voiceinput/GlobalVoiceInputRegistry.kt",
-        "features/voiceinput/VoiceInputBar.kt",
-        "features/voiceinput/VoiceInputControls.kt",
-        "features/voiceinput/VoiceInputModels.kt",
-        "features/voiceinput/VoiceInputViewModel.kt",
+        "features/threads/find/ConversationFindBar.kt",
+        "features/threads/find/ConversationFindModels.kt",
+        "features/voice/GlobalVoiceInputControl.kt",
+        "features/voice/GlobalVoiceInputRegistry.kt",
+        "features/voice/VoiceInputBar.kt",
+        "features/voice/VoiceInputControls.kt",
+        "features/voice/VoiceInputModels.kt",
+        "features/voice/VoiceInputViewModel.kt",
     )
 
     private val requiredLocales = listOf(

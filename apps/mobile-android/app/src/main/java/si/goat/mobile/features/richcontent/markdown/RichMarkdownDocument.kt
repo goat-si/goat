@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -72,8 +73,8 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.open
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
  * Parsed document payload cached across 120Hz LazyColumn scroll recycles and produced incrementally
@@ -141,16 +142,15 @@ internal object RichMarkdownBlockCache {
     private val EMPTY_DOCUMENT = ParsedRichDocument(emptyList(), emptyList())
 }
 
-private val STREAM_DISPLAY_MATH_OPEN = Regex("""^ {0,3}\$\$(.*)$""")
 private val STREAM_DETAILS_TAG_AT = Regex("""^<(/?)details(?:\s|>|/|$)""", RegexOption.IGNORE_CASE)
 
 /**
  * Append-only incremental Markdown block parser for streaming assistant replies.
  *
- * Completed top-level blocks terminated by a clean blank-line boundary (outside open code fences,
- * `$$` display math, HTML comments, and `<details>` folds) are frozen permanently with their
- * exact [RichBlock.sourceOffset] and [GenUiBudget] accounting, so each subsequent streaming frame
- * only parses the active tail (O(L) total work instead of O(L^2)). Non-append edits safely reset.
+ * Delegates to Rust `StreamingMarkdownSession` (`LANE-RS-7`) when the native UniFFI library is
+ * available (and no Android-only `::artifact-template` directive is present). In pure-JVM /
+ * Robolectric unit tests without `.so`, falls back cleanly to the O(L) frozen-prefix incremental
+ * parser with exact [RichBlock.sourceOffset] and [GenUiBudget] accounting.
  */
 internal class StreamingRichMarkdownParser(
     private val initialBudget: GenUiBudget = GENUI_MESSAGE_BUDGET,
@@ -161,6 +161,9 @@ internal class StreamingRichMarkdownParser(
     private val frozenImages = mutableListOf<MarkdownImageRef>()
     private var remainingBudget: GenUiBudget = initialBudget
     private var lastDocument: ParsedRichDocument = ParsedRichDocument(emptyList(), emptyList())
+    private var rustSession: RustStreamingMarkdownSession? = null
+    private var rustSessionAttempted: Boolean = false
+    private var rustSessionMarkdown: String = ""
 
     internal var totalParsedCharsForTests: Long = 0L
         private set
@@ -172,6 +175,36 @@ internal class StreamingRichMarkdownParser(
         if (markdown.isEmpty()) {
             reset()
             return lastDocument
+        }
+        if (!markdown.contains("::artifact-template")) {
+            val session = acquireRustSession()
+            if (session != null) {
+                val updated = runCatching {
+                    if (markdown.startsWith(rustSessionMarkdown)) {
+                        val delta = markdown.substring(rustSessionMarkdown.length)
+                        totalParsedCharsForTests += delta.length
+                        session.appendDelta(delta)
+                    } else {
+                        totalParsedCharsForTests += markdown.length
+                        session.reset(markdown)
+                    }
+                    rustSessionMarkdown = markdown
+                    val rustDoc = session.richSnapshot(RustRichMarkdownOptions())
+                    val budgeted = collectBudgetedGenUiOffsets(markdown, streaming = true, genUiBudget = initialBudget)
+                    val blocks = RustRichMarkdownBridge.projectToRichBlocks(
+                        doc = rustDoc,
+                        sourceMarkdown = markdown,
+                        baseOffset = 0,
+                        budgetedGenUiOffsets = budgeted,
+                    )
+                    ParsedRichDocument(blocks = blocks, images = collectMarkdownImages(blocks))
+                }.getOrNull()
+                if (updated != null) {
+                    lastMarkdown = markdown
+                    lastDocument = updated
+                    return updated
+                }
+            }
         }
         if (!markdown.startsWith(lastMarkdown) || markdown.length < frozenLength) {
             reset()
@@ -234,7 +267,24 @@ internal class StreamingRichMarkdownParser(
         return lastDocument
     }
 
+    fun close() {
+        rustSession?.close()
+        rustSession = null
+        rustSessionAttempted = false
+        rustSessionMarkdown = ""
+    }
+
+    private fun acquireRustSession(): RustStreamingMarkdownSession? {
+        if (!rustSessionAttempted) {
+            rustSessionAttempted = true
+            rustSession = RustRichMarkdownBridge.openStreamingSessionOrNull()
+        }
+        return rustSession
+    }
+
     private fun reset() {
+        rustSession?.let { runCatching { it.reset("") } }
+        rustSessionMarkdown = ""
         lastMarkdown = ""
         frozenLength = 0
         frozenBlocks.clear()
@@ -269,7 +319,7 @@ private fun findSafeFreezeOffset(markdown: String, startOffset: Int): Int {
             }
             inDisplayMath -> {
                 val trimmed = line.trimEnd()
-                if (trimmed.endsWith("$$") && !isStreamEscapedClosingDollars(trimmed)) {
+                if (trimmed.endsWith("$$") && !isEscapedClosingDollars(trimmed)) {
                     inDisplayMath = false
                 }
             }
@@ -297,11 +347,11 @@ private fun findSafeFreezeOffset(markdown: String, startOffset: Int): Int {
                     fenceChar = fenceMarker[0]
                     fenceLen = fenceMarker.length
                 } else {
-                    val mathMatch = if (detailsDepth == 0) STREAM_DISPLAY_MATH_OPEN.matchEntire(line) else null
+                    val mathMatch = if (detailsDepth == 0) DISPLAY_MATH_START.matchEntire(line) else null
                     if (mathMatch != null) {
                         val trimmedAfterOpen = mathMatch.groupValues[1].trimEnd()
                         val singleLineClosed = trimmedAfterOpen.endsWith("$$") &&
-                            !isStreamEscapedClosingDollars(trimmedAfterOpen) &&
+                            !isEscapedClosingDollars(trimmedAfterOpen) &&
                             trimmedAfterOpen.dropLast(2).trim().isNotEmpty()
                         if (!singleLineClosed) {
                             inDisplayMath = true
@@ -399,33 +449,6 @@ private fun scanDetailsAndComments(
     return DetailsLineScan(detailsDepth = depth, inHtmlComment = false)
 }
 
-private fun findClosingBackticks(line: String, fromIndex: Int, tickCount: Int): Int {
-    var i = fromIndex
-    val n = line.length
-    while (i < n) {
-        if (line[i] == '`') {
-            var count = 0
-            while (i + count < n && line[i + count] == '`') count++
-            if (count == tickCount) return i
-            i += count
-        } else {
-            i++
-        }
-    }
-    return -1
-}
-
-private fun isStreamEscapedClosingDollars(trimmedEnd: String): Boolean {
-    val dollarStart = trimmedEnd.length - 2
-    var backslashes = 0
-    var idx = dollarStart - 1
-    while (idx >= 0 && trimmedEnd[idx] == '\\') {
-        backslashes++
-        idx--
-    }
-    return backslashes % 2 == 1
-}
-
 private fun shiftRichBlockOffset(block: RichBlock, delta: Int): RichBlock {
     if (delta == 0) return block
     return when (block) {
@@ -446,7 +469,7 @@ private fun shiftRichBlockOffset(block: RichBlock, delta: Int): RichBlock {
 }
 
 /**
- * True when an ancestor (such as [RichMarkdownDocument] or [si.goat.mobile.ui.features.thread.ThreadAssistantReader])
+ * True when an ancestor (such as [RichMarkdownDocument] or [si.goat.mobile.features.threads.detail.ThreadAssistantReader])
  * already owns a [SelectionContainer], preventing per-paragraph / per-cell nested SelectionContainer explosion.
  */
 internal val LocalInsideSelectionContainer = staticCompositionLocalOf { false }
@@ -471,6 +494,9 @@ fun RichMarkdownDocument(
 ) {
     val streamingParser = remember(visualScopeId, genUiBudget) {
         StreamingRichMarkdownParser(initialBudget = genUiBudget)
+    }
+    DisposableEffect(streamingParser) {
+        onDispose { streamingParser.close() }
     }
     val document = if (streaming) {
         remember(markdown, streamingParser) { streamingParser.update(markdown) }

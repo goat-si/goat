@@ -72,7 +72,7 @@ class Wave12FSettingsSuiteAndBotFullTest {
 
     @Test
     fun viewModelsSubclassAndroidxViewModelAndUseViewModelScope() {
-        listOf("features/settingssuite/SettingsSuiteViewModel.kt", "features/goatbotfull/GoatBotFullViewModel.kt").forEach { path ->
+        listOf("features/settings/SettingsSuiteViewModel.kt", "features/bots/chat/GoatBotFullViewModel.kt").forEach { path ->
             val text = file(path).readText()
             assertTrue("$path must import androidx.lifecycle.ViewModel", text.contains("import androidx.lifecycle.ViewModel"))
             assertTrue("$path must subclass ViewModel()", Regex(""":\s*ViewModel\(\)""").containsMatchIn(text))
@@ -83,7 +83,7 @@ class Wave12FSettingsSuiteAndBotFullTest {
 
     @Test
     fun settingsHubUsesBorderless28dpInsetSectionsAndAccountMenuEntry() {
-        val hub = file("features/settingssuite/SettingsHubScreen.kt").readText()
+        val hub = file("features/settings/machines/SettingsHubScreen.kt").readText()
         assertTrue("inset sections use GoatTokens.SheetRadius (28dp)", hub.contains("GoatTokens.SheetRadius"))
         assertTrue("entry contract names the account menu", hub.contains("AccountMenuPopover"))
         featureFiles().filter { it.path.contains("settingssuite") }.forEach { f ->
@@ -102,13 +102,13 @@ class Wave12FSettingsSuiteAndBotFullTest {
 
     @Test
     fun accountDeletionPageCarriesTheRnBlocksAndActiveRunWarning() {
-        val snapshot = si.goat.mobile.features.settingssuite.SettingsSuiteFixtures.snapshot()
-        val ui = si.goat.mobile.features.settingssuite.SettingsSuiteUiState().pageUi()
-        val route = si.goat.mobile.features.settingssuite.SettingsRoute.ACCOUNT_DELETE
-        val titles = si.goat.mobile.features.settingssuite.SettingsPages.build(route, snapshot, ui).sections.map { it.title }
+        val snapshot = si.goat.mobile.preview.SettingsSuiteFixtures.snapshot()
+        val ui = si.goat.mobile.features.settings.SettingsSuiteUiState().pageUi()
+        val route = si.goat.mobile.features.settings.SettingsRoute.ACCOUNT_DELETE
+        val titles = si.goat.mobile.features.settings.pages.SettingsPages.build(route, snapshot, ui).sections.map { it.title }
         org.junit.Assert.assertEquals(listOf("Before you delete", "Permanently deleted", "Stays on your computer"), titles)
         val busy = snapshot.copy(account = snapshot.account.copy(activeRunsCount = 2))
-        val busyPage = si.goat.mobile.features.settingssuite.SettingsPages.build(route, busy, ui)
+        val busyPage = si.goat.mobile.features.settings.pages.SettingsPages.build(route, busy, ui)
         org.junit.Assert.assertEquals("2 active agent run(s) on this computer", busyPage.sections.last().title)
         org.junit.Assert.assertEquals(
             "Active runs will keep working locally, but cloud relay and remote sync will disconnect immediately.",
@@ -152,9 +152,9 @@ class Wave12FHeadlessEvidenceRenderTest {
         val controller = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).create()
         val activity = controller.get()
         activity.setContentCompat {
-            si.goat.mobile.ui.theme.GoatNativeTheme(darkTheme = dark) {
+            si.goat.mobile.designsystem.theme.GoatNativeTheme(darkTheme = dark) {
                 androidx.compose.material3.Surface(
-                    color = si.goat.mobile.ui.theme.GoatTheme.colors.screen,
+                    color = si.goat.mobile.designsystem.theme.GoatTheme.colors.screen,
                     modifier = androidx.compose.ui.Modifier.fillMaxSizeCompat(),
                 ) { content() }
             }
@@ -178,21 +178,21 @@ class Wave12FHeadlessEvidenceRenderTest {
 
     @Test
     fun settingsHubAndEveryRouteRenderInLightAndDark() {
-        val routes = listOf<si.goat.mobile.features.settingssuite.SettingsRoute?>(null) +
-            si.goat.mobile.features.settingssuite.SettingsRoute.entries
+        val routes = listOf<si.goat.mobile.features.settings.SettingsRoute?>(null) +
+            si.goat.mobile.features.settings.SettingsRoute.entries
         routes.forEach { route ->
             listOf(false, true).forEach { dark ->
-                val vm = si.goat.mobile.features.settingssuite.SettingsSuiteViewModel(
-                    si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService(),
+                val vm = si.goat.mobile.features.settings.SettingsSuiteViewModel(
+                    si.goat.mobile.features.settings.PreviewSettingsSuiteService(),
                 )
                 vm.load()
-                val actions = si.goat.mobile.features.settingssuite.SettingsActions(canOpen = { true }, open = {}, back = {})
+                val actions = si.goat.mobile.features.settings.SettingsActions(canOpen = { true }, open = {}, back = {})
                 val name = "settings-" + (route?.name?.lowercase()?.replace('_', '-') ?: "hub")
                 capture(name, dark) {
                     if (route == null) {
-                        si.goat.mobile.features.settingssuite.SettingsHubScreen(viewModel = vm, actions = actions)
+                        si.goat.mobile.features.settings.machines.SettingsHubScreen(viewModel = vm, actions = actions)
                     } else {
-                        si.goat.mobile.features.settingssuite.SettingsSubScreen(viewModel = vm, route = route, actions = actions)
+                        si.goat.mobile.features.settings.pages.SettingsSubScreen(viewModel = vm, route = route, actions = actions)
                     }
                 }
             }
@@ -205,16 +205,16 @@ class Wave12FHeadlessEvidenceRenderTest {
         listOf(false, true).forEach { dark ->
             val chatVm = botViewModel(now)
             capture("goatbot-chat", dark) {
-                si.goat.mobile.features.goatbotfull.GoatBotChatScreen(viewModel = chatVm, onBack = {}, onOpenArtifact = { _, _ -> })
+                si.goat.mobile.features.bots.chat.GoatBotChatScreen(viewModel = chatVm, onBack = {}, onOpenArtifact = { _, _ -> })
             }
             val routinesVm = botViewModel(now)
-            capture("goatbot-routines", dark) { si.goat.mobile.features.goatbotfull.GoatBotRoutinesScreen(viewModel = routinesVm) }
+            capture("goatbot-routines", dark) { si.goat.mobile.features.bots.chat.GoatBotRoutinesScreen(viewModel = routinesVm) }
         }
     }
 
-    private fun botViewModel(now: Long): si.goat.mobile.features.goatbotfull.GoatBotFullViewModel {
-        val vm = si.goat.mobile.features.goatbotfull.GoatBotFullViewModel(
-            service = si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService(
+    private fun botViewModel(now: Long): si.goat.mobile.features.bots.chat.GoatBotFullViewModel {
+        val vm = si.goat.mobile.features.bots.chat.GoatBotFullViewModel(
+            service = si.goat.mobile.features.bots.chat.PreviewGoatBotFullService(
                 initial = demoBotSnapshot(now),
                 clock = { now },
             ),
@@ -226,62 +226,62 @@ class Wave12FHeadlessEvidenceRenderTest {
         return vm
     }
 
-    private fun demoBotSnapshot(now: Long): si.goat.mobile.features.goatbotfull.GoatBotFullSnapshot {
+    private fun demoBotSnapshot(now: Long): si.goat.mobile.features.bots.chat.GoatBotFullSnapshot {
         val minute = 60_000L
-        return si.goat.mobile.features.goatbotfull.GoatBotFullSnapshot(
+        return si.goat.mobile.features.bots.chat.GoatBotFullSnapshot(
             botName = "GOAT Bot",
             machineName = "Mac Studio (Office)",
             isOnline = true,
             entries = listOf(
-                si.goat.mobile.features.goatbotfull.GoatBotEntry.User(
+                si.goat.mobile.features.bots.chat.GoatBotEntry.User(
                     id = "u1", text = "Summarize what changed in the Android settings work today.",
                     createdAtMillis = now - 12 * minute,
-                    delivery = si.goat.mobile.features.goatbotfull.GoatBotDelivery.READ, readTimeLabel = "9:48 AM",
+                    delivery = si.goat.mobile.features.bots.chat.GoatBotDelivery.READ, readTimeLabel = "9:48 AM",
                 ),
-                si.goat.mobile.features.goatbotfull.GoatBotEntry.Bot(
+                si.goat.mobile.features.bots.chat.GoatBotEntry.Bot(
                     id = "b1",
                     text = "Three branches landed: the settings hub, the bot chat logic, and the routine list. I wrote a summary you can share.",
                     createdAtMillis = now - 11 * minute,
                 ),
-                si.goat.mobile.features.goatbotfull.GoatBotEntry.Artifact(
+                si.goat.mobile.features.bots.chat.GoatBotEntry.Artifact(
                     id = "a1", createdAtMillis = now - 11 * minute + 10_000L,
                     artifactId = "art_settings_summary", title = "Settings work summary", version = 2,
                 ),
-                si.goat.mobile.features.goatbotfull.GoatBotEntry.Bot(
+                si.goat.mobile.features.bots.chat.GoatBotEntry.Bot(
                     id = "q1", text = "Should I open a pull request for it now?",
                     createdAtMillis = now - 10 * minute,
-                    tone = si.goat.mobile.features.goatbotfull.GoatBotBotTone.QUESTION,
+                    tone = si.goat.mobile.features.bots.chat.GoatBotBotTone.QUESTION,
                     options = listOf("Open it now", "Wait for review"),
                 ),
-                si.goat.mobile.features.goatbotfull.GoatBotEntry.Approval(
+                si.goat.mobile.features.bots.chat.GoatBotEntry.Approval(
                     id = "ap1", createdAtMillis = now - 2 * minute,
-                    request = si.goat.mobile.features.goatbotfull.GoatBotApprovalRequest(
+                    request = si.goat.mobile.features.bots.chat.GoatBotApprovalRequest(
                         requestId = "req-1",
-                        kind = si.goat.mobile.features.goatbotfull.GoatBotApprovalKind.COMMAND,
+                        kind = si.goat.mobile.features.bots.chat.GoatBotApprovalKind.COMMAND,
                         detail = "./gradlew :app:testDebugUnitTest",
                         reason = "Run the Android unit tests before opening the pull request.",
                     ),
                 ),
             ),
             routines = listOf(
-                si.goat.mobile.features.goatbotfull.GoatBotRoutine(
+                si.goat.mobile.features.bots.chat.GoatBotRoutine(
                     id = "r1", title = "Morning digest", prompt = "Summarize overnight changes.", enabled = true,
-                    schedule = si.goat.mobile.features.goatbotfull.GoatBotRoutineSchedule.Calendar(
+                    schedule = si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule.Calendar(
                         setOf(java.time.DayOfWeek.MONDAY, java.time.DayOfWeek.TUESDAY, java.time.DayOfWeek.WEDNESDAY,
                             java.time.DayOfWeek.THURSDAY, java.time.DayOfWeek.FRIDAY), 9, 0,
                     ),
                     nextRunAtMillis = now + 3 * 60 * minute, lastRunAtMillis = now - 24 * 60 * minute,
                     lastRunLabel = "Completed", lastFailed = false, lastError = null,
                 ),
-                si.goat.mobile.features.goatbotfull.GoatBotRoutine(
+                si.goat.mobile.features.bots.chat.GoatBotRoutine(
                     id = "r2", title = "Dependency check", prompt = "Check for outdated packages.", enabled = false,
-                    schedule = si.goat.mobile.features.goatbotfull.GoatBotRoutineSchedule.Interval(30 * minute),
+                    schedule = si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule.Interval(30 * minute),
                     nextRunAtMillis = null, lastRunAtMillis = now - 3 * 60 * minute,
                     lastRunLabel = "Failed", lastFailed = true, lastError = "Network unavailable",
                 ),
-                si.goat.mobile.features.goatbotfull.GoatBotRoutine(
+                si.goat.mobile.features.bots.chat.GoatBotRoutine(
                     id = "r3", title = "Release webhook", prompt = "Prepare release notes.", enabled = true,
-                    schedule = si.goat.mobile.features.goatbotfull.GoatBotRoutineSchedule.Webhook,
+                    schedule = si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule.Webhook,
                     nextRunAtMillis = null, lastRunAtMillis = null, lastRunLabel = null, lastFailed = false, lastError = null,
                 ),
             ),

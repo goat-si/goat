@@ -8,8 +8,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.features.prs.thread.ThreadPullRequestsStateHolder
 
 /**
  * Emulator walk finding: "Linked pull requests" opened from a streaming thread on an online machine said

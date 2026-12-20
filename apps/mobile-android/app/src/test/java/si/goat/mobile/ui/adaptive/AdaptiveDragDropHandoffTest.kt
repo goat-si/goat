@@ -6,10 +6,16 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.composerattach.COMPOSER_MAX_ATTACHMENTS
-import si.goat.mobile.features.composerattach.COMPOSER_MAX_FILE_BYTES
-import si.goat.mobile.features.composerattach.COMPOSER_MAX_IMAGE_BYTES
-import si.goat.mobile.features.composerattach.COMPOSER_MAX_TOTAL_IMAGE_BYTES
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_ATTACHMENTS
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_FILE_BYTES
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_IMAGE_BYTES
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_TOTAL_IMAGE_BYTES
+import si.goat.mobile.features.adaptive.AdaptiveDragDropGuard
+import si.goat.mobile.features.adaptive.AdaptiveDragDropLimits
+import si.goat.mobile.features.adaptive.AdaptiveDropCandidate
+import si.goat.mobile.features.adaptive.AdaptiveDropPayload
+import si.goat.mobile.features.adaptive.AdaptiveDropRejectionReason
+import si.goat.mobile.features.adaptive.AdaptiveWorkspaceController
 
 class AdaptiveDragDropHandoffTest {
 

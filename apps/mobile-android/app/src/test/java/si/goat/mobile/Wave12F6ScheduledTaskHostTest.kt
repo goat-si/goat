@@ -17,21 +17,21 @@ import org.junit.Before
 import org.junit.Test
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.ScheduleMode
-import si.goat.mobile.features.settingssuite.ScheduledTaskEditorCatalog
-import si.goat.mobile.features.settingssuite.ScheduledTaskEnvironmentCatalog
-import si.goat.mobile.features.settingssuite.ScheduledTaskModelOption
-import si.goat.mobile.features.settingssuite.ScheduledTaskModelSelection
-import si.goat.mobile.features.settingssuite.ScheduledTaskProjectOption
-import si.goat.mobile.features.settingssuite.ScheduledTaskRecord
-import si.goat.mobile.features.settingssuite.ScheduledTaskSchedule
-import si.goat.mobile.features.settingssuite.ScheduledTaskUpsertRequest
-import si.goat.mobile.features.settingssuite.ScheduledTaskWebhookSecretRotation
-import si.goat.mobile.features.settingssuite.SettingsScheduledTaskEditorViewModel
-import si.goat.mobile.features.settingssuite.SettingsSuiteService
-import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
-import si.goat.mobile.features.settingssuite.WebhookSignatureConfig
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.scheduledtasks.ScheduleMode
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskEditorCatalog
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskEnvironmentCatalog
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskModelOption
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskModelSelection
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskProjectOption
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskWebhookSecretRotation
+import si.goat.mobile.features.settings.scheduledtasks.SettingsScheduledTaskEditorViewModel
+import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService
+import si.goat.mobile.features.settings.scheduledtasks.WebhookSignatureConfig
 
 /**
  * Pass-14 R14-B10 to B13 (RN #6416): the scheduled-task editor on a GOAT 2 host.

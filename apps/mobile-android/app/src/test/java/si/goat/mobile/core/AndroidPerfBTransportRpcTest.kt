@@ -29,6 +29,26 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import si.goat.mobile.core.auth.ClientCacheSummary
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFrames
+import si.goat.mobile.core.rpc.LiveGoatCoreClientOutboxSync
+import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
+import si.goat.mobile.features.devtools.LiveTerminalFrameState
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientBridge
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeRpcOutboundFrame
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.core.ffi.UniFFINativeClientBridge
+import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
+import si.goat.mobile.core.ffi.UniFFIReflectionSupport
+import si.goat.mobile.core.models.WorkspaceSnapshot
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

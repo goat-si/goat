@@ -13,6 +13,15 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyChord
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardAction
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommandRegistry
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardHostCapabilities
+import si.goat.mobile.features.adaptive.keyboard.KeyboardRouteContext
+import si.goat.mobile.features.adaptive.keyboard.handleHardwareKeyChord
+import si.goat.mobile.features.adaptive.keyboard.hostEnabledHardwareKeyboardCommands
+import si.goat.mobile.features.adaptive.keyboard.resolveHardwareKeyboardAction
 
 /**
  * Pure JVM tests for [resolveHardwareKeyboardAction], [hostEnabledHardwareKeyboardCommands],

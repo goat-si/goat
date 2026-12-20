@@ -4,10 +4,11 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import org.junit.*
 import org.junit.Assert.*
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.settingssuite.*
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRuntimeMode
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
 import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.features.goatbotfull.*
+import si.goat.mobile.features.bots.chat.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12F6RoutineTest {

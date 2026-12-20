@@ -19,44 +19,44 @@ import org.junit.Before
 import org.junit.Test
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsAccountDeletion
-import si.goat.mobile.features.settingssuite.SettingsAccountState
-import si.goat.mobile.features.settingssuite.SettingsActionEffect
-import si.goat.mobile.features.settingssuite.SettingsAppearancePrefs
-import si.goat.mobile.features.settingssuite.SettingsChecklist
-import si.goat.mobile.features.settingssuite.SettingsChecklistStep
-import si.goat.mobile.features.settingssuite.SettingsColorScheme
-import si.goat.mobile.features.settingssuite.SettingsConfirmation
-import si.goat.mobile.features.settingssuite.SettingsControl
-import si.goat.mobile.features.settingssuite.SettingsControlIds
-import si.goat.mobile.features.settingssuite.SettingsDeletionForm
-import si.goat.mobile.features.settingssuite.SettingsEnvironment
-import si.goat.mobile.features.settingssuite.SettingsEnvironmentKind
-import si.goat.mobile.features.settingssuite.SettingsFollowUpBehavior
-import si.goat.mobile.features.settingssuite.SettingsHub
-import si.goat.mobile.features.settingssuite.SettingsHubInputs
-import si.goat.mobile.features.settingssuite.SettingsHubSection
-import si.goat.mobile.features.settingssuite.SettingsHubSectionRows
-import si.goat.mobile.features.settingssuite.SettingsLocale
-import si.goat.mobile.features.settingssuite.SettingsMutation
-import si.goat.mobile.features.settingssuite.SettingsPageUi
-import si.goat.mobile.features.settingssuite.SettingsPages
-import si.goat.mobile.features.settingssuite.SettingsProjectGroup
-import si.goat.mobile.features.settingssuite.SettingsProjectGrouping
-import si.goat.mobile.features.settingssuite.SettingsRoute
-import si.goat.mobile.features.settingssuite.SettingsScope
-import si.goat.mobile.features.settingssuite.SettingsScopeFilter
-import si.goat.mobile.features.settingssuite.SettingsSearch
-import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
-import si.goat.mobile.features.settingssuite.SettingsSuiteLoadState
-import si.goat.mobile.features.settingssuite.SettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsSuiteSnapshot
-import si.goat.mobile.features.settingssuite.SettingsSuiteViewModel
-import si.goat.mobile.features.settingssuite.SettingsSurface
-import si.goat.mobile.features.settingssuite.SettingsThemePalette
-import si.goat.mobile.features.settingssuite.SettingsToolCallVisibility
-import si.goat.mobile.features.settingssuite.StorageBytes
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.SettingsAccountDeletion
+import si.goat.mobile.features.settings.SettingsAccountState
+import si.goat.mobile.features.settings.pages.SettingsActionEffect
+import si.goat.mobile.features.settings.SettingsAppearancePrefs
+import si.goat.mobile.features.settings.SettingsChecklist
+import si.goat.mobile.features.settings.SettingsChecklistStep
+import si.goat.mobile.features.settings.SettingsColorScheme
+import si.goat.mobile.features.settings.SettingsConfirmation
+import si.goat.mobile.features.settings.pages.SettingsControl
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.SettingsDeletionForm
+import si.goat.mobile.features.settings.SettingsEnvironment
+import si.goat.mobile.features.settings.SettingsEnvironmentKind
+import si.goat.mobile.features.settings.SettingsFollowUpBehavior
+import si.goat.mobile.features.settings.SettingsHub
+import si.goat.mobile.features.settings.SettingsHubInputs
+import si.goat.mobile.features.settings.SettingsHubSection
+import si.goat.mobile.features.settings.SettingsHubSectionRows
+import si.goat.mobile.features.settings.SettingsLocale
+import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.pages.SettingsPageUi
+import si.goat.mobile.features.settings.pages.SettingsPages
+import si.goat.mobile.features.settings.SettingsProjectGroup
+import si.goat.mobile.features.settings.SettingsProjectGrouping
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.SettingsScope
+import si.goat.mobile.features.settings.SettingsScopeFilter
+import si.goat.mobile.features.settings.SettingsSearch
+import si.goat.mobile.preview.SettingsSuiteFixtures
+import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.SettingsSurface
+import si.goat.mobile.features.settings.SettingsThemePalette
+import si.goat.mobile.features.settings.SettingsToolCallVisibility
+import si.goat.mobile.features.settings.StorageBytes
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12FSettingsSuiteTest {
@@ -373,7 +373,7 @@ class Wave12FSettingsSuiteTest {
         email = "avery@example.com",
         accountId = "acct_avery",
         providerLabel = "Google",
-        plan = si.goat.mobile.features.settingssuite.SettingsAccountPlan.PRO,
+        plan = si.goat.mobile.features.settings.SettingsAccountPlan.PRO,
         meshBound = true,
         machineName = "Mac Studio (Office)",
         deletionPending = false,

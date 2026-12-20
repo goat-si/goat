@@ -28,24 +28,37 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PaletteProject
-import si.goat.mobile.core.PendingThreadDraft
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadListActionCall
-import si.goat.mobile.core.ThreadListItemMetadata
-import si.goat.mobile.core.ThreadListStatus
-import si.goat.mobile.core.ThreadMessageSearchMatch
-import si.goat.mobile.core.ThreadSummary
-import si.goat.mobile.core.ThreadsIndexPageRequest
-import si.goat.mobile.core.ThreadsIndexPageResult
-import si.goat.mobile.core.ThreadsListClient
-import si.goat.mobile.core.ThreadsShellMachineCounts
-import si.goat.mobile.core.ThreadsTerminalClient
-import si.goat.mobile.core.ThreadsTerminalSummary
-import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.PaletteProject
+import si.goat.mobile.features.threads.PendingThreadDraft
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.ThreadListActionCall
+import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.core.models.ThreadMessageSearchMatch
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.threads.ThreadsIndexPageRequest
+import si.goat.mobile.features.threads.ThreadsIndexPageResult
+import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.ThreadsShellMachineCounts
+import si.goat.mobile.features.threads.ThreadsTerminalClient
+import si.goat.mobile.features.threads.ThreadsTerminalSummary
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.threads.list.ScrollDeferredListBuffer
+import si.goat.mobile.features.threads.list.ThreadListV2Entry
+import si.goat.mobile.features.threads.list.ThreadListV2Input
+import si.goat.mobile.features.threads.list.ThreadListV2RowVariant
+import si.goat.mobile.features.threads.list.ThreadListV2ShelfKind
+import si.goat.mobile.features.threads.list.ThreadRowActionContext
+import si.goat.mobile.features.threads.list.ThreadRowActionResolver
+import si.goat.mobile.features.threads.list.ThreadsListItemContentType
+import si.goat.mobile.features.threads.list.ThreadsProjectOptionsCache
+import si.goat.mobile.features.threads.list.ThreadsViewModel
+import si.goat.mobile.features.threads.list.buildThreadListV2Partition
+import si.goat.mobile.features.threads.list.canOpenThreadRowMenu
+import si.goat.mobile.features.threads.list.threadListV2ContentType
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -604,9 +617,9 @@ class ThreadsPerfDOptimizationTest {
 
     @Test
     fun swipeRowAndThreadsScreenAvoidIntrinsicEffectsReflectionAndEagerMenu() {
-        val swipeSrc = source("ui/components/GoatRowInteractionComponents.kt")
-        val screenSrc = source("ui/features/threads/ThreadsScreen.kt")
-        val componentsSrc = source("ui/features/threads/ThreadsComponents.kt")
+        val swipeSrc = source("designsystem/components/GoatRowInteractionComponents.kt")
+        val screenSrc = source("features/threads/list/ThreadsScreen.kt")
+        val componentsSrc = source("features/threads/list/ThreadsComponents.kt")
 
         assertFalse("GoatSwipeActionRow must not use IntrinsicSize.Min", swipeSrc.contains("IntrinsicSize.Min"))
         assertFalse("GoatSwipeActionRow must not use per-row LaunchedEffect", swipeSrc.contains("LaunchedEffect"))

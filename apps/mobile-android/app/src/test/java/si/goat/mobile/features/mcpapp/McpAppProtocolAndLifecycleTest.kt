@@ -19,9 +19,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.McpAppDocument
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.McpAppDocument
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -29,6 +29,20 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.features.devtools.mcpapp.MCP_APP_DEFAULT_HEIGHT_DP
+import si.goat.mobile.features.devtools.mcpapp.MCP_APP_INLINE_MAX_HEIGHT_DP
+import si.goat.mobile.features.devtools.mcpapp.MCP_APP_MAX_HEIGHT_DP
+import si.goat.mobile.features.devtools.mcpapp.MCP_APP_MIN_HEIGHT_DP
+import si.goat.mobile.features.devtools.mcpapp.McpAppDisplayMode
+import si.goat.mobile.features.devtools.mcpapp.McpAppFullscreenExitCoordinator
+import si.goat.mobile.features.devtools.mcpapp.McpAppInlineHeightCache
+import si.goat.mobile.features.devtools.mcpapp.McpAppInlinePresentationController
+import si.goat.mobile.features.devtools.mcpapp.McpAppProtocolHandler
+import si.goat.mobile.features.devtools.mcpapp.ResourcesMcpAppStrings
+import si.goat.mobile.features.devtools.mcpapp.clampMcpAppHeight
+import si.goat.mobile.features.devtools.mcpapp.mcpAppInlineHeight
+import si.goat.mobile.features.devtools.mcpapp.mcpAppOpenFullscreenText
+import si.goat.mobile.features.devtools.mcpapp.resolveMcpAppForFullscreen
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

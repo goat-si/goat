@@ -16,22 +16,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.pairing.PairingConnectionsSnapshot
-import si.goat.mobile.core.pairing.PairingHost
-import si.goat.mobile.core.pairing.PenMachinesSnapshot
-import si.goat.mobile.core.pairing.PenPairingOutcome
-import si.goat.mobile.core.pairing.PenPairingRequest
-import si.goat.mobile.core.pairing.PenPairingView
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.pairing.pairing.PairingConnectionsSnapshot
+import si.goat.mobile.features.pairing.pairing.PairingHost
+import si.goat.mobile.features.pairing.pairing.PenMachinesSnapshot
+import si.goat.mobile.features.pairing.pairing.PenPairingOutcome
+import si.goat.mobile.features.pairing.pairing.PenPairingRequest
+import si.goat.mobile.features.pairing.pairing.PenPairingView
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.ui.features.pairing.PairingRouteParams
-import si.goat.mobile.ui.features.pairing.PairingRouteScreen
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.pairing.flow.PairingRouteParams
+import si.goat.mobile.features.pairing.flow.PairingRouteScreen
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 internal const val SHEET_PEN_LINK = "goat2://pair?pen=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8w"
 

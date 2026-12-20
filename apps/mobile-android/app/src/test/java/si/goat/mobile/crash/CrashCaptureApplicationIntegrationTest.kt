@@ -10,7 +10,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.GoatNativeApplication
+import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.R
 
 @RunWith(RobolectricTestRunner::class)

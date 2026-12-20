@@ -25,12 +25,16 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.features.agentawareness.*
-import si.goat.mobile.features.cloudprojects.*
-import si.goat.mobile.features.reviewdecisions.*
-import si.goat.mobile.features.agentawareness.ComposerContextRecord as AgentRecord
-import si.goat.mobile.features.reviewdecisions.ComposerContextRecord as ReviewRecord
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.threads.agents.*
+import si.goat.mobile.features.library.projects.*
+import si.goat.mobile.features.inbox.PreviewReviewDecisionsRepository
+import si.goat.mobile.features.prs.review.ReviewAlert
+import si.goat.mobile.features.prs.review.ReviewAndDecisionsViewModel
+import si.goat.mobile.features.prs.review.ReviewDiffParser
+import si.goat.mobile.features.threads.agents.ComposerContextRecord as AgentRecord
+import si.goat.mobile.features.prs.review.ComposerContextRecord as ReviewRecord
+import si.goat.mobile.app.MainActivity
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12GRoundTwoFixesTest {
