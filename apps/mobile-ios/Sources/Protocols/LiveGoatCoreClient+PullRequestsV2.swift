@@ -821,12 +821,13 @@ extension LiveGoatCoreClient {
         let arr = (container["reviewers"] as? [[String: Any]]) ?? (container["candidates"] as? [[String: Any]]) ?? []
         let reviewers: [PullRequestReviewerEntry] = arr.compactMap { row in
             guard let login = (row["login"] as? String) ?? (row["id"] as? String), !login.isEmpty else { return nil }
+            let kindRaw = ((row["kind"] as? String) ?? "").lowercased()
             return PullRequestReviewerEntry(
                 id: (row["id"] as? String) ?? login,
                 login: login,
                 name: row["name"] as? String,
                 avatarUrl: row["avatarUrl"] as? String,
-                isTeam: (row["isTeam"] as? Bool) ?? false,
+                isTeam: (row["isTeam"] as? Bool) ?? (kindRaw == "team"),
                 reviewState: row["reviewState"] as? String,
                 isOutdated: (row["isOutdated"] as? Bool) ?? false,
                 isRequested: (row["isRequested"] as? Bool) ?? false

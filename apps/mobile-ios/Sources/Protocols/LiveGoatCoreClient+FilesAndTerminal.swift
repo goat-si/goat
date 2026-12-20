@@ -459,8 +459,7 @@ extension LiveGoatCoreClient {
             "threadId": rawThreadID,
             "cols": 80,
             "rows": 24,
-            "title": script.name,
-            "argv": ["/bin/sh", "-lc", script.command],
+            "shell": ["/bin/sh", "-lc", script.command],
         ]
         if let cwd = meta?.workspaceRoot, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["cwd"] = cwd

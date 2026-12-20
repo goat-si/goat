@@ -497,12 +497,14 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         let content = try await gated.loadFileContent(scope: scope, path: "Sources/App.swift")
         XCTAssertEqual(content.contents, "let ok = true\n")
 
-        // P1-3: Project script runs real command `argv: ["/bin/sh", "-lc", "swift test"]`.
+        // P1-3 / P1-R2-1: Project script runs real command via `ClientFrame::TerminalOpen`'s `shell` field (no `argv`/`title`).
         let scriptTerm = try await gated.runTerminalProjectScript(threadID: threadID, scriptID: "script-test")
         XCTAssertEqual(scriptTerm.activeSessionID, "term-live-1")
         let openCall = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "terminal_open" })
         let openParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(openCall.paramsJSON))
-        XCTAssertEqual(openParams["argv"] as? [String], ["/bin/sh", "-lc", "swift test"])
+        XCTAssertEqual(openParams["shell"] as? [String], ["/bin/sh", "-lc", "swift test"])
+        XCTAssertNil(openParams["argv"])
+        XCTAssertNil(openParams["title"])
 
         // P0-1: `start_thread` sends `kind: "user"`, `modelSelection.instanceId`, and `workspaceStrategy` (no `creationSource`).
         let createdBackingID = try await gated.createTerminalBackingThread(CreateTerminalBackingThreadRequest(
@@ -804,7 +806,10 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
             case "pull_request_reviewer_candidates":
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
                     "pullRequestReviewerCandidates": [
-                        "candidates": [["id": "u1", "kind": "user", "login": "jun", "isRequested": false]],
+                        "candidates": [
+                            ["id": "u1", "kind": "user", "login": "jun", "isRequested": false],
+                            ["id": "t1", "kind": "team", "login": "goat-si/ios-team", "isRequested": false],
+                        ],
                         "truncated": false,
                     ],
                 ]), nil)
@@ -914,14 +919,22 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         XCTAssertNil(submittedComments.first?["line"])
         XCTAssertNil(submittedComments.first?["side"])
 
-        // `pull_request_label_candidates` reads `candidates`; `pull_request_request_reviewers` sends `kind: "user"|"team"`.
+        // `pull_request_label_candidates` reads `candidates`; `pull_request_reviewer_candidates` parses `kind == "team"` and `request_reviewers` sends `kind: "user"|"team"`.
         let labelCandidates = try await gated.loadPullRequestLabelCandidates(target: target)
         XCTAssertEqual(labelCandidates.labels.first?.name, "ios")
-        try await gated.requestPullRequestReviewers(target: target, reviewers: [PullRequestReviewerInput(id: "u1", isTeam: false)], requested: true)
+        let revCandidates = try await gated.loadPullRequestReviewerCandidates(target: target, query: nil)
+        XCTAssertEqual(revCandidates.reviewers.first(where: { $0.id == "u1" })?.isTeam, false)
+        XCTAssertEqual(revCandidates.reviewers.first(where: { $0.id == "t1" })?.isTeam, true)
+        try await gated.requestPullRequestReviewers(
+            target: target,
+            reviewers: [PullRequestReviewerInput(id: "u1", isTeam: false), PullRequestReviewerInput(id: "t1", isTeam: true)],
+            requested: true
+        )
         let reqRevCall = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "pull_request_request_reviewers" })
         let reqRevParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(reqRevCall.paramsJSON))
         let wireReviewers = try XCTUnwrap((reqRevParams["input"] as? [String: Any])?["reviewers"] as? [[String: Any]])
         XCTAssertEqual(wireReviewers.first?["kind"] as? String, "user")
+        XCTAssertEqual(wireReviewers.last?["kind"] as? String, "team")
         XCTAssertNil(wireReviewers.first?["isTeam"])
 
         // `forge_providers` parses real `Vec<ForgeProviderStatus>`.
