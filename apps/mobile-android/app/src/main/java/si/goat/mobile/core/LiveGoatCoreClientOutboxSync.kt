@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Thread page loading, send-first Rust outbox dispatch, and hot-shell cache painting extracted from [LiveGoatCoreClientRuntime] to keep every Kotlin file <= 600 lines.
@@ -28,6 +29,14 @@ internal class LiveGoatCoreClientOutboxSync(
     private val oldestSeqByThread = ConcurrentHashMap<String, Long>()
     private val hasMoreHistoryByThread = ConcurrentHashMap<String, Boolean>()
     private val loadingOlderThreads = ConcurrentHashMap.newKeySet<String>()
+
+    /** Diagnostic counter for full `read_page` JSON parses performed by [loadThreadPage]. */
+    internal val readPageFullParseCount = AtomicLong(0L)
+
+    fun evictThread(scopedThreadId: String) {
+        oldestSeqByThread.remove(scopedThreadId)
+        hasMoreHistoryByThread.remove(scopedThreadId)
+    }
 
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId {
         val parsed = HostScopedThreadId.parse(rawThreadId)
@@ -117,12 +126,11 @@ internal class LiveGoatCoreClientOutboxSync(
         }
         val res = performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
         if (res is CoreValueResult.Success) {
+            readPageFullParseCount.incrementAndGet()
             val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
             if (frames.threadModels.current(scoped.compositeId).modelId.isEmpty()) {
-                val root = runCatching { JSONObject(res.value) }.getOrNull()
-                val lines = root?.optJSONArray("lines") ?: root?.optJSONObject("page")?.optJSONArray("lines")
-                if (lines != null) for (i in 0 until lines.length()) {
-                    lines.optJSONObject(i)?.let { frames.threadModels.line(scoped.compositeId, it) }
+                extractModelLifecycleLines(res.value).forEach { lineObj ->
+                    frames.threadModels.line(scoped.compositeId, lineObj)
                 }
             }
             for (item in page.items) {
@@ -169,9 +177,6 @@ internal class LiveGoatCoreClientOutboxSync(
             if (!nextIsStreaming) {
                 streamingDeltaFlows[scoped.compositeId]?.value = ""
             }
-            val pageRoot = runCatching { JSONObject(res.value) }.getOrNull()
-            val pageObj = pageRoot?.optJSONObject("page") ?: pageRoot
-            val hasMoreHistory = pageObj?.optBoolean("hasMore", page.items.size >= 50) ?: (page.items.size >= 50)
             val models = frames.usageAndCatalog.availableModels(scoped.environmentId)
                 .ifEmpty { frames.usageAndCatalog.availableModels(transportEnv.orEmpty()) }
             threadFlows.getOrPut(scoped.compositeId) {
@@ -349,5 +354,81 @@ internal class LiveGoatCoreClientOutboxSync(
     companion object {
         private const val MAX_SAFE_WIRE_INTEGER: Long = 9_007_199_254_740_991L
         private const val DEFAULT_PAGE_LIMIT: Int = 100
+        private val MODEL_LINE_MARKERS = arrayOf("\"thread.created\"", "\"thread.changed\"", "\"provider.switched\"")
+
+        /**
+         * Extracts only the rare model-lifecycle log line JSON objects (`thread.created`,
+         * `thread.changed`, `provider.switched`) from a `read_page` payload without re-parsing
+         * the entire response into a second full `JSONObject` tree.
+         */
+        internal fun extractModelLifecycleLines(rawJson: String): List<JSONObject> {
+            val hasMarker = MODEL_LINE_MARKERS.any { rawJson.contains(it) }
+            if (!hasMarker) return emptyList()
+            val extracted = ArrayList<JSONObject>(2)
+            val seenStarts = HashSet<Int>()
+            for (marker in MODEL_LINE_MARKERS) {
+                var from = 0
+                while (true) {
+                    val hit = rawJson.indexOf(marker, from)
+                    if (hit < 0) break
+                    from = hit + marker.length
+                    val objBounds = findEnclosingObjectBounds(rawJson, hit) ?: continue
+                    if (!seenStarts.add(objBounds.first)) continue
+                    val slice = rawJson.substring(objBounds.first, objBounds.second + 1)
+                    val obj = runCatching { JSONObject(slice) }.getOrNull() ?: continue
+                    val tag = obj.optString("type", "")
+                    if (tag == "thread.created" || tag == "thread.changed" || tag == "provider.switched") {
+                        extracted.add(obj)
+                    }
+                }
+            }
+            extracted.sortBy { it.optLong("seq", 0L) }
+            return extracted
+        }
+
+        private fun findEnclosingObjectBounds(raw: String, markerIndex: Int): Pair<Int, Int>? {
+            // Walk backward to the nearest unmatched '{' outside string literals.
+            var depth = 0
+            var start = -1
+            var i = markerIndex - 1
+            while (i >= 0) {
+                val ch = raw[i]
+                if (ch == '}') depth++
+                else if (ch == '{') {
+                    if (depth == 0) {
+                        start = i
+                        break
+                    }
+                    depth--
+                }
+                i--
+            }
+            if (start < 0) return null
+            // Walk forward from start respecting JSON strings and escapes to find matching '}'.
+            var open = 0
+            var inString = false
+            var j = start
+            while (j < raw.length) {
+                val ch = raw[j]
+                if (inString) {
+                    if (ch == '\\') {
+                        j += 2
+                        continue
+                    }
+                    if (ch == '"') inString = false
+                } else {
+                    when (ch) {
+                        '"' -> inString = true
+                        '{' -> open++
+                        '}' -> {
+                            open--
+                            if (open == 0) return start to j
+                        }
+                    }
+                }
+                j++
+            }
+            return null
+        }
     }
 }

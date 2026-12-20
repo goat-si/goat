@@ -24,6 +24,7 @@ internal class LiveThreadsTerminalsStore(
     private val _terminals = MutableStateFlow<List<ThreadsTerminalSummary>>(emptyList())
     private val scanInFlight = AtomicBoolean(false)
     private val lastScanAtMs = AtomicLong(Long.MIN_VALUE)
+    private val lastSnapshotPushAtMsByEnv = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     override val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>> = _terminals.asStateFlow()
 
@@ -34,6 +35,7 @@ internal class LiveThreadsTerminalsStore(
     }
 
     fun clearEnvironment(environmentId: String) {
+        lastSnapshotPushAtMsByEnv.remove(environmentId)
         synchronized(lock) {
             if (terminalsByKey.entries.removeAll { it.value.environmentId == environmentId }) {
                 publishLocked()
@@ -169,6 +171,7 @@ internal class LiveThreadsTerminalsStore(
 
             "terminals", "terminals_snapshot" -> {
                 val arr = root.optJSONArray("terminals") ?: JSONArray()
+                lastSnapshotPushAtMsByEnv[environmentId] = runtime.clockMs()
                 synchronized(lock) {
                     terminalsByKey.entries.removeAll { it.value.environmentId == environmentId }
                     for (i in 0 until arr.length()) {
@@ -197,9 +200,18 @@ internal class LiveThreadsTerminalsStore(
         }
         try {
             val workspace = runtime.workspaceFlow.value
+            val scanNowMs = runtime.clockMs()
             val candidateThreads = workspace.threads
-                .filter { !it.isArchived && runtime.isConnected(it.environmentId) }
-                .sortedWith(compareByDescending<ThreadSummary> { it.canOpenTerminal }.thenByDescending { it.updatedEpochMs })
+                .filter { thread ->
+                    thread.canOpenTerminal &&
+                        !thread.isArchived &&
+                        runtime.isConnected(thread.environmentId) &&
+                        run {
+                            val pushedAt = lastSnapshotPushAtMsByEnv[thread.environmentId]
+                            pushedAt == null || (scanNowMs - pushedAt) >= SCAN_COOLDOWN_MS
+                        }
+                }
+                .sortedByDescending { it.updatedEpochMs }
                 .take(MAX_THREADS_TO_POLL)
 
             for (thread in candidateThreads) {
@@ -207,9 +219,13 @@ internal class LiveThreadsTerminalsStore(
                 val envId = parsed.environmentId.ifBlank { thread.environmentId }
                 val rawTid = parsed.threadId
                 if (envId.isBlank() || rawTid.isBlank()) continue
-                val params = JSONObject().put("threadId", rawTid)
+                val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(envId)
+                if (transportEnv.isNullOrBlank()) continue
+                val params = JSONObject().put("threadId", rawTid).apply {
+                    machineRef?.let { put("machine", it) }
+                }
                 val res = runtime.performCanonicalRpc(
-                    explicitEnvironmentId = envId,
+                    explicitEnvironmentId = transportEnv,
                     method = LiveGoatCoreClientDevSurfaces.METHOD_TERMINAL_LIST,
                     params = params,
                     clientRequestId = "crq-${UUID.randomUUID()}",

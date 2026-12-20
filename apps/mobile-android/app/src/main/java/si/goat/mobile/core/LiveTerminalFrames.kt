@@ -1,9 +1,15 @@
 package si.goat.mobile.core
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import org.json.JSONObject
+import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -25,11 +31,15 @@ interface LiveTerminalStreamClient {
 
 /**
  * Decodes and aggregates live `HostFrame` terminal streams (`terminal_output`, `terminal_status`,
- * `terminal_exited`, `terminal_resized`) with incremental VT100/PTY `\r` carriage-return handling
- * and ANSI escape preservation.
+ * `terminal_exited`, `terminal_resized`) with incremental VT100/PTY `\r` carriage-return handling,
+ * ANSI escape preservation, O(1) ring-buffer scrollback eviction, and coalesced scrollback list
+ * rebuilds so rapid PTY output bursts never copy the full scrollback list on every chunk.
  */
 internal class LiveTerminalFrameState(
     private val clockMs: () -> Long,
+    private val coalesceScope: CoroutineScope? = null,
+    private val outputCoalesceMs: Long = DEFAULT_OUTPUT_COALESCE_MS,
+    private val coalesceYieldOnly: Boolean = false,
 ) {
     private data class ProgramMeta(
         val needsYou: Boolean = false,
@@ -43,29 +53,37 @@ internal class LiveTerminalFrameState(
         var session: TerminalSessionItem,
         var programMeta: ProgramMeta = ProgramMeta(),
     ) {
-        val committedLines = ArrayList<TerminalOutputLine>()
+        val committedLines = ArrayDeque<TerminalOutputLine>()
         val activeLine = StringBuilder()
         var pendingCarriageReturn: Boolean = false
         var lineCounter: Long = 0L
+        var outputDirty: Boolean = false
+        var lastFlushMs: Long = Long.MIN_VALUE
+        var pendingFlushJob: Job? = null
 
         fun resetOutput() {
             committedLines.clear()
             activeLine.setLength(0)
             pendingCarriageReturn = false
+            outputDirty = false
+        }
+
+        fun trimCommittedToCap() {
+            val cap = maxOf(1, session.metadata.scrollbackLimit)
+            val maxCommitted = if (activeLine.isNotEmpty()) (cap - 1).coerceAtLeast(0) else cap
+            while (committedLines.size > maxCommitted) {
+                committedLines.removeFirst()
+            }
         }
 
         fun rebuildOutputLines(): List<TerminalOutputLine> {
-            val cap = maxOf(1, session.metadata.scrollbackLimit)
-            val totalCommitted = committedLines.size
+            trimCommittedToCap()
             val hasActive = activeLine.isNotEmpty()
-            val maxCommitted = if (hasActive) (cap - 1).coerceAtLeast(0) else cap
-            if (totalCommitted > maxCommitted) {
-                committedLines.subList(0, totalCommitted - maxCommitted).clear()
-            }
-            if (!hasActive) return committedLines.toList()
-            val out = ArrayList<TerminalOutputLine>(committedLines.size + 1)
+            val out = ArrayList<TerminalOutputLine>(committedLines.size + if (hasActive) 1 else 0)
             out.addAll(committedLines)
-            out.add(TerminalOutputLine(id = "${session.sessionId}:active:${lineCounter}", text = activeLine.toString()))
+            if (hasActive) {
+                out.add(TerminalOutputLine(id = "${session.sessionId}:active:${lineCounter}", text = activeLine.toString()))
+            }
             return out
         }
 
@@ -120,6 +138,7 @@ internal class LiveTerminalFrameState(
                     }
                 }
             }
+            trimCommittedToCap()
             return bells
         }
 
@@ -188,7 +207,7 @@ internal class LiveTerminalFrameState(
 
         private fun commitActiveLine() {
             lineCounter += 1L
-            committedLines.add(
+            committedLines.addLast(
                 TerminalOutputLine(
                     id = "${session.sessionId}:$lineCounter",
                     text = activeLine.toString(),
@@ -203,33 +222,68 @@ internal class LiveTerminalFrameState(
     private val sessionFlows = ConcurrentHashMap<String, MutableStateFlow<TerminalSessionItem?>>()
     private val revisionCounter = AtomicLong(1L)
 
-    fun observeSession(sessionId: String): StateFlow<TerminalSessionItem?> =
-        sessionFlows.computeIfAbsent(sessionId) { id ->
-            MutableStateFlow(synchronized(lock) { buffers[id]?.session })
-        }.asStateFlow()
+    /** Diagnostic counter incremented each time a session's scrollback list is rebuilt/copied. */
+    internal val scrollbackRebuildCount = AtomicLong(0L)
 
-    fun getSession(sessionId: String): TerminalSessionItem? =
-        synchronized(lock) { buffers[sessionId]?.session }
+    fun observeSession(sessionId: String): StateFlow<TerminalSessionItem?> {
+        val flushed = synchronized(lock) {
+            buffers[sessionId]?.let { buf ->
+                flushBufferOutputLocked(buf, clockMs())
+                buf.session
+            }
+        }
+        val flow = sessionFlows.computeIfAbsent(sessionId) { MutableStateFlow(flushed) }
+        if (flushed != null && flow.value !== flushed) {
+            flow.value = flushed
+        }
+        return flow.asStateFlow()
+    }
+
+    fun getSession(sessionId: String): TerminalSessionItem? {
+        var published: TerminalSessionItem? = null
+        val session = synchronized(lock) {
+            val buf = buffers[sessionId] ?: return null
+            if (flushBufferOutputLocked(buf, clockMs())) {
+                published = buf.session
+            }
+            buf.session
+        }
+        published?.let(::publish)
+        return session
+    }
 
     fun snapshotForThread(
         environmentId: String?,
         threadId: String?,
         preferredActiveId: String? = null,
-    ): TerminalSnapshot = synchronized(lock) {
-        val rawTid = threadId?.let { HostScopedThreadId.parse(it).threadId }.orEmpty()
-        val matching = buffers.values.map { it.session }.filter { s ->
-            val envOk = environmentId.isNullOrBlank() || s.environmentId.isBlank() || s.environmentId == environmentId
-            val threadOk = rawTid.isEmpty() || s.threadId.isBlank() || HostScopedThreadId.parse(s.threadId).threadId == rawTid
-            envOk && threadOk
+    ): TerminalSnapshot {
+        val flushedItems = ArrayList<TerminalSessionItem>()
+        val snapshot = synchronized(lock) {
+            val nowMs = clockMs()
+            val rawTid = threadId?.let { HostScopedThreadId.parse(it).threadId }.orEmpty()
+            val matching = ArrayList<TerminalSessionItem>()
+            for (buf in buffers.values) {
+                val s = buf.session
+                val envOk = environmentId.isNullOrBlank() || s.environmentId.isBlank() || s.environmentId == environmentId
+                val threadOk = rawTid.isEmpty() || s.threadId.isBlank() || HostScopedThreadId.parse(s.threadId).threadId == rawTid
+                if (envOk && threadOk) {
+                    if (flushBufferOutputLocked(buf, nowMs)) {
+                        flushedItems.add(buf.session)
+                    }
+                    matching.add(buf.session)
+                }
+            }
+            val active = preferredActiveId?.takeIf { id -> matching.any { it.sessionId == id } }
+                ?: matching.firstOrNull()?.sessionId
+                ?: preferredActiveId
+            TerminalSnapshot(
+                revision = revisionCounter.incrementAndGet(),
+                activeSessionId = active,
+                sessions = matching,
+            )
         }
-        val active = preferredActiveId?.takeIf { id -> matching.any { it.sessionId == id } }
-            ?: matching.firstOrNull()?.sessionId
-            ?: preferredActiveId
-        TerminalSnapshot(
-            revision = revisionCounter.incrementAndGet(),
-            activeSessionId = active,
-            sessions = matching,
-        )
+        for (item in flushedItems) publish(item)
+        return snapshot
     }
 
     fun seedSessions(environmentId: String, sessions: List<TerminalSessionItem>) {
@@ -249,6 +303,7 @@ internal class LiveTerminalFrameState(
                     buffers[seeded.sessionId] = buf
                     updated.add(seeded)
                 } else {
+                    flushBufferOutputLocked(existing, clockMs())
                     val merged = existing.session.copy(
                         environmentId = seeded.environmentId.ifBlank { existing.session.environmentId },
                         threadId = seeded.threadId.ifBlank { existing.session.threadId },
@@ -277,6 +332,8 @@ internal class LiveTerminalFrameState(
     fun clearScrollback(sessionId: String): TerminalSessionItem? {
         val updated = synchronized(lock) {
             val buf = buffers[sessionId] ?: return null
+            buf.pendingFlushJob?.cancel()
+            buf.pendingFlushJob = null
             buf.resetOutput()
             buf.session = buf.session.copy(
                 outputLines = emptyList(),
@@ -292,6 +349,7 @@ internal class LiveTerminalFrameState(
         val clamped = TerminalDimensions(cols = cols.coerceIn(20, 500), rows = rows.coerceIn(5, 200))
         val updated = synchronized(lock) {
             val buf = buffers[sessionId] ?: return null
+            flushBufferOutputLocked(buf, clockMs())
             buf.session = buf.session.copy(dimensions = clamped)
             buf.session
         }
@@ -300,14 +358,16 @@ internal class LiveTerminalFrameState(
     }
 
     fun removeSession(sessionId: String) {
-        synchronized(lock) { buffers.remove(sessionId) }
+        synchronized(lock) {
+            buffers.remove(sessionId)?.pendingFlushJob?.cancel()
+        }
         sessionFlows[sessionId]?.value = null
     }
 
     fun clearEnvironment(environmentId: String) {
         val removedIds = synchronized(lock) {
             val ids = buffers.values.filter { it.session.environmentId == environmentId }.map { it.session.sessionId }
-            ids.forEach { buffers.remove(it) }
+            ids.forEach { buffers.remove(it)?.pendingFlushJob?.cancel() }
             ids
         }
         removedIds.forEach { id -> sessionFlows[id]?.value = null }
@@ -320,11 +380,11 @@ internal class LiveTerminalFrameState(
         val reset = root.optBoolean("reset", false)
         val cursorObj = root.optJSONObject("cursor")
         val nowMs = clockMs()
-        val updated = synchronized(lock) {
+        var immediatePublish: TerminalSessionItem? = null
+        synchronized(lock) {
             val buf = getOrCreateBufferLocked(environmentId, terminalId, root)
             if (reset) buf.resetOutput()
             val bells = if (data.isNotEmpty()) buf.appendChunk(data) else 0L
-            val nextLines = buf.rebuildOutputLines()
             val prevCursor = buf.session.cursor
             val nextCursor = if (cursorObj != null) {
                 val position = when {
@@ -345,19 +405,61 @@ internal class LiveTerminalFrameState(
             } else {
                 buf.session.status
             }
+            val approxLines = buf.committedLines.size + if (buf.activeLine.isNotEmpty()) 1 else 0
             buf.session = buf.session.copy(
                 status = nextStatus,
                 cursor = nextCursor,
-                outputLines = nextLines,
                 metadata = buf.session.metadata.copy(
-                    scrollbackLines = nextLines.size,
+                    scrollbackLines = approxLines,
                     bellCount = buf.session.metadata.bellCount + bells,
                     lastOutputAtMs = nowMs,
                 ),
             )
+            buf.outputDirty = true
+
+            val hasObserver = (sessionFlows[terminalId]?.subscriptionCount?.value ?: 0) > 0
+            if (hasObserver) {
+                if (coalesceScope != null && (outputCoalesceMs > 0L || coalesceYieldOnly)) {
+                    if (buf.pendingFlushJob?.isActive != true) {
+                        buf.pendingFlushJob = coalesceScope.launch {
+                            if (coalesceYieldOnly) {
+                                yield()
+                            } else {
+                                delay(outputCoalesceMs)
+                            }
+                            flushSessionOutput(terminalId)
+                        }
+                    }
+                } else if (outputCoalesceMs <= 0L || buf.lastFlushMs == Long.MIN_VALUE || nowMs - buf.lastFlushMs >= outputCoalesceMs) {
+                    flushBufferOutputLocked(buf, nowMs)
+                    immediatePublish = buf.session
+                }
+            }
+        }
+        immediatePublish?.let(::publish)
+    }
+
+    internal fun flushSessionOutput(sessionId: String) {
+        val updated = synchronized(lock) {
+            val buf = buffers[sessionId] ?: return
+            buf.pendingFlushJob = null
+            if (!flushBufferOutputLocked(buf, clockMs())) return
             buf.session
         }
         publish(updated)
+    }
+
+    private fun flushBufferOutputLocked(buf: TerminalBuffer, nowMs: Long): Boolean {
+        if (!buf.outputDirty) return false
+        buf.outputDirty = false
+        buf.lastFlushMs = nowMs
+        scrollbackRebuildCount.incrementAndGet()
+        val nextLines = buf.rebuildOutputLines()
+        buf.session = buf.session.copy(
+            outputLines = nextLines,
+            metadata = buf.session.metadata.copy(scrollbackLines = nextLines.size),
+        )
+        return true
     }
 
     fun handleTerminalStatus(environmentId: String, root: JSONObject) {
@@ -369,6 +471,7 @@ internal class LiveTerminalFrameState(
         val programMeta = parseProgramMeta(root)
         val updated = synchronized(lock) {
             val buf = getOrCreateBufferLocked(environmentId, terminalId, root)
+            flushBufferOutputLocked(buf, clockMs())
             val mappedStatus = mapWireStatus(wireStatus, live)
             buf.programMeta = programMeta
             buf.session = buf.session.copy(
@@ -387,6 +490,7 @@ internal class LiveTerminalFrameState(
         val reason = root.optString("reason", "").trim()
         val updated = synchronized(lock) {
             val buf = getOrCreateBufferLocked(environmentId, terminalId, root)
+            flushBufferOutputLocked(buf, clockMs())
             val nextStatus = when (reason.lowercase()) {
                 "closed", "user_closed" -> TerminalStatus.CLOSED
                 "core_disconnected", "disconnected" -> TerminalStatus.ERROR
@@ -410,6 +514,7 @@ internal class LiveTerminalFrameState(
         if (cols <= 0 || rows <= 0) return
         val updated = synchronized(lock) {
             val buf = getOrCreateBufferLocked(environmentId, terminalId, root)
+            flushBufferOutputLocked(buf, clockMs())
             buf.session = buf.session.copy(
                 dimensions = TerminalDimensions(
                     cols = cols.coerceIn(20, 500),
@@ -500,5 +605,9 @@ internal class LiveTerminalFrameState(
 
     private fun publish(session: TerminalSessionItem) {
         sessionFlows.computeIfAbsent(session.sessionId) { MutableStateFlow(session) }.value = session
+    }
+
+    companion object {
+        const val DEFAULT_OUTPUT_COALESCE_MS: Long = 16L
     }
 }

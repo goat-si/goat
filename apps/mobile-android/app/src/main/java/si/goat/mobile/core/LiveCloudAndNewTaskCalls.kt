@@ -1,7 +1,9 @@
 package si.goat.mobile.core
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -346,38 +348,44 @@ internal class LiveCloudAndNewTaskCalls(
         environmentIds: List<String>,
         query: String,
     ): CoreValueResult<List<ThreadMessageSearchMatch>> {
-        val targets = environmentIds.ifEmpty { runtime.workspaceFlow.value.hosts.map { it.id } }
-        val matches = mutableListOf<ThreadMessageSearchMatch>()
-        for (envId in targets) {
-            val params = JSONObject().put("query", query.trim().take(200)).put("limit", 30)
-            val res = runtime.performCanonicalRpc(envId, "search_threads", params, freshCid())
-            if (res is CoreValueResult.Success) {
-                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: continue
-                val wrapper = root.optJSONObject("searchThreads") ?: root
-                val arr = wrapper.optJSONArray("matches")
-                    ?: wrapper.optJSONArray("hits")
-                    ?: root.optJSONArray("matches")
-                    ?: root.optJSONArray("hits")
-                    ?: continue
-                for (i in 0 until arr.length()) {
-                    val h = arr.optJSONObject(i) ?: continue
-                    val matchEnv = h.optString("host").ifBlank { envId }
-                    matches.add(
-                        ThreadMessageSearchMatch(
-                            environmentId = matchEnv,
-                            threadId = h.optString("threadId"),
-                            messageId = h.optString("messageId").ifBlank { "hit-$i" },
-                            source = h.optString("source", "assistant"),
-                            snippet = h.optString("snippet"),
-                            quality = if (h.has("quality")) h.optDouble("quality") else null,
-                            hits = if (h.has("hits")) h.optInt("hits") else null,
-                            messageCreatedAt = if (h.isNull("messageCreatedAt")) null else h.optString("messageCreatedAt").ifBlank { null },
-                        ),
-                    )
+        val targets = environmentIds.ifEmpty { runtime.workspaceFlow.value.hosts.map { it.id } }.distinct()
+        if (targets.isEmpty()) return CoreValueResult.Success(emptyList())
+        val trimmedQuery = query.trim().take(200)
+        val perHostMatches = coroutineScope {
+            targets.map { envId ->
+                async {
+                    val params = JSONObject().put("query", trimmedQuery).put("limit", 30)
+                    val res = runtime.performCanonicalRpc(envId, "search_threads", params, freshCid())
+                    if (res !is CoreValueResult.Success) return@async emptyList<ThreadMessageSearchMatch>()
+                    val root = runCatching { JSONObject(res.value) }.getOrNull() ?: return@async emptyList()
+                    val wrapper = root.optJSONObject("searchThreads") ?: root
+                    val arr = wrapper.optJSONArray("matches")
+                        ?: wrapper.optJSONArray("hits")
+                        ?: root.optJSONArray("matches")
+                        ?: root.optJSONArray("hits")
+                        ?: return@async emptyList()
+                    buildList(arr.length()) {
+                        for (i in 0 until arr.length()) {
+                            val h = arr.optJSONObject(i) ?: continue
+                            val matchEnv = h.optString("host").ifBlank { envId }
+                            add(
+                                ThreadMessageSearchMatch(
+                                    environmentId = matchEnv,
+                                    threadId = h.optString("threadId"),
+                                    messageId = h.optString("messageId").ifBlank { "hit-$i" },
+                                    source = h.optString("source", "assistant"),
+                                    snippet = h.optString("snippet"),
+                                    quality = if (h.has("quality")) h.optDouble("quality") else null,
+                                    hits = if (h.has("hits")) h.optInt("hits") else null,
+                                    messageCreatedAt = if (h.isNull("messageCreatedAt")) null else h.optString("messageCreatedAt").ifBlank { null },
+                                ),
+                            )
+                        }
+                    }
                 }
-            }
+            }.awaitAll()
         }
-        return CoreValueResult.Success(matches)
+        return CoreValueResult.Success(perHostMatches.flatten())
     }
 
     suspend fun hostMemoryAvailable(environmentId: String): CoreValueResult<Boolean> =
@@ -487,36 +495,24 @@ internal class LiveCloudAndNewTaskCalls(
             return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
                 is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message)
                 is CoreValueResult.Success -> {
-                    val root = runCatching { JSONObject(res.value) }.getOrNull()
-                    val pageObj = root?.optJSONObject("page") ?: root
-                    val lines = root?.optJSONArray("lines") ?: pageObj?.optJSONArray("lines")
-                    var minSeq = Long.MAX_VALUE
-                    val lineCount = lines?.length() ?: 0
-                    if (lines != null) {
-                        for (i in 0 until lineCount) {
-                            val seq = lines.optJSONObject(i)?.optLong("seq", -1L) ?: -1L
-                            if (seq in 1L until minSeq) minSeq = seq
-                        }
-                    }
+                    val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
+                    val minSeq = page.oldestSeq ?: page.minSeq.takeIf { it > 0L } ?: Long.MAX_VALUE
                     val cursorAdvanced = minSeq < Long.MAX_VALUE && minSeq < beforeSeq
                     if (minSeq < Long.MAX_VALUE) {
                         oldestLoadedSeqByThread.merge(scoped.compositeId, minSeq, ::minOf)
                         runtime.recordOldestLoadedSeq(scoped.compositeId, minSeq)
                     }
-                    val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
                     page.items.forEach { item ->
                         item.attachments.forEach { att ->
                             runtime.frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, att.id)
                         }
                     }
-                    val explicitHasMore = if (pageObj != null && pageObj.has("hasMore")) pageObj.optBoolean("hasMore") else null
                     val nextHasMore = when {
-                        explicitHasMore == false -> false
-                        lineCount == 0 && page.items.isEmpty() -> false
+                        !page.hasMore -> false
+                        page.items.isEmpty() && minSeq == Long.MAX_VALUE -> false
                         minSeq <= 1L -> false
                         minSeq < Long.MAX_VALUE && !cursorAdvanced -> false
-                        explicitHasMore != null -> explicitHasMore
-                        else -> lineCount >= 50 || page.items.size >= 50
+                        else -> true
                     }
                     val flow = runtime.threadFlows.getOrPut(scoped.compositeId) {
                         MutableStateFlow(runtime.defaultThreadSnapshot(scoped.compositeId))
