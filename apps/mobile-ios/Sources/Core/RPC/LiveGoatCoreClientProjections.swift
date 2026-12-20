@@ -450,11 +450,7 @@ enum LiveGoatCoreClientProjections {
         } else {
             seconds = 3600
         }
-        let target = now.addingTimeInterval(seconds)
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.string(from: target)
+        return RFC3339FastParser.formatUTC(now.addingTimeInterval(seconds))
     }
 
     /// Maps trunk `ComposerConfiguration` (`interactionMode` / `runtimeMode`) + explicit `ComposerDispatchMode`
@@ -519,12 +515,4 @@ enum LiveGoatCoreClientProjections {
         return nil
     }
 
-    static func relativeTimestampLabel(epochMs: Int64, now: Date = Date()) -> String {
-        guard epochMs > 0 else { return "Now" }
-        let delta = max(0, Int(now.timeIntervalSince1970 - Double(epochMs) / 1000.0))
-        if delta < 60 { return "Now" }
-        if delta < 3600 { return "\(delta / 60)m" }
-        if delta < 86400 { return "\(delta / 3600)h" }
-        return "\(delta / 86400)d"
-    }
 }
