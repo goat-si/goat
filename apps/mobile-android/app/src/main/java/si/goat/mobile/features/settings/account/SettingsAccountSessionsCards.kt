@@ -1,5 +1,8 @@
 package si.goat.mobile.features.settings.account
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -62,7 +65,7 @@ internal fun ActiveWebSessionsCard(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "Active web sessions",
+            stringResource(R.string.settings_suite_account_web_sessions),
             style = MaterialTheme.typography.labelLarge,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -82,14 +85,20 @@ internal fun ActiveWebSessionsCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        "Temporary read-only browser logins approved from this phone.",
+                        stringResource(R.string.settings_suite_account_web_sessions_footer),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         modifier = Modifier.weight(1f),
                     )
                     if (sessions.isNotEmpty()) {
                         AccountBorderedActionPill(
-                            label = if (state.revokingAllWebSessions) "Revoking\u2026" else "Revoke all",
+                            label = stringResource(
+                                if (state.revokingAllWebSessions) {
+                                    R.string.settings_suite_account_revoking
+                                } else {
+                                    R.string.settings_suite_account_revoke_all
+                                },
+                            ),
                             danger = true,
                             enabled = !busy,
                             onClick = viewModel::revokeAllWebSessions,
@@ -138,7 +147,7 @@ internal fun ActiveWebSessionsCard(
                             color = colors.danger,
                         )
                         AccountBorderedActionPill(
-                            label = "Retry",
+                            label = stringResource(R.string.settings_suite_retry),
                             danger = false,
                             enabled = !busy,
                             onClick = viewModel::refreshAccountStatus,
@@ -154,7 +163,7 @@ internal fun ActiveWebSessionsCard(
                         Text("Checking active web sessions\u2026", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     }
                     sessions.isEmpty() -> Text(
-                        "No active temporary web sessions.",
+                        stringResource(R.string.settings_suite_account_no_web_sessions),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -188,7 +197,9 @@ internal fun ActiveWebSessionsCard(
                                     )
                                 }
                                 AccountBorderedActionPill(
-                                    label = if (revoking) "Revoking\u2026" else "Revoke",
+                                    label = stringResource(
+                                        if (revoking) R.string.settings_suite_account_revoking else R.string.settings_suite_account_revoke,
+                                    ),
                                     danger = true,
                                     enabled = !busy,
                                     onClick = { viewModel.revokeWebSession(session.sessionId) },
@@ -218,7 +229,7 @@ internal fun MeshDevicesRevokeCard(
     val ordered = active.filter { it.isMeshComputer } + active.filter { !it.isMeshComputer }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "Paired devices",
+            stringResource(R.string.settings_suite_account_paired_devices),
             style = MaterialTheme.typography.labelLarge,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -233,7 +244,7 @@ internal fun MeshDevicesRevokeCard(
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "1-tap revocation immediately removes a device and rotates account keys.",
+                    stringResource(R.string.settings_suite_account_paired_devices_footer),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                 )
@@ -256,7 +267,7 @@ internal fun MeshDevicesRevokeCard(
                 }
                 if (ordered.isEmpty()) {
                     Text(
-                        "No other paired phones or mesh computers listed.",
+                        stringResource(R.string.settings_suite_account_no_devices),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )

@@ -1,17 +1,20 @@
 package si.goat.mobile.features.prs.list
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.prs.data.PullRequestFilterOptionKind
@@ -154,22 +157,42 @@ class PullRequestFilterSearchStateHolder(
         failed = false
         publish()
         searchJob = scope.launch(dispatcher) {
-            val results = coroutineScope {
-                environmentIds.map { envId ->
-                    async { coreClient.loadPullRequestFilterOptions(envId, input) }
-                }.awaitAll()
+            try {
+                val semaphore = Semaphore(MAX_CONCURRENT_HOST_RPCS)
+                val results = supervisorScope {
+                    environmentIds.map { envId ->
+                        async {
+                            semaphore.withPermit {
+                                try {
+                                    coreClient.loadPullRequestFilterOptions(envId, input)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Throwable) {
+                                    CoreValueResult.Failure(
+                                        error.message?.takeIf { it.isNotBlank() } ?: "Could not load filter options.",
+                                    )
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                if (sentQuery != queryToSend) return@launch
+                val values = results.mapNotNull { (it as? CoreValueResult.Success)?.value }
+                val anyFailed = results.any { it is CoreValueResult.Failure }
+                hostedValues = values
+                val hostedColors = PullRequestListLogic.pullRequestLabelColors(values.flatMap { it.labels })
+                if (hostedColors.isNotEmpty()) {
+                    seenColors = seenColors + hostedColors
+                }
+                waiting = false
+                failed = anyFailed
+                publish()
+            } finally {
+                if (sentQuery == queryToSend && waiting) {
+                    waiting = false
+                    publish()
+                }
             }
-            if (sentQuery != queryToSend) return@launch
-            val values = results.mapNotNull { (it as? CoreValueResult.Success)?.value }
-            val anyFailed = results.any { it is CoreValueResult.Failure }
-            hostedValues = values
-            val hostedColors = PullRequestListLogic.pullRequestLabelColors(values.flatMap { it.labels })
-            if (hostedColors.isNotEmpty()) {
-                seenColors = seenColors + hostedColors
-            }
-            waiting = false
-            failed = anyFailed
-            publish()
         }
     }
 
@@ -215,5 +238,6 @@ class PullRequestFilterSearchStateHolder(
     companion object {
         private const val DEBOUNCE_MS = 250L
         private const val MAX_QUERY_LEN = 100
+        private const val MAX_CONCURRENT_HOST_RPCS = 4
     }
 }

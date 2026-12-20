@@ -1,5 +1,8 @@
 package si.goat.mobile.features.library.projects
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -207,23 +210,25 @@ private fun BrowserPanel(state: BrowserFlowState, callbacks: GoatAccountCallback
                 Text("Continue signing in", style = MaterialTheme.typography.labelMedium)
             }
         }
+        val tryAgainLabel = stringResource(R.string.action_try_again)
+        val cancelLabel = stringResource(R.string.action_cancel)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(
                 onClick = callbacks.onTryAgain,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .weight(1f)
-                    .semantics { contentDescription = "Try again" },
+                    .semantics { contentDescription = tryAgainLabel },
             ) {
-                Text("Try again", color = colors.foreground, style = MaterialTheme.typography.labelMedium)
+                Text(tryAgainLabel, color = colors.foreground, style = MaterialTheme.typography.labelMedium)
             }
             TextButton(
                 onClick = callbacks.onCancelSignIn,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .semantics { contentDescription = "Cancel" },
+                    .semantics { contentDescription = cancelLabel },
             ) {
-                Text("Cancel", color = colors.foregroundMuted, style = MaterialTheme.typography.labelMedium)
+                Text(cancelLabel, color = colors.foregroundMuted, style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -273,11 +278,12 @@ private fun AccountPanel(snapshot: CloudAccountSnapshot, callbacks: GoatAccountC
                 }
             }
         }
+        val signOutLabel = stringResource(R.string.settings_suite_account_sign_out)
         TextButton(
             onClick = callbacks.onSignOut,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = "Sign out" },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = signOutLabel },
         ) {
-            Text("Sign out", color = colors.foregroundMuted, style = MaterialTheme.typography.labelMedium)
+            Text(signOutLabel, color = colors.foregroundMuted, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

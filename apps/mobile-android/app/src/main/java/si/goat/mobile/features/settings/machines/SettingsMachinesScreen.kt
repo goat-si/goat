@@ -1,5 +1,8 @@
 package si.goat.mobile.features.settings.machines
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -85,7 +88,7 @@ internal fun SettingsMachinesScreen(
                     Modifier.padding(horizontal = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text("No machine paired", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                    Text(stringResource(R.string.settings_suite_no_machine_paired), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                     Text(
                         "Pair this phone with a computer running GOAT to reach its bots, threads, and approvals here.",
                         style = MaterialTheme.typography.bodySmall,
@@ -96,7 +99,7 @@ internal fun SettingsMachinesScreen(
             if (canPair) {
                 item {
                     PairingActionCard(
-                        label = "Pair a machine",
+                        label = stringResource(R.string.settings_suite_account_pair_machine),
                         subtitle = null,
                         onClick = { actions.open(machinesPairingTarget(hubEnvironmentId = null)) },
                     )
@@ -108,7 +111,9 @@ internal fun SettingsMachinesScreen(
         if (canPair) {
             item {
                 PairingActionCard(
-                    label = if (hub != null) "Change machine" else "Pair a machine",
+                    label = stringResource(
+                        if (hub != null) R.string.settings_suite_change_machine else R.string.settings_suite_account_pair_machine,
+                    ),
                     subtitle = hub?.label,
                     onClick = { actions.open(machinesPairingTarget(hub?.id)) },
                 )
@@ -158,9 +163,9 @@ internal fun SettingsMachinesScreen(
         if (canPair) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Advanced", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+                    Text(stringResource(R.string.settings_suite_advanced), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
                     PairingActionCard(
-                        label = "Pair another machine",
+                        label = stringResource(R.string.settings_suite_pair_another_machine),
                         subtitle = null,
                         onClick = { actions.open(PAIR_ANOTHER_MACHINE_TARGET) },
                     )
@@ -224,7 +229,7 @@ private fun MachinesHubCard(
                         .background(colors.foreground)
                         .padding(horizontal = 8.dp, vertical = 2.dp),
                 ) {
-                    Text("Hub", style = MaterialTheme.typography.bodySmall, color = colors.screen)
+                    Text(stringResource(R.string.fleet_hub), style = MaterialTheme.typography.bodySmall, color = colors.screen)
                 }
                 Text(
                     hubLabel,
@@ -284,13 +289,13 @@ private fun MachineRow(
                             .background(colors.foreground)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
-                        Text("Hub", style = MaterialTheme.typography.bodySmall, color = colors.screen)
+                        Text(stringResource(R.string.fleet_hub), style = MaterialTheme.typography.bodySmall, color = colors.screen)
                     }
                 }
             }
             val detail = listOfNotNull(
                 machine.displayUrl?.takeIf { it.isNotBlank() },
-                if (machine.online) "Connected" else "Offline",
+                stringResource(if (machine.online) R.string.settings_suite_connected else R.string.settings_suite_offline),
             ).joinToString(" \u00b7 ")
             Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -360,7 +365,7 @@ private fun OfflineHubRecoveryBannerCard(
                             enabled = !busy,
                             colors = ButtonDefaults.buttonColors(containerColor = colors.foreground, contentColor = colors.screen),
                         ) {
-                            Text("Retry")
+                            Text(stringResource(R.string.settings_suite_retry))
                         }
                     }
                     OfflineHubRecovery.None -> Unit
@@ -385,7 +390,7 @@ private fun PullRequestRoutingSection(
     var expandedId by remember { mutableStateOf<String?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Pull request routing", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+        Text(stringResource(R.string.settings_suite_pull_request_routing), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
         Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
             Column {
                 machines.forEachIndexed { index, machine ->

@@ -1,5 +1,8 @@
 package si.goat.mobile.features.pairing.flow
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -299,7 +302,7 @@ internal fun PairingCodeContent(
                     }
                     if (!codesMatch) {
                         PairingPill(
-                            label = "Cancel pairing",
+                            label = stringResource(R.string.pairing_cancel),
                             onClick = onCancelPairing,
                         )
                     }
@@ -308,7 +311,7 @@ internal fun PairingCodeContent(
         }
         if (!(hasSixDigits && !codesMatch)) {
             PairingPill(
-                label = "Cancel",
+                label = stringResource(R.string.action_cancel),
                 onClick = onCancelPairing,
             )
         }
@@ -338,7 +341,7 @@ internal fun PairingCheckingContent(
                 modifier = Modifier.size(20.dp),
             )
             Text(
-                text = "Checking pairing status…",
+                text = stringResource(R.string.pairing_checking_status),
                 style = PairingText.baseMedium,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
@@ -369,7 +372,7 @@ internal fun PairingCheckingContent(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             PairingPill(
-                label = "Cancel pairing",
+                label = stringResource(R.string.pairing_cancel),
                 onClick = onCancelPairing,
             )
             PairingPill(
@@ -450,7 +453,7 @@ internal fun PairingPairedContent(
                     color = colors.foregroundMuted,
                 )
                 PairingPill(
-                    label = "Enable notifications",
+                    label = stringResource(R.string.notifications_enable),
                     onClick = onEnableNotifications,
                 )
             }
@@ -462,7 +465,7 @@ internal fun PairingPairedContent(
             ) {
                 if (onDone != null) {
                     PairingPill(
-                        label = "Done",
+                        label = stringResource(R.string.action_done),
                         onClick = onDone,
                         tone = PairingPillTone.Primary,
                     )

@@ -1,5 +1,8 @@
 package si.goat.mobile.features.usage
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -135,7 +138,7 @@ fun UsageTokensPane(
                 UsageContentPhase.ERROR_MESSAGE -> item(key = "error") {
                     UsageCenteredMessage(
                         message = state.tokensEmptyOrErrorMessage ?: "Could not load usage telemetry.",
-                        actionLabel = "Try again",
+                        actionLabel = stringResource(R.string.action_try_again),
                         onAction = onRetry,
                     )
                 }
@@ -257,7 +260,7 @@ private fun ProvidersBreakdownSection(
         addAll(series.providers.drop(insertAt))
     }
 
-    UsageTitledCard("Providers") {
+    UsageTitledCard(stringResource(R.string.settings_suite_providers)) {
         rows.forEachIndexed { index, row ->
             if (index > 0) HorizontalDivider(color = colors.divider)
             when (row) {
@@ -341,10 +344,10 @@ private fun TotalsGridSection(series: MergedUsageSeries) {
     UsageTitledCard("Totals") {
         Row(Modifier.fillMaxWidth()) {
             TotalsMetricCell("Processed tokens", UsageFormatting.formatTokens(series.totalTokens), processedDetail, Modifier.weight(1f))
-            TotalsMetricCell("Cache savings", UsageFormatting.formatUsd(series.cacheSavingsUsd), savingsDetail, Modifier.weight(1f))
+            TotalsMetricCell(stringResource(R.string.usage_cache_savings), UsageFormatting.formatUsd(series.cacheSavingsUsd), savingsDetail, Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth()) {
-            TotalsMetricCell("Cached input", UsageFormatting.formatTokens(series.cachedInputTokens), "${UsageFormatting.formatPercent(series.cachedInputShare)} of observed input", Modifier.weight(1f))
+            TotalsMetricCell(stringResource(R.string.usage_cached_input), UsageFormatting.formatTokens(series.cachedInputTokens), "${UsageFormatting.formatPercent(series.cachedInputShare)} of observed input", Modifier.weight(1f))
             TotalsMetricCell("Uncached input", UsageFormatting.formatTokens(series.uncachedInputTokens), "${UsageFormatting.formatTokens(series.cacheWriteTokens)} cache writes", Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth()) {
