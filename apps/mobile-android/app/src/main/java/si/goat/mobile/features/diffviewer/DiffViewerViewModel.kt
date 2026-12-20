@@ -12,11 +12,13 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.DiffCommitItem
 import si.goat.mobile.core.DiffFileDetail
 import si.goat.mobile.core.DiffFileSummaryItem
 import si.goat.mobile.core.DiffHunkItem
 import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.DiffSnapshot
+import si.goat.mobile.core.FleetHubClient
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.GoatRemoteMachinesSource
 import si.goat.mobile.core.HostScopedThreadId
@@ -114,11 +116,19 @@ class DiffViewerViewModel(
                 .put("name", catalogEnv.label.ifBlank { target })
             return fleet.transportEnvironmentId to machine
         }
-        val remoteHub = (activeClient as? GoatRemoteMachinesSource)?.remoteMachines?.value?.get(target)
-        if (!remoteHub.isNullOrBlank() && remoteHub != target) {
-            val hostLabel = activeClient.workspace.value.hosts.firstOrNull { it.id == target }?.name ?: target
-            val machine = JSONObject().put("nodeId", target).put("name", hostLabel)
-            return remoteHub to machine
+        val remoteMachinesMap = (activeClient as? GoatRemoteMachinesSource)?.remoteMachines?.value.orEmpty()
+        val peerDisplayName = remoteMachinesMap[target]
+        if (!peerDisplayName.isNullOrBlank()) {
+            val transportHub = (activeClient as? FleetHubClient)?.fleetHubId?.value
+                ?.takeIf { it.isNotBlank() && it != target && it !in remoteMachinesMap }
+                ?: activeClient.workspace.value.hosts
+                    .firstOrNull { it.isActive && it.id != target && it.id !in remoteMachinesMap }?.id
+                ?: activeClient.workspace.value.hosts
+                    .firstOrNull { it.isOnline && it.id != target && it.id !in remoteMachinesMap }?.id
+            val machine = JSONObject()
+                .put("nodeId", target)
+                .put("name", peerDisplayName)
+            return transportHub to machine
         }
         return target to null
     }
@@ -143,6 +153,24 @@ class DiffViewerViewModel(
         DiffScope.COMMIT -> "commit"
     }
 
+    private suspend fun fetchVcsCommits(
+        liveRpc: LiveViewHostRpc,
+        rawTid: String,
+        runId: String?,
+    ): CoreValueResult<List<DiffCommitItem>> {
+        val envId = resolvedEnvironmentId()
+        val (transportEnv, machineRef) = resolveTransportAndMachine(envId)
+        val params = JSONObject().apply {
+            put("threadId", rawTid)
+            runId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("runId", it) }
+            machineRef?.let { put("machine", it) }
+        }
+        return when (val res = liveRpc.performLiveViewRpc(transportEnv, LiveGoatCoreClientDevSurfaces.METHOD_VCS_COMMITS, params, null)) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> CoreValueResult.Success(LiveGoatCoreClientDevParsers.parseVcsCommits(res.value))
+        }
+    }
+
     private suspend fun fetchDiffSnapshot(
         scope: DiffScope,
         runId: String?,
@@ -153,13 +181,39 @@ class DiffViewerViewModel(
         if (liveRpc == null || rawTid.isNullOrBlank()) {
             return activeClient.loadDiffSnapshot(scopedThreadKey() ?: threadId, scope)
         }
+        var effectiveCommitSha = commitSha?.trim()?.takeIf { LiveGoatCoreClientDevSurfaces.isValidCommitSha(it) }
+        if (scope == DiffScope.COMMIT && effectiveCommitSha == null) {
+            when (val commitsRes = fetchVcsCommits(liveRpc, rawTid, runId)) {
+                is CoreValueResult.Failure -> return commitsRes
+                is CoreValueResult.Success -> {
+                    val commits = commitsRes.value
+                    _uiState.update { it.copy(commits = commits) }
+                    effectiveCommitSha = commits.firstOrNull { LiveGoatCoreClientDevSurfaces.isValidCommitSha(it.sha) }?.sha
+                    if (effectiveCommitSha == null) {
+                        return CoreValueResult.Success(
+                            DiffSnapshot(
+                                scope = DiffScope.COMMIT,
+                                revision = 1L,
+                                totalFiles = 0,
+                                reviewedFiles = 0,
+                                totalAdditions = 0,
+                                totalDeletions = 0,
+                                files = emptyList(),
+                                message = "No commits available to inspect.",
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
         val envId = resolvedEnvironmentId()
         val (transportEnv, machineRef) = resolveTransportAndMachine(envId)
         val params = JSONObject().apply {
             put("threadId", rawTid)
             put("scope", wireScope(scope))
             if (scope == DiffScope.TURN && !runId.isNullOrBlank()) put("runId", runId.trim())
-            if (scope == DiffScope.COMMIT && !commitSha.isNullOrBlank()) put("commitSha", commitSha.trim())
+            if (scope == DiffScope.COMMIT && effectiveCommitSha != null) put("commitSha", effectiveCommitSha)
             machineRef?.let { put("machine", it) }
         }
         return when (val res = liveRpc.performLiveViewRpc(transportEnv, LiveGoatCoreClientDevSurfaces.METHOD_VCS_DIFF, params, null)) {
@@ -169,14 +223,21 @@ class DiffViewerViewModel(
                     rawJson = res.value,
                     scope = scope,
                     reviewedOverrides = reviewedOverridesFor(scope),
-                    requestedCommitSha = commitSha,
+                    requestedCommitSha = effectiveCommitSha,
                 )
                 if (!parsed.fromCommit.isNullOrBlank() && !parsed.toCommit.isNullOrBlank()) {
-                    issuedRangeByScopeKey[rangeCacheKey(scope, runId, commitSha)] = IssuedDiffRange(
+                    val range = IssuedDiffRange(
                         from = parsed.fromCommit,
                         to = parsed.toCommit,
                         filesByPath = parsed.files.associateBy { it.path },
                     )
+                    issuedRangeByScopeKey[rangeCacheKey(scope, runId, effectiveCommitSha)] = range
+                    if (parsed.activeRunId != null && parsed.activeRunId != runId) {
+                        issuedRangeByScopeKey[rangeCacheKey(scope, parsed.activeRunId, effectiveCommitSha)] = range
+                    }
+                    if (effectiveCommitSha != commitSha) {
+                        issuedRangeByScopeKey[rangeCacheKey(scope, runId, commitSha)] = range
+                    }
                 }
                 CoreValueResult.Success(parsed)
             }
@@ -219,6 +280,11 @@ class DiffViewerViewModel(
 
         suspend fun requestContents(range: IssuedDiffRange): CoreValueResult<DiffFileDetail> {
             val fileMeta = range.filesByPath[path]
+            if (fileMeta?.isBinary == true) {
+                return CoreValueResult.Success(
+                    DiffFileDetail(summary = fileMeta, hunks = emptyList()),
+                )
+            }
             val oldPath = fileMeta?.oldPath?.takeIf { it.isNotBlank() } ?: path
             val changeType = fileMeta?.resolvedWireChangeType ?: "change"
             val envId = resolvedEnvironmentId()
@@ -268,7 +334,10 @@ class DiffViewerViewModel(
         val envId = resolvedEnvironmentId()?.takeIf { it.isNotBlank() } ?: return null
         val rawTid = rawThreadId()?.takeIf { it.isNotBlank() } ?: return null
         val linked = runCatching { activeClient.loadThreadPullRequests(envId, rawTid) }.getOrNull()
-        val first = (linked as? CoreValueResult.Success)?.value?.firstOrNull()
+        if (linked !is CoreValueResult.Success) {
+            return null
+        }
+        val first = linked.value.firstOrNull()
         if (first != null && first.repository.contains('/') && first.number > 0) {
             cachedLinkedPrRef = PullRequestRef(
                 environmentId = envId,

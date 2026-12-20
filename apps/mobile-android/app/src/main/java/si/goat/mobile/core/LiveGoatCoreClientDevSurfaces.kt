@@ -12,6 +12,7 @@ import si.goat.mobile.core.LiveGoatCoreClientDevParsers.parsePrSummary
 import si.goat.mobile.core.LiveGoatCoreClientDevParsers.parseReviewComments
 import si.goat.mobile.core.LiveGoatCoreClientDevParsers.parseTerminalSession
 import si.goat.mobile.core.LiveGoatCoreClientDevParsers.parseTerminalSnapshot
+import si.goat.mobile.core.LiveGoatCoreClientDevParsers.parseVcsCommits
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -157,6 +158,25 @@ internal class LiveGoatCoreClientDevSurfaces(
 
     // ---- Diff Viewer ----
 
+    suspend fun loadVcsCommits(
+        threadId: String?,
+        runId: String? = null,
+    ): CoreValueResult<List<DiffCommitItem>> {
+        val parsed = threadId?.let { HostScopedThreadId.parse(it) }
+        val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
+            ?: return CoreValueResult.Failure("Thread ID is required for vcs_commits.")
+        val targetEnv = parsed.environmentId.ifBlank { null }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
+        val params = JSONObject().apply {
+            put("threadId", rawTid)
+            runId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("runId", it) }
+            machineRef?.let { put("machine", it) }
+        }
+        return mapRpc(transportEnv, METHOD_VCS_COMMITS, params, cid = null) { raw ->
+            parseVcsCommits(raw)
+        }
+    }
+
     suspend fun loadDiffSnapshot(
         threadId: String?,
         scope: DiffScope,
@@ -168,11 +188,36 @@ internal class LiveGoatCoreClientDevSurfaces(
             ?: return CoreValueResult.Failure("Thread ID is required for vcs_diff.")
         val targetEnv = parsed.environmentId.ifBlank { null }
         val (transportEnv, machineRef) = resolveRoute(targetEnv)
+
+        var effectiveCommitSha = commitSha?.trim()?.takeIf { isValidCommitSha(it) }
+        if (scope == DiffScope.COMMIT && effectiveCommitSha == null) {
+            when (val commitsRes = loadVcsCommits(threadId, runId)) {
+                is CoreValueResult.Failure -> return commitsRes
+                is CoreValueResult.Success -> {
+                    effectiveCommitSha = commitsRes.value.firstOrNull { isValidCommitSha(it.sha) }?.sha
+                    if (effectiveCommitSha == null) {
+                        return CoreValueResult.Success(
+                            DiffSnapshot(
+                                scope = DiffScope.COMMIT,
+                                revision = 1L,
+                                totalFiles = 0,
+                                reviewedFiles = 0,
+                                totalAdditions = 0,
+                                totalDeletions = 0,
+                                files = emptyList(),
+                                message = "No commits available to inspect.",
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
         val params = JSONObject().apply {
             put("threadId", rawTid)
             put("scope", wireDiffScope(scope))
             if (scope == DiffScope.TURN && !runId.isNullOrBlank()) put("runId", runId.trim())
-            if (scope == DiffScope.COMMIT && !commitSha.isNullOrBlank()) put("commitSha", commitSha.trim())
+            if (scope == DiffScope.COMMIT && effectiveCommitSha != null) put("commitSha", effectiveCommitSha)
             machineRef?.let { put("machine", it) }
         }
         val envKey = targetEnv.orEmpty()
@@ -181,7 +226,7 @@ internal class LiveGoatCoreClientDevSurfaces(
                 rawJson = raw,
                 scope = scope,
                 reviewedOverrides = reviewedOverridesFor(envKey, rawTid, scope),
-                requestedCommitSha = commitSha,
+                requestedCommitSha = effectiveCommitSha,
             )
             if (!snapshot.fromCommit.isNullOrBlank() && !snapshot.toCommit.isNullOrBlank()) {
                 val range = IssuedDiffRange(
@@ -189,9 +234,11 @@ internal class LiveGoatCoreClientDevSurfaces(
                     to = snapshot.toCommit,
                     filesByPath = snapshot.files.associateBy { it.path },
                 )
-                issuedDiffRanges[DiffRangeKey(envKey, rawTid, scope, runId, commitSha)] = range
-                // Also record under active run/commit so callers using default args hit the cache.
-                if (runId != null || commitSha != null) {
+                issuedDiffRanges[DiffRangeKey(envKey, rawTid, scope, runId, effectiveCommitSha)] = range
+                if (snapshot.activeRunId != null && snapshot.activeRunId != runId) {
+                    issuedDiffRanges[DiffRangeKey(envKey, rawTid, scope, snapshot.activeRunId, effectiveCommitSha)] = range
+                }
+                if (runId != null || effectiveCommitSha != null) {
                     issuedDiffRanges[DiffRangeKey(envKey, rawTid, scope, null, null)] = range
                 }
             }
@@ -238,6 +285,11 @@ internal class LiveGoatCoreClientDevSurfaces(
 
         suspend fun fetchContents(range: IssuedDiffRange): CoreValueResult<DiffFileDetail> {
             val fileMeta = range.filesByPath[path]
+            if (fileMeta?.isBinary == true) {
+                return CoreValueResult.Success(
+                    DiffFileDetail(summary = fileMeta, hunks = emptyList()),
+                )
+            }
             val oldPath = fileMeta?.oldPath?.takeIf { it.isNotBlank() } ?: path
             val changeType = fileMeta?.resolvedWireChangeType ?: "change"
             val (transportEnv, machineRef) = resolveRoute(targetEnv)
@@ -308,7 +360,8 @@ internal class LiveGoatCoreClientDevSurfaces(
                     put("viewed", nextReviewed)
                 },
             )
-            if (rawTid.isNotEmpty()) put("threadId", rawTid)
+            // Omit threadId when rawTid was parsed as a PR ref ("owner/repo#N"): Rust host's
+            // require_local_thread_for_command rejects non-thread IDs with thread_not_found.
             machineRef?.let { put("machine", it) }
         }
         return mapRpc(transportEnv, METHOD_PR_SET_FILE_VIEWED, params, cid = freshCid()) { raw ->
@@ -344,7 +397,8 @@ internal class LiveGoatCoreClientDevSurfaces(
             put("cwd", cwd)
             put("pullRequest", prRef)
             put("includeDetail", true)
-            if (rawTid.isNotEmpty()) put("threadId", rawTid)
+            // Omit threadId when rawTid was parsed as a PR ref ("owner/repo#N"): Rust host's
+            // require_local_thread_for_command rejects non-thread IDs with thread_not_found.
             machineRef?.let { put("machine", it) }
         }
         return mapRpc(transportEnv, METHOD_PR_GET, params, cid = freshCid()) { raw ->
@@ -774,13 +828,9 @@ internal class LiveGoatCoreClientDevSurfaces(
             val stored = terminalState.seedSession(targetEnv.orEmpty(), seeded).also { item ->
                 terminalsStore?.recordOpened(item.environmentId, item.threadId, item)
             }
-            subscribeTerminalSessionOnHost(
-                sessionId = stored.sessionId,
-                targetEnv = stored.environmentId.ifBlank { targetEnv },
-                rawThreadId = stored.threadId.ifBlank { existing?.threadId },
-                cols = stored.dimensions.cols,
-                rows = stored.dimensions.rows,
-            )
+            // Do not auto-subscribe here (matching createTerminalSession): TerminalViewModel.observeLiveSession
+            // owns the single subscribeLiveViewTopicWithId / unsubscribeLiveViewTopic lifecycle so
+            // reconnect never double-subscribes or duplicates PTY output.
             stored
         }
     }
@@ -955,6 +1005,7 @@ internal class LiveGoatCoreClientDevSurfaces(
         /** `crates/goat2-contracts/src/limits.rs` `TERMINAL_INPUT_MAX_UTF16`. */
         const val TERMINAL_INPUT_MAX_UTF16: Int = 65_536
 
+        const val METHOD_VCS_COMMITS: String = "vcs_commits"
         const val METHOD_VCS_DIFF: String = "vcs_diff"
         const val METHOD_VCS_DIFF_FILE_CONTENTS: String = "vcs_diff_file_contents"
         const val METHOD_PR_SET_FILE_VIEWED: String = "pull_request_set_file_viewed"
@@ -983,6 +1034,12 @@ internal class LiveGoatCoreClientDevSurfaces(
         fun normalizeWorkspaceDirectoryPath(raw: String): String {
             val trimmed = raw.trim().trim('/')
             return if (trimmed == ".") "" else trimmed
+        }
+
+        fun isValidCommitSha(raw: String?): Boolean {
+            val s = raw?.trim() ?: return false
+            if (s.length != 40 && s.length != 64) return false
+            return s.all { ch -> ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' }
         }
 
         /**

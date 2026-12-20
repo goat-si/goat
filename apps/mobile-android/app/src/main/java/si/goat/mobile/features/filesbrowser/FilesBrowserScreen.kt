@@ -476,6 +476,11 @@ fun FilesBrowserScreen(
                 TextButton(
                     onClick = {
                         val trimmed = newFolderName.trim()
+                        val nameError = WorkspacePathValidator.validateRelativePath(trimmed, allowEmpty = false)
+                        if (nameError != null) {
+                            newFolderError = nameError
+                            return@TextButton
+                        }
                         val fullPath = if (state.currentDirectoryPath.isEmpty()) {
                             trimmed
                         } else {

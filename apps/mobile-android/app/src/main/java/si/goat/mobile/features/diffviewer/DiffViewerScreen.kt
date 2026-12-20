@@ -97,6 +97,14 @@ private fun reviewScopeTitle(scope: DiffScope): String = when (scope) {
     DiffScope.COMMIT -> "Commit"
 }
 
+private fun reviewWireScopeId(scope: DiffScope): String = when (scope) {
+    DiffScope.WORKING_TREE -> "uncommitted"
+    DiffScope.STAGED -> "staged"
+    DiffScope.BRANCH_BASE -> "branch"
+    DiffScope.TURN -> "turn"
+    DiffScope.COMMIT -> "commit"
+}
+
 private fun compactReviewGitStatus(status: GitThreadStatusSnapshot?): String {
     if (status == null) return "Clean"
     if (!status.isRepo) return "Not a repo"
@@ -282,7 +290,16 @@ fun DiffViewerScreen(
         }
     }
 
-    val sectionMenuItems = remember(state.selectedScope, state.selectedRunId, state.reviewFilter, searchVisible, snap?.turns, state.selectedFilePath) {
+    val sectionMenuItems = remember(
+        state.selectedScope,
+        state.selectedRunId,
+        state.selectedCommitSha,
+        state.commits,
+        state.reviewFilter,
+        searchVisible,
+        snap?.turns,
+        state.selectedFilePath,
+    ) {
         buildList<GoatMenuItem> {
             add(
                 GoatMenuGroup(
@@ -312,6 +329,28 @@ fun DiffViewerScreen(
                                 title = checkpoint.label,
                                 selected = state.selectedScope == DiffScope.TURN && state.selectedRunId == runId,
                                 onClick = { viewModel.selectTurn(runId) },
+                            )
+                        },
+                    ),
+                )
+            }
+            if (state.commits.isNotEmpty()) {
+                add(
+                    GoatMenuGroup(
+                        id = "commits",
+                        title = "Commits",
+                        inline = true,
+                        items = state.commits.take(10).map { commit ->
+                            val label = if (commit.subject.isNotBlank()) {
+                                "${commit.shortSha} · ${commit.subject}"
+                            } else {
+                                commit.shortSha
+                            }
+                            GoatMenuAction(
+                                id = "commit:${commit.sha}",
+                                title = label,
+                                selected = state.selectedScope == DiffScope.COMMIT && state.selectedCommitSha == commit.sha,
+                                onClick = { viewModel.selectCommit(commit.sha) },
                             )
                         },
                     ),
@@ -356,7 +395,7 @@ fun DiffViewerScreen(
                                 target = null,
                                 filePath = state.selectedFilePath,
                                 scopeTitle = headerTitle,
-                                scopeId = state.selectedScope.name.lowercase(),
+                                scopeId = reviewWireScopeId(state.selectedScope),
                             ),
                         )
                         showCommentSheet = true
@@ -684,7 +723,7 @@ fun DiffViewerScreen(
                                                                 target = target,
                                                                 filePath = detail.summary.path,
                                                                 scopeTitle = headerTitle,
-                                                                scopeId = state.selectedScope.name.lowercase(),
+                                                                scopeId = reviewWireScopeId(state.selectedScope),
                                                             ),
                                                         )
                                                         showCommentSheet = true

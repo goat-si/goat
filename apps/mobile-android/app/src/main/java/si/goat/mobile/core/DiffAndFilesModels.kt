@@ -18,6 +18,14 @@ data class DiffTurnCheckpointItem(
     val toCommit: String? = null,
 )
 
+data class DiffCommitItem(
+    val sha: String,
+    val shortSha: String = sha.take(7),
+    val subject: String = "",
+    val author: String? = null,
+    val committedAt: String? = null,
+)
+
 enum class DiffFileStatus(val shortCode: String) {
     ADDED("A"),
     MODIFIED("M"),

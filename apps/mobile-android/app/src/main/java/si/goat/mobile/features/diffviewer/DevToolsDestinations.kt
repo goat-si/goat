@@ -1,10 +1,12 @@
 package si.goat.mobile.features.diffviewer
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.getValue
@@ -13,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.GoatCoreClient
@@ -24,6 +27,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatTerminalTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.sheet
 
@@ -168,49 +172,78 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
         val activeSelection = remember { ReviewCommentSelectionStore.get() }
         var draft by remember { mutableStateOf("") }
         var submitting by remember { mutableStateOf(false) }
-        ReviewAddCommentSheetBody(
-            target = activeSelection?.target,
-            filePathFallback = activeSelection?.filePath,
-            scopeTitleFallback = activeSelection?.scopeTitle ?: "Review",
-            allowGeneralComment = true,
-            commentText = draft,
-            onCommentTextChange = { draft = it },
-            onDismiss = {
-                ReviewCommentSelectionStore.clear()
-                navigator.goBack()
-            },
-            onSubmit = {
-                val trimmed = draft.trim()
-                if (trimmed.isEmpty()) {
-                    navigator.goBack()
-                } else if (!submitting) {
-                    submitting = true
-                    val key = coreClient.threadKey(commentRoute.ref.environmentId, commentRoute.ref.threadId)
-                    val formatted = ReviewCommentFormatter.format(
-                        scopeId = activeSelection?.scopeId ?: "uncommitted",
-                        scopeTitle = activeSelection?.scopeTitle ?: "Review",
-                        filePath = activeSelection?.filePath,
-                        target = activeSelection?.target,
-                        commentBody = trimmed,
-                    )
-                    scope.launch {
-                        val res = coreClient.sendMessage(key, formatted)
-                        submitting = false
-                        if (res is CoreActionResult.Accepted || res is CoreActionResult.QueuedOffline) {
-                            ReviewCommentSelectionStore.clear()
-                            navigator.goBack()
-                        }
-                    }
-                }
-            },
-            showGrabber = false,
+        var errorMessage by remember { mutableStateOf<String?>(null) }
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(GoatTheme.colors.sheet)
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .navigationBarsPadding()
                 .imePadding(),
-        )
+        ) {
+            if (errorMessage != null) {
+                GoatFeedbackBanner(
+                    message = errorMessage.orEmpty(),
+                    isDanger = true,
+                    onDismiss = { errorMessage = null },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+            ReviewAddCommentSheetBody(
+                target = activeSelection?.target,
+                filePathFallback = activeSelection?.filePath,
+                scopeTitleFallback = activeSelection?.scopeTitle ?: "Review",
+                allowGeneralComment = true,
+                commentText = draft,
+                onCommentTextChange = {
+                    draft = it
+                    if (errorMessage != null) errorMessage = null
+                },
+                onDismiss = {
+                    ReviewCommentSelectionStore.clear()
+                    navigator.goBack()
+                },
+                onSubmit = {
+                    val trimmed = draft.trim()
+                    if (trimmed.isEmpty()) {
+                        navigator.goBack()
+                    } else if (!submitting) {
+                        submitting = true
+                        errorMessage = null
+                        val key = coreClient.threadKey(commentRoute.ref.environmentId, commentRoute.ref.threadId)
+                        val formatted = ReviewCommentFormatter.format(
+                            scopeId = activeSelection?.scopeId ?: "uncommitted",
+                            scopeTitle = activeSelection?.scopeTitle ?: "Review",
+                            filePath = activeSelection?.filePath,
+                            target = activeSelection?.target,
+                            commentBody = trimmed,
+                        )
+                        scope.launch {
+                            try {
+                                when (val res = coreClient.sendMessage(key, formatted)) {
+                                    is CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> {
+                                        ReviewCommentSelectionStore.clear()
+                                        navigator.goBack()
+                                    }
+                                    is CoreActionResult.Rejected -> {
+                                        errorMessage = res.message.ifBlank { res.reason ?: "Comment was rejected." }
+                                    }
+                                    is CoreActionResult.Unavailable -> {
+                                        errorMessage = res.reason
+                                    }
+                                }
+                            } catch (ex: Exception) {
+                                errorMessage = ex.message ?: "Failed to submit review comment."
+                            } finally {
+                                submitting = false
+                            }
+                        }
+                    }
+                },
+                showGrabber = false,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 
     register(GoatRouteName.ThreadTerminal) { route ->

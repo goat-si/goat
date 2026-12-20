@@ -16,6 +16,7 @@ import si.goat.mobile.core.FilePreviewResult
 import si.goat.mobile.core.FileSearchMatchItem
 import si.goat.mobile.core.FileTreeEntryItem
 import si.goat.mobile.core.FilesSnapshot
+import si.goat.mobile.core.FleetHubClient
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.GoatLibraryClient
 import si.goat.mobile.core.GoatRemoteMachinesSource
@@ -145,11 +146,19 @@ class FilesBrowserViewModel(
                 .put("name", catalogEnv.label.ifBlank { target })
             return fleet.transportEnvironmentId to machine
         }
-        val remoteHub = (activeClient as? GoatRemoteMachinesSource)?.remoteMachines?.value?.get(target)
-        if (!remoteHub.isNullOrBlank() && remoteHub != target) {
-            val label = activeClient.workspace.value.hosts.firstOrNull { it.id == target }?.name ?: target
-            val machine = JSONObject().put("nodeId", target).put("name", label)
-            return remoteHub to machine
+        val remoteMachinesMap = (activeClient as? GoatRemoteMachinesSource)?.remoteMachines?.value.orEmpty()
+        val peerDisplayName = remoteMachinesMap[target]
+        if (!peerDisplayName.isNullOrBlank()) {
+            val transportHub = (activeClient as? FleetHubClient)?.fleetHubId?.value
+                ?.takeIf { it.isNotBlank() && it != target && it !in remoteMachinesMap }
+                ?: activeClient.workspace.value.hosts
+                    .firstOrNull { it.isActive && it.id != target && it.id !in remoteMachinesMap }?.id
+                ?: activeClient.workspace.value.hosts
+                    .firstOrNull { it.isOnline && it.id != target && it.id !in remoteMachinesMap }?.id
+            val machine = JSONObject()
+                .put("nodeId", target)
+                .put("name", peerDisplayName)
+            return transportHub to machine
         }
         if (!explicitMachineId.isNullOrBlank() && !targetEnv.isNullOrBlank() && explicitMachineId != targetEnv) {
             val label = activeClient.workspace.value.hosts.firstOrNull { it.id == explicitMachineId }?.name
@@ -320,7 +329,21 @@ class FilesBrowserViewModel(
         activeScope.launch {
             val liveRpc = activeClient as? LiveViewHostRpc
             val res = if (liveRpc != null) {
-                listEntriesLive(liveRpc, dirPath)
+                val baseRes = listEntriesLive(liveRpc, dirPath)
+                if (baseRes is CoreValueResult.Success) {
+                    val normalizedBase = LiveGoatCoreClientDevSurfaces.normalizeWorkspaceDirectoryPath(dirPath)
+                    val expandedChildren = expandedDirs.filter { dir ->
+                        dir != normalizedBase && (normalizedBase.isEmpty() || dir.startsWith("$normalizedBase/"))
+                    }
+                    var latest = baseRes
+                    for (childDir in expandedChildren) {
+                        val childRes = listEntriesLive(liveRpc, childDir)
+                        if (childRes is CoreValueResult.Success) latest = childRes
+                    }
+                    latest
+                } else {
+                    baseRes
+                }
             } else {
                 activeClient.invalidateFilePath(threadId, dirPath)
             }

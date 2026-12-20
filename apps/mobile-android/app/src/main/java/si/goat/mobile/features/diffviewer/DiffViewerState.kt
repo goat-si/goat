@@ -1,5 +1,6 @@
 package si.goat.mobile.features.diffviewer
 
+import si.goat.mobile.core.DiffCommitItem
 import si.goat.mobile.core.DiffFileDetail
 import si.goat.mobile.core.DiffFileSummaryItem
 import si.goat.mobile.core.DiffHunkItem
@@ -253,6 +254,7 @@ data class DiffViewerUiState(
     val selectedScope: DiffScope = DiffScope.WORKING_TREE,
     val selectedRunId: String? = null,
     val selectedCommitSha: String? = null,
+    val commits: List<DiffCommitItem> = emptyList(),
     val searchQuery: String = "",
     val reviewFilter: DiffReviewFilter = DiffReviewFilter.ALL,
     val selectedFilePath: String? = null,

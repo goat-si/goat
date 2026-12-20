@@ -16,6 +16,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.FleetHubClient
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.GoatRemoteMachinesSource
 import si.goat.mobile.core.HostScopedThreadId
@@ -110,10 +111,16 @@ class TerminalViewModel(
                 .put("name", catalogEnv.label.ifBlank { target })
             return fleet.transportEnvironmentId to machine
         }
-        val remoteHub = (activeClient as? GoatRemoteMachinesSource)?.remoteMachines?.value?.get(target)
-        if (!remoteHub.isNullOrBlank() && remoteHub != target) {
-            val label = activeClient.workspace.value.hosts.firstOrNull { it.id == target }?.name ?: target
-            return remoteHub to JSONObject().put("nodeId", target).put("name", label)
+        val remoteMachinesMap = (activeClient as? GoatRemoteMachinesSource)?.remoteMachines?.value.orEmpty()
+        val peerDisplayName = remoteMachinesMap[target]
+        if (!peerDisplayName.isNullOrBlank()) {
+            val transportHub = (activeClient as? FleetHubClient)?.fleetHubId?.value
+                ?.takeIf { it.isNotBlank() && it != target && it !in remoteMachinesMap }
+                ?: activeClient.workspace.value.hosts
+                    .firstOrNull { it.isActive && it.id != target && it.id !in remoteMachinesMap }?.id
+                ?: activeClient.workspace.value.hosts
+                    .firstOrNull { it.isOnline && it.id != target && it.id !in remoteMachinesMap }?.id
+            return transportHub to JSONObject().put("nodeId", target).put("name", peerDisplayName)
         }
         return target to null
     }

@@ -26,7 +26,9 @@ import si.goat.mobile.core.DiffFileStatus
 import si.goat.mobile.core.DiffLineItem
 import si.goat.mobile.core.DiffLineKind
 import si.goat.mobile.core.DiffScope
+import si.goat.mobile.core.FleetHubClient
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.GoatRemoteMachinesSource
 import si.goat.mobile.core.HostConnectionSummary
 import si.goat.mobile.core.LiveGoatCoreClientDevParsers
 import si.goat.mobile.core.LiveGoatCoreClientDevSurfaces
@@ -787,6 +789,292 @@ class LiveTF5BDevToolsParityTest {
             val commitParams = recorded.last { it.first == LiveGoatCoreClientDevSurfaces.METHOD_VCS_DIFF }.second
             assertEquals("commit", commitParams.getString("scope"))
             assertEquals(commitTo, commitParams.getString("commitSha"))
+
+            // Regression for C-Gate P1 #4: PR-ref calls must omit `threadId` so Rust host does not reject thread_not_found.
+            assertTrue(viewedCalls.all { !it.second.has("threadId") })
+            val prGetCall = recorded.last { it.first == LiveGoatCoreClientDevSurfaces.METHOD_PR_GET }
+            assertFalse("PR-ref pull_request_get must omit threadId", prGetCall.second.has("threadId"))
+        }
+
+    // -------------------------------------------------------------------------
+    // C-Gate Regression Tests (#1 P0, #2 P1, #3 P1, #7 P2, #8 P2)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun cgate_r1_remoteMachinesDisplayNameNeverUsedAsTransportEnv() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val recordedFiles = mutableListOf<Triple<String?, String, JSONObject>>()
+        val recordedSubs = mutableListOf<Pair<String?, JSONObject?>>()
+        val remoteOnlyClient = object : GoatCoreClient by base,
+            LiveViewHostRpc,
+            GoatRemoteMachinesSource,
+            FleetHubClient,
+            LiveTerminalStreamClient {
+            override val newTaskCatalog: StateFlow<NewTaskCatalog> = MutableStateFlow(NewTaskCatalog.NotAttached)
+            override val remoteMachines: StateFlow<Map<String, String>> =
+                MutableStateFlow(mapOf("peer-linux" to "Linux Box"))
+            override val fleetHubId: StateFlow<String?> = MutableStateFlow("env-hub")
+            override suspend fun setFleetHub(id: String): CoreActionResult = CoreActionResult.Accepted
+            override suspend fun performLiveViewRpc(
+                environmentId: String?,
+                method: String,
+                params: JSONObject,
+                clientRequestId: String?,
+            ): CoreValueResult<String> {
+                recordedFiles += Triple(environmentId, method, JSONObject(params.toString()))
+                return when (method) {
+                    LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_LIST_ENTRIES ->
+                        CoreValueResult.Success("""{"workspaceListing":{"entries":[],"truncated":false}}""")
+                    LiveGoatCoreClientDevSurfaces.METHOD_VCS_DIFF ->
+                        CoreValueResult.Success("""{"diff":{"from":"$commitFrom","to":"$commitTo","files":[]}}""")
+                    else -> CoreValueResult.Success("{}")
+                }
+            }
+
+            override fun subscribeLiveViewTopicWithId(
+                scopeId: String,
+                environmentId: String?,
+                topic: String,
+                params: JSONObject?,
+            ): String {
+                recordedSubs += environmentId to params?.let { JSONObject(it.toString()) }
+                return "sub-remote-1"
+            }
+
+            override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
+
+            override suspend fun loadTerminalSnapshot(threadId: String?): CoreValueResult<TerminalSnapshot> =
+                CoreValueResult.Success(
+                    TerminalSnapshot(
+                        revision = 1L,
+                        activeSessionId = "term-remote",
+                        sessions = listOf(
+                            TerminalSessionItem(
+                                sessionId = "term-remote",
+                                environmentId = "peer-linux",
+                                threadId = "thr-remote",
+                                cwd = "/srv/repo",
+                                status = TerminalStatus.RUNNING,
+                                metadata = TerminalMetadata(title = "Shell", scrollbackLines = 0),
+                            ),
+                        ),
+                    ),
+                )
+
+            override fun observeTerminalSession(sessionId: String): StateFlow<TerminalSessionItem?> =
+                MutableStateFlow(null)
+
+            override suspend fun resizeTerminalSession(
+                sessionId: String,
+                cols: Int,
+                rows: Int,
+                threadId: String?,
+            ): CoreValueResult<TerminalDimensions> = CoreValueResult.Success(TerminalDimensions(cols, rows))
+        }
+
+        // FilesBrowserViewModel routes to hub "env-hub" (NOT display name "Linux Box") with machine.name="Linux Box".
+        val filesVm = FilesBrowserViewModel(
+            threadId = "peer-linux::thr-remote",
+            coreClient = remoteOnlyClient,
+            scope = backgroundScope,
+            environmentId = "peer-linux",
+            explicitCwd = "/srv/repo",
+        )
+        filesVm.load()
+        val filesCall = recordedFiles.first { it.second == LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_LIST_ENTRIES }
+        assertEquals("env-hub", filesCall.first)
+        assertEquals("peer-linux", filesCall.third.getJSONObject("machine").getString("nodeId"))
+        assertEquals("Linux Box", filesCall.third.getJSONObject("machine").getString("name"))
+
+        // DiffViewerViewModel routes to hub "env-hub" (NOT "Linux Box").
+        val diffVm = DiffViewerViewModel(
+            threadId = "peer-linux::thr-remote",
+            coreClient = remoteOnlyClient,
+            scope = backgroundScope,
+            environmentId = "peer-linux",
+        )
+        diffVm.load()
+        val diffCall = recordedFiles.first { it.second == LiveGoatCoreClientDevSurfaces.METHOD_VCS_DIFF }
+        assertEquals("env-hub", diffCall.first)
+        assertEquals("peer-linux", diffCall.third.getJSONObject("machine").getString("nodeId"))
+        assertEquals("Linux Box", diffCall.third.getJSONObject("machine").getString("name"))
+
+        // TerminalViewModel routes subscription to hub "env-hub" (NOT "Linux Box").
+        val termVm = TerminalViewModel(
+            threadId = "peer-linux::thr-remote",
+            coreClient = remoteOnlyClient,
+            scope = backgroundScope,
+            environmentId = "peer-linux",
+        )
+        termVm.load()
+        assertEquals("env-hub", recordedSubs.single().first)
+        assertEquals("peer-linux", recordedSubs.single().second!!.getJSONObject("machine").getString("nodeId"))
+        assertEquals("Linux Box", recordedSubs.single().second!!.getJSONObject("machine").getString("name"))
+    }
+
+    @Test
+    fun cgate_r1_commitScopeFetchesVcsCommitsBeforeVcsDiffAndHandlesEmptyCommits() =
+        runTest(UnconfinedTestDispatcher()) {
+            val recorded = mutableListOf<Pair<String, JSONObject>>()
+            var emptyCommits = false
+            val base = PreviewGoatCoreClient()
+            val liveClient = object : GoatCoreClient by base, LiveViewHostRpc {
+                override suspend fun performLiveViewRpc(
+                    environmentId: String?,
+                    method: String,
+                    params: JSONObject,
+                    clientRequestId: String?,
+                ): CoreValueResult<String> {
+                    recorded += method to JSONObject(params.toString())
+                    return when (method) {
+                        LiveGoatCoreClientDevSurfaces.METHOD_VCS_COMMITS -> {
+                            val arr = JSONArray()
+                            if (!emptyCommits) {
+                                arr.put(
+                                    JSONObject()
+                                        .put("sha", commitTo)
+                                        .put("subject", "feat: commit diff")
+                                        .put("author", "dev")
+                                        .put("committedAt", "2026-12-20T00:00:00Z")
+                                        .put("parents", JSONArray()),
+                                )
+                            }
+                            CoreValueResult.Success(
+                                JSONObject().put("list", JSONObject().put("commits", arr).put("truncated", false)).toString(),
+                            )
+                        }
+                        LiveGoatCoreClientDevSurfaces.METHOD_VCS_DIFF -> {
+                            assertTrue(
+                                "commit scope MUST always carry a valid commitSha",
+                                params.optString("scope") != "commit" ||
+                                    LiveGoatCoreClientDevSurfaces.isValidCommitSha(params.optString("commitSha")),
+                            )
+                            CoreValueResult.Success(
+                                JSONObject().put(
+                                    "diff",
+                                    JSONObject()
+                                        .put("from", commitFrom)
+                                        .put("to", commitTo)
+                                        .put(
+                                            "files",
+                                            JSONArray().put(
+                                                JSONObject()
+                                                    .put("path", "assets/logo.png")
+                                                    .put("changeType", "change")
+                                                    .put("binary", true),
+                                            ),
+                                        ),
+                                ).toString(),
+                            )
+                        }
+                        LiveGoatCoreClientDevSurfaces.METHOD_VCS_DIFF_FILE_CONTENTS ->
+                            CoreValueResult.Failure("Binary file must not invoke vcs_diff_file_contents!")
+                        else -> CoreValueResult.Success("{}")
+                    }
+                }
+
+                override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
+            }
+
+            val vm = DiffViewerViewModel(
+                threadId = "env-1::thr-1",
+                initialScope = DiffScope.COMMIT,
+                coreClient = liveClient,
+                scope = backgroundScope,
+                environmentId = "env-1",
+            )
+            vm.load()
+
+            // Verified: vcs_commits fetched first -> commitSha passed to vcs_diff -> binary file short-circuited!
+            assertEquals(1, vm.uiState.value.commits.size)
+            assertEquals(commitTo, vm.uiState.value.selectedCommitSha)
+            assertTrue(recorded.any { it.first == LiveGoatCoreClientDevSurfaces.METHOD_VCS_COMMITS })
+            val diffCall = recorded.first { it.first == LiveGoatCoreClientDevSurfaces.METHOD_VCS_DIFF }
+            assertEquals("commit", diffCall.second.getString("scope"))
+            assertEquals(commitTo, diffCall.second.getString("commitSha"))
+            assertTrue(vm.uiState.value.fileState is DiffFileLoadState.Loaded)
+            assertTrue(vm.uiState.value.selectedFileDetail!!.summary.isBinary)
+            assertFalse(recorded.any { it.first == LiveGoatCoreClientDevSurfaces.METHOD_VCS_DIFF_FILE_CONTENTS })
+
+            // Empty commit list: must NOT send invalid commit-scope vcs_diff without commitSha!
+            recorded.clear()
+            emptyCommits = true
+            val emptyVm = DiffViewerViewModel(
+                threadId = "env-1::thr-1",
+                initialScope = DiffScope.COMMIT,
+                coreClient = liveClient,
+                scope = backgroundScope,
+                environmentId = "env-1",
+            )
+            emptyVm.load()
+            assertTrue(emptyVm.uiState.value.snapshotState is DiffViewerLoadState.Loaded)
+            assertTrue(emptyVm.uiState.value.snapshot!!.files.isEmpty())
+            assertFalse(recorded.any { it.first == LiveGoatCoreClientDevSurfaces.METHOD_VCS_DIFF })
+        }
+
+    @Test
+    fun cgate_r1_devSurfacesReconnectDoesNotDoubleSubscribeAndEucKrTextPreviewWorks() =
+        runTest(UnconfinedTestDispatcher()) {
+            // Regression for C-Gate P1 #2: reconnectTerminalSession must NOT auto-subscribe (avoids double-sub).
+            var devSurfacesSubscribeCount = 0
+            val unsubscribed = mutableListOf<String>()
+            val termState = LiveTerminalFrameState { 1_000L }
+            termState.seedSession(
+                "env-1",
+                TerminalSessionItem(
+                    sessionId = "term-old",
+                    environmentId = "env-1",
+                    threadId = "thr-1",
+                    cwd = "/repo",
+                    status = TerminalStatus.EXITED,
+                    metadata = TerminalMetadata(title = "Shell", scrollbackLines = 0),
+                ),
+            )
+            val surfaces = LiveGoatCoreClientDevSurfaces(
+                performRpc = { _, method, _, _ ->
+                    if (method == LiveGoatCoreClientDevSurfaces.METHOD_TERMINAL_RESTART) {
+                        CoreValueResult.Success(
+                            """{"terminal":{"terminalId":"term-new-2","threadId":"thr-1","cwd":"/repo","title":"Shell","status":"running"}}""",
+                        )
+                    } else {
+                        CoreValueResult.Success("{}")
+                    }
+                },
+                subscribeTopic = { _, _, _, _ ->
+                    devSurfacesSubscribeCount += 1
+                    true
+                },
+                sendFireAndForget = { _, _ -> true },
+                terminalState = termState,
+                subscribeTopicWithId = { _, _, _, _ ->
+                    devSurfacesSubscribeCount += 1
+                    "sub-old"
+                },
+                unsubscribeTopic = { _, subId -> unsubscribed += subId },
+            )
+
+            assertTrue(surfaces.selectTerminalSession("term-old") is CoreValueResult.Success)
+            assertEquals(1, devSurfacesSubscribeCount)
+            val restarted = surfaces.reconnectTerminalSession("term-old")
+            assertTrue(restarted is CoreValueResult.Success)
+            assertEquals("term-new-2", (restarted as CoreValueResult.Success).value.sessionId)
+            assertEquals("Old subscription must be released on restart", listOf("sub-old"), unsubscribed)
+            assertEquals("reconnectTerminalSession must not auto-subscribe and duplicate TerminalViewModel", 1, devSurfacesSubscribeCount)
+
+            // Regression for C-Gate P2 #7: host-decoded EUC-KR/CP949 text with encoding="unsupported" renders cleanly.
+            val eucKrJson = JSONObject().put(
+                "workspaceFile",
+                JSONObject()
+                    .put("relativePath", "notes/korean.txt")
+                    .put("contents", "안녕하세요\n두 번째 줄")
+                    .put("byteLength", 28)
+                    .put("truncated", false)
+                    .put("textFormat", JSONObject().put("encoding", "unsupported")),
+            ).toString()
+            val preview = LiveGoatCoreClientDevParsers.parseFilePreview(eucKrJson, "notes/korean.txt", 1, 200)
+            assertFalse("Host-decoded EUC-KR text must not be blocked as binary", preview.isBinaryBlocked)
+            assertNotNull(preview.slice)
+            assertEquals(listOf("안녕하세요", "두 번째 줄"), preview.slice!!.lines.map { it.text })
         }
 
     // -------------------------------------------------------------------------

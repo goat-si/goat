@@ -7,6 +7,28 @@ import org.json.JSONObject
  */
 internal object LiveGoatCoreClientDevParsers {
 
+    fun parseVcsCommits(rawJson: String): List<DiffCommitItem> {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val listObj = root.optJSONObject("list") ?: root
+        val arr = listObj.optJSONArray("commits") ?: return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val c = arr.optJSONObject(i) ?: continue
+                val sha = c.optNonNullString("sha").trim()
+                if (sha.isEmpty()) continue
+                add(
+                    DiffCommitItem(
+                        sha = sha,
+                        shortSha = sha.take(7),
+                        subject = c.optNonNullString("subject").trim(),
+                        author = c.optNonNullString("author").trim().ifEmpty { null },
+                        committedAt = c.optNonNullString("committedAt").trim().ifEmpty { null },
+                    ),
+                )
+            }
+        }
+    }
+
     fun parseDiffSnapshot(
         rawJson: String,
         scope: DiffScope,
@@ -443,8 +465,16 @@ internal object LiveGoatCoreClientDevParsers {
         } else {
             fileObj.optNonNullString("content")
         }
+        val totalBytes = when {
+            fileObj.has("byteLength") && !fileObj.isNull("byteLength") -> fileObj.optLong("byteLength")
+            fileObj.has("totalBytes") && !fileObj.isNull("totalBytes") -> fileObj.optLong("totalBytes")
+            else -> content.toByteArray(Charsets.UTF_8).size.toLong()
+        }
         val encoding = fileObj.optJSONObject("textFormat")?.optNonNullString("encoding").orEmpty()
-        val isBinary = fileObj.optBoolean("isBinary", false) || encoding.equals("unsupported", ignoreCase = true)
+        // Host-decoded non-UTF-8 text (e.g. EUC-KR/CP949) returns encoding="unsupported" with valid
+        // UTF-8 `contents`; only treat as binary when explicitly flagged or empty with non-zero bytes.
+        val isBinary = fileObj.optBoolean("isBinary", false) ||
+            (encoding.equals("unsupported", ignoreCase = true) && content.isEmpty() && totalBytes > 0L)
         val allLines = if (isBinary || content.isEmpty()) emptyList() else content.lines()
         val reportedTotalLines = if (fileObj.has("totalLines") && !fileObj.isNull("totalLines")) {
             fileObj.optInt("totalLines", allLines.size)
@@ -462,11 +492,6 @@ internal object LiveGoatCoreClientDevParsers {
             allLines.subList(clampedStart - 1, actualEnd).mapIndexed { idx, line ->
                 FileLineItem(clampedStart + idx, line)
             }
-        }
-        val totalBytes = when {
-            fileObj.has("byteLength") && !fileObj.isNull("byteLength") -> fileObj.optLong("byteLength")
-            fileObj.has("totalBytes") && !fileObj.isNull("totalBytes") -> fileObj.optLong("totalBytes")
-            else -> content.toByteArray(Charsets.UTF_8).size.toLong()
         }
         val truncated = fileObj.optBoolean("truncated", false)
         val exceeds = totalBytes > 262_144L
