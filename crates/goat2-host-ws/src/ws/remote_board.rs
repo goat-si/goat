@@ -486,6 +486,10 @@ fn compat_v1_frame(text: String) -> Result<String, &'static str> {
             goat2_contracts::BoardWsAction::Channel { .. } => {
                 return Err("Update the remote machine to use board channels");
             }
+            goat2_contracts::BoardWsAction::Status { .. }
+            | goat2_contracts::BoardWsAction::Wake { .. } => {
+                return Err("Update the remote machine to use board status/wake");
+            }
             goat2_contracts::BoardWsAction::Read { input } => {
                 if input.seqs.len() == 1
                     && input.seqs[0] > 0
@@ -602,6 +606,8 @@ mod tests {
             json!({"type":"board_action","reqId":"l","clientRequestId":"l","action":{"action":"join_thread","boardId":"brd_1","threadId":"thr_2","alias":"dev"}}),
             json!({"type":"board_action","reqId":"m","clientRequestId":"m","action":{"action":"plan_update","input":{"boardId":"brd_1","expectedRevision":0,"outcomes":[{"id":"o1","text":"ship","channel":"release"}]}}}),
             json!({"type":"board_action","reqId":"n","clientRequestId":"n","action":{"action":"plan_update","input":{"boardId":"brd_1","expectedRevision":0,"outcomes":[{"id":"o1","text":"ship","members":["bmb_1"]}]}}}),
+            json!({"type":"board_action","reqId":"o","clientRequestId":"o","action":{"action":"status","boardId":"brd_1"}}),
+            json!({"type":"board_action","reqId":"p","clientRequestId":"p","action":{"action":"wake","input":{"boardId":"brd_1","urgent":true}}}),
         ];
         for frame in v2_only {
             assert!(

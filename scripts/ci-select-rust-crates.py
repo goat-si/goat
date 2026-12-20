@@ -34,7 +34,7 @@ ZERO_SHA = "0" * 40
 # embed them via `include_str!`. apps/mobile/modules/goat-pen-rs is a workspace member
 # (the mobile Rust bridge, goat2-pen-rs), so it is not Rust-free.
 RUST_FREE_RE = re.compile(
-    r"^(apps/web/|apps/mobile/(?!modules/goat-pen-rs/)|apps/desktop/src/|packages/(?:contracts|shared|client-runtime|pen-protocol)/|packages/goat2-client/|docs/|assets/|LICENSES/|"
+    r"^(apps/web/|apps/mobile/(?!modules/goat-pen-rs/)|apps/mobile-ios/|apps/mobile-android/|apps/desktop/src/|packages/(?:contracts|shared|client-runtime|pen-protocol)/|packages/goat2-client/|docs/|assets/|LICENSES/|"
     r"\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)"
 )
 

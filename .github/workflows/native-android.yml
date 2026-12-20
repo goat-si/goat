@@ -9,7 +9,8 @@ name: Native Android
 # read-only token and no secrets, and no pull request text reaches a shell. Drafts skip until ready_for_review or a
 # ci:run/ci:full label, like the ci.yml fast checks; no other label event runs or cancels a build.
 # Hosted ubuntu-latest only, never lidge. Caches (the repository shares one 10 GB Actions cache budget): pull requests
-# only restore; a push to goat2 that changes the app saves one warm Gradle and one Robolectric entry for them.
+# only restore; a push to goat2 runs only when the Gradle/Robolectric cache-key files (or this workflow) change, saving
+# one warm Gradle and one Robolectric entry without re-running the full build after normal Kotlin/res PR merges.
 
 on:
   pull_request:
@@ -20,7 +21,9 @@ on:
   push:
     branches: [goat2]
     paths:
-      - 'apps/mobile-android/**'
+      - 'apps/mobile-android/**/*.gradle.kts'
+      - 'apps/mobile-android/gradle/libs.versions.toml'
+      - 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties'
       - '.github/workflows/native-android.yml'
   workflow_dispatch:
 

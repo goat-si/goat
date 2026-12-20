@@ -152,6 +152,9 @@ class CiSelectRustCratesTests(unittest.TestCase):
                 ".github/PULL_REQUEST_TEMPLATE.md",
                 "apps/web/src/App.tsx",
                 "apps/mobile/src/App.tsx",
+                "apps/mobile-ios/Sources/App/GoatAppBootstrap.swift",
+                "apps/mobile-android/app/src/main/java/si/goat/mobile/MainActivity.kt",
+                "apps/mobile-android/gradle/libs.versions.toml",
                 "apps/desktop/src/main.ts",
                 "packages/contracts/src/index.ts",
                 "packages/shared/src/index.ts",
@@ -185,6 +188,120 @@ class CiSelectRustCratesTests(unittest.TestCase):
         )
         self.assertEqual(manifest["touched"], ["goat2-pen-rs"])
         self.assertTrue(manifest["rust_deps_changed"])
+
+    def test_mixed_native_mobile_and_leaf_rust_crate_stays_scoped(self) -> None:
+        proc = self.run_cached(
+            "--changed-stdin",
+            stdin_text=(
+                "apps/mobile-ios/Sources/Features/Bots/BotsTabView.swift\n"
+                "apps/mobile-android/app/src/main/java/si/goat/mobile/MainActivity.kt\n"
+                "crates/goat2-host-ws/src/ws/push_fold.rs\n"
+            ),
+        )
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["rust"])
+        self.assertEqual(data["mode"], "scoped")
+        self.assertEqual(data["touched"], ["goat2-host-ws"])
+        self.assertNotIn("unmapped", data["reason"])
+
+    def test_ci_yml_changes_job_classifies_native_mobile_paths(self) -> None:
+        ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        # Extract the exact bash classifier block from the `changes` job so workflow drift fails this test.
+        start = ci_text.index("          docs_only_re='")
+        end = ci_text.index("          if [ \"$HAS_CI_RUST_FULL\" = \"true\" ]; then", start)
+        classifier_block = "\n".join(line[10:] for line in ci_text[start:end].splitlines())
+        script = (
+            "set -euo pipefail\n"
+            "diff_files=\"$(cat)\"\n"
+            + classifier_block
+            + "\nprintf 'ts=%s rust=%s rust_deps=%s mobile=%s\\n' \"$need_ts\" \"$need_rust\" \"$rust_deps_changed\" \"$mobile_changed\"\n"
+        )
+
+        def classify(*paths: str) -> dict[str, str]:
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                input="\n".join(paths) + "\n",
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            return dict(tok.split("=", 1) for tok in proc.stdout.strip().split())
+
+        cases = [
+            # Pure Native iOS PR: skips both Fast TS and Fast Rust/Windows Rust.
+            (
+                ("apps/mobile-ios/Sources/App/GoatAppBootstrap.swift", "apps/mobile-ios/project.yml", "apps/mobile-ios/Resources/Assets.xcassets/Contents.json"),
+                {"ts": "false", "rust": "false", "rust_deps": "false", "mobile": "false"},
+            ),
+            # Pure Native Android PR: skips both Fast TS and Fast Rust/Windows Rust.
+            (
+                ("apps/mobile-android/app/src/main/java/si/goat/mobile/MainActivity.kt", "apps/mobile-android/app/build.gradle.kts", "apps/mobile-android/gradle/libs.versions.toml"),
+                {"ts": "false", "rust": "false", "rust_deps": "false", "mobile": "false"},
+            ),
+            # Native Android JS asset (oxlint/ratchets inspect .js under apps/): keeps Fast TS on, skips Rust.
+            (
+                ("apps/mobile-android/app/src/main/assets/live_visual/chart_runtime.js",),
+                {"ts": "true", "rust": "false", "rust_deps": "false", "mobile": "false"},
+            ),
+            # Native mobile .sql or package.json: keeps Fast TS on, skips Rust.
+            (
+                ("apps/mobile-ios/schema.sql",),
+                {"ts": "true", "rust": "false", "rust_deps": "false", "mobile": "false"},
+            ),
+            (
+                ("apps/mobile-android/package.json",),
+                {"ts": "true", "rust": "false", "rust_deps": "false", "mobile": "false"},
+            ),
+            # Non-package.json JSON asset under native mobile still skips Fast TS.
+            (
+                ("apps/mobile-android/app/src/main/assets/my_package.json",),
+                {"ts": "false", "rust": "false", "rust_deps": "false", "mobile": "false"},
+            ),
+            # React Native apps/mobile/ still triggers Fast TS and mobile_changed, skips Rust.
+            (
+                ("apps/mobile/src/App.tsx",),
+                {"ts": "true", "rust": "false", "rust_deps": "false", "mobile": "true"},
+            ),
+            # React Native Rust bridge triggers both Fast TS and Fast Rust.
+            (
+                ("apps/mobile/modules/goat-pen-rs/src/lib.rs",),
+                {"ts": "true", "rust": "true", "rust_deps": "false", "mobile": "true"},
+            ),
+            # Mixed native mobile + web triggers Fast TS only.
+            (
+                ("apps/mobile-ios/Sources/App/GoatAppBootstrap.swift", "apps/web/src/App.tsx"),
+                {"ts": "true", "rust": "false", "rust_deps": "false", "mobile": "false"},
+            ),
+            # Mixed native mobile + Rust triggers both Fast TS (ratchets scan Rust) and Fast Rust.
+            (
+                ("apps/mobile-android/app/src/main/java/si/goat/mobile/MainActivity.kt", "crates/goat2-host-ws/src/lib.rs"),
+                {"ts": "true", "rust": "true", "rust_deps": "false", "mobile": "false"},
+            ),
+        ]
+        for paths, expected in cases:
+            with self.subTest(paths=paths):
+                self.assertEqual(classify(*paths), expected)
+
+    def test_native_android_push_paths_match_cache_key_files(self) -> None:
+        wf = (REPO_ROOT / ".github" / "workflows" / "native-android.yml").read_text(encoding="utf-8")
+        pr_section = wf.split("\n  pull_request:\n", 1)[1].split("\n  push:\n", 1)[0]
+        push_section = wf.split("\n  push:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0]
+        pr_paths = re.findall(r"^\s*-\s+'([^']+)'\s*$", pr_section, re.MULTILINE)
+        push_paths = re.findall(r"^\s*-\s+'([^']+)'\s*$", push_section, re.MULTILINE)
+        self.assertEqual(pr_paths, ["apps/mobile-android/**", ".github/workflows/native-android.yml"])
+        self.assertEqual(
+            push_paths,
+            [
+                "apps/mobile-android/**/*.gradle.kts",
+                "apps/mobile-android/gradle/libs.versions.toml",
+                "apps/mobile-android/gradle/wrapper/gradle-wrapper.properties",
+                ".github/workflows/native-android.yml",
+            ],
+        )
+        # Every cache-key hashFiles(...) argument in the workflow must appear in push_paths.
+        for call in re.findall(r"hashFiles\(([^)]+)\)", wf):
+            for arg in re.findall(r"'([^']+)'", call):
+                self.assertIn(arg, push_paths)
 
     def test_nested_crate_readme_is_not_treated_as_docs_only(self) -> None:
         # crates/goat2-parity/tests/compare.rs uses include_str!("../README.md")

@@ -64,17 +64,28 @@ impl BoardEffectiveWakePolicy {
         }
     }
     /// Whether a post naming the owner in `to` (or a broadcast) is queued to wake it: always,
-    /// except a routine one on a `board_only` board, which the owner reads from the board. The
-    /// emergency fast path ([fast_path]) still wakes it.
+    /// except a routine one on a `board_only` board, which the owner reads from the board.
+    /// Escalations (`emergency`, `blocked`, `urgent: true`) and direct owner doorbells (`ask`,
+    /// `done`) still wake it (non-fast-path wakes queue as follow-ups without interrupting a
+    /// working owner).
     pub fn queues_addressed_owner(&self, event: &BoardEvent) -> bool {
-        *self != Self::BoardOnly || fast_path(event)
+        *self != Self::BoardOnly
+            || fast_path(event)
+            || event.kind == BoardEventKind::Blocked
+            || event.urgent
+            || matches!(event.kind, BoardEventKind::Ask | BoardEventKind::Done)
     }
     pub fn wakes_owner(&self, event: &BoardEvent, owner_member: &BoardMemberId) -> bool {
-        let addressed = event.broadcast || event.to.contains(owner_member);
+        let direct_owner = event.to.contains(owner_member);
+        let addressed = event.broadcast || direct_owner;
         let emergency = event.kind == BoardEventKind::Emergency;
         let escalation = emergency || event.kind == BoardEventKind::Blocked || event.urgent;
         match self {
-            Self::BoardOnly => emergency,
+            Self::BoardOnly => {
+                escalation
+                    || (direct_owner
+                        && matches!(event.kind, BoardEventKind::Ask | BoardEventKind::Done))
+            }
             Self::EscalationOnly => escalation || (addressed && event.kind == BoardEventKind::Ask),
             Self::Always => escalation || addressed,
         }
@@ -255,6 +266,9 @@ pub enum WakeConfirm {
     Waiter(BoardWaiterView),
     /// No match before the deadline. Close only after the timeout input was accepted.
     Timeout(BoardWaiterView),
+    /// Host-generated doorbell (0-token stall monitor or explicit operator CLI wake); no store
+    /// receipt or waiter to close.
+    Doorbell,
 }
 
 /// One wake the host owes a thread for a board.
@@ -334,6 +348,58 @@ impl BoardWake {
             ),
             confirm: WakeConfirm::Timeout(waiter.clone()),
             ..Self::waiter(board, waiter, thread, None)
+        }
+    }
+
+    /// Host-native 0-token stall monitor alert citing `#seq` (ID/seq-only notice boundary; joins
+    /// existing queued delivery wakes for the same board via [wake_joins]).
+    pub fn stall_alert(
+        board_id: &BoardId,
+        thread: &ThreadId,
+        event_seq: u64,
+        reason: &str,
+        signature: &str,
+        alert_ordinal: u32,
+        event: Option<&BoardEventId>,
+    ) -> Self {
+        let sig_hash = format!("{:x}", Sha256::digest(signature.as_bytes()));
+        let short_sig = &sig_hash[..sig_hash.len().min(16)];
+        Self {
+            board_id: board_id.clone(),
+            thread: thread.clone(),
+            request_id: format!(
+                "{BOARD_WAKE_REQUEST_PREFIX}{board_id}:stall:{short_sig}:{alert_ordinal}"
+            ),
+            text: format!(
+                "{BOARD_WAKE_TEXT_PREFIX}{DELIVERY_TEXT}{board_id} stall alert (#{event_seq}): {reason}. Read it with board.read."
+            ),
+            urgent: false,
+            confirm: WakeConfirm::Doorbell,
+            event: event.cloned(),
+            also: Vec::new(),
+        }
+    }
+
+    /// Explicit operator/CLI wake doorbell (ID/seq-only notice boundary; joins queued board wakes).
+    pub fn operator_wake(
+        board_id: &BoardId,
+        thread: &ThreadId,
+        member_id: &BoardMemberId,
+        high_water: u64,
+        urgent: bool,
+        req_token: &str,
+    ) -> Self {
+        Self {
+            board_id: board_id.clone(),
+            thread: thread.clone(),
+            request_id: format!("{BOARD_WAKE_REQUEST_PREFIX}{board_id}:op:{req_token}:{member_id}"),
+            text: format!(
+                "{BOARD_WAKE_TEXT_PREFIX}{DELIVERY_TEXT}{board_id} operator wake requested (seq #{high_water}). Read it with board.read."
+            ),
+            urgent,
+            confirm: WakeConfirm::Doorbell,
+            event: None,
+            also: Vec::new(),
         }
     }
 
