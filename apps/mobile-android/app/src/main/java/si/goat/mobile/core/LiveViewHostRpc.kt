@@ -1,5 +1,7 @@
 package si.goat.mobile.core
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import org.json.JSONObject
 
 /**
@@ -8,6 +10,7 @@ import org.json.JSONObject
  * to dispatch canonical `live_view_*`, `device_settings`, and `subscribe_preview_frames` frames.
  */
 internal interface LiveViewHostRpc {
+    val liveViewDispatcher: CoroutineDispatcher get() = Dispatchers.IO
     suspend fun performLiveViewRpc(
         environmentId: String?,
         method: String,
@@ -26,4 +29,14 @@ internal interface LiveViewHostRpc {
         environmentId: String?,
         subId: String,
     )
+
+    fun registerPreviewFrameListener(
+        subId: String,
+        listener: (JSONObject) -> Unit,
+    ): AutoCloseable = AutoCloseable {}
+
+    fun registerLiveViewControlListener(
+        threadId: String,
+        listener: (JSONObject) -> Unit,
+    ): AutoCloseable = AutoCloseable {}
 }

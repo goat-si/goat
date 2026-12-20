@@ -110,8 +110,8 @@ private fun appendInline(
         }
         if (c == '`') {
             val ticks = text.countRun(i, '`')
-            val close = text.indexOf("`".repeat(ticks), i + ticks)
-            if (close > 0) {
+            val close = findClosingBackticks(text, i + ticks, ticks)
+            if (close >= 0) {
                 flush()
                 val code = text.substring(i + ticks, close).let { if (it.startsWith(' ') && it.endsWith(' ') && it.isNotBlank()) it.substring(1, it.length - 1) else it }
                 builder.pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = colors.code, background = colors.codeBackground))
@@ -120,6 +120,9 @@ private fun appendInline(
                 i = close + ticks
                 continue
             }
+            plain.append(text, i, i + ticks)
+            i += ticks
+            continue
         }
         if (c == '[') {
             val link = matchLink(text, i)
@@ -218,23 +221,50 @@ private fun String.countRun(start: Int, char: Char): Int {
     return n
 }
 
+private fun findClosingBackticks(text: String, startAfterOpen: Int, ticks: Int): Int {
+    var i = startAfterOpen
+    while (i < text.length) {
+        if (text[i] == '`') {
+            val run = text.countRun(i, '`')
+            if (run == ticks) return i
+            i += run
+        } else {
+            i++
+        }
+    }
+    return -1
+}
+
 private fun wordBoundaryBefore(text: String, index: Int): Boolean = index == 0 || !text[index - 1].isLetterOrDigit()
 
 private fun findClose(text: String, from: Int, delimiter: String): Int {
+    val single = delimiter.length == 1
     var index = from
-    while (true) {
-        val found = text.indexOf(delimiter, index)
-        if (found < 0) return -1
-        val single = delimiter.length == 1
-        val doubled = single && (text.getOrNull(found + 1) == delimiter[0] || text.getOrNull(found - 1) == delimiter[0])
-        if (!text[found - 1].isWhitespace() && !doubled &&
-            (delimiter[0] != '_' || found + delimiter.length >= text.length || !text[found + delimiter.length].isLetterOrDigit())
-        ) {
-            return found
+    while (index < text.length) {
+        val ch = text[index]
+        if (ch == '\\' && index + 1 < text.length && text[index + 1] in ESCAPABLE) {
+            index += 2
+            continue
         }
-        index = found + delimiter.length
-        if (index >= text.length) return -1
+        if (ch == '`') {
+            val ticks = text.countRun(index, '`')
+            val close = findClosingBackticks(text, index + ticks, ticks)
+            index = if (close >= 0) close + ticks else index + ticks
+            continue
+        }
+        if (text.startsWith(delimiter, index)) {
+            val doubled = single && (text.getOrNull(index + 1) == delimiter[0] || text.getOrNull(index - 1) == delimiter[0])
+            if (index > from && !text[index - 1].isWhitespace() && !doubled &&
+                (delimiter[0] != '_' || index + delimiter.length >= text.length || !text[index + delimiter.length].isLetterOrDigit())
+            ) {
+                return index
+            }
+            index += delimiter.length
+            continue
+        }
+        index++
     }
+    return -1
 }
 
 private data class LinkMatch(val label: String, val href: String, val end: Int)
@@ -245,6 +275,11 @@ private fun matchLink(text: String, start: Int): LinkMatch? {
     while (index < text.length) {
         when (text[index]) {
             '\\' -> index++
+            '`' -> {
+                val ticks = text.countRun(index, '`')
+                val close = findClosingBackticks(text, index + ticks, ticks)
+                index = if (close >= 0) close + ticks - 1 else index + ticks - 1
+            }
             '[' -> depth++
             ']' -> {
                 depth--

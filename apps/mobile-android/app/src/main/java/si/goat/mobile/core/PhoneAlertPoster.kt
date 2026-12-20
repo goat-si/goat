@@ -13,9 +13,26 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
+import java.security.MessageDigest
 import org.json.JSONObject
 import si.goat.mobile.MainActivity
 import si.goat.mobile.R
+
+/** Deterministic, non-zero per-notification requestCode preventing Android PendingIntent collisions. */
+internal fun notificationPendingIntentRequestCode(
+    key: String,
+    threadId: String?,
+    requestId: String?,
+): Int {
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest("$key\u0000${threadId.orEmpty()}\u0000${requestId.orEmpty()}".toByteArray(Charsets.UTF_8))
+    val raw = ((digest[0].toInt() and 0xFF) shl 24) or
+        ((digest[1].toInt() and 0xFF) shl 16) or
+        ((digest[2].toInt() and 0xFF) shl 8) or
+        (digest[3].toInt() and 0xFF)
+    val positive = raw and 0x7FFF_FFFF
+    return if (positive == 0) 1 else positive
+}
 
 /** Local delivery for host-admitted alerts. Only opaque identifiers go into the explicit tap intent. */
 internal class PhoneAlertPoster(
@@ -118,7 +135,8 @@ internal class PhoneAlertPoster(
             intent.putExtra("taskId", frame.id("taskId"))
             intent.putExtra("generation", frame.optLong("generation"))
         }
-        val tap = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val requestCode = notificationPendingIntentRequestCode(key, thread, request)
+        val tap = PendingIntent.getActivity(context, requestCode, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         fun builder(): Notification.Builder {
             val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel) else Notification.Builder(context)
             return b.setSmallIcon(R.drawable.ic_goat_bots).setContentTitle("GOAT").setContentText(generic)

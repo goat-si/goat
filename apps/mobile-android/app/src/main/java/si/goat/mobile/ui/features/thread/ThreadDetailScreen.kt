@@ -49,6 +49,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.features.agentawareness.CapsuleStopAction
+import si.goat.mobile.features.agentawareness.CapsuleStopKind
 import si.goat.mobile.features.agentawareness.SubagentFloatingCapsule
 import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
@@ -198,7 +200,7 @@ fun ThreadDetailScreen(
             val chips = visiblePreviewChips(wave11f)
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 ThreadFeedList(
-                    hasFloatingChips = false,
+                    hasFloatingChips = chips.isNotEmpty() || state.subagentPill != null || showJumpToBottom,
                     rows = feed.rows,
                     presentation = feed.presentation,
                     listState = listState,
@@ -229,7 +231,16 @@ fun ThreadDetailScreen(
                             SubagentFloatingCapsule(
                                 pill = state.subagentPill,
                                 statusLabel = null,
-                                stopAction = null,
+                                stopAction = if (state.isStreaming && feed.canOperateThread) {
+                                    CapsuleStopAction(
+                                        kind = CapsuleStopKind.BACKGROUND_STOP,
+                                        label = "Stop",
+                                        accessibilityLabel = "Stop active run",
+                                        enabled = true,
+                                    )
+                                } else {
+                                    null
+                                },
                                 onOpenAgents = {
                                     viewModel.revealLatestSubagents()
                                     val immediateIdx = feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Subagents }
@@ -247,7 +258,7 @@ fun ThreadDetailScreen(
                                         }
                                     }
                                 },
-                                onStop = {},
+                                onStop = { viewModel.stopRun() },
                             )
                         }
                         if (showJumpToBottom) {

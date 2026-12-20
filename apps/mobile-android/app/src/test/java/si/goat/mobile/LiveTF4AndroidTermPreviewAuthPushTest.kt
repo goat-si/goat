@@ -1,0 +1,946 @@
+package si.goat.mobile
+
+import android.app.Application
+import android.app.NotificationManager
+import android.content.Context
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import si.goat.mobile.core.CloudAuthHttpTransport
+import si.goat.mobile.core.CloudHttpResponse
+import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.LiveGoatCoreClient
+import si.goat.mobile.core.LiveGoatCoreClientPairing
+import si.goat.mobile.core.LivePushGateway
+import si.goat.mobile.core.LiveTerminalStreamClient
+import si.goat.mobile.core.MobileOAuthContract
+import si.goat.mobile.core.NotificationPrivacyMode
+import si.goat.mobile.core.PenChannel
+import si.goat.mobile.core.PhoneAlertPoster
+import si.goat.mobile.core.PushRegistrationClient
+import si.goat.mobile.core.TerminalStatus
+import si.goat.mobile.core.ThreadsTerminalClient
+import si.goat.mobile.core.pairing.AccountBrowserFlow
+import si.goat.mobile.core.pairing.AccountSessionStatus
+import si.goat.mobile.cutover.SecureSecretStore
+import si.goat.mobile.features.cloudprojects.ApprovalCodec
+import si.goat.mobile.features.cloudprojects.ApproveQrPayload
+import si.goat.mobile.features.cloudprojects.BindApprovalKeyRequest
+import si.goat.mobile.features.cloudprojects.CloudAccountStatus
+import si.goat.mobile.features.cloudprojects.MeshApprovalRequest
+import si.goat.mobile.features.cloudprojects.TempWebApprovalRequest
+import si.goat.mobile.features.cloudprojects.TempWebGrant
+import si.goat.mobile.features.devicepreview.DevicePreviewViewModel
+import si.goat.mobile.features.remotebrowser.RemoteBrowserControlState
+import si.goat.mobile.features.remotebrowser.RemoteBrowserController
+import si.goat.mobile.features.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.remotebrowser.RemoteBrowserViewModel
+import si.goat.mobile.features.richcontent.markdown.InlineMarkdownColors
+import si.goat.mobile.features.richcontent.markdown.LINK_TAG
+import si.goat.mobile.features.richcontent.markdown.inlineMarkdown
+import si.goat.mobile.features.terminal.TerminalAnsiParser
+import si.goat.mobile.features.terminal.TerminalViewModel
+import si.goat.mobile.features.wave11f.liveWave11FServices
+import java.net.URI
+import java.net.URLDecoder
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [32], application = Application::class)
+class LiveTF4AndroidTermPreviewAuthPushTest {
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+
+    private class InMemorySecretStore : SecureSecretStore {
+        val map = ConcurrentHashMap<String, String>()
+        override fun getString(key: String): String? = map[key]
+        override fun putString(key: String, value: String): Boolean {
+            map[key] = value
+            return true
+        }
+        override fun remove(key: String): Boolean = map.remove(key) != null
+        override fun contains(key: String): Boolean = map.containsKey(key)
+    }
+
+    private fun seedPairedHost(store: InMemorySecretStore, envId: String = "env-1", nodeId: String = "node-1") {
+        val hosts = JSONArray().put(
+            JSONObject()
+                .put("environmentId", envId)
+                .put("label", "Mac Studio")
+                .put("nodeId", nodeId)
+                .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 }))
+                .put("deviceId", "phone-dev-1")
+                .put("relays", JSONArray().put("wss://relay.example"))
+                .put("direct", JSONArray()),
+        )
+        store.putString(LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS, hosts.toString())
+    }
+
+    private fun pubKeyHash(signPub: String, noisePub: String): String {
+        val sign = ApprovalCodec.decode(signPub)
+        val noise = ApprovalCodec.decode(noisePub)
+        val input = ByteArray(65)
+        sign.copyInto(input, 0)
+        input[32] = 0
+        noise.copyInto(input, 33)
+        return ApprovalCodec.encode(MessageDigest.getInstance("SHA-256").digest(input))
+    }
+
+    // ---- 1. Terminal Live WS, VT100/PTY Parity & ThreadsTerminalClient ----
+
+    @Test
+    fun liveAndCutoverGatedClientsImplementThreadsTerminalClientAndLoadTerminals() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { sent ->
+            if (sent.method == "terminal_list") {
+                true to JSONObject().put(
+                    "terminals",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("terminalId", "term-live-1")
+                            .put("threadId", "t-1")
+                            .put("title", "zsh · goat")
+                            .put("cwd", "/Users/jun/goat")
+                            .put("status", "running")
+                            .put("needsYou", true)
+                            .put("programState", "blocked")
+                            .put("programStateMessage", "Awaiting confirmation"),
+                    ),
+                ).toString()
+            } else {
+                true to "{}"
+            }
+        }
+        val live = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            ioDispatcher = dispatcher,
+            alertContext = context,
+        )
+        val gated = CutoverGatedGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            cutoverState = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData),
+            underlyingProvider = { live },
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+        assertNotNull("LiveGoatCoreClient must implement ThreadsTerminalClient", live as? ThreadsTerminalClient)
+        assertNotNull("CutoverGatedGoatCoreClient must implement ThreadsTerminalClient", gated as? ThreadsTerminalClient)
+        assertNotNull("CutoverGatedGoatCoreClient must implement LiveTerminalStreamClient", gated as? LiveTerminalStreamClient)
+
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            """{"type":"card_changed","card":{"id":"t-1","title":"Build","canOpenTerminal":true,"status":"idle"}}""",
+        )
+        advanceUntilIdle()
+
+        val result = (gated as ThreadsTerminalClient).loadThreadsTerminals()
+        assertTrue("loadThreadsTerminals must succeed", result is CoreValueResult.Success)
+        val summaries = (result as CoreValueResult.Success).value
+        assertEquals(1, summaries.size)
+        assertEquals("term-live-1", summaries[0].sessionId)
+        assertEquals("env-1", summaries[0].environmentId)
+        assertTrue(summaries[0].needsYou)
+        assertEquals("blocked", summaries[0].programState)
+    }
+
+    @Test
+    fun terminalWsFramesVt100CarriageReturnAndResizeRpcUpdateTerminalViewModelLive() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { sent ->
+            if (sent.method == "terminal_list") {
+                true to JSONObject().put(
+                    "terminals",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("terminalId", "term-1")
+                            .put("threadId", "t-1")
+                            .put("title", "zsh")
+                            .put("cwd", "/srv/goat")
+                            .put("status", "starting"),
+                    ),
+                ).toString()
+            } else {
+                true to "{}"
+            }
+        }
+        val live = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            ioDispatcher = dispatcher,
+            alertContext = context,
+        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
+        runCurrent()
+
+        val vm = TerminalViewModel(threadId = "env-1::t-1", coreClient = live, scope = backgroundScope)
+        vm.load()
+        runCurrent()
+
+        assertEquals(1, vm.uiState.value.sessions.size)
+        assertEquals("term-1", vm.uiState.value.activeSession?.sessionId)
+
+        // 1) terminal_output with ANSI SGR + split \r carriage return overwrite
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            JSONObject()
+                .put("type", "terminal_output")
+                .put("subId", "sub-t")
+                .put("terminalId", "term-1")
+                .put("cursor", JSONObject().put("epoch", 2).put("byteOffset", 32))
+                .put("data", "\u001B[32mBuilding 10%\u001B[0m\r")
+                .toString(),
+        )
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            JSONObject()
+                .put("type", "terminal_output")
+                .put("subId", "sub-t")
+                .put("terminalId", "term-1")
+                .put("cursor", JSONObject().put("epoch", 2).put("byteOffset", 64))
+                .put("data", "\u001B[32mBuilding 100%\u001B[0m\nDone\n")
+                .toString(),
+        )
+        runCurrent()
+
+        val lines = vm.uiState.value.activeSession?.outputLines.orEmpty()
+        assertEquals(2, lines.size)
+        assertEquals("Building 100%", TerminalAnsiParser.stripAnsi(lines[0].text))
+        assertEquals("Done", TerminalAnsiParser.stripAnsi(lines[1].text))
+        assertEquals(TerminalStatus.RUNNING, vm.uiState.value.activeSession?.status)
+        assertEquals(2L, vm.uiState.value.activeSession?.cursor?.epoch)
+
+        // Sending input preserves existing scrollback output instead of wiping it!
+        vm.updateCommandInput("ls")
+        vm.submitCommand()
+        runCurrent()
+        assertEquals(2, vm.uiState.value.activeSession?.outputLines?.size)
+        assertTrue(
+            bridge.sentRawTextFrames.any { (_, raw) ->
+                val obj = JSONObject(raw)
+                obj.optString("type") == "terminal_input" && obj.optString("terminalId") == "term-1" && obj.optString("data") == "ls"
+            },
+        )
+
+        // 2) terminal_resize RPC from viewport resize
+        vm.resizeActiveSession(cols = 112, rows = 36)
+        advanceTimeBy(200L)
+        runCurrent()
+        assertTrue(
+            bridge.sentRawTextFrames.any { (_, raw) ->
+                val obj = JSONObject(raw)
+                obj.optString("type") == "terminal_resize" &&
+                    obj.optString("terminalId") == "term-1" &&
+                    obj.optInt("cols") == 112 &&
+                    obj.optInt("rows") == 36
+            },
+        )
+        assertEquals(112, vm.uiState.value.activeSession?.dimensions?.cols)
+        assertEquals(36, vm.uiState.value.activeSession?.dimensions?.rows)
+
+        // 3) terminal_resized frame from host
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            """{"type":"terminal_resized","subId":"sub-t","terminalId":"term-1","cols":132,"rows":40,"leads":true}""",
+        )
+        runCurrent()
+        assertEquals(132, vm.uiState.value.activeSession?.dimensions?.cols)
+        assertEquals(40, vm.uiState.value.activeSession?.dimensions?.rows)
+
+        // 4) terminal_status frame
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            """{"type":"terminal_status","subId":"sub-t","terminalId":"term-1","status":"reconnecting","live":false}""",
+        )
+        runCurrent()
+        assertEquals(TerminalStatus.RECONNECTING, vm.uiState.value.activeSession?.status)
+
+        // 5) terminal_exited frame
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            """{"type":"terminal_exited","subId":"sub-t","terminalId":"term-1","reason":"exited","exitCode":0}""",
+        )
+        runCurrent()
+        assertEquals(TerminalStatus.EXITED, vm.uiState.value.activeSession?.status)
+        assertEquals(0, vm.uiState.value.activeSession?.exitCode)
+    }
+
+    // ---- 2. Live Browser & Device Preview ----
+
+    @Test
+    fun liveRemoteBrowserPreviewReceivesIncomingPreviewFramesAndControlUpdates() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val live = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            ioDispatcher = dispatcher,
+            alertContext = context,
+        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
+        runCurrent()
+
+        val services = liveWave11FServices(live)
+        val browserSource = services.remoteBrowserSource!!
+        val vm = RemoteBrowserViewModel(
+            client = browserSource.client,
+            initialControl = RemoteBrowserControlState(
+                threadId = "env-1::t-1",
+                surface = RemoteBrowserSurface.BROWSER,
+            ),
+        )
+        val handle = browserSource.connect("env-1::t-1", vm)
+        try {
+            val sub = bridge.sentSubscriptions.last { it.topic == "subscribe_preview_frames" }
+            val subId = JSONObject(sub.paramsJson!!).getString("subId")
+            val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02)
+            val jpegB64 = Base64.getEncoder().encodeToString(jpegBytes)
+            bridge.emitInboundFrame(
+                "env-1",
+                "sock-1",
+                JSONObject()
+                    .put("type", "preview_frame")
+                    .put("subId", subId)
+                    .put("threadId", "t-1")
+                    .put(
+                        "event",
+                        JSONObject()
+                            .put("type", "frame")
+                            .put("seq", 7)
+                            .put("width", 320)
+                            .put("height", 240)
+                            .put("viewportWidth", 1280)
+                            .put("viewportHeight", 960)
+                            .put("mime", "image/jpeg")
+                            .put("data", jpegB64)
+                            .put("cursor", JSONObject().put("fx", 0.5).put("fy", 0.25).put("phase", "active")),
+                    )
+                    .toString(),
+            )
+            val image = vm.uiState.value.frame
+            assertNotNull("preview_frame must populate RemoteBrowserViewModel.frame", image)
+            assertEquals(7L, image?.seq)
+            assertEquals(320, image?.width)
+            assertEquals(240, image?.height)
+            assertEquals(1280, image?.viewportWidth)
+            assertTrue(jpegBytes.contentEquals(image!!.bytes))
+            assertEquals(0.5, image.cursor!!.fx, 0.0001)
+
+            // live_view_control_changed updates controller state
+            bridge.emitInboundFrame(
+                "env-1",
+                "sock-1",
+                JSONObject()
+                    .put("type", "live_view_control_changed")
+                    .put(
+                        "control",
+                        JSONObject()
+                            .put("threadId", "t-1")
+                            .put("controller", "you")
+                            .put("canOperate", true)
+                            .put("generation", 4),
+                    )
+                    .toString(),
+            )
+            assertEquals(RemoteBrowserController.YOU, vm.uiState.value.control.controller)
+            assertEquals(4L, vm.uiState.value.control.generation)
+
+            // unavailable event clears frame and records reason
+            bridge.emitInboundFrame(
+                "env-1",
+                "sock-1",
+                JSONObject()
+                    .put("type", "preview_frame")
+                    .put("subId", subId)
+                    .put("threadId", "t-1")
+                    .put("event", JSONObject().put("type", "unavailable").put("reason", "privacy_curtain"))
+                    .toString(),
+            )
+            assertNull(vm.uiState.value.frame)
+            assertEquals("privacy_curtain", vm.uiState.value.streamUnavailableReason)
+        } finally {
+            handle.close()
+        }
+    }
+
+    @Test
+    fun liveDevicePreviewSourcePopulatesDevicesAndPollsPhoneFrames() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x09, 0x0A)
+        val jpegB64 = Base64.getEncoder().encodeToString(jpegBytes)
+        bridge.rpcResponder = { sent ->
+            if (sent.method == "device_settings") {
+                val req = JSONObject(sent.paramsJson).optJSONObject("request")
+                when (req?.optString("kind")) {
+                    "list" -> true to JSONObject().put(
+                        "deviceSettings",
+                        JSONObject()
+                            .put("supportsHostRetry", true)
+                            .put("supportsToolInspection", true)
+                            .put(
+                                "devices",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("hostId", "env-1")
+                                        .put("deviceId", "sim-1")
+                                        .put("threadId", "env-1::t-1")
+                                        .put("platform", "ios")
+                                        .put("physical", false)
+                                        .put("name", "GOAT Dev iPhone"),
+                                ),
+                            ),
+                    ).toString()
+                    "phoneFrame" -> true to JSONObject().put(
+                        "deviceSettings",
+                        JSONObject()
+                            .put("secureScreen", false)
+                            .put(
+                                "frame",
+                                JSONObject()
+                                    .put("mimeType", "image/jpeg")
+                                    .put("width", 120)
+                                    .put("height", 260)
+                                    .put("dataBase64", jpegB64),
+                            ),
+                    ).toString()
+                    else -> true to "{}"
+                }
+            } else {
+                true to "{}"
+            }
+        }
+        val live = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            ioDispatcher = dispatcher,
+            alertContext = context,
+        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
+        runCurrent()
+
+        val services = liveWave11FServices(live)
+        val deviceSource = services.devicePreviewSource!!
+        val vm = DevicePreviewViewModel(
+            client = deviceSource.client,
+            threadId = "env-1::t-1",
+        )
+        val handle = deviceSource.connect("env-1::t-1", vm)
+        try {
+            runCurrent()
+            assertEquals("LiveDevicePreviewSource must populate devices from device_settings list", 1, vm.uiState.value.previews.size)
+            assertTrue(vm.uiState.value.hostState.supportsHostRetry)
+            assertTrue(vm.uiState.value.hostState.supportsToolInspection)
+            assertNotNull("LiveDevicePreviewSource must deliver phoneFrame bytes", vm.uiState.value.frame)
+            assertTrue(jpegBytes.contentEquals(vm.uiState.value.frame!!))
+            assertEquals(120, vm.uiState.value.frameWidth)
+            assertEquals(260, vm.uiState.value.frameHeight)
+        } finally {
+            handle.close()
+        }
+    }
+
+    // ---- 3. Real Cloud Auth & QR Approval ----
+
+    @Test
+    fun cloudAuthPkceOAuthLifecycleAndSecretWipeOnSignOut() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val store = InMemorySecretStore()
+        val openedUrls = mutableListOf<String>()
+        val postedCalls = mutableListOf<Pair<String, JSONObject>>()
+
+        val fakeCloudHttp = object : CloudAuthHttpTransport {
+            override suspend fun postJson(url: String, bodyJson: String, bearerToken: String?): CloudHttpResponse {
+                val body = JSONObject(bodyJson)
+                postedCalls.add(url to body)
+                return when {
+                    url.endsWith("/v1/device/start") -> CloudHttpResponse(
+                        status = 200,
+                        body = JSONObject()
+                            .put("deviceCode", "dev-code-secret-1")
+                            .put("userCode", "ABCD-1234")
+                            .put("verificationUri", "https://auth.trygoat.ai/verify")
+                            .put("expiresInSec", 600)
+                            .put("intervalSec", 5)
+                            .toString(),
+                    )
+                    url.endsWith("/v1/device/complete-handoff") -> CloudHttpResponse(
+                        status = 200,
+                        body = """{"ok":true}""",
+                    )
+                    url.endsWith("/v1/device/token") -> CloudHttpResponse(
+                        status = 200,
+                        body = JSONObject()
+                            .put("accountId", "acct-99")
+                            .put("email", "jun@trygoat.ai")
+                            .put("provider", "google")
+                            .put("assertionJson", """{"sig":"verified"}""")
+                            .put("entitlement", "ent-token-1")
+                            .put("meshId", "mesh-99")
+                            .put(
+                                "members",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("nodeId", "node-cloud-1")
+                                        .put("name", "Mac Studio")
+                                        .put("online", true),
+                                ),
+                            )
+                            .toString(),
+                    )
+                    url.endsWith("/v1/account/admit") -> CloudHttpResponse(
+                        status = 200,
+                        body = JSONObject()
+                            .put("requestId", "admit-1")
+                            .put("code", "482910")
+                            .put("admitted", false)
+                            .toString(),
+                    )
+                    else -> CloudHttpResponse(status = 404, body = "{}")
+                }
+            }
+
+            override suspend fun getJson(url: String, bearerToken: String?): CloudHttpResponse =
+                CloudHttpResponse(
+                    status = 200,
+                    body = JSONObject().put(
+                        "machines",
+                        JSONArray().put(
+                            JSONObject().put("nodeId", "node-cloud-1").put("name", "Mac Studio").put("online", true),
+                        ),
+                    ).toString(),
+                )
+        }
+
+        val live = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = dispatcher,
+            alertContext = context,
+            cloudHttpTransport = fakeCloudHttp,
+            browserLauncher = { url -> openedUrls.add(url); true },
+        )
+
+        // 1) Begin Google OAuth sign-in
+        val started = live.pairingHost.beginAccountSignIn()
+        assertEquals(CoreActionResult.Accepted, started)
+        assertEquals(AccountSessionStatus.SIGNING_IN, live.pairingHost.accountSession.value.status)
+        assertEquals(AccountBrowserFlow.OPEN, live.pairingHost.accountSession.value.browserFlow)
+        assertEquals(1, openedUrls.size)
+
+        val authUri = URI(openedUrls.single())
+        assertEquals("https", authUri.scheme)
+        assertEquals("auth.trygoat.ai", authUri.host)
+        assertEquals("/v1/oauth/google/start", authUri.path)
+        val queryMap = authUri.rawQuery.split('&').associate {
+            val idx = it.indexOf('=')
+            URLDecoder.decode(it.substring(0, idx), "UTF-8") to URLDecoder.decode(it.substring(idx + 1), "UTF-8")
+        }
+        assertEquals("S256", queryMap["code_challenge_method"])
+        assertEquals("select_account", queryMap["prompt"])
+        assertEquals("ABCD-1234", queryMap["code"])
+        val state = queryMap["state"]!!
+        val redirectUri = queryMap["callback"]!!
+        assertTrue(MobileOAuthContract.isAllowedRedirectUri(redirectUri))
+
+        // 2) Continue sign-in reopens the exact same in-flight URL
+        assertEquals(CoreActionResult.Accepted, live.pairingHost.continueAccountSignIn())
+        assertEquals(2, openedUrls.size)
+        assertEquals(openedUrls[0], openedUrls[1])
+
+        // 3) Mismatched OAuth state must fail closed
+        val badCb = live.handleOAuthCallback("$redirectUri?state=wrong-state-value-12345&handoff=h-1")
+        assertTrue("Mismatched OAuth state must fail closed", badCb is CoreValueResult.Failure)
+
+        // 4) Valid OAuth callback redeems PKCE verifier + exchanges device token
+        val goodCb = live.handleOAuthCallback("$redirectUri?state=$state&handoff=handoff-xyz")
+        assertTrue("Valid OAuth callback must complete sign-in", goodCb is CoreValueResult.Success)
+        val signedIn = (goodCb as CoreValueResult.Success).value
+        assertEquals(CloudAccountStatus.SIGNED_IN, signedIn.status)
+        assertEquals("acct-99", signedIn.account?.accountId)
+        assertEquals("jun@trygoat.ai", signedIn.account?.email)
+        assertEquals(1, signedIn.account?.machines?.size)
+        assertTrue(store.contains(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY))
+        assertTrue(store.contains(MobileOAuthContract.CLOUD_META_SECRET_KEY))
+
+        val handoffCall = postedCalls.single { it.first.endsWith("/v1/device/complete-handoff") }.second
+        assertEquals("dev-code-secret-1", handoffCall.getString("deviceCode"))
+        assertEquals("handoff-xyz", handoffCall.getString("handoffCode"))
+        assertTrue(handoffCall.getString("codeVerifier").length >= 32)
+
+        // 5) Request machine approval transitions cleanly to AWAITING_APPROVAL
+        val admitRes = live.requestCloudMachineApproval("node-cloud-1")
+        assertTrue(admitRes is CoreValueResult.Success)
+        assertEquals(CloudAccountStatus.AWAITING_APPROVAL, (admitRes as CoreValueResult.Success).value.status)
+        assertEquals("482910", admitRes.value.pendingApproval?.code)
+
+        // 6) Sign out wipes SecureSecretStore tokens & meta and resets state
+        val signOut = live.pairingHost.signOutAccount()
+        assertEquals(CoreActionResult.Accepted, signOut)
+        assertFalse(store.contains(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY))
+        assertFalse(store.contains(MobileOAuthContract.CLOUD_META_SECRET_KEY))
+        assertEquals(AccountSessionStatus.SIGNED_OUT, live.pairingHost.accountSession.value.status)
+
+        // 7) refreshCloudAccount returns real signed-out snapshot (not stubbed failure)
+        val refreshed = live.refreshCloudAccount()
+        assertTrue(refreshed is CoreValueResult.Success)
+        assertEquals(CloudAccountStatus.SIGNED_OUT, (refreshed as CoreValueResult.Success).value.status)
+    }
+
+    @Test
+    fun qrApprovalEndpointsUseCanonicalSignedRequestsAndVerifyPubKeyHash() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val store = InMemorySecretStore()
+        seedPairedHost(store, envId = "env-1", nodeId = "node-approver-1")
+
+        val signPub = ApprovalCodec.encode(ByteArray(32) { 0x55 })
+        val noisePub = ApprovalCodec.encode(ByteArray(32) { 0x66 })
+        val validHash = pubKeyHash(signPub, noisePub)
+        val penCalls = mutableListOf<Pair<String, String>>()
+        val webCalls = mutableListOf<Pair<String, JSONObject>>()
+
+        val penExecutor: suspend (JSONObject, ByteArray?) -> JSONObject = { req, bodyBytes ->
+            val path = req.getString("path")
+            val bodyStr = bodyBytes?.toString(Charsets.UTF_8).orEmpty()
+            penCalls.add(path to bodyStr)
+            when (path) {
+                "/api/account/qr/mesh-join/inspect" -> JSONObject()
+                    .put("status", 200)
+                    .put(
+                        "body",
+                        JSONObject()
+                            .put("requestId", "mesh-req-1")
+                            .put("meshId", "mesh-1")
+                            .put("accountId", "acct-1")
+                            .put("approverNodeId", "node-approver-1")
+                            .put("deviceName", "Mac Mini")
+                            .put("hostFingerprint", "SHA256:abcd")
+                            .put("devicePubKeyHash", validHash)
+                            .put("newDeviceSignPub", signPub)
+                            .put("newDeviceNoisePub", noisePub)
+                            .put("qrExpiresAtMs", 1_900_000_000_000L)
+                            .toString(),
+                    )
+                "/api/account/qr/mesh-join/approve" -> JSONObject()
+                    .put("status", 200)
+                    .put("body", """{"state":"approved","requestId":"mesh-req-1"}""")
+                "/api/account/phone/bind-sign-key" -> JSONObject()
+                    .put("status", 200)
+                    .put("body", """{"state":"already_bound_same_key","phoneId":"phone-dev-1"}""")
+                "/api/account/status" -> {
+                    val sink = req.optString("sinkPath")
+                    if (sink.isNotBlank()) {
+                        java.io.File(sink).writeText("""{"accountId":"acct-1","meshId":"mesh-1","phoneId":"phone-dev-1"}""")
+                    }
+                    JSONObject().put("status", 200)
+                }
+                else -> JSONObject().put("status", 404).put("body", "{}")
+            }
+        }
+
+        val webHttp = object : CloudAuthHttpTransport {
+            override suspend fun postJson(url: String, bodyJson: String, bearerToken: String?): CloudHttpResponse {
+                val body = JSONObject(bodyJson)
+                webCalls.add(url to body)
+                return when {
+                    url.endsWith("/v1/web/qr/inspect") -> CloudHttpResponse(
+                        status = 200,
+                        body = JSONObject()
+                            .put("qrSessionId", "web-sess-1")
+                            .put("origin", "https://app.trygoat.ai")
+                            .put("browserLabel", "Chrome")
+                            .put("webSignPub", signPub)
+                            .put("webNoisePub", noisePub)
+                            .put("webPubKeyHash", validHash)
+                            .put("expiresAtMs", 1_900_000_000_000L)
+                            .toString(),
+                    )
+                    url.endsWith("/v1/web/qr/approve") -> CloudHttpResponse(
+                        status = 200,
+                        body = """{"ok":true,"grantId":"g-1","sessionId":"web-sess-1"}""",
+                    )
+                    else -> CloudHttpResponse(status = 404, body = "{}")
+                }
+            }
+            override suspend fun getJson(url: String, bearerToken: String?) = CloudHttpResponse(404, "{}")
+        }
+
+        val live = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = dispatcher,
+            alertContext = context,
+            cloudHttpTransport = webHttp,
+            penHttpExecutor = penExecutor,
+        )
+        runCurrent()
+        val socketId = bridge.openedManagedSockets.last().second.socketId
+        bridge.emitInboundFrame("env-1", socketId, """{"type":"phone_hello","environmentId":"env-1","label":"Mac Studio"}""")
+        runCurrent()
+
+        val meshPayload = ApproveQrPayload.MeshJoin(
+            requestId = "mesh-req-1",
+            meshId = "mesh-1",
+            approverNodeId = "node-approver-1",
+            joinChallenge = "chal-1",
+            pubKeyHash = validHash,
+            expSec = 1_900_000_000L,
+        )
+        val meshInspect = live.inspectMeshJoinQr(meshPayload)
+        assertTrue("inspectMeshJoinQr must succeed over Pen HTTP", meshInspect is CoreValueResult.Success)
+        assertEquals("Mac Mini", (meshInspect as CoreValueResult.Success).value.deviceName)
+
+        // Tampered hash must fail closed
+        val badMeshInspect = live.inspectMeshJoinQr(meshPayload.copy(pubKeyHash = "tampered-hash-value"))
+        assertTrue("Mismatched pubKeyHash must fail closed", badMeshInspect is CoreValueResult.Failure)
+
+        // Full signed MeshApprovalRequest body sent over /api/account/qr/mesh-join/approve
+        val meshApprove = live.approveMeshJoinQr(
+            "node-approver-1",
+            MeshApprovalRequest("mesh-req-1", "chal-1", "123 456", validHash, "sig-ed25519", 1_700_000_000_000L),
+        )
+        assertEquals(CoreActionResult.Accepted, meshApprove)
+        val approveBody = JSONObject(penCalls.last { it.first == "/api/account/qr/mesh-join/approve" }.second)
+        assertEquals("sig-ed25519", approveBody.getString("signature"))
+        assertEquals("123 456", approveBody.getString("verifyCode"))
+
+        // Key binding + phone approval context
+        val bindRes = live.requestApprovalKeyBinding(
+            "node-approver-1",
+            BindApprovalKeyRequest("mesh-1", 1L, signPub, "bind-proof-1"),
+        )
+        assertTrue(bindRes is CoreValueResult.Success && bindRes.value.alreadyBoundSameKey)
+
+        val ctxRes = live.resolvePhoneApprovalContext("node-approver-1")
+        assertTrue(ctxRes is CoreValueResult.Success)
+        assertEquals("acct-1", (ctxRes as CoreValueResult.Success).value.accountId)
+        assertEquals("mesh-1", ctxRes.value.meshId)
+        assertEquals("phone-dev-1", ctxRes.value.phoneId)
+
+        // Temporary web QR inspect + approve over HTTPS broker
+        val webPayload = ApproveQrPayload.TempWeb(
+            session = "web-sess-1",
+            nonce = "nonce-1",
+            origin = "https://app.trygoat.ai",
+            pubKeyHash = validHash,
+            expSec = 1_900_000_000L,
+        )
+        val webInspect = live.inspectTempWebQr(webPayload)
+        assertTrue(webInspect is CoreValueResult.Success)
+        assertEquals(1, (webInspect as CoreValueResult.Success).value.computers.size)
+
+        val grant = TempWebGrant(
+            grantId = "g-1",
+            accountId = "acct-1",
+            meshId = "mesh-1",
+            targetNodeId = "node-approver-1",
+            sessionId = "web-sess-1",
+            nonce = "nonce-1",
+            origin = "https://app.trygoat.ai",
+            webSignPub = signPub,
+            webNoisePub = noisePub,
+            issuedAtMs = 1_700_000_000_000L,
+            expiresAtMs = 1_700_007_200_000L,
+            idleTimeoutMs = 1_800_000L,
+            approverPhoneId = "phone-dev-1",
+            approverSignPub = signPub,
+            browserLabel = "Chrome",
+            ipRegion = null,
+            sig = "web-grant-sig",
+        )
+        val webApprove = live.approveTempWebQr(TempWebApprovalRequest("web-sess-1", "nonce-1", "42", grant))
+        assertEquals(CoreActionResult.Accepted, webApprove)
+        val sentWebGrant = webCalls.last { it.first.endsWith("/v1/web/qr/approve") }.second.getJSONObject("grant")
+        assertEquals("web-grant-sig", sentWebGrant.getString("sig"))
+        assertEquals("temporary_web_session", sentWebGrant.getString("scope"))
+    }
+
+    // ---- 4. FCM Push, PendingIntent Collision, Presence & notification_dismissed ----
+
+    @Test
+    fun phoneAlertPosterUsesUniquePendingIntentRequestCodesPerNotification() {
+        val manager = context.getSystemService(NotificationManager::class.java)!!
+        manager.cancelAll()
+        val poster = PhoneAlertPoster(context, foreground = { false })
+        poster.onFrame(
+            "env-1",
+            """{"type":"phone_alert","eventId":"ev-1","threadId":"t-1","requestId":"req-1","kind":"needs_you","preview":"First","viaPush":false}""",
+            NotificationPrivacyMode.FULL,
+        )
+        poster.onFrame(
+            "env-1",
+            """{"type":"phone_alert","eventId":"ev-2","threadId":"t-2","requestId":"req-2","kind":"needs_you","preview":"Second","viaPush":false}""",
+            NotificationPrivacyMode.FULL,
+        )
+        val first = manager.activeNotifications.single { it.tag.endsWith("ev-1") }.notification.contentIntent
+        val second = manager.activeNotifications.single { it.tag.endsWith("ev-2") }.notification.contentIntent
+        val code1 = shadowOf(first).requestCode
+        val code2 = shadowOf(second).requestCode
+        assertNotEquals("PendingIntent requestCode must not collide at 0", 0, code1)
+        assertNotEquals("PendingIntent requestCode must not collide at 0", 0, code2)
+        assertNotEquals("Each notification must receive a unique PendingIntent requestCode", code1, code2)
+    }
+
+    @Test
+    fun fcmPushRegistrationPresenceActiveThreadsAndNotificationDismissedAreWired() = runTest {
+        val manager = context.getSystemService(NotificationManager::class.java)!!
+        manager.cancelAll()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val registeredTokens = mutableListOf<String>()
+        val gateway = object : LivePushGateway {
+            override suspend fun register(environmentId: String, pushToken: String, deviceId: String, environment: String): Boolean {
+                registeredTokens.add("$environmentId:$pushToken")
+                return true
+            }
+            override suspend fun unregister(environmentId: String, deviceId: String): Boolean {
+                registeredTokens.clear()
+                return true
+            }
+        }
+        val live = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            ioDispatcher = dispatcher,
+            alertContext = context,
+            pushGateway = gateway,
+        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            """{"type":"card_changed","card":{"id":"t-1","title":"Deploy","unread":true,"openAsks":1,"status":"needs_you"}}""",
+        )
+        runCurrent()
+
+        // Observing a thread publishes activeThreadIds in set_client_presence
+        live.observeThread("env-1::t-1")
+        val presenceFrames = bridge.sentRawTextFrames
+            .map { JSONObject(it.second) }
+            .filter { it.optString("type") == "set_client_presence" }
+        assertTrue(
+            "set_client_presence must include activeThreadIds for observed thread",
+            presenceFrames.any { f ->
+                val arr = f.optJSONArray("activeThreadIds")
+                arr != null && arr.length() == 1 && arr.optString(0) == "t-1"
+            },
+        )
+
+        // Register FCM token: never exposes raw token, suppresses duplicate viaPush=true local alerts
+        val regResult = (live as PushRegistrationClient).registerFcmPushToken("fcm-secret-token-abc")
+        assertEquals(CoreActionResult.Accepted, regResult)
+        assertTrue(live.pushRegistrationState.value.registered)
+        assertFalse(live.pushRegistrationState.value.tokenFingerprint.orEmpty().contains("fcm-secret-token-abc"))
+        assertEquals(1, registeredTokens.size)
+
+        live.didEnterBackground()
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            """{"type":"phone_alert","eventId":"ev-push-1","threadId":"t-1","kind":"bot_reply","preview":"Hi","viaPush":true}""",
+        )
+        assertTrue("viaPush=true alert must be suppressed while FCM push is registered", manager.activeNotifications.isEmpty())
+
+        // Unregister FCM token: local WS alert resumes
+        assertEquals(CoreActionResult.Accepted, live.unregisterFcmPushToken())
+        assertFalse(live.pushRegistrationState.value.registered)
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            """{"type":"phone_alert","eventId":"ev-push-2","threadId":"t-1","kind":"bot_reply","preview":"Fallback","viaPush":true}""",
+        )
+        assertEquals(1, manager.activeNotifications.size)
+
+        // notification_dismissed updates badgeCount (needsYouCount) and clears unread/needsAttention
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            """{"type":"notification_dismissed","sequence":4,"threadId":"t-1","reason":"thread_read","threadOpenAsks":0,"badgeCount":0}""",
+        )
+        assertEquals(0, live.workspace.value.needsYouCount)
+        assertEquals(0, live.workspace.value.threads.single { it.id == "env-1::t-1" }.unreadCount)
+    }
+
+    // ---- 5. Inline Code Backticks & Dead UI Callbacks ----
+
+    @Test
+    fun richMarkdownInlineRespectsInlineCodeBackticksInsideEmphasisAndLinks() {
+        val colors = InlineMarkdownColors(Color.Blue, Color.Black, Color.LightGray)
+        val boldWithCode = inlineMarkdown("**bold `code ** inside` still bold**", colors)
+        assertEquals("bold code ** inside still bold", boldWithCode.text)
+        val boldSpans = boldWithCode.spanStyles.filter { it.item.fontWeight == FontWeight.SemiBold }
+        assertTrue("Outer **bold** must wrap the entire span across backtick code", boldSpans.any {
+            boldWithCode.text.substring(it.start, it.end) == "bold code ** inside still bold"
+        })
+        val codeSpans = boldWithCode.spanStyles.filter { it.item.fontFamily == FontFamily.Monospace }
+        assertEquals("code ** inside", codeSpans.single().let { boldWithCode.text.substring(it.start, it.end) })
+
+        val emWithCode = inlineMarkdown("*em `a*b` end*", colors)
+        assertEquals("em a*b end", emWithCode.text)
+        val emSpans = emWithCode.spanStyles.filter { it.item.fontStyle == FontStyle.Italic }
+        assertTrue("Outer *em* must wrap across `a*b`", emSpans.any {
+            emWithCode.text.substring(it.start, it.end) == "em a*b end"
+        })
+
+        val strikeWithCode = inlineMarkdown("~~old `a~~b` text~~", colors)
+        assertEquals("old a~~b text", strikeWithCode.text)
+        assertTrue(strikeWithCode.spanStyles.any {
+            it.item.textDecoration == TextDecoration.LineThrough &&
+                strikeWithCode.text.substring(it.start, it.end) == "old a~~b text"
+        })
+
+        val doubleBacktick = inlineMarkdown("Use ``code with ` tick`` here", colors)
+        assertEquals("Use code with ` tick here", doubleBacktick.text)
+        assertEquals(
+            "code with ` tick",
+            doubleBacktick.spanStyles.single { it.item.fontFamily == FontFamily.Monospace }
+                .let { doubleBacktick.text.substring(it.start, it.end) },
+        )
+
+        val linkWithCodeBracket = inlineMarkdown("[`arr[0]` doc](https://goat.si/ref)", colors)
+        assertEquals("arr[0] doc", linkWithCodeBracket.text)
+        assertEquals("https://goat.si/ref", linkWithCodeBracket.getStringAnnotations(LINK_TAG, 0, linkWithCodeBracket.length).single().item)
+    }
+}

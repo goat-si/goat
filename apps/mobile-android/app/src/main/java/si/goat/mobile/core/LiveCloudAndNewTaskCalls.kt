@@ -33,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class LiveCloudAndNewTaskCalls(
     private val runtime: LiveGoatCoreClientRuntime,
     private val actions: LiveGoatCoreClientActions,
+    private val cloudAuth: LiveCloudAuthAndQrController,
     private val reconnectHost: suspend (String) -> CoreActionResult,
     private val loadUsageSummary: suspend (UsageWindowRequest, Set<String>?, Boolean) -> CoreValueResult<UsageSnapshotData>,
 ) : Wave12GCloudCoreCalls, ComposerAttachHostCalls {
@@ -476,22 +477,39 @@ internal class LiveCloudAndNewTaskCalls(
     // ---- Wave12GCloudCoreCalls ----
 
     override suspend fun refreshCloudAccount(): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
+        cloudAuth.refreshCloudAccount()
 
     override suspend fun signInCloudAccount(): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
+        when (val res = cloudAuth.beginAccountSignIn()) {
+            CoreActionResult.Accepted -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+            is CoreActionResult.QueuedOffline -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+            is CoreActionResult.Unavailable -> CoreValueResult.Failure(res.reason, isUnavailable = true)
+            is CoreActionResult.Rejected -> CoreValueResult.Failure(res.message)
+        }
 
-    override suspend fun cancelCloudSignIn(): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
+    override suspend fun cancelCloudSignIn(): CoreValueResult<CloudAccountSnapshot> {
+        cloudAuth.cancelAccountSignIn()
+        return CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+    }
 
     override suspend fun continueCloudSignIn(): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
+        when (val res = cloudAuth.continueAccountSignIn()) {
+            CoreActionResult.Accepted -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+            is CoreActionResult.QueuedOffline -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+            is CoreActionResult.Unavailable -> CoreValueResult.Failure(res.reason, isUnavailable = true)
+            is CoreActionResult.Rejected -> CoreValueResult.Failure(res.message)
+        }
 
     override suspend fun signOutCloudAccount(): CoreActionResult =
-        CoreActionResult.Unavailable(CLOUD_UNAVAILABLE_MESSAGE)
+        cloudAuth.signOutAccount()
 
     override suspend fun requestCloudMachineApproval(nodeId: String): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
+        when (val res = cloudAuth.connectAccountMachine(nodeId)) {
+            CoreActionResult.Accepted -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+            is CoreActionResult.QueuedOffline -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+            is CoreActionResult.Unavailable -> CoreValueResult.Failure(res.reason, isUnavailable = true)
+            is CoreActionResult.Rejected -> CoreValueResult.Failure(res.message)
+        }
 
     override suspend fun loadLatestCloudRun(threadId: String): CoreValueResult<CloudRunCard?> =
         CoreValueResult.Success(null)
@@ -568,25 +586,25 @@ internal class LiveCloudAndNewTaskCalls(
     )
 
     override suspend fun inspectMeshJoinQr(payload: ApproveQrPayload.MeshJoin): CoreValueResult<MeshInspect> =
-        CoreValueResult.Failure("Mesh QR broker is unavailable for offline inspection.", isUnavailable = true)
+        cloudAuth.inspectMeshJoinQr(payload)
 
     override suspend fun inspectTempWebQr(payload: ApproveQrPayload.TempWeb): CoreValueResult<WebInspect> =
-        CoreValueResult.Failure("Temporary web QR broker is unavailable for offline inspection.", isUnavailable = true)
+        cloudAuth.inspectTempWebQr(payload)
 
     override suspend fun resolvePhoneApprovalContext(nodeId: String): CoreValueResult<PhoneApprovalContext> =
-        CoreValueResult.Failure("Phone approval identity is not bound for '$nodeId'.", isUnavailable = true)
+        cloudAuth.resolvePhoneApprovalContext(nodeId)
 
     override suspend fun approveMeshJoinQr(nodeId: String, body: MeshApprovalRequest): CoreActionResult =
-        actions.rpcToAction(nodeId, "account_join_answer", JSONObject().put("id", body.requestId).put("accept", true))
+        cloudAuth.approveMeshJoinQr(nodeId, body)
 
     override suspend fun approveTempWebQr(body: TempWebApprovalRequest): CoreActionResult =
-        actions.rpcToAction(null, "code_join_answer", JSONObject().put("id", body.grant.sessionId).put("accept", true))
+        cloudAuth.approveTempWebQr(body)
 
     override suspend fun requestApprovalKeyBinding(
         nodeId: String,
         body: BindApprovalKeyRequest,
     ): CoreValueResult<ApprovalKeyBindResult> =
-        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
+        cloudAuth.requestApprovalKeyBinding(nodeId, body)
 
     override suspend fun loadPendingIncomingShares(ingestNative: Boolean): CoreValueResult<List<IncomingShareDraft>> =
         CoreValueResult.Success(pendingShares.values.toList())
