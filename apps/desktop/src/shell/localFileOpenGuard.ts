@@ -41,9 +41,18 @@ export interface LocalFileOpenDecision {
   readonly reason: LocalFileOpenReason;
 }
 
-function extensionOf(filePath: string): string {
+function extensionOf(filePath: string, platform: NodeJS.Platform): string {
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
   const cleaned = filePath.replace(/[\\/]+$/, "");
-  return path.extname(cleaned).toLowerCase();
+  let base = pathApi.basename(cleaned);
+  if (platform === "win32") {
+    // Strip Windows Alternate Data Stream suffixes (e.g. payload.exe::$DATA) before extension checks.
+    const colonIdx = base.indexOf(":");
+    if (colonIdx > 0) base = base.slice(0, colonIdx);
+  }
+  // Normalize trailing dots and whitespace (Windows strips them on open/execute).
+  const normalized = base.replace(/[\s.]+$/, "");
+  return pathApi.extname(normalized).toLowerCase();
 }
 
 export function classifyLocalFileOpen(
@@ -51,7 +60,7 @@ export function classifyLocalFileOpen(
   stat: LocalFileOpenStat,
   platform: NodeJS.Platform,
 ): LocalFileOpenDecision {
-  const ext = extensionOf(resolvedPath);
+  const ext = extensionOf(resolvedPath, platform);
   if (REVEAL_ONLY_SHORTCUT_EXTENSIONS.has(ext)) {
     return { action: "reveal", resolvedPath, reason: "shortcut_extension" };
   }
@@ -80,32 +89,6 @@ export interface LocalFileOpenGuardFs {
     isDirectory(): boolean;
     readonly mode?: number;
   }>;
-}
-
-export async function resolveVerifiedMacAppBundle(
-  targetPath: string,
-  fsApi: LocalFileOpenGuardFs = rawFs,
-): Promise<string> {
-  const strippedTarget = targetPath.replace(/\/+$/, "");
-  let canonical: string;
-  try {
-    canonical = (await fsApi.realpath(strippedTarget)).replace(/\/+$/, "");
-  } catch {
-    throw new Error("The path does not name an existing macOS app bundle directory.");
-  }
-  if (!canonical.startsWith("/") || canonical.startsWith("//") || !canonical.toLowerCase().endsWith(".app")) {
-    throw new Error("The path does not name an existing macOS app bundle directory.");
-  }
-  let info: { isDirectory(): boolean };
-  try {
-    info = await fsApi.stat(canonical);
-  } catch {
-    throw new Error("The path does not name an existing macOS app bundle directory.");
-  }
-  if (!info.isDirectory()) {
-    throw new Error("The path does not name an existing macOS app bundle directory.");
-  }
-  return canonical;
 }
 
 export async function decideLocalFileOpenAction(
