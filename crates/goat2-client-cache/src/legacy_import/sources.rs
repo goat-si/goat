@@ -11,7 +11,9 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, types::ValueRef};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
@@ -44,6 +46,9 @@ const LEGACY_CATALOG_METADATA_KEY: &str = "goat.catalog.metadata.v2";
 /// Marker stamped into `goat-hot-shell.db` by RN #6443 once its data was migrated to
 /// `conversations.sqlite`; when present, stale rows in `goat-hot-shell.db` must not be resurrected.
 pub const LEGACY_DB_MIGRATED_MARKER_KEY: &str = "goat2:legacy-migrated-to-rust:v1";
+/// Authoritative completion sentinel committed into `conversations.sqlite` by RN #6443; when
+/// present, `goat-hot-shell.db` is superseded even if its best-effort marker was never written.
+pub const RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY: &str = "goat2:legacy-hot-shell-migrated:v1";
 
 /// One App Group key-value item supplied by the native host for one-time cutover.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,9 +291,11 @@ fn stage_inner(
     // than goat-hot-shell.db. NEVER add conversations.sqlite to cleanup_manifest.legacy_file_paths
     // since it remains the active conversation baselines database.
     let mut has_conversations_stage = false;
+    let mut conversations_superseded_hot_shell = false;
     if let (Some(raw_path), Some(_)) = (&sources.conversations_db_path, &conv_canonical) {
         check_cancel(guard)?;
-        stage_conversations_db(raw_path, now_ms, guard, &mut staged)?;
+        conversations_superseded_hot_shell =
+            stage_conversations_db(raw_path, now_ms, guard, &mut staged)?;
         has_conversations_stage = true;
     }
 
@@ -298,6 +305,7 @@ fn stage_inner(
             raw_path,
             now_ms,
             has_conversations_stage,
+            conversations_superseded_hot_shell,
             guard,
             &mut staged,
         )?;
@@ -392,14 +400,61 @@ fn decode_sql_text_or_blob(val: ValueRef<'_>, context: &str) -> Result<String, r
     }
 }
 
+/// Opens an actively writable WAL SQLite database (`conversations.sqlite`) strictly read-only
+/// WITHOUT `immutable=1` so concurrent WAL writers never cause torn reads or `SQLITE_CORRUPT`.
+fn open_live_readonly_sqlite(path: &Path) -> Result<Connection, CacheError> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        return Err(CacheError::InvalidInput(format!(
+            "conversations_db_path ({}) must be a regular file (symlinks and directories are rejected)",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() > 1 {
+            return Err(CacheError::InvalidInput(format!(
+                "conversations_db_path ({}) has multiple hard links (nlink={}); refusing ambiguous WAL identity",
+                path.display(),
+                meta.nlink()
+            )));
+        }
+    }
+    let canonical = fs::canonicalize(path)?;
+    let conn = Connection::open_with_flags(
+        &canonical,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_millis(50))?;
+    conn.pragma_update(None, "query_only", true)?;
+    conn.pragma_update(None, "mmap_size", 0)?;
+    Ok(conn)
+}
+
 fn stage_conversations_db(
     path: &Path,
     now_ms: i64,
     guard: Option<&ExternalOpGuard>,
     staged: &mut StagedLegacyImport,
-) -> Result<(), CacheError> {
-    let handle = open_legacy(path, guard)?;
-    let conn = handle.conn();
+) -> Result<bool, CacheError> {
+    check_cancel(guard)?;
+    // Open live conversations.sqlite without `immutable=1` while holding `ExternalOpGuard` so
+    // concurrent ConversationCache WAL writers stay safe and connection close completes before
+    // `quiesce_and_close` can finish.
+    let conn = open_live_readonly_sqlite(path)?;
+    let result = stage_conversations_db_on_conn(&conn, now_ms, guard, staged);
+    conn.flush_prepared_statement_cache();
+    let _ = conn.close();
+    result
+}
+
+fn stage_conversations_db_on_conn(
+    conn: &Connection,
+    now_ms: i64,
+    guard: Option<&ExternalOpGuard>,
+    staged: &mut StagedLegacyImport,
+) -> Result<bool, CacheError> {
     let tables = list_user_tables(conn)?;
     let has_kv = tables.contains("kv_entries");
     let has_cards = tables.contains("shell_cards");
@@ -583,6 +638,7 @@ fn stage_conversations_db(
         }
     }
 
+    let mut has_migrated_sentinel = false;
     if has_kv {
         let mut stmt = conn.prepare(
             "SELECT key, value, updated_at_ms, expires_at_ms
@@ -624,6 +680,9 @@ fn stage_conversations_db(
                     "conversations.sqlite kv_entries key {key:?} exceeds MAX_KV_VALUE_BYTES; refusing incomplete cutover"
                 )));
             }
+            if key == RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY && !value.trim().is_empty() {
+                has_migrated_sentinel = true;
+            }
             if key == LEGACY_HOT_SHELL_SNAPSHOT_KEY {
                 decode_hot_shell_snapshot(&value, updated_at_ms.max(now_ms), false, staged)?;
             }
@@ -646,13 +705,14 @@ fn stage_conversations_db(
         }
     }
 
-    Ok(())
+    Ok(has_migrated_sentinel)
 }
 
 fn stage_hot_shell_db(
     path: &Path,
     now_ms: i64,
     prefer_existing_conversations: bool,
+    superseded_by_conversations_sentinel: bool,
     guard: Option<&ExternalOpGuard>,
     staged: &mut StagedLegacyImport,
 ) -> Result<(), CacheError> {
@@ -670,6 +730,13 @@ fn stage_hot_shell_db(
         ));
     }
     verify_table_columns(conn, "hot_shell_kv", &["key", "value", "updated_at"])?;
+
+    // If `conversations.sqlite` already holds RN #6443's authoritative migration completion
+    // sentinel (`goat2:legacy-hot-shell-migrated:v1`), `goat-hot-shell.db` is superseded even if
+    // its best-effort `goat2:legacy-migrated-to-rust:v1` marker was never stamped.
+    if superseded_by_conversations_sentinel {
+        return Ok(());
+    }
 
     // Honor RN #6443's `goat2:legacy-migrated-to-rust:v1` marker: when present and non-empty,
     // `goat-hot-shell.db` has already been migrated into `conversations.sqlite` and its stale

@@ -1,5 +1,6 @@
 //! Zero-ping-pong raw frame ingress, OPT-7 coalescing, sibling SQLite sync, and `64 KiB` drain.
 
+use std::sync::Weak;
 use std::sync::atomic::Ordering;
 
 use goat2_client_cache::shell_cards::MAX_SHELL_CARD_BATCH_OPS;
@@ -9,7 +10,7 @@ use goat2_client_core::cursor::utf16_len;
 use goat2_client_core::pipeline::types::{ParsedShellCard, ShellPersistAction};
 use goat2_client_core::pipeline::{StreamLifecycleAction, parse_pipeline_frame};
 
-use crate::cache::CacheWriteClass;
+use crate::cache::{CacheReadClass, CacheWriteClass};
 use crate::cache_shell_ffi::{FfiKvDurability, FfiKvWrite, FfiShellCard};
 use crate::error::redact_error_message;
 use crate::rpc_ffi::{FfiRpcErrorPayload, FfiRpcInboundEvent};
@@ -36,6 +37,61 @@ struct VisibleChunk<'a> {
 
 fn is_assistant_markdown_stream(stream_kind: Option<&str>) -> bool {
     stream_kind.is_none_or(|kind| matches!(kind, "assistant_text" | "assistant" | "plan_text"))
+}
+
+fn shell_actions_cover_card(
+    actions: &[ShellPersistAction],
+    fallback_env: &str,
+    env_id: &str,
+    thread_id: &str,
+) -> bool {
+    actions.iter().any(|action| match action {
+        ShellPersistAction::UpsertCards { cards } => cards.iter().any(|c| {
+            c.environment_id.as_deref().unwrap_or(fallback_env) == env_id
+                && c.thread_id == thread_id
+        }),
+        ShellPersistAction::SyncEnvironmentCards {
+            environment_id,
+            cards,
+            ..
+        } => environment_id == env_id && cards.iter().any(|c| c.thread_id == thread_id),
+        ShellPersistAction::DeleteCard {
+            environment_id,
+            thread_id: del_thr,
+        } => environment_id == env_id && del_thr == thread_id,
+        ShellPersistAction::PutKv { .. } => false,
+    })
+}
+
+fn is_synthetic_meta_card(card: &FfiShellCard) -> bool {
+    card.project_id == "default" && card.json_blob.contains("\"totalUtf16Len\"")
+}
+
+/// Merge a live synthetic streaming card (`meta_to_shell_card`) onto an existing authoritative
+/// `shell_cards` row without clobbering `project_id`, `kind`, `owned`, `unread_count`,
+/// `json_blob`, or `"archived"` status (`P1-1`).
+fn merge_synthetic_card_with_existing(
+    mut existing: FfiShellCard,
+    live: FfiShellCard,
+) -> FfiShellCard {
+    if is_synthetic_meta_card(&existing) {
+        return live;
+    }
+    if !live.title.is_empty() && (existing.title.is_empty() || live.title != live.thread_id) {
+        existing.title = live.title;
+    }
+    if !live.subtitle.is_empty() {
+        existing.subtitle = live.subtitle;
+    }
+    if existing.status != "archived" {
+        if live.status == "needs_you" || live.status == "running" {
+            existing.status = live.status;
+        } else if existing.status == "running" {
+            existing.status = "idle".to_owned();
+        }
+    }
+    existing.sort_ts_ms = existing.sort_ts_ms.max(live.sort_ts_ms);
+    existing
 }
 
 fn parsed_card_to_ffi(
@@ -202,7 +258,15 @@ impl MegazordInner {
         // Step 6b: Synchronize Workspace thread summary (preserving existing user metadata) +
         // Priority Inbox (preserving pin/archive/settle/snooze/read state) + dirty shell card.
         // R-P0-1: On offscreen `TextAppend`, only run when state changed, `is_final`, or >= 500ms.
+        // P1-1: Never overwrite an authoritative `ThreadCard` persisted in Step 6a.5 of the same
+        // frame with a synthetic `meta_to_shell_card` stub.
         if let Some(ref meta) = decision.thread_meta {
+            let authoritative_card_persisted = shell_actions_cover_card(
+                &decision.shell_persist_actions,
+                environment_id,
+                &meta.environment_id,
+                &meta.thread_id,
+            );
             if decision.sync_thread_metadata {
                 let _ = self.workspace.upsert_thread_preserving_metadata(
                     meta_to_thread_summary(meta),
@@ -217,18 +281,23 @@ impl MegazordInner {
                     .thread_session
                     .upsert_activity_item(activity_input, now_ms);
 
-                let card = meta_to_shell_card(meta);
-                let flush_card_now = {
-                    let mut guard = self.lock_runtime()?;
-                    let key = (meta.environment_id.clone(), meta.thread_id.clone());
-                    let prev =
-                        guard.insert_known_shell_card(key.clone(), meta.is_running, meta.needs_you);
-                    let state_changed = prev != Some((meta.is_running, meta.needs_you));
-                    guard.insert_dirty_shell_card(key, card);
-                    state_changed || meta.is_final
-                };
-                if flush_card_now {
-                    let _ = self.flush_dirty_shell_cards_internal();
+                if !authoritative_card_persisted {
+                    let card = meta_to_shell_card(meta);
+                    let flush_card_now = {
+                        let mut guard = self.lock_runtime()?;
+                        let key = (meta.environment_id.clone(), meta.thread_id.clone());
+                        let prev = guard.insert_known_shell_card(
+                            key.clone(),
+                            meta.is_running,
+                            meta.needs_you,
+                        );
+                        let state_changed = prev != Some((meta.is_running, meta.needs_you));
+                        guard.insert_dirty_shell_card(key, card);
+                        state_changed || meta.is_final
+                    };
+                    if flush_card_now {
+                        let _ = self.flush_dirty_shell_cards_internal();
+                    }
                 }
 
                 if let Ok(summary) = self.thread_session.activity_summary(false, now_ms) {
@@ -240,7 +309,7 @@ impl MegazordInner {
                         summary.total_unread_count,
                     );
                 }
-            } else {
+            } else if !authoritative_card_persisted {
                 // Keep dirty shell card preview fresh in memory without triggering Workspace/Inbox churn.
                 let card = meta_to_shell_card(meta);
                 let mut guard = self.lock_runtime()?;
@@ -369,7 +438,93 @@ impl MegazordInner {
         input
     }
 
+    fn purge_superseded_dirty_cards(
+        &self,
+        fallback_env: &str,
+        actions: &[ShellPersistAction],
+    ) -> Result<(), FfiNativeClientError> {
+        let mut guard = self.lock_runtime()?;
+        for action in actions {
+            match action {
+                ShellPersistAction::SyncEnvironmentCards {
+                    environment_id,
+                    kind_filter,
+                    ..
+                } => {
+                    guard.dirty_shell_cards.retain(|(env, _), (_, card)| {
+                        !(env == environment_id
+                            && kind_filter.as_deref().is_none_or(|k| card.kind == k))
+                    });
+                    if kind_filter.as_deref() != Some("bot") {
+                        guard
+                            .known_shell_cards
+                            .retain(|(env, _), _| env != environment_id);
+                    }
+                }
+                ShellPersistAction::UpsertCards { cards } => {
+                    for card in cards {
+                        let env = card
+                            .environment_id
+                            .as_deref()
+                            .unwrap_or(fallback_env)
+                            .to_owned();
+                        guard
+                            .dirty_shell_cards
+                            .remove(&(env, card.thread_id.clone()));
+                    }
+                }
+                ShellPersistAction::DeleteCard {
+                    environment_id,
+                    thread_id,
+                } => {
+                    let key = (environment_id.clone(), thread_id.clone());
+                    guard.dirty_shell_cards.remove(&key);
+                    guard.known_shell_cards.remove(&key);
+                }
+                ShellPersistAction::PutKv { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
     fn apply_shell_persist_actions(
+        &self,
+        fallback_env: &str,
+        actions: &[ShellPersistAction],
+        now_ms: u64,
+    ) -> Result<(), FfiNativeClientError> {
+        if !self.cache_writes_enabled.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        // Purge superseded buffered dirty cards synchronously at frame-arrival order BEFORE
+        // enqueueing onto `shell_write_queue`, so earlier dirty cards can never resurrect after
+        // `cards_reset`/`card_removed` while newer cards arriving AFTER this frame stay intact.
+        self.purge_superseded_dirty_cards(fallback_env, actions)?;
+
+        let queue = self.shell_cache.shell_write_queue();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            // P1-3: Never run blocking SQLite transactions on Pen's 2-thread Tokio runtime;
+            // enqueue onto the ordered FIFO shell-write worker shared with dirty-card flushes.
+            let weak = Weak::clone(&self.self_weak);
+            let env_owned = fallback_env.to_owned();
+            let actions_owned = actions.to_vec();
+            queue.enqueue(move || {
+                if let Some(inner) = weak.upgrade() {
+                    let _ = inner.apply_shell_persist_actions_locked(
+                        &env_owned,
+                        &actions_owned,
+                        now_ms,
+                    );
+                }
+            });
+            return Ok(());
+        }
+        queue.run_serialized_sync(|| {
+            self.apply_shell_persist_actions_locked(fallback_env, actions, now_ms)
+        })
+    }
+
+    fn apply_shell_persist_actions_locked(
         &self,
         fallback_env: &str,
         actions: &[ShellPersistAction],
@@ -388,21 +543,6 @@ impl MegazordInner {
                     kind_filter,
                     cards,
                 } => {
-                    // Purge any buffered dirty cards for this environment/kind so a later
-                    // `flush_coalesced` can never resurrect cards pruned by atomic sync.
-                    {
-                        let mut guard = self.lock_runtime()?;
-                        guard.dirty_shell_cards.retain(|(env, _), (_, card)| {
-                            !(env == environment_id
-                                && kind_filter.as_deref().is_none_or(|k| card.kind == k))
-                        });
-                        if kind_filter.as_deref() != Some("bot") {
-                            guard
-                                .known_shell_cards
-                                .retain(|(env, _), _| env != environment_id);
-                        }
-                    }
-
                     let mut ffi_cards: Vec<FfiShellCard> = cards
                         .iter()
                         .map(|c| parsed_card_to_ffi(c, environment_id, now_i64))
@@ -440,12 +580,6 @@ impl MegazordInner {
                     environment_id,
                     thread_id,
                 } => {
-                    {
-                        let mut guard = self.lock_runtime()?;
-                        let key = (environment_id.clone(), thread_id.clone());
-                        guard.dirty_shell_cards.remove(&key);
-                        guard.known_shell_cards.remove(&key);
-                    }
                     let _ = self.shell_cache.cards_delete(
                         shell_gen,
                         CacheWriteClass::Optional,
@@ -724,6 +858,18 @@ impl MegazordInner {
         stream_epoch: u64,
         now_ms: u64,
     ) -> Result<(), FfiNativeClientError> {
+        // P1-7: Never allow `ThreadSessionCoalescer` to coalesce chunks of the same `item_id`
+        // carrying different `stream_kind` values (e.g. `assistant_text` vs `command_output`);
+        // flush any buffered packet with a mismatched `stream_kind` first.
+        if let Ok(Some(mismatched)) = self.thread_session.drain_tagged_session_if(
+            &vd.environment_id,
+            &vd.thread_id,
+            None,
+            |m| m.item_id == vd.item_id && m.stream_kind != vd.stream_kind,
+        ) {
+            self.emit_tagged_packet(mismatched, false)?;
+        }
+
         let outcome = self
             .thread_session
             .enqueue_tagged_session_delta(
@@ -1004,6 +1150,9 @@ impl MegazordInner {
             return Ok(0);
         }
         if tokio::runtime::Handle::try_current().is_ok() {
+            // Offload off Pen's 2-thread Tokio runtime via `db_worker`; `flush_dirty_shell_cards_sync`
+            // acquires `shell_write_queue`'s serializer mutex so dirty-card flushes can NEVER race
+            // with `apply_shell_persist_actions` (`cards_reset` / `card_removed` / `cards`).
             self.db_worker.enqueue_flush_dirty_cards(&self.self_weak);
             return Ok(0);
         }
@@ -1011,6 +1160,14 @@ impl MegazordInner {
     }
 
     pub(crate) fn flush_dirty_shell_cards_sync(&self) -> Result<u64, FfiNativeClientError> {
+        if !self.cache_writes_enabled.load(Ordering::Acquire) {
+            return Ok(0);
+        }
+        let queue = self.shell_cache.shell_write_queue();
+        queue.run_serialized_sync(|| self.flush_dirty_shell_cards_locked())
+    }
+
+    fn flush_dirty_shell_cards_locked(&self) -> Result<u64, FfiNativeClientError> {
         if !self.cache_writes_enabled.load(Ordering::Acquire) {
             return Ok(0);
         }
@@ -1029,9 +1186,27 @@ impl MegazordInner {
         }
         let count = batch.len() as u64;
         let shell_gen = self.shell_cache.generation();
+
+        // P1-1: Merge synthetic streaming cards against any existing authoritative `shell_cards`
+        // row so `project_id`, `kind`, `owned`, `unread_count`, `json_blob`, and `"archived"`
+        // status are never overwritten.
+        let mut merged_batch = Vec::with_capacity(batch.len());
+        for card in &batch {
+            let merged = match self.shell_cache.cards_get(
+                shell_gen,
+                CacheReadClass::Required,
+                card.environment_id.clone(),
+                card.thread_id.clone(),
+            ) {
+                Ok(Some(existing)) => merge_synthetic_card_with_existing(existing, card.clone()),
+                _ => card.clone(),
+            };
+            merged_batch.push(merged);
+        }
+
         if self
             .shell_cache
-            .cards_upsert(shell_gen, CacheWriteClass::Optional, batch.clone())
+            .cards_upsert(shell_gen, CacheWriteClass::Optional, merged_batch)
             .is_err()
         {
             let mut guard = self.lock_runtime()?;
@@ -1587,6 +1762,308 @@ mod lane_rs_1_ingest_tests {
                 Some("Not allowed to operate on this host".to_owned()),
             )),
             "RpcResponseReceived must preserve structured host CommandError code and message"
+        );
+    }
+
+    #[test]
+    fn p1_1_live_streaming_and_caught_up_never_clobber_authoritative_shell_cards() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let handle = test_handle(&dir);
+        let epoch = handle
+            .attach_socket("env-1".into(), "sock-1".into(), 100)
+            .expect("attach")
+            .attachment_epoch;
+
+        // 1. Seed an authoritative read ThreadCard with real project_id, unread=false, pinnedAt, effectiveCwd.
+        handle
+            .ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                epoch,
+                json!({
+                    "type": "card_changed",
+                    "subId": "s1",
+                    "card": {
+                        "id": "thr-auth",
+                        "title": "Authoritative Card",
+                        "projectId": "proj-real",
+                        "status": "idle",
+                        "unread": false,
+                        "pinnedAt": "2026-12-20T00:00:00Z",
+                        "effectiveCwd": "/repo/real",
+                        "updatedAt": "2026-12-20T00:00:00Z"
+                    }
+                })
+                .to_string(),
+                150,
+            )
+            .expect("card_changed");
+
+        // 2. Stream a live text_append + run.finished on thr-auth.
+        handle
+            .ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                epoch,
+                json!({
+                    "type": "text_append",
+                    "threadId": "thr-auth",
+                    "itemId": "a1",
+                    "offset": 0,
+                    "text": "Live preview update"
+                })
+                .to_string(),
+                200,
+            )
+            .expect("text_append");
+        handle
+            .ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                epoch,
+                json!({
+                    "type": "thread_event",
+                    "threadId": "thr-auth",
+                    "line": {"seq": 2, "type": "run.finished", "runId": "r1", "outcome": "completed"}
+                })
+                .to_string(),
+                250,
+            )
+            .expect("run.finished");
+
+        let shell_gen = handle.shell_cache().generation();
+        let after_live = handle
+            .shell_cache()
+            .cards_get(
+                shell_gen,
+                CacheReadClass::Required,
+                "env-1".into(),
+                "thr-auth".into(),
+            )
+            .expect("cards_get")
+            .expect("card present");
+        assert_eq!(after_live.project_id, "proj-real");
+        assert_eq!(after_live.unread_count, 0);
+        assert_eq!(after_live.status, "idle");
+        assert!(after_live.json_blob.contains("pinnedAt"));
+        assert!(after_live.json_blob.contains("/repo/real"));
+
+        // 3. thread_caught_up with full card MUST NOT overwrite it with a synthetic stub in Step 6b!
+        handle
+            .ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                epoch,
+                json!({
+                    "type": "thread_caught_up",
+                    "threadId": "thr-auth",
+                    "cursor": {"epoch": "e1", "seq": 5},
+                    "fold": {"activeRunId": null, "openRequests": []},
+                    "card": {
+                        "id": "thr-auth",
+                        "title": "CaughtUp Card",
+                        "projectId": "proj-caught",
+                        "status": "idle",
+                        "unread": false,
+                        "effectiveCwd": "/repo/caught",
+                        "updatedAt": "2026-12-20T00:05:00Z"
+                    }
+                })
+                .to_string(),
+                300,
+            )
+            .expect("thread_caught_up");
+        let after_caught = handle
+            .shell_cache()
+            .cards_get(
+                shell_gen,
+                CacheReadClass::Required,
+                "env-1".into(),
+                "thr-auth".into(),
+            )
+            .expect("cards_get")
+            .expect("card present");
+        assert_eq!(after_caught.project_id, "proj-caught");
+        assert_eq!(after_caught.unread_count, 0);
+        assert!(after_caught.json_blob.contains("/repo/caught"));
+    }
+
+    #[test]
+    fn p1_3_tokio_offload_serializes_dirty_flushes_and_cards_reset_without_resurrection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let handle = test_handle(&dir);
+        let epoch = handle
+            .attach_socket("env-1".into(), "sock-1".into(), 100)
+            .expect("attach")
+            .attachment_epoch;
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        for iter in 0..20u64 {
+            let base_ts = 200 + iter * 100;
+            let h = Arc::clone(&handle);
+            let del_id = format!("thr-del-{iter}");
+            let after_id = format!("thr-after-{iter}");
+            rt.block_on(async move {
+                // Enqueue text_append (dirty shell card) followed immediately by cards_reset on Tokio!
+                h.ingest_raw_frame(
+                    "env-1".into(),
+                    "sock-1".into(),
+                    epoch,
+                    json!({
+                        "type": "text_append",
+                        "threadId": del_id,
+                        "itemId": "a1",
+                        "offset": 0,
+                        "text": "soon deleted",
+                        "isFinal": true
+                    })
+                    .to_string(),
+                    base_ts,
+                )
+                .expect("ingest text_append on tokio");
+                h.ingest_raw_frame(
+                    "env-1".into(),
+                    "sock-1".into(),
+                    epoch,
+                    json!({
+                        "type": "cards_reset",
+                        "subId": "s1",
+                        "reason": "epoch_changed",
+                        "epoch": format!("ep-{iter}")
+                    })
+                    .to_string(),
+                    base_ts + 10,
+                )
+                .expect("ingest cards_reset on tokio");
+                // A newer card arriving AFTER cards_reset must survive the queued reset!
+                h.ingest_raw_frame(
+                    "env-1".into(),
+                    "sock-1".into(),
+                    epoch,
+                    json!({
+                        "type": "text_append",
+                        "threadId": after_id,
+                        "itemId": "a2",
+                        "offset": 0,
+                        "text": "arrived after reset",
+                        "isFinal": true
+                    })
+                    .to_string(),
+                    base_ts + 20,
+                )
+                .expect("ingest post-reset text_append on tokio");
+            });
+
+            // shell_cards_summary() drains FIFO queue synchronously -> ONLY `thr-after-{iter}` exists!
+            let summary = handle.shell_cards_summary().expect("shell_cards_summary");
+            assert_eq!(
+                summary.total, 1,
+                "FIFO shell write queue must drop thr-del-{iter} and keep thr-after-{iter}"
+            );
+            let shell_gen = handle.shell_cache().generation();
+            assert!(
+                handle
+                    .shell_cache()
+                    .cards_get(
+                        shell_gen,
+                        CacheReadClass::Required,
+                        "env-1".into(),
+                        format!("thr-del-{iter}"),
+                    )
+                    .expect("cards_get del")
+                    .is_none(),
+                "deleted card must never resurrect"
+            );
+            assert!(
+                handle
+                    .shell_cache()
+                    .cards_get(
+                        shell_gen,
+                        CacheReadClass::Required,
+                        "env-1".into(),
+                        format!("thr-after-{iter}"),
+                    )
+                    .expect("cards_get after")
+                    .is_some(),
+                "post-reset card must survive queued cards_reset"
+            );
+        }
+    }
+
+    #[test]
+    fn p1_7_same_item_id_with_mismatched_stream_kind_never_coalesces_into_markdown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let handle = test_handle(&dir);
+        let epoch = handle
+            .attach_socket("env-1".into(), "sock-1".into(), 100)
+            .expect("attach")
+            .attachment_epoch;
+
+        handle
+            .set_active_surface(
+                FfiClientSurface::Thread {
+                    environment_id: "env-1".into(),
+                    thread_id: "thr-1".into(),
+                },
+                110,
+            )
+            .expect("focus");
+        let _ = handle.drain_changes(0).expect("drain setup");
+
+        // Assistant text chunk buffered inside 48ms OPT-7 coalescing window.
+        handle
+            .ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                epoch,
+                json!({
+                    "type": "text_append",
+                    "threadId": "thr-1",
+                    "itemId": "shared-id",
+                    "offset": 0,
+                    "streamKind": "assistant_text",
+                    "text": "Assistant prose"
+                })
+                .to_string(),
+                200,
+            )
+            .expect("assistant chunk");
+
+        // Non-assistant command_output with the SAME item_id 5ms later MUST split instead of
+        // coalescing into the assistant buffer or leaking into active_markdown!
+        handle
+            .ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                epoch,
+                json!({
+                    "type": "text_append",
+                    "threadId": "thr-1",
+                    "itemId": "shared-id",
+                    "offset": 0,
+                    "streamKind": "command_output",
+                    "text": "$ rm -rf /nope\n"
+                })
+                .to_string(),
+                205,
+            )
+            .expect("cmd chunk");
+        handle.flush_coalesced(300).expect("flush");
+
+        let snap = handle
+            .active_markdown_snapshot()
+            .expect("snap")
+            .expect("assistant markdown present");
+        let joined = format!("{:?} {:?}", snap.committed_blocks, snap.tail_blocks);
+        assert!(joined.contains("Assistant prose"));
+        assert!(
+            !joined.contains("rm -rf"),
+            "command_output with colliding item_id must NEVER leak into active_markdown: {joined}"
         );
     }
 }

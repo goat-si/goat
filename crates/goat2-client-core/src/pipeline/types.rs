@@ -129,6 +129,7 @@ pub enum ParsedPipelineFrame {
         machine_id: Option<String>,
         active_run_id: Option<String>,
         has_open_requests: Option<bool>,
+        open_request_ids: Vec<String>,
         has_fold: bool,
         card: Option<ParsedShellCard>,
     },
@@ -155,6 +156,7 @@ pub enum ParsedPipelineFrame {
         sub_id: Option<String>,
         part: Option<InboxPartInfo>,
         items_json: Vec<String>,
+        unreadable_json: Option<String>,
         raw_json: String,
     },
     ProjectsSnapshot {

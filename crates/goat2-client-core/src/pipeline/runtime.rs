@@ -308,7 +308,12 @@ impl NativeClientRuntime {
         entry.meta.is_final = !card.is_running;
         entry.meta.needs_you = card.needs_you;
         entry.meta.last_activity_ms = entry.meta.last_activity_ms.max(sort_ms);
-        entry.run_finished_fence = !card.is_running;
+        // Never latch `run_finished_fence = true` from `subscribe_cards` updates (which race
+        // independently of `subscribe_thread` and may report `needs_you` without `activeRunId`);
+        // only clear the fence when a card explicitly reports an active run.
+        if card.is_running {
+            entry.run_finished_fence = false;
+        }
     }
 
     fn assemble_inbox_payload(
@@ -317,6 +322,7 @@ impl NativeClientRuntime {
         sub_id: Option<String>,
         part: Option<InboxPartInfo>,
         items_json: Vec<String>,
+        unreadable_json: Option<String>,
         raw_json: String,
     ) -> Option<String> {
         let Some(info) = part else {
@@ -327,11 +333,26 @@ impl NativeClientRuntime {
         };
 
         let buf_key = (environment_id.to_owned(), sub_id.unwrap_or_default());
+        // C5-31: a non-last part carrying `unreadable` is a host protocol error; drop snapshot.
+        if !info.last && unreadable_json.is_some() {
+            self.pending_inbox_parts.remove(&buf_key);
+            return None;
+        }
         let chunk_bytes: usize = items_json.iter().map(String::len).sum();
         if chunk_bytes > MAX_PENDING_INBOX_BYTES {
             self.pending_inbox_parts.remove(&buf_key);
             return None;
         }
+
+        let format_complete = |items: &[String], unreadable: Option<&str>| -> String {
+            match unreadable {
+                Some(u) => format!(
+                    "{{\"type\":\"inbox\",\"items\":[{}],\"unreadable\":{u}}}",
+                    items.join(",")
+                ),
+                None => format!("{{\"type\":\"inbox\",\"items\":[{}]}}", items.join(",")),
+            }
+        };
 
         if info.index == 0 {
             if !self.pending_inbox_parts.contains_key(&buf_key)
@@ -342,10 +363,7 @@ impl NativeClientRuntime {
             }
             if info.last {
                 self.pending_inbox_parts.remove(&buf_key);
-                return Some(format!(
-                    "{{\"type\":\"inbox\",\"items\":[{}]}}",
-                    items_json.join(",")
-                ));
+                return Some(format_complete(&items_json, unreadable_json.as_deref()));
             }
             self.pending_inbox_parts.insert(
                 buf_key,
@@ -374,9 +392,9 @@ impl NativeClientRuntime {
 
         if info.last {
             let finished = self.pending_inbox_parts.remove(&buf_key)?;
-            Some(format!(
-                "{{\"type\":\"inbox\",\"items\":[{}]}}",
-                finished.items_json.join(",")
+            Some(format_complete(
+                &finished.items_json,
+                unreadable_json.as_deref(),
             ))
         } else {
             None
@@ -412,16 +430,9 @@ impl NativeClientRuntime {
                 needs_you,
                 machine_node_id,
             } => {
-                let effective_env = machine_node_id
-                    .as_deref()
-                    .filter(|m| self.is_thread_visible(m, &thread_id))
-                    .unwrap_or_else(|| {
-                        if self.is_thread_visible(environment_id, &thread_id) {
-                            environment_id
-                        } else {
-                            machine_node_id.as_deref().unwrap_or(environment_id)
-                        }
-                    });
+                // Strictly scope relayed remote frames to their owning machine node ID so a remote
+                // thread with a colliding threadId can never steal a local visible thread.
+                let effective_env = machine_node_id.as_deref().unwrap_or(environment_id);
                 let is_visible = self.is_thread_visible(effective_env, &thread_id);
                 let key = (effective_env.to_owned(), thread_id.clone());
 
@@ -637,16 +648,7 @@ impl NativeClientRuntime {
                 machine_node_id,
                 events,
             } => {
-                let target_env = machine_node_id
-                    .as_deref()
-                    .filter(|m| self.is_thread_visible(m, &thread_id))
-                    .unwrap_or_else(|| {
-                        if self.is_thread_visible(environment_id, &thread_id) {
-                            environment_id
-                        } else {
-                            machine_node_id.as_deref().unwrap_or(environment_id)
-                        }
-                    });
+                let target_env = machine_node_id.as_deref().unwrap_or(environment_id);
                 let is_visible = self.is_thread_visible(target_env, &thread_id);
                 let key = (target_env.to_owned(), thread_id.clone());
                 self.ensure_thread_capacity(&key);
@@ -852,16 +854,7 @@ impl NativeClientRuntime {
                 machine_node_id,
                 ..
             } => {
-                let target_env = machine_node_id
-                    .as_deref()
-                    .filter(|m| self.is_thread_visible(m, &thread_id))
-                    .unwrap_or_else(|| {
-                        if self.is_thread_visible(environment_id, &thread_id) {
-                            environment_id
-                        } else {
-                            machine_node_id.as_deref().unwrap_or(environment_id)
-                        }
-                    });
+                let target_env = machine_node_id.as_deref().unwrap_or(environment_id);
                 let is_visible = self.is_thread_visible(target_env, &thread_id);
                 let key = (target_env.to_owned(), thread_id.clone());
                 let thread_meta = if let Some(entry) = self.threads.get_mut(&key) {
@@ -906,6 +899,7 @@ impl NativeClientRuntime {
                 machine_id,
                 active_run_id,
                 has_open_requests,
+                open_request_ids,
                 has_fold,
                 card,
             } => {
@@ -955,7 +949,12 @@ impl NativeClientRuntime {
                     entry.active_run_id = active_run_id;
                     entry.meta.is_running = now_running;
                     entry.meta.is_final = !now_running;
-                    entry.run_finished_fence = !now_running;
+                    // Only latch `run_finished_fence` when authoritative `fold` proves no active run.
+                    if has_fold {
+                        entry.run_finished_fence = !now_running;
+                    } else if now_running {
+                        entry.run_finished_fence = false;
+                    }
                     if !now_running {
                         stream_actions.push(StreamLifecycleAction::FinishRun {
                             environment_id: target_env.clone(),
@@ -964,8 +963,11 @@ impl NativeClientRuntime {
                     }
 
                     if let Some(has_open) = has_open_requests {
-                        if !has_open {
-                            entry.open_request_ids.clear();
+                        entry.open_request_ids.clear();
+                        if has_open {
+                            for req_id in open_request_ids {
+                                entry.record_open_request(req_id);
+                            }
                         }
                         entry.meta.needs_you = has_open || entry.has_actionable_proposed_plan;
                     } else if let Some(ref c) = card {
@@ -1114,12 +1116,18 @@ impl NativeClientRuntime {
                 sub_id,
                 part,
                 items_json,
+                unreadable_json,
                 raw_json,
             } => {
                 let mut shell_persist_actions = Vec::new();
-                if let Some(complete_json) =
-                    self.assemble_inbox_payload(environment_id, sub_id, part, items_json, raw_json)
-                {
+                if let Some(complete_json) = self.assemble_inbox_payload(
+                    environment_id,
+                    sub_id,
+                    part,
+                    items_json,
+                    unreadable_json,
+                    raw_json,
+                ) {
                     shell_persist_actions.push(ShellPersistAction::PutKv {
                         namespace: SHELL_SNAPSHOT_NAMESPACE.to_owned(),
                         key: format!("inbox:{environment_id}"),
@@ -1742,5 +1750,59 @@ mod audit3_and_shell_runtime_tests {
             }
             other => panic!("expected PutKv, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn card_changed_idle_never_fences_live_text_append_and_remote_machine_never_steals_local_thread()
+     {
+        let mut rt = NativeClientRuntime::new();
+        rt.set_active_surface(ClientSurface::Thread {
+            environment_id: "env-hub".into(),
+            thread_id: "thr-1".into(),
+        });
+
+        // P1-2: A delayed/coalesced `card_changed` with `status: "needs_you"` and absent
+        // `activeRunId` MUST NOT latch `run_finished_fence` and drop live `TextAppend` tokens!
+        let _ = rt.process_parsed_frame(
+            "env-hub",
+            parse_pipeline_frame(
+                r#"{"type":"card_changed","subId":"s1","card":{"id":"thr-1","title":"Local","status":"needs_you","updatedAt":"2026-12-20T00:00:00Z"}}"#,
+            ),
+            100,
+        );
+        let live_local = rt.process_parsed_frame(
+            "env-hub",
+            parse_pipeline_frame(
+                r#"{"type":"text_append","threadId":"thr-1","itemId":"a1","offset":0,"text":"still streaming"}"#,
+            ),
+            110,
+        );
+        assert!(
+            live_local.visible_delta.is_some(),
+            "card_changed(needs_you/idle) must never drop subsequent live TextAppend"
+        );
+
+        // P1-7: A relayed remote frame on socket `env-hub` with `machine.nodeId = "node-remote"`
+        // and colliding `threadId = "thr-1"` MUST NOT steal the local visible thread!
+        let remote_frame = rt.process_parsed_frame(
+            "env-hub",
+            parse_pipeline_frame(
+                r#"{"type":"text_append","machine":{"nodeId":"node-remote"},"threadId":"thr-1","itemId":"r1","offset":0,"text":"remote secret"}"#,
+            ),
+            120,
+        );
+        assert!(
+            !remote_frame.is_visible_thread && remote_frame.visible_delta.is_none(),
+            "relayed remote frame must never route into local visible thread on colliding threadId"
+        );
+        assert_eq!(
+            rt.machine_node_id_for("env-hub", "thr-1"),
+            None,
+            "local thread machine_node_id must not be overwritten by remote frame"
+        );
+        assert_eq!(
+            rt.machine_node_id_for("node-remote", "thr-1"),
+            Some("node-remote")
+        );
     }
 }

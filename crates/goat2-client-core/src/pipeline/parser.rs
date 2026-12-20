@@ -558,18 +558,38 @@ pub fn parse_pipeline_frame(raw_json: &str) -> ParsedPipelineFrame {
                         None
                     }
                 });
-            let has_open_requests =
-                fold.and_then(|f| f.get("openRequests"))
-                    .and_then(|v| match v {
-                        Value::Array(arr) => Some(!arr.is_empty()),
-                        Value::Object(map) => Some(!map.is_empty()),
-                        _ => None,
-                    });
+            let (has_open_requests, open_request_ids) =
+                match fold.and_then(|f| f.get("openRequests")) {
+                    Some(Value::Array(arr)) => {
+                        let ids: Vec<String> = arr
+                            .iter()
+                            .filter_map(|v| {
+                                v.as_object()
+                                    .and_then(|o| {
+                                        non_empty_str(o.get("requestId"))
+                                            .or_else(|| non_empty_str(o.get("id")))
+                                    })
+                                    .or_else(|| non_empty_str(Some(v)))
+                            })
+                            .collect();
+                        (Some(!arr.is_empty()), ids)
+                    }
+                    Some(Value::Object(map)) => {
+                        let ids: Vec<String> = map
+                            .keys()
+                            .map(|k| k.trim().to_owned())
+                            .filter(|k| !k.is_empty())
+                            .collect();
+                        (Some(!map.is_empty()), ids)
+                    }
+                    _ => (None, Vec::new()),
+                };
             ParsedPipelineFrame::ThreadCaughtUp {
                 thread_id,
                 machine_id,
                 active_run_id,
                 has_open_requests,
+                open_request_ids,
                 has_fold,
                 card,
             }
@@ -697,10 +717,15 @@ pub fn parse_pipeline_frame(raw_json: &str) -> ParsedPipelineFrame {
             } else {
                 Vec::new()
             };
+            let unreadable_json = obj
+                .get("unreadable")
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::to_string(v).ok());
             ParsedPipelineFrame::InboxSnapshot {
                 sub_id,
                 part,
                 items_json,
+                unreadable_json,
                 raw_json: raw_json.to_owned(),
             }
         }

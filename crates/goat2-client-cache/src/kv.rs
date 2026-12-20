@@ -71,6 +71,35 @@ pub fn is_protected_durable(namespace: &str, key: &str) -> bool {
             .any(|prefix| key.starts_with(prefix))
 }
 
+/// Promotes any pre-existing `durable = 0` rows matching [`PROTECTED_DURABLE_KEY_PREFIXES`]
+/// (e.g. `resume-retired:*` written by older builds) to `durable = 1` inside the caller's active
+/// write transaction so `clear_volatile()` never deletes them.
+pub fn promote_protected_durable_prefixes(
+    conn: &rusqlite::Connection,
+) -> Result<u64, crate::error::CacheError> {
+    let mut promoted = 0u64;
+    for prefix in PROTECTED_DURABLE_KEY_PREFIXES {
+        let changed = match ops::utf8_prefix_upper_bound(prefix) {
+            Some(upper) => conn
+                .prepare_cached(
+                    "UPDATE kv_entries
+                     SET durable = 1
+                     WHERE durable = 0 AND key >= ?1 AND key < ?2",
+                )?
+                .execute(rusqlite::params![prefix, upper])?,
+            None => conn
+                .prepare_cached(
+                    "UPDATE kv_entries
+                     SET durable = 1
+                     WHERE durable = 0 AND key >= ?1",
+                )?
+                .execute(rusqlite::params![prefix])?,
+        };
+        promoted = promoted.saturating_add(u64::try_from(changed).unwrap_or(0));
+    }
+    Ok(promoted)
+}
+
 /// One namespaced KV entry persisted in `kv_entries (namespace, key, value, updated_at_ms)`.
 ///
 /// Field layout is frozen by `M1-0` (`sibling_store_seam.rs`).
