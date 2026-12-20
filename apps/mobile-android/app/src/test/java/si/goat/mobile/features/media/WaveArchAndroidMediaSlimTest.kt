@@ -142,9 +142,11 @@ class WaveArchAndroidMediaSlimTest {
         // Queued -> Running (40%).
         val running = store.updateJobProgress(enqueued.job.jobId, FfiMediaJobStatus.RUNNING, 40, null, null, 120L).getOrThrow()
         assertEquals(40, running.progressPercent)
-        // Progress cannot regress while Running or exceed 100.
+        // Progress cannot regress while Running, be negative, or exceed 100 (including UByte wraparound 256).
         assertTrue(store.updateJobProgress(enqueued.job.jobId, FfiMediaJobStatus.RUNNING, 30, null, null, 130L).isFailure)
+        assertTrue(store.updateJobProgress(enqueued.job.jobId, FfiMediaJobStatus.RUNNING, -1, null, null, 130L).isFailure)
         assertTrue(store.updateJobProgress(enqueued.job.jobId, FfiMediaJobStatus.RUNNING, 101, null, null, 130L).isFailure)
+        assertTrue(store.updateJobProgress(enqueued.job.jobId, FfiMediaJobStatus.RUNNING, 256, null, null, 130L).isFailure)
         // Running -> Completed forces progress = 100 and removes from activeJobs.
         val done = store.updateJobProgress(enqueued.job.jobId, FfiMediaJobStatus.COMPLETED, 80, "asset-9", null, 140L).getOrThrow()
         assertEquals(100, done.progressPercent)
@@ -158,7 +160,10 @@ class WaveArchAndroidMediaSlimTest {
     fun rustMediaStudioStore_enforcesAtomicPreviewCacheLruPathValidationAndSharedPaths() {
         val store = RustMediaStudioStoreAdapter.create("env-cache", maxCacheBytes = 100L, maxCacheEntries = 2)
 
-        // Reject hostile paths matching Rust validation.rs.
+        // Reject hostile paths and negative byte sizes matching Rust validation.rs.
+        assertTrue(
+            store.putPreviewCache(FfiMediaPreviewCacheEntry("neg-bytes", "thumbs/neg.png", -1L, "image/png", 1L, false)).isFailure,
+        )
         listOf("", " lead", "/abs.png", "a\\b.png", "C:/win.png", "../escape.png", "a/./b.png", "a//b.png", "bad\u0000.png").forEach { bad ->
             assertTrue(
                 "Expected path '$bad' to be rejected",
@@ -370,7 +375,13 @@ class WaveArchAndroidMediaSlimTest {
         }
 
         val adapterText = File("src/main/java/si/goat/mobile/features/media/studio/RustMediaStudioStoreAdapter.kt").readText()
-        assertTrue("Expected BETA7_DIRECT_UNIFFI_BIND in RustMediaStudioStoreAdapter.kt", "BETA7_DIRECT_UNIFFI_BIND" in adapterText)
+        assertFalse("Must not leave stale BETA7_DIRECT_UNIFFI_BIND placeholder in RustMediaStudioStoreAdapter.kt", "BETA7_DIRECT_UNIFFI_BIND" in adapterText)
+        assertTrue("Expected Wave3DirectMediaUniFfi wiring in RustMediaStudioStoreAdapter.kt", "Wave3DirectMediaUniFfi" in adapterText)
         assertFalse("UniFFIReflectionSupport forbidden in RustMediaStudioStoreAdapter.kt", "UniFFIReflectionSupport" in adapterText)
+
+        val diskCacheText = File("src/main/java/si/goat/mobile/features/media/studio/PenMediaDiskCache.kt").readText()
+        assertFalse("Must not leave stale BETA7_DIRECT_UNIFFI_BIND placeholder in PenMediaDiskCache.kt", "BETA7_DIRECT_UNIFFI_BIND" in diskCacheText)
+        assertTrue("Expected Wave3DirectMediaUniFfi wiring in PenMediaDiskCache.kt", "Wave3DirectMediaUniFfi" in diskCacheText)
+        assertFalse("UniFFIReflectionSupport forbidden in PenMediaDiskCache.kt", "UniFFIReflectionSupport" in diskCacheText)
     }
 }

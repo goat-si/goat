@@ -2,6 +2,7 @@ package si.goat.mobile.features.media.studio
 
 import java.util.Locale
 import java.util.TreeMap
+import si.goat.mobile.core.ffi.Wave3DirectMediaUniFfi
 import si.goat.mobile.core.media.MediaKind
 import si.goat.mobile.core.media.MediaLibraryItem
 
@@ -145,13 +146,18 @@ interface RustMediaStudioStoreBinding {
 }
 
 /**
- * R8-safe Media Studio adapter backed by Rust `MediaStudioStoreHandle`.
- * // BETA7_DIRECT_UNIFFI_BIND: bind `factory` directly to `expo.modules.goatpenrs.core.MediaStudioStoreHandle.withCacheLimits(...)`.
+ * R8-safe Media Studio adapter backed directly by Rust `MediaStudioStoreHandle` via compile-time
+ * `Wave3DirectMediaUniFfi` (zero reflection; falls back to `LocalMediaStudioStoreBinding` only on
+ * headless CI/JVM hosts without native `.so`).
  */
 class RustMediaStudioStoreAdapter private constructor(
     val environmentId: String,
     private val binding: RustMediaStudioStoreBinding,
-) : RustMediaStudioStoreBinding by binding {
+) : RustMediaStudioStoreBinding by binding, AutoCloseable {
+
+    override fun close() {
+        runCatching { (binding as? AutoCloseable)?.close() }
+    }
 
     fun upsertLibraryItem(item: MediaLibraryItem): Result<Unit> = upsertAsset(
         FfiMediaAsset(
@@ -173,10 +179,10 @@ class RustMediaStudioStoreAdapter private constructor(
     )
 
     companion object {
-        // BETA7_DIRECT_UNIFFI_BIND: swap default lambda to direct `MediaStudioStoreHandle.withCacheLimits(...)` wrapper in Beta .7.
         @Volatile
         var factory: (String, Long, Int) -> RustMediaStudioStoreBinding = { envId, maxBytes, maxEntries ->
-            LocalMediaStudioStoreBinding(envId, maxBytes, maxEntries)
+            Wave3DirectMediaUniFfi.createMediaStudioStore(envId, maxBytes, maxEntries)
+                ?: LocalMediaStudioStoreBinding(envId, maxBytes, maxEntries)
         }
 
         fun create(

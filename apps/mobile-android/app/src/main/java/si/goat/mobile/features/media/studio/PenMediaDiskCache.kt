@@ -4,18 +4,7 @@ import android.os.Build
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
-import si.goat.mobile.core.ffi.UniFFINativeClientBridge
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.constructRecord
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.enumConstant
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.invokeInstance
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.invokeStatic
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.loadClassOrNull
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readInt
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readLong
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readProperty
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readString
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.toLongOrNull
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.writeProperty
+import si.goat.mobile.core.ffi.Wave3DirectMediaUniFfi
 
 /** Rust `PenMediaDiskCache` (`LANE-RS-4`) default limits (`crates/goat2-client-ffi/src/pen_http_media_ffi/records.rs`). */
 internal const val MEDIA_DISK_CACHE_MAX_IMAGES: Int = 100
@@ -89,142 +78,9 @@ internal interface PenMediaDiskCacheBackend {
     fun clear(): Int
 
     companion object {
-        // BETA7_DIRECT_UNIFFI_BIND: bind directly to `expo.modules.goatpenrs.core.PenMediaDiskCache(cfg)` (zero reflection).
+        /** Test/override hook taking precedence over compile-time `Wave3DirectMediaUniFfi`. */
         @Volatile
         var directBindingFactory: ((PenMediaDiskCacheConfig) -> PenMediaDiskCacheBackend?)? = null
-    }
-}
-
-/** UniFFI compatibility bridge for `expo.modules.goatpenrs.core.PenMediaDiskCache` (RS-4). */
-internal class UniFFIPenMediaDiskCacheBackend private constructor(
-    private val handle: Any,
-    private val kindEnumClassName: String,
-) : PenMediaDiskCacheBackend, AutoCloseable {
-
-    override fun close() {
-        runCatching { (handle as? AutoCloseable)?.close() }
-    }
-
-    override fun config(): PenMediaDiskCacheConfig {
-        val raw = invokeInstance(handle, "config") ?: error("PenMediaDiskCache.config returned null")
-        return PenMediaDiskCacheConfig(
-            mediaCacheDir = readString(raw, "mediaCacheDir"),
-            maxImages = readInt(raw, "maxImages", MEDIA_DISK_CACHE_MAX_IMAGES),
-            maxImageBytes = readLong(raw, "maxImageBytes", MEDIA_DISK_CACHE_MAX_IMAGE_BYTES),
-            maxVideos = readInt(raw, "maxVideos", MEDIA_DISK_CACHE_MAX_VIDEOS),
-            maxVideoBytes = readLong(raw, "maxVideoBytes", MEDIA_DISK_CACHE_MAX_VIDEO_BYTES),
-            ttlMs = readLong(raw, "ttlMs", MEDIA_DISK_CACHE_DEFAULT_TTL_MS),
-        )
-    }
-
-    override fun cacheKey(environmentId: String, path: String, kind: PenMediaCacheKind): String =
-        invokeInstance(handle, "cacheKey", environmentId, path, ffiKind(kind))?.toString()
-            ?: error("PenMediaDiskCache.cacheKey returned null")
-
-    override fun preparePartPath(environmentId: String, path: String, kind: PenMediaCacheKind): PenMediaDiskCacheReservation {
-        val raw = invokeInstance(handle, "preparePartPath", environmentId, path, ffiKind(kind))
-            ?: error("PenMediaDiskCache.preparePartPath returned null")
-        return PenMediaDiskCacheReservation(readString(raw, "cacheKey"), readString(raw, "partPath"), readString(raw, "finalPath"))
-    }
-
-    override fun publishPart(
-        environmentId: String,
-        path: String,
-        kind: PenMediaCacheKind,
-        partPath: String,
-        contentType: String,
-        nowMs: Long,
-    ): PenMediaDiskCacheEntry = mapEntry(
-        invokeInstance(handle, "publishPart", environmentId, path, ffiKind(kind), partPath, contentType, nowMs)
-            ?: error("PenMediaDiskCache.publishPart returned null"),
-    )
-
-    override fun lookup(environmentId: String, path: String, kind: PenMediaCacheKind, nowMs: Long): PenMediaDiskCacheEntry? =
-        invokeInstance(handle, "lookup", environmentId, path, ffiKind(kind), nowMs)?.let(::mapEntry)
-
-    override fun abortPart(partPath: String): Boolean = invokeInstance(handle, "abortPart", partPath) as? Boolean ?: false
-
-    override fun purgeEnvironment(environmentId: String): Int =
-        toLongOrNull(invokeInstance(handle, "purgeEnvironment", environmentId))?.toInt() ?: 0
-
-    override fun prune(nowMs: Long): PenMediaDiskCacheStats =
-        mapStats(invokeInstance(handle, "prune", nowMs) ?: error("PenMediaDiskCache.prune returned null"))
-
-    override fun stats(nowMs: Long): PenMediaDiskCacheStats =
-        mapStats(invokeInstance(handle, "stats", nowMs) ?: error("PenMediaDiskCache.stats returned null"))
-
-    override fun clear(): Int = toLongOrNull(invokeInstance(handle, "clear"))?.toInt() ?: 0
-
-    private fun ffiKind(kind: PenMediaCacheKind): Any = enumConstant(kindEnumClassName, kind.name)
-
-    private fun mapEntry(raw: Any): PenMediaDiskCacheEntry {
-        val kind = if (readProperty(raw, "kind")?.toString().equals("VIDEO", ignoreCase = true)) {
-            PenMediaCacheKind.VIDEO
-        } else {
-            PenMediaCacheKind.IMAGE
-        }
-        return PenMediaDiskCacheEntry(
-            cacheKey = readString(raw, "cacheKey"),
-            environmentId = readString(raw, "environmentId"),
-            path = readString(raw, "path"),
-            kind = kind,
-            filePath = readString(raw, "filePath"),
-            contentType = readString(raw, "contentType"),
-            sizeBytes = readLong(raw, "sizeBytes"),
-            createdAtMs = readLong(raw, "createdAtMs"),
-            lastAccessedAtMs = readLong(raw, "lastAccessedAtMs"),
-            expiresAtMs = readLong(raw, "expiresAtMs"),
-        )
-    }
-
-    private fun mapStats(raw: Any): PenMediaDiskCacheStats = PenMediaDiskCacheStats(
-        imageCount = readInt(raw, "imageCount"),
-        imageBytes = readLong(raw, "imageBytes"),
-        videoCount = readInt(raw, "videoCount"),
-        videoBytes = readLong(raw, "videoBytes"),
-        evictedEntries = readInt(raw, "evictedEntries"),
-    )
-
-    companion object {
-        private const val PKG = UniFFINativeClientBridge.PKG
-        private const val TOP_LEVEL_CLASS = "$PKG.Goat_client_coreKt"
-        private const val CACHE_CLASS = "$PKG.PenMediaDiskCache"
-        private const val CONFIG_CLASS = "$PKG.PenMediaDiskCacheConfig"
-        private const val KIND_CLASS = "$PKG.PenMediaCacheKind"
-
-        fun open(config: PenMediaDiskCacheConfig): UniFFIPenMediaDiskCacheBackend? {
-            if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) return null
-            val cacheClass = loadClassOrNull(CACHE_CLASS) ?: return null
-            val topLevel = loadClassOrNull(TOP_LEVEL_CLASS)
-            return runCatching {
-                val ffiConfig = buildFfiConfig(topLevel, config) ?: return@runCatching null
-                UniFFIPenMediaDiskCacheBackend(constructRecord(cacheClass, ffiConfig), KIND_CLASS)
-            }.getOrNull()
-        }
-
-        internal fun fromHandleForTest(
-            handle: Any,
-            kindEnumClassName: String = KIND_CLASS,
-        ): UniFFIPenMediaDiskCacheBackend = UniFFIPenMediaDiskCacheBackend(handle, kindEnumClassName)
-
-        private fun buildFfiConfig(topLevel: Class<*>?, config: PenMediaDiskCacheConfig): Any? {
-            val defaultCfg = topLevel?.let {
-                runCatching { invokeStatic(it, "defaultPenMediaDiskCacheConfig", config.mediaCacheDir) }.getOrNull()
-            }
-            if (defaultCfg != null) {
-                val mutated = writeProperty(defaultCfg, "maxImages", config.maxImages) &&
-                    writeProperty(defaultCfg, "maxImageBytes", config.maxImageBytes) &&
-                    writeProperty(defaultCfg, "maxVideos", config.maxVideos) &&
-                    writeProperty(defaultCfg, "maxVideoBytes", config.maxVideoBytes) &&
-                    writeProperty(defaultCfg, "ttlMs", config.ttlMs)
-                if (mutated) return defaultCfg
-            }
-            val cfgClass = loadClassOrNull(CONFIG_CLASS) ?: return null
-            return constructRecord(
-                cfgClass, config.mediaCacheDir, config.maxImages, config.maxImageBytes,
-                config.maxVideos, config.maxVideoBytes, config.ttlMs,
-            )
-        }
     }
 }
 
@@ -314,7 +170,7 @@ private class RobolectricOnlyMediaDiskBackend(
 
 internal fun openPenMediaDiskCacheBackend(config: PenMediaDiskCacheConfig): PenMediaDiskCacheBackend? {
     PenMediaDiskCacheBackend.directBindingFactory?.invoke(config)?.let { return it }
-    UniFFIPenMediaDiskCacheBackend.open(config)?.let { return it }
+    Wave3DirectMediaUniFfi.openPenMediaDiskCache(config)?.let { return it }
     return if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) RobolectricOnlyMediaDiskBackend(config) else null
 }
 
