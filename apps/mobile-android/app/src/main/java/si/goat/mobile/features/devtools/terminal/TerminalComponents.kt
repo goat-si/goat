@@ -768,43 +768,24 @@ private fun TerminalAccessoryKeyButton(
 ) {
     val colors = GoatTheme.colors
     val container = if (active) colors.primary else colors.card
-    val ink = when {
-        !enabled -> colors.foregroundTertiary
-        active -> colors.onPrimary
-        else -> colors.foreground
-    }
+    val ink = when { !enabled -> colors.foregroundTertiary; active -> colors.onPrimary; else -> colors.foreground }
     Box(
         modifier = Modifier
             .heightIn(min = GoatTokens.MinTouchTarget)
             .widthIn(min = if (isCircle) GoatTokens.MinTouchTarget else 56.dp)
             .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics {
-                this.contentDescription = contentDescription
-                if (stateText != null) this.stateDescription = stateText
-            },
+            .semantics { this.contentDescription = contentDescription; if (stateText != null) this.stateDescription = stateText },
         contentAlignment = Alignment.Center,
     ) {
         Surface(
             shape = CircleShape,
             color = container,
             border = if (active) null else BorderStroke(GoatTokens.BorderWidth, colors.border),
-            modifier = if (isCircle) {
-                Modifier.size(42.dp)
-            } else {
-                Modifier.heightIn(min = 42.dp).widthIn(min = 56.dp)
-            },
+            modifier = if (isCircle) Modifier.size(42.dp) else Modifier.heightIn(min = 42.dp).widthIn(min = 56.dp),
         ) {
-            Box(
-                modifier = if (isCircle) Modifier else Modifier.padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                    color = ink,
-                    maxLines = 1,
-                )
+            Box(modifier = if (isCircle) Modifier else Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                Text(label, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium), color = ink, maxLines = 1)
             }
         }
     }
