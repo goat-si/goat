@@ -63,6 +63,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var hostLabelsByEnv: [String: String] = [:]
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
+    let providerAccountsStore = LiveProviderAccountsStore()
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
@@ -192,6 +193,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             if threadList.updateProviders(from: root, environmentID: environmentID) {
                 backPatchProviderDrivers(for: environmentID)
             }
+            receiveProviderAccounts(root, environmentID: environmentID, socketID: socketID, label: machineNameLookup(environmentID))
             onWorkspaceChanged?()
 
         case "fleet":

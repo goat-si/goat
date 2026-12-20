@@ -18,17 +18,22 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
     public let routeHomeLabel: String?
     public let routeReason: String?
     public let routeEndpoint: String?
+    public let status: String?
+    public let freshness: String?
+    public let authSourceInstanceID: String?
     public var id: String { instanceID }
     public init(instanceID: String, driver: String, displayName: String?, enabled: Bool, installed: Bool,
                 authStatus: String, authType: String?, email: String?, canLogout: Bool?, canAuthenticate: Bool?,
                 documentationURL: String?, modelRoute: String?, routeState: String? = nil, routeHomeLabel: String? = nil,
-                routeReason: String? = nil, routeEndpoint: String? = nil) {
+                routeReason: String? = nil, routeEndpoint: String? = nil,
+                status: String? = nil, freshness: String? = nil, authSourceInstanceID: String? = nil) {
         self.instanceID = instanceID; self.driver = driver; self.displayName = displayName
         self.enabled = enabled; self.installed = installed; self.authStatus = authStatus; self.authType = authType
         self.email = email; self.canLogout = canLogout; self.canAuthenticate = canAuthenticate
         self.documentationURL = documentationURL; self.modelRoute = modelRoute
         self.routeState = routeState; self.routeHomeLabel = routeHomeLabel
         self.routeReason = routeReason; self.routeEndpoint = routeEndpoint
+        self.status = status; self.freshness = freshness; self.authSourceInstanceID = authSourceInstanceID
     }
 }
 

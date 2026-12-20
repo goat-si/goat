@@ -1,5 +1,4 @@
 import Foundation
-import ObjectiveC
 
 private let providerUnavailable = GoatCoreError.rpcFailure(message: "Provider accounts are unavailable on this machine.")
 private let expiredSignIn = GoatCoreError.rpcFailure(message: "This provider sign-in is no longer current.")
@@ -34,8 +33,9 @@ private struct ProviderEntry: Decodable {
     var freshness: String? { capabilityManifest?.catalogFreshness ?? probe.catalogFreshness }
 
     var canUseAuth: Bool {
-        enabled && probe.installed && ["ready", "warning"].contains(probe.status)
-            && (freshness == nil || freshness == "live")
+        enabled && probe.installed && probe.status != "disabled"
+            && (freshness == nil || freshness == "live" || freshness == "curated_fallback"
+                || probe.auth.status != "authenticated")
             && (authSourceInstanceId == nil || authSourceInstanceId == instanceId)
     }
 
@@ -44,7 +44,8 @@ private struct ProviderEntry: Decodable {
             enabled: enabled && probe.status != "disabled", installed: probe.installed,
             authStatus: probe.auth.status, authType: probe.auth.type, email: probe.auth.email,
             canLogout: canUseAuth ? probe.auth.canLogout : false, canAuthenticate: canUseAuth ? setup?.canAuthenticate : false,
-            documentationURL: setup?.documentationUrl, modelRoute: nil)
+            documentationURL: setup?.documentationUrl, modelRoute: nil,
+            status: probe.status, freshness: freshness, authSourceInstanceID: authSourceInstanceId)
     }
 
     var auth: SettingsProviderAuthState {
@@ -156,22 +157,7 @@ final class LiveProviderAccountsStore: @unchecked Sendable {
     }
 }
 
-// Keep the feed owned by this client for the lifetime of its bridge. An extension cannot
-// add stored properties. Use a single association, never a process-wide map of accounts.
-private nonisolated(unsafe) var providerStoreKey: UInt8 = 0
-
 extension LiveGoatCoreClientFrames {
-    fileprivate var providerAccountsStore: LiveProviderAccountsStore {
-        lock.withLock {
-            if let store = objc_getAssociatedObject(self, &providerStoreKey) as? LiveProviderAccountsStore {
-                return store
-            }
-            let store = LiveProviderAccountsStore()
-            objc_setAssociatedObject(self, &providerStoreKey, store, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-            return store
-        }
-    }
-
     func receiveProviderAccounts(_ root: [String: Any], environmentID: String, socketID: String, label: String) {
         guard root["type"] as? String == "providers" else { return }
         let hello = botSettings.snapshot(for: environmentID)
@@ -206,20 +192,33 @@ extension LiveGoatCoreClient {
         try providerSnapshot(environmentID).environment
     }
 
-    // Register before reading the initial snapshot. Workspace changes include disconnects,
-    // permission updates and providers frames. Never carry a watch across a socket replacement.
+    // Register synchronously before reading the initial snapshot so disconnects, permission
+    // updates, or providers frames cannot be missed before the task begins awaiting.
     private func watchProviders<Value: Equatable & Sendable>(
         _ environmentID: String, select: @Sendable @escaping (ProviderSnapshot) throws -> Value
     ) throws -> AsyncThrowingStream<Value, any Error> {
-        let changes = NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange).map { _ in () }
-        let initial = try providerSnapshot(environmentID)
-        let first = try select(initial)
+        let (signals, signalContinuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        nonisolated(unsafe) let observer = NotificationCenter.default.addObserver(
+            forName: .goatLiveWorkspaceDidChange, object: nil, queue: nil
+        ) { _ in
+            signalContinuation.yield(())
+        }
+        let initial: ProviderSnapshot
+        let first: Value
+        do {
+            initial = try providerSnapshot(environmentID)
+            first = try select(initial)
+        } catch {
+            NotificationCenter.default.removeObserver(observer)
+            signalContinuation.finish()
+            throw error
+        }
         let (stream, continuation) = AsyncThrowingStream<Value, any Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
         continuation.yield(first)
         let task = Task { [weak self] in
             do {
                 var previous = first
-                for await _ in changes {
+                for await _ in signals {
                     guard let self, !Task.isCancelled else { break }
                     let current = try self.providerSnapshot(environmentID)
                     guard current.socketID == initial.socketID else { throw providerUnavailable }
@@ -232,7 +231,11 @@ extension LiveGoatCoreClient {
                 continuation.finish()
             } catch { continuation.finish(throwing: error) }
         }
-        continuation.onTermination = { _ in task.cancel() }
+        continuation.onTermination = { _ in
+            NotificationCenter.default.removeObserver(observer)
+            signalContinuation.finish()
+            task.cancel()
+        }
         return stream
     }
 
@@ -284,9 +287,11 @@ extension LiveGoatCoreClient {
               result.authState.instanceId == instanceID else { throw expiredSignIn }
         let current = try after.entry(instanceID)
         let next = result.authState.state
-        guard current.driver == entry.driver, current.canUseAuth,
+        let sameFlowAdvanced = next.flowID != nil && current.auth.flowID == next.flowID
+        guard current.driver == entry.driver,
+              method == "provider_auth_logout" || current.canUseAuth,
               current.authSourceInstanceId == entry.authSourceInstanceId,
-              current.auth == entry.auth || current.auth == next,
+              current.auth == entry.auth || current.auth == next || sameFlowAdvanced,
               flowID == nil || next.flowID == nil || next.flowID == flowID else { throw expiredSignIn }
         return next
     }
@@ -326,7 +331,7 @@ extension LiveGoatCoreClient {
     public func refreshProviderStatus(environmentID: String, instanceID: String, fresh: Bool, refreshModels: Bool) async throws -> SettingsProviderEnvironment {
         let before = try providerSnapshot(environmentID)
         let entry = try before.entry(instanceID)
-        guard entry.account.enabled else { throw providerUnavailable }
+        guard entry.enabled else { throw providerUnavailable }
         // refresh_providers is itself a fresh probe. The host queues a full providers frame
         // before command_result (docs/part2/provider-wire.md).
         guard fresh || refreshModels else { return before.environment }

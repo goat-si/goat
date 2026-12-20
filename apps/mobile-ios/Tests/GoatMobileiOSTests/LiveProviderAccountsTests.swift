@@ -46,6 +46,9 @@ struct LiveProviderAccountsTests: Sendable {
         #expect(value.id == "mac")
         #expect(value.canManageProviders)
         #expect(value.providers.first?.email == "user@example.org")
+        #expect(value.providers.first?.status == "ready")
+        #expect(value.providers.first?.freshness == "live")
+        #expect(value.providers.first?.authSourceInstanceID == nil)
         var accounts = try await client.subscribeProviderAccounts(environmentID: "mac").makeAsyncIterator()
         #expect(try await accounts.next() == value)
         var auth = try await client.subscribeProviderAuth(environmentID: "mac", instanceID: "work").makeAsyncIterator()
@@ -111,6 +114,7 @@ struct LiveProviderAccountsTests: Sendable {
             publish(manage ? sibling : snapshot, to: live)
             let value = try await live.loadProviderAccounts(environmentID: "mac")
             #expect(value.canManageProviders == manage)
+            #expect(value.providers.first?.authSourceInstanceID == (manage ? "sibling" : nil))
             #expect(!value.canRemoveAuthMethod && !value.canMutateProviderInstance)
             await #expect(throws: GoatCoreError.self) { try await live.startProviderAuth(environmentID: "mac", instanceID: "work", methodID: nil) }
             await #expect(throws: GoatCoreError.self) { try await live.logoutProviderAuth(environmentID: "other", instanceID: "work") }
@@ -134,8 +138,28 @@ struct LiveProviderAccountsTests: Sendable {
         let state = try await live.respondProviderAuth(environmentID: "mac", instanceID: "work", flowID: "f",
             interactionID: "i", response: .credentials(["key": "fixture"]))
         #expect(state.phase == "verifying")
+        // Signed-out providers report status "error" and Claude reports "curated_fallback"; both must allow sign-in.
+        let signedOut = snapshot
+            .replacingOccurrences(of: #""status":"ready""#, with: #""status":"error""#)
+            .replacingOccurrences(of: #""catalogFreshness":"live""#, with: #""catalogFreshness":"curated_fallback""#)
+            .replacingOccurrences(of: #""status":"authenticated""#, with: #""status":"unauthenticated""#)
+        publish(signedOut, to: live)
+        let signedOutEnv = try await live.loadProviderAccounts(environmentID: "mac")
+        #expect(signedOutEnv.providers.first?.canAuthenticate == true)
+        #expect(signedOutEnv.providers.first?.status == "error")
+        #expect(signedOutEnv.providers.first?.freshness == "curated_fallback")
+        bridge.rpcResponder = { [weak live] _, _ in
+            if let live {
+                publish(signedOut.replacingOccurrences(of: #""phase":"waiting""#, with: #""phase":"verifying""#), to: live)
+            }
+            return (true, #"{"authState":{"instanceId":"work","flowId":"f","phase":"starting"}}"#, nil)
+        }
+        let started = try await live.startProviderAuth(environmentID: "mac", instanceID: "work", methodID: nil)
+        #expect(started.phase == "starting")
+        publish(snapshot, to: live)
+        bridge.rpcResponder = { _, _ in (true, #"{"authState":{"instanceId":"other","phase":"idle"}}"#, nil) }
         await #expect(throws: GoatCoreError.self) { try await live.logoutProviderAuth(environmentID: "mac", instanceID: "work") }
-        #expect(bridge.recordedRPCs.map(\.method) == ["provider_auth_respond", "provider_auth_logout"])
+        #expect(bridge.recordedRPCs.map(\.method) == ["provider_auth_respond", "provider_auth_start", "provider_auth_logout"])
         #expect(bridge.recordedRPCs.allSatisfy { $0.environmentID == "mac" && $0.socketID == "s" && $0.clientRequestID != nil })
         let params = try #require(LiveGoatCoreClientProjections.parseJSONObject(bridge.recordedRPCs.first?.paramsJSON))
         #expect(params["instanceId"] as? String == "work")
@@ -216,10 +240,15 @@ struct LiveProviderAccountsTests: Sendable {
 
 @Suite("Provider account frame integration")
 struct ProviderAccountFrameIntegrationTests {
-    @Test func subscribedProviderFrameReachesLiveClient() throws {
+    @Test func subscribedProviderFrameReachesLiveClient() async throws {
         let tests = LiveProviderAccountsTests()
         let (live, bridge) = tests.connected()
         bridge.emitInboundFrame(environmentID: "mac", socketID: "s", rawJSON: tests.snapshot)
         #expect(live.canLoadProviderAccounts)
+        let value = try await live.loadProviderAccounts(environmentID: "mac")
+        #expect(value.label == "mac")
+        #expect(value.providers.first?.status == "ready")
+        #expect(value.providers.first?.freshness == "live")
+        #expect(value.providers.first?.authSourceInstanceID == nil)
     }
 }
