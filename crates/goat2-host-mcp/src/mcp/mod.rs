@@ -64,6 +64,7 @@ mod listen_sessions;
 mod listing;
 mod outside_client;
 mod server_handler;
+mod tasks_protocol;
 pub(crate) use circuit_guard::circuit_key_for_call;
 #[cfg(test)]
 use circuit_guard::should_trip_circuit;

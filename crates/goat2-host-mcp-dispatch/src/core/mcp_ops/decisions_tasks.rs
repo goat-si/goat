@@ -284,10 +284,134 @@ impl McpSurface {
             "threadId": fenced_card.id,
             "status": status,
             "running": busy,
+            "createdAt": fenced_card
+                .created_at
+                .as_ref()
+                .map(|t| t.0.as_str())
+                .unwrap_or(fenced_card.updated_at.as_str()),
             "card": card_json(&fenced_card),
             "lines": lines,
             "result": report_json,
         }))
+    }
+
+    /// The [McpHost::task_list] effect: strictly scoped to the calling thread's own delegated
+    /// children and launches. Never exposes foreign threads or outside-client callers.
+    pub(super) async fn mcp_task_list(&self, caller: &Caller, args: TaskListArgs) -> SurfaceResult {
+        const DEFAULT_TASK_LIST_LIMIT: usize = 20;
+        const MAX_TASK_LIST_LIMIT: usize = 50;
+        const MAX_TASK_LIST_CURSOR_BYTES: usize = 512;
+
+        if outside_client_for_caller(caller).is_some() {
+            return err(
+                ErrorCode::Unauthenticated,
+                "thread_credential_required",
+                "tasks/list acts as the calling GOAT thread and requires an agent running inside a thread.",
+            );
+        }
+        let limit = match args.limit {
+            Some(0) => {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "limit must be at least 1",
+                );
+            }
+            Some(n) => (n as usize).min(MAX_TASK_LIST_LIMIT),
+            None => DEFAULT_TASK_LIST_LIMIT,
+        };
+        let cursor = match args.cursor.as_deref() {
+            None => None,
+            Some(raw) => {
+                if raw.is_empty() || raw.len() > MAX_TASK_LIST_CURSOR_BYTES {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_cursor",
+                        "cursor is malformed or exceeds maximum length",
+                    );
+                }
+                match decode_task_list_cursor(raw) {
+                    Some(parsed) => Some(parsed),
+                    None => {
+                        return err(
+                            ErrorCode::InvalidRequest,
+                            "invalid_cursor",
+                            "cursor is malformed",
+                        );
+                    }
+                }
+            }
+        };
+
+        let mut owned: Vec<ThreadCard> = self
+            .store()
+            .cards()
+            .into_iter()
+            .filter(|card| self.is_owned_child_or_launch(&caller.thread_id, card))
+            .collect();
+        owned.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        });
+        if let Some((cursor_updated_at, cursor_id)) = cursor {
+            owned.retain(|card| {
+                card.updated_at.as_str() < cursor_updated_at.as_str()
+                    || (card.updated_at.as_str() == cursor_updated_at.as_str()
+                        && card.id.as_str() > cursor_id.as_str())
+            });
+        }
+        let has_more = owned.len() > limit;
+        owned.truncate(limit);
+        let next_cursor = if has_more {
+            owned
+                .last()
+                .map(|card| encode_task_list_cursor(&card.updated_at, card.id.as_str()))
+        } else {
+            None
+        };
+
+        let tasks: Vec<Value> = owned
+            .into_iter()
+            .map(|card| {
+                let rt = self.runtime_of(&card.id);
+                let busy = rt.as_ref().is_some_and(|r| r.busy);
+                let report_json = rt.and_then(|r| r.report).map(|(outcome, summary)| {
+                    json!({
+                        "outcome": outcome,
+                        "summary": summary,
+                    })
+                });
+                let status = if busy {
+                    json!("running")
+                } else {
+                    json!(card.status)
+                };
+                let fenced_card = self.with_fence(card);
+                let created_at = fenced_card
+                    .created_at
+                    .as_ref()
+                    .map(|t| t.0.as_str())
+                    .unwrap_or(fenced_card.updated_at.as_str())
+                    .to_owned();
+                json!({
+                    "taskId": fenced_card.id,
+                    "threadId": fenced_card.id,
+                    "status": status,
+                    "running": busy,
+                    "createdAt": created_at,
+                    "updatedAt": fenced_card.updated_at,
+                    "title": fenced_card.title,
+                    "result": report_json,
+                })
+            })
+            .collect();
+
+        let mut payload = json!({ "tasks": tasks });
+        if let Some(next) = next_cursor {
+            payload["nextCursor"] = json!(next);
+        }
+        SurfaceResult::ok(payload)
     }
 
     /// The [McpHost::task_cancel] effect.
@@ -487,4 +611,42 @@ async fn finish_remote_cancel_key(
         .await;
     }
     result
+}
+
+fn encode_task_list_cursor(updated_at: &str, id: &str) -> String {
+    let raw = serde_json::to_vec(&(updated_at, id)).unwrap_or_default();
+    let mut out = String::with_capacity(2 + raw.len() * 2);
+    out.push_str("v1");
+    for byte in raw {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn decode_task_list_cursor(cursor: &str) -> Option<(String, String)> {
+    let hex = cursor.strip_prefix("v1")?;
+    if hex.is_empty() || !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(hex.len() / 2);
+    for pair in hex.as_bytes().chunks_exact(2) {
+        let hi = decode_hex_nibble(pair[0])?;
+        let lo = decode_hex_nibble(pair[1])?;
+        bytes.push((hi << 4) | lo);
+    }
+    let (updated_at, id): (String, String) = serde_json::from_slice(&bytes).ok()?;
+    if updated_at.is_empty() || id.is_empty() {
+        return None;
+    }
+    Some((updated_at, id))
+}
+
+fn decode_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }

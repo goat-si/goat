@@ -8,10 +8,12 @@ impl ServerHandler for CircuitGuardedService {
             let mut info = ServerConfig::default();
             // Resources: a thread's replies (goat://threads/{threadId}/replies), read and
             // subscriptions/listen (lane goat2_mcp_reply_delivery S2).
+            // Tasks: SEP-2663 `io.modelcontextprotocol/tasks` bridged to thread-scoped `task.*`.
             info.capabilities = ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
                 .enable_resources_subscribe()
+                .enable_tasks()
                 .build();
             info
         }
@@ -519,5 +521,33 @@ impl ServerHandler for CircuitGuardedService {
             }
         }
         Ok(output.into())
+    }
+    async fn get_task(
+        &self,
+        request: rmcp::model::GetTaskParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::GetTaskResult, ErrorData> {
+        tasks_protocol::get_task(&self.inner, request, ctx).await
+    }
+    async fn update_task(
+        &self,
+        request: rmcp::model::UpdateTaskParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        tasks_protocol::update_task(&self.inner, request, ctx).await
+    }
+    async fn cancel_task(
+        &self,
+        request: rmcp::model::CancelTaskParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        tasks_protocol::cancel_task(&self.inner, request, ctx).await
+    }
+    async fn on_custom_request(
+        &self,
+        request: rmcp::model::CustomRequest,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CustomResult, ErrorData> {
+        tasks_protocol::handle_custom_request(&self.inner, request, ctx).await
     }
 }
