@@ -77,6 +77,9 @@ pub use cache::{
     DEFAULT_DRAIN_BUDGET_MS, MAX_CACHE_READERS, MAX_DRAIN_BUDGET_MS,
     default_conversation_cache_config,
 };
+pub use domains_parity_ffi::bot_session::{
+    BotSessionStoreHandle, FfiBotSessionEnvelope, FfiBotSessionError,
+};
 pub use domains_parity_ffi::live_voice::*;
 pub use domains_parity_ffi::usage_queue::UsageAndQueueOpsHandle;
 pub use domains_parity_ffi::{
