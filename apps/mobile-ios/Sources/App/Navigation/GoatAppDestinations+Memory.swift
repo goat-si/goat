@@ -41,4 +41,29 @@ extension GoatAppDestinations {
             }
         }
     }
+
+    /// Mirrors `registerLiveMemory` for `SettingsProviderAccounts`: `GoatAppRootView.init` registers
+    /// destinations before keychain cutover finishes, when `canLoadProviderAccounts` is still `false`.
+    /// Registering a lazy partial destination keeps zero SQLite/Keychain I/O pre-cutover while ensuring
+    /// Settings > Provider accounts becomes reachable as soon as cutover completes on live devices.
+    static func registerLiveProviderAccounts(into registry: GoatDestinationRegistry, workspace: WorkspaceViewModel) {
+        guard usesLiveMemory(workspace.client), !registry.isRegistered(.settingsProviderAccounts) else { return }
+        registry.registerPartial(.settingsProviderAccounts) { [weak workspace] route in
+            guard let workspace, workspace.client.canLoadProviderAccounts,
+                  let request = SettingsRouteRequest(route: route) else { return nil }
+            let machines: @MainActor () -> [SettingsMachineRecord] = { [weak workspace] in
+                (workspace?.snapshot?.machines ?? []).map { SettingsMachineRecord(hubMachine: SettingsHubMachine(summary: $0)) }
+            }
+            let context = SettingsPageContext(
+                client: workspace.client, preferences: .app, identity: workspace.identity,
+                machines: machines, hostedByNavigator: true, canOpenExternal: { [weak workspace] name in
+                    guard let name = GoatRouteName(rawValue: name.rawValue) else { return false }
+                    return workspace?.navigator.canOpen(name) == true
+                }
+            )
+            return SettingsPageDestinations.providerAccountsBuilders(context)[.settingsProviderAccounts]?(request) { [weak workspace] next in
+                if let workspace { openSettingsRoute(next, in: workspace.navigator) }
+            }
+        }
+    }
 }

@@ -17,19 +17,54 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
     }
 
     public func loadUsage(window: UsageWindow) async throws -> UsageSnapshot {
-        _ = window
         let snapshot = try await client.loadWorkspaceSnapshot()
-        let environments: [UsageEnvironmentRecord] = snapshot.machines.map { machine in
+        let liveClient = try? await mobileLiveClient(client)
+        var environments: [UsageEnvironmentRecord] = []
+        for machine in snapshot.machines {
             let online = machine.status == .online || machine.status == .degraded
-            return UsageEnvironmentRecord(
-                id: machine.id,
-                label: machine.name,
-                enabled: true,
-                connected: online,
-                hubEnabled: false,
-                totals: .zero,
-                limits: []
-            )
+            if online, let liveClient {
+                do {
+                    let liveRecord = try await liveClient.queryUsageLedgerRecord(
+                        environmentID: machine.id,
+                        label: machine.name,
+                        window: window
+                    )
+                    environments.append(liveRecord)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    let msg = error.localizedDescription
+                    let lower = msg.lowercased()
+                    let missingScope = lower.contains("diagnostics")
+                        || lower.contains("permission")
+                        || lower.contains("scope")
+                        || lower.contains("denied")
+                        || lower.contains("forbidden")
+                    environments.append(UsageEnvironmentRecord(
+                        id: machine.id,
+                        label: machine.name,
+                        enabled: true,
+                        connected: true,
+                        hubEnabled: false,
+                        canReadDiagnostics: !missingScope,
+                        error: msg,
+                        hasSummary: false,
+                        totals: .zero,
+                        limits: []
+                    ))
+                }
+            } else {
+                environments.append(UsageEnvironmentRecord(
+                    id: machine.id,
+                    label: machine.name,
+                    enabled: true,
+                    connected: online,
+                    hubEnabled: false,
+                    hasSummary: false,
+                    totals: .zero,
+                    limits: []
+                ))
+            }
         }
         let fleetMachines: [UsageFleetMachine] = snapshot.machines.map { machine in
             let online = machine.status == .online || machine.status == .degraded

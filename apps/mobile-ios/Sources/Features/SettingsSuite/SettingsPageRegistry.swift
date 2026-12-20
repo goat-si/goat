@@ -147,7 +147,7 @@ extension SettingsPageDestinations {
         builders[.settingsEnvironmentDetail] = machineDetailBuilder(context)
         builders[.settingsHubNodes] = { _, open in
             AnyView(SettingsStatefulPage(SettingsHubNodesViewModel(
-                service: DefaultSettingsHubNodesService(machines: context.machines),
+                service: LiveSettingsHubNodesService(client: context.client, machines: context.machines),
                 canOpen: context.canOpenExternal,
                 onOpen: open
             )) { SettingsHubNodesPage(model: $0) })
