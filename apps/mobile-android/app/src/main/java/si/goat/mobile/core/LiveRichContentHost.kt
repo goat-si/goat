@@ -417,9 +417,10 @@ internal class LiveRichContentHost(
 
     private fun isValidHostAssetPath(path: String): Boolean {
         if (!path.startsWith("/api/assets/")) return false
+        if ('?' in path || '#' in path || '\\' in path) return false
         if (!LivePenHttp.isValidMediaPath(path)) return false
-        val segments = path.substringBefore('?').substringBefore('#').removePrefix("/api/assets/").split('/')
-        return segments.size >= 2 && segments[0].isNotBlank() && segments.last().isNotBlank()
+        val segments = path.removePrefix("/api/assets/").split('/')
+        return segments.size == 2 && segments.all(String::isNotBlank)
     }
 
     companion object {

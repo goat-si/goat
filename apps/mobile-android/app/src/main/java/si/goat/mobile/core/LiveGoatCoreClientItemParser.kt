@@ -364,9 +364,16 @@ internal object LiveGoatCoreClientItemParser {
         val rawKind = (rawType.ifBlank { obj.optNonNullString("kind") })
             .ifBlank { explicitRole.ifBlank { "assistant" } }
             .lowercase()
-        val source = obj.optNonNullString("source").trim().lowercase()
-        if (rawType == "input.accepted" && source.isNotEmpty() && source !in setOf("user", "person", "human")) {
-            return null
+        val fromKind = obj.optJSONObject("from")?.optNonNullString("kind")?.trim()?.lowercase().orEmpty()
+        val createdBy = obj.optNonNullString("createdBy").trim().lowercase()
+        val legacySource = obj.optNonNullString("source").trim().lowercase()
+        if (rawType == "input.accepted") {
+            val nonHumanCreator = createdBy.isNotEmpty() && createdBy !in setOf("user", "person", "human")
+            val nonHumanFrom = fromKind.isNotEmpty() && fromKind !in HUMAN_INPUT_FROM_KINDS
+            val nonHumanLegacy = legacySource.isNotEmpty() && legacySource !in HUMAN_INPUT_FROM_KINDS
+            if (nonHumanCreator || nonHumanFrom || nonHumanLegacy) {
+                return null
+            }
         }
         val kind = when {
             explicitRole == "assistant" || explicitRole == "model" || explicitRole == "plan" -> ThreadMessageKind.ASSISTANT
@@ -478,6 +485,8 @@ internal object LiveGoatCoreClientItemParser {
 
     private fun JSONObject.optNonNullString(key: String): String =
         if (isNull(key)) "" else optString(key, "")
+
+    private val HUMAN_INPUT_FROM_KINDS = setOf("user", "person", "human", "slack", "discord", "telegram", "sidecar")
 }
 
 private fun JSONObject.messageAttachments(): List<ComposerAttachment> {

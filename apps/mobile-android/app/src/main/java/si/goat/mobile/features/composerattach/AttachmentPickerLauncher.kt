@@ -28,37 +28,33 @@ import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.ui.features.thread.CameraCaptureUriStore
 
 /**
- * Stable, un-keyed visual media picker contract supporting dynamic per-launch `maxItems`.
- * Avoids tearing down and re-registering `rememberLauncherForActivityResult` inside a changing
- * `key(multiMediaCap)` when attachment count changes from 0 -> 1 -> 2 -> 3, which previously
- * caused ActivityResultRegistry re-registration races blocking a 2nd photo pick.
+ * Stateless singleton visual media picker contract supporting dynamic per-launch `maxItems`.
+ * Because `rememberLauncherForActivityResult` keys its `DisposableEffect` on `contract`, using a
+ * stateless `object` guarantees `ActivityResultRegistry` is registered once and NEVER unregistered
+ * or dropped across recompositions (`0 -> 1 -> 2 -> 3` attachments, `isProcessing`, live deltas)
+ * or Activity recreation.
  */
 internal data class DynamicPickVisualMediaInput(
     val request: PickVisualMediaRequest,
     val maxItems: Int,
 )
 
-internal class DynamicPickVisualMediaContract :
+internal object DynamicPickVisualMediaContract :
     ActivityResultContract<DynamicPickVisualMediaInput, List<Uri>>() {
-    private var lastMaxItems: Int = 2
-
     override fun createIntent(context: Context, input: DynamicPickVisualMediaInput): Intent {
-        lastMaxItems = input.maxItems.coerceAtLeast(1)
-        return if (lastMaxItems <= 1) {
+        val maxItems = input.maxItems.coerceAtLeast(1)
+        return if (maxItems <= 1) {
             ActivityResultContracts.PickVisualMedia().createIntent(context, input.request)
         } else {
-            ActivityResultContracts.PickMultipleVisualMedia(maxItems = lastMaxItems)
+            ActivityResultContracts.PickMultipleVisualMedia(maxItems = maxItems)
                 .createIntent(context, input.request)
         }
     }
 
     override fun parseResult(resultCode: Int, intent: Intent?): List<Uri> =
-        if (lastMaxItems <= 1) {
-            listOfNotNull(ActivityResultContracts.PickVisualMedia().parseResult(resultCode, intent))
-        } else {
-            ActivityResultContracts.PickMultipleVisualMedia(maxItems = lastMaxItems.coerceAtLeast(2))
-                .parseResult(resultCode, intent)
-        }
+        // PickMultipleVisualMedia.parseResult handles both single-URI (intent.data) and multi-URI
+        // (intent.clipData) results statelessly, surviving recomposition and Activity recreation.
+        ActivityResultContracts.PickMultipleVisualMedia().parseResult(resultCode, intent)
 }
 
 internal enum class AttachmentPickerFailureMode {
@@ -147,7 +143,7 @@ internal fun rememberAttachmentPickerController(
     }
 
     val visualMediaLauncher = rememberLauncherForActivityResult(
-        contract = DynamicPickVisualMediaContract(),
+        contract = DynamicPickVisualMediaContract,
     ) { uris ->
         if (uris.isNotEmpty()) handleMediaUris(uris)
     }

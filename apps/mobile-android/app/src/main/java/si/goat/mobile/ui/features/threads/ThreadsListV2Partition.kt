@@ -177,7 +177,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     )
     val orderedWorking = working.sortedWith(compareByDescending<ThreadSummary> { it.updatedEpochMs }.thenBy { it.id })
     val orderedSnoozed = snoozed.sortedWith(
-        compareBy<ThreadSummary> { metaMap[it.id]?.snoozedUntilEpochMs ?: Long.MAX_VALUE }.thenBy { it.id },
+        compareBy<ThreadSummary> { metaMap[it.id]?.snoozedUntilEpochMs ?: it.snoozedUntilEpochMs ?: Long.MAX_VALUE }.thenBy { it.id },
     )
     val orderedSettled = settled.sortedWith(
         compareByDescending<ThreadSummary> { metaMap[it.id]?.settledEpochMs ?: it.updatedEpochMs }.thenBy { it.id },
@@ -194,7 +194,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
 
     val markAllPlan = buildMarkAllReadPlan(orderedPriority, childrenByParentId, metaMap)
     val clearReadPlan = buildClearReadPlan(orderedPriority, childrenByParentId, liftByThreadId, metaMap)
-    val priorityRootKeys = orderedPriority.associate { threadScopeKey(it) to isThreadSettled(metaMap[it.id]) }
+    val priorityRootKeys = orderedPriority.associate { threadScopeKey(it) to isThreadSettled(it, metaMap[it.id]) }
 
     val entries = mutableListOf<ThreadListV2Entry>()
     val visibleThreads = mutableListOf<ThreadSummary>()

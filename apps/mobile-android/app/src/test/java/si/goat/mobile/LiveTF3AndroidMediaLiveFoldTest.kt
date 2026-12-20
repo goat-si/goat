@@ -399,16 +399,50 @@ class LiveTF3AndroidMediaLiveFoldTest {
         assertNotNull(explicitRoleAssistant)
         assertEquals(ThreadMessageKind.ASSISTANT, explicitRoleAssistant!!.kind)
 
-        val systemInput = LiveGoatCoreClientFeedParser.parseLogLine(
+        val childInput = LiveGoatCoreClientFeedParser.parseLogLine(
             obj = JSONObject()
                 .put("seq", 13L)
                 .put("type", "input.accepted")
-                .put("inputId", "sys-1")
-                .put("source", "system")
+                .put("inputId", "child-1")
+                .put("from", JSONObject().put("kind", "child").put("threadId", "thr-child-1"))
                 .put("text", "Child thread completed"),
             index = 1,
         )
+        assertTrue(childInput == null || childInput.kind != ThreadMessageKind.USER)
+
+        val systemInput = LiveGoatCoreClientFeedParser.parseLogLine(
+            obj = JSONObject()
+                .put("seq", 14L)
+                .put("type", "input.accepted")
+                .put("inputId", "sys-1")
+                .put("from", JSONObject().put("kind", "system"))
+                .put("text", "PR checks updated"),
+            index = 2,
+        )
         assertTrue(systemInput == null || systemInput.kind != ThreadMessageKind.USER)
+
+        val agentCreatedInput = LiveGoatCoreClientFeedParser.parseLogLine(
+            obj = JSONObject()
+                .put("seq", 15L)
+                .put("type", "input.accepted")
+                .put("inputId", "agent-1")
+                .put("createdBy", "agent")
+                .put("text", "Automated follow-up"),
+            index = 3,
+        )
+        assertTrue(agentCreatedInput == null || agentCreatedInput.kind != ThreadMessageKind.USER)
+
+        val humanInput = LiveGoatCoreClientFeedParser.parseLogLine(
+            obj = JSONObject()
+                .put("seq", 16L)
+                .put("type", "input.accepted")
+                .put("inputId", "human-1")
+                .put("from", JSONObject().put("kind", "user"))
+                .put("text", "Hello from user"),
+            index = 4,
+        )
+        assertNotNull(humanInput)
+        assertEquals(ThreadMessageKind.USER, humanInput!!.kind)
     }
 
     // ---- Area 3: Live Reactivity in Threads Tab + Live Open Terminals ----
@@ -673,18 +707,35 @@ class LiveTF3AndroidMediaLiveFoldTest {
     @Test
     fun dynamicPhotoPickerContractReopensCleanlyAcrossSequentialPhotoAttachments() {
         val context = RuntimeEnvironment.getApplication()
-        val contract = DynamicPickVisualMediaContract()
         val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
 
-        // Attach 1st, 2nd, 3rd, and final slot on the same un-keyed contract instance without re-registering.
-        val i1 = contract.createIntent(context, DynamicPickVisualMediaInput(req, maxItems = 100))
-        val i2 = contract.createIntent(context, DynamicPickVisualMediaInput(req, maxItems = 99))
-        val i3 = contract.createIntent(context, DynamicPickVisualMediaInput(req, maxItems = 98))
-        val iLast = contract.createIntent(context, DynamicPickVisualMediaInput(req, maxItems = 1))
+        // Stateless singleton object guarantees stable reference identity across recompositions.
+        val i1 = DynamicPickVisualMediaContract.createIntent(context, DynamicPickVisualMediaInput(req, maxItems = 100))
+        val i2 = DynamicPickVisualMediaContract.createIntent(context, DynamicPickVisualMediaInput(req, maxItems = 99))
+        val i3 = DynamicPickVisualMediaContract.createIntent(context, DynamicPickVisualMediaInput(req, maxItems = 98))
+        val iLast = DynamicPickVisualMediaContract.createIntent(context, DynamicPickVisualMediaInput(req, maxItems = 1))
         assertNotNull(i1)
         assertNotNull(i2)
         assertNotNull(i3)
         assertNotNull(iLast)
+
+        // Stateless parseResult handles both single-URI (intent.data) and multi-URI (intent.clipData).
+        val uri1 = android.net.Uri.parse("content://media/picker/1")
+        val uri2 = android.net.Uri.parse("content://media/picker/2")
+        val singleIntent = android.content.Intent().apply { data = uri1 }
+        assertEquals(
+            listOf(uri1),
+            DynamicPickVisualMediaContract.parseResult(android.app.Activity.RESULT_OK, singleIntent),
+        )
+        val multiIntent = android.content.Intent().apply {
+            clipData = android.content.ClipData.newRawUri("photos", uri1).apply {
+                addItem(android.content.ClipData.Item(uri2))
+            }
+        }
+        assertEquals(
+            listOf(uri1, uri2),
+            DynamicPickVisualMediaContract.parseResult(android.app.Activity.RESULT_OK, multiIntent),
+        )
     }
 
     @Test

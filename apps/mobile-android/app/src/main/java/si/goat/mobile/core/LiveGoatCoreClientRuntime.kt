@@ -499,18 +499,27 @@ internal class LiveGoatCoreClientRuntime(
                     val base = current ?: defaultThreadSnapshot(scopedId)
                     val itemId = change.itemId.ifBlank { "stream-${change.revision}" }
                     val existingIdx = base.items.indexOfLast { it.id == itemId }
-                    val updatedItem = ThreadFeedItem(
-                        id = itemId,
-                        kind = ThreadMessageKind.ASSISTANT,
-                        authorLabel = base.modelLabel,
-                        body = assembled,
-                        timestampLabel = "now",
-                        isStreaming = false,
-                        createdAtEpochMs = clockMs(),
-                    )
-                    val nextItems = if (existingIdx >= 0) {
-                        base.items.toMutableList().apply { set(existingIdx, updatedItem) }
+                    val existing = if (existingIdx >= 0) base.items[existingIdx] else null
+                    // Never clobber an authoritative finalized item (with server seq/attachments/artifacts)
+                    // if a coalesced VISIBLE_THREAD_DELTA(isFinal=true) drains after item.completed.
+                    val nextItems = if (existing != null && existing.seq != null && !existing.isStreaming) {
+                        base.items.filterNot { it.id.startsWith("stream-") && it.id != existing.id }
+                    } else if (existingIdx >= 0 && existing != null) {
+                        val merged = existing.copy(
+                            body = assembled,
+                            isStreaming = false,
+                        )
+                        base.items.toMutableList().apply { set(existingIdx, merged) }
                     } else {
+                        val updatedItem = ThreadFeedItem(
+                            id = itemId,
+                            kind = ThreadMessageKind.ASSISTANT,
+                            authorLabel = base.modelLabel,
+                            body = assembled,
+                            timestampLabel = "now",
+                            isStreaming = false,
+                            createdAtEpochMs = clockMs(),
+                        )
                         listOf(updatedItem) + base.items.filterNot { it.id.startsWith("stream-") }
                     }
                     base.copy(isStreaming = false, items = nextItems)

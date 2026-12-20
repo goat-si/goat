@@ -745,7 +745,7 @@ fun PhotoAttachmentPickerSheet(
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = si.goat.mobile.features.composerattach.DynamicPickVisualMediaContract(),
+        contract = si.goat.mobile.features.composerattach.DynamicPickVisualMediaContract,
     ) { uris ->
         if (uris.isNotEmpty()) ingestUris(uris)
     }
