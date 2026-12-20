@@ -82,7 +82,8 @@ public struct WorkspaceShellView: View {
             // Pair machine closes Machines first, then opens Add Environment (FleetSwitcherSheet.tsx:135-138).
             if pairAfterMachinesDismiss {
                 pairAfterMachinesDismiss = false
-                viewModel.presentPairing()
+                let hasMachines = !(viewModel.snapshot?.machines.isEmpty ?? true)
+                viewModel.presentPairing(route: AddEnvironmentRoute(intent: hasMachines ? .addServer : .hub))
             }
         }) {
             // Machines sheet (lane S1b). Library lists no "All machines" row (LibraryTabScreen.tsx:711).

@@ -224,9 +224,9 @@ public enum GoatAppDestinations {
         openSettingsRoute(SettingsRouteRequest(.settingsEnvironmentDetail, params: ["environmentId": environmentID]), in: navigator)
     }
 
-    /// Fleet sheet Pair machine on Settings > Paired hosts: Add Environment with no params (RN navigate("SettingsEnvironmentNew")).
+    /// Fleet sheet Pair machine on Settings > Paired hosts: Add Environment to add another machine without overwriting existing hosts.
     static func openFleetPair(in navigator: GoatNavigator) {
-        openSettingsRoute(SettingsRouteRequest(.settingsEnvironmentNew), in: navigator)
+        openSettingsRoute(SettingsRouteRequest(.settingsEnvironmentNew, params: ["intent": "add-server"]), in: navigator)
     }
 
     static func openSettingsRoute(_ request: SettingsRouteRequest, in navigator: GoatNavigator) {

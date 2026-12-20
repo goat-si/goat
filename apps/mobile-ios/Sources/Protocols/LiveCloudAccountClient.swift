@@ -38,6 +38,7 @@ private final class RoomPresence: PenAccountRoomEvents {
         lock.withLock {
             availability = Dictionary(snapshot.nodes.map { ($0.nodeId, $0.online) }, uniquingKeysWith: { _, last in last })
         }
+        NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
     }
 
     func onState(roomId: String, state: String) {
@@ -103,7 +104,7 @@ actor LiveCloudAccountClient: CloudAccountClient {
             session = try JSONDecoder().decode(MobileSession.self, from: Data(raw.utf8))
         }
         if let pending, Self.now >= cloudApprovalDeadlineMs(pending) { self.pending = nil }
-        if room == nil, let session, session.roomKey != nil { try join(session, service) }
+        if room == nil, let session, session.roomKey != nil { try? join(session, service) }
         return snapshot()
     }
 
@@ -246,7 +247,7 @@ actor LiveCloudAccountClient: CloudAccountClient {
         try live.admitMobileAccountHost(member: member, environment: env, session: current)
         try save(current, vault)
         self.pending = nil
-        try join(current, service)
+        try? join(current, service)
         return snapshot()
     }
 
@@ -285,26 +286,19 @@ actor LiveCloudAccountClient: CloudAccountClient {
 
 extension LiveGoatCoreClient {
     fileprivate func admitMobileAccountHost(member: OfferedComputer, environment: String, session: MobileSession) throws {
-        let record = PersistedPairedMachineRecord(environmentID: environment, nodeID: member.nodeId,
-            displayName: member.name, remoteNoisePubB64: member.noisePub, relays: member.relays,
-            direct: [], hostAddress: member.relays.first ?? "", routeKindRaw: ConnectionRouteKind.penRelay.rawValue,
-            phoneKeyRef: session.keyRef)
-        let key = NativeKeychainWriteItem(service: LegacyExpoSecureStoreReader.defaultNativeService,
-            logicalKey: session.keyRef, valueData: Data(session.phoneKey.utf8), accessGroup: identity.keychainAccessGroup,
-            accessibility: .whenUnlockedThisDeviceOnly)
-        let backend = SecurityFrameworkKeychainBackend()
-        guard session.keyRef.hasPrefix("goat.native.cloud.identity."), backend.upsert(key) == errSecSuccess else { throw MobileLoginError.refused }
-        try lock.withLock {
-            guard pairedMachines[environment] == nil || pairedMachines[environment] == record else {
-                throw MobileLoginError.refused
-            }
-            pairedMachines[environment] = record
-            if !machineOrder.contains(environment) { machineOrder.append(environment) }
-            if activeMachineID == nil { activeMachineID = environment }
+        do {
+            try admitCloudAccountMachine(
+                environmentID: environment,
+                nodeID: member.nodeId,
+                displayName: member.name,
+                remoteNoisePubB64: member.noisePub,
+                relays: member.relays,
+                phoneKey: session.phoneKey,
+                keyRef: session.keyRef
+            )
+        } catch {
+            throw MobileLoginError.refused
         }
-        persistMachinesSnapshot()
-        try connectMachineSocket(record)
-        notifyWorkspaceChanged()
     }
 
     fileprivate func forgetMobileAccountHosts(keyRef: String) async throws {

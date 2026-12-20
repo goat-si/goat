@@ -30,6 +30,12 @@ extension MobileBotForwarding {
     public func goatBotStopTurn(botID: String, chatID: String) async throws {
         try await mobileLiveClient(self).goatBotStopTurn(botID: botID, chatID: chatID)
     }
+    public func goatBotOpenChat(botID: String) async throws -> GoatBotChat {
+        try await mobileLiveClient(self).goatBotOpenChat(botID: botID)
+    }
+    public func goatBotCloseChat(botID: String, chatID: String) async throws {
+        try await mobileLiveClient(self).goatBotCloseChat(botID: botID, chatID: chatID)
+    }
     public func goatBotLoadHome(botID: String) async throws -> GoatBotHomeSnapshot {
         try await mobileLiveClient(self).goatBotLoadHome(botID: botID)
     }

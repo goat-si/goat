@@ -181,9 +181,11 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             let reportedEnv = (root["environmentId"] as? String) ?? ""
             let label = (root["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             GoatCoreLog.info("Received phone_hello env=\(environmentID) reportedEnv=\(reportedEnv) label=\(label)")
-            if !label.isEmpty {
-                lock.withLock { hostLabelsByEnv[environmentID] = label }
+            if !label.isEmpty { lock.withLock { hostLabelsByEnv[environmentID] = label } }
+            if let nodeID = (root["nodeId"] as? String) ?? (reportedEnv.isEmpty ? nil : reportedEnv) {
+                catalog.recordLocalNodeID(nodeID, forTransport: environmentID)
             }
+            catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
             onPhoneHello?(environmentID, socketID)
             memory.notifyAccessChanged(environmentID)
             onWorkspaceChanged?()
@@ -205,8 +207,33 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             catalog.updateFleet(from: root, transportEnvironmentID: environmentID)
             onWorkspaceChanged?()
 
+        case "fleet_summary":
+            catalog.updateFleetSummary(from: root, transportEnvironmentID: environmentID)
+            onWorkspaceChanged?()
+
+        case "fleet_delta":
+            catalog.updateFleetDelta(from: root, transportEnvironmentID: environmentID)
+            onWorkspaceChanged?()
+
+        case "bot_upsert":
+            if botSettings.handleFrame("bot_changed", root: root, environmentID: environmentID) {
+                onWorkspaceChanged?()
+            }
+
+        case "bot_delete":
+            if botSettings.handleFrame("bot_removed", root: root, environmentID: environmentID) {
+                onWorkspaceChanged?()
+            }
+
+        case "bot_profiles":
+            let list = (root["bots"] as? [[String: Any]]) ?? (root["profiles"] as? [[String: Any]]) ?? []
+            for botObj in list { botSettings.upsertBotProfileObject(environmentID: environmentID, botObject: botObj) }
+            if !list.isEmpty { onWorkspaceChanged?() }
+
         case "host_status":
             threadList.updateHostStatus(from: root, environmentID: environmentID)
+            catalog.updatePoolOwner(from: root, environmentID: environmentID)
+            catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
             onWorkspaceChanged?()
 
         case "cards_reset":

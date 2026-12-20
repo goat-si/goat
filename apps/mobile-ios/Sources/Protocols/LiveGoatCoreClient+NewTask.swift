@@ -46,9 +46,9 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         }
 
         let fleetPeers = frames.catalog.liveFleetPeers().compactMap { peer -> NewTaskEnvironmentOption? in
-            guard !pairedIDsAndNodes.contains(peer.nodeID) else { return nil }
+            guard !peer.isHidden, peer.isEnabled, !pairedIDsAndNodes.contains(peer.nodeID) else { return nil }
             let transportOnline = lock.withLock { socketIDByEnv[peer.transportEnvironmentID] != nil }
-            let connected = transportOnline && peer.isOnline
+            let connected = transportOnline && peer.isEnabled && peer.isOnline
             return NewTaskEnvironmentOption(
                 id: peer.nodeID,
                 label: peer.label,

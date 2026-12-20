@@ -17,22 +17,93 @@ struct LiveProjectDetail: Sendable, Equatable {
     let submoduleMode: ProjectWorktreeSubmoduleMode
 }
 
-/// Remote fleet peer discovered via `HostFrame::Fleet` (`subscribe_fleet`) through a paired host.
+/// Remote fleet peer discovered via `HostFrame::Fleet` (`subscribe_fleet`), `HostFrame::FleetSummary`,
+/// or `HostFrame::FleetDelta` (`subscribe_fleet_summary`) through a paired host.
 struct LiveFleetPeerRecord: Sendable, Equatable {
     let nodeID: String
     let label: String
     let transportEnvironmentID: String
     let isOnline: Bool
+    let state: String
+    let isEnabled: Bool
+    let isHidden: Bool
+    let isHub: Bool
+    let routeKind: ConnectionRouteKind
+    let hostAddress: String
+    let activeThreadCount: Int?
+    let waitingCount: Int?
+    let runningCount: Int?
+
+    init(
+        nodeID: String,
+        label: String,
+        transportEnvironmentID: String,
+        isOnline: Bool,
+        state: String? = nil,
+        isEnabled: Bool = true,
+        isHidden: Bool = false,
+        isHub: Bool = false,
+        routeKind: ConnectionRouteKind = .penRelay,
+        hostAddress: String = "",
+        activeThreadCount: Int? = nil,
+        waitingCount: Int? = nil,
+        runningCount: Int? = nil
+    ) {
+        self.nodeID = nodeID
+        self.label = label
+        self.transportEnvironmentID = transportEnvironmentID
+        self.isOnline = isOnline
+        self.state = state ?? (isOnline ? "online" : "offline")
+        self.isEnabled = isEnabled
+        self.isHidden = isHidden
+        self.isHub = isHub
+        self.routeKind = routeKind
+        self.hostAddress = hostAddress
+        self.activeThreadCount = activeThreadCount
+        self.waitingCount = waitingCount
+        self.runningCount = runningCount
+    }
+
+    func withIsHub(_ isHub: Bool) -> LiveFleetPeerRecord {
+        LiveFleetPeerRecord(
+            nodeID: nodeID,
+            label: label,
+            transportEnvironmentID: transportEnvironmentID,
+            isOnline: isOnline,
+            state: state,
+            isEnabled: isEnabled,
+            isHidden: isHidden,
+            isHub: isHub,
+            routeKind: routeKind,
+            hostAddress: hostAddress,
+            activeThreadCount: activeThreadCount,
+            waitingCount: waitingCount,
+            runningCount: runningCount
+        )
+    }
 }
 
-/// Thread-safe host catalog store for projects, provider models, and fleet peers received over
-/// live `HostFrame::Projects`, `HostFrame::Providers`, and `HostFrame::Fleet` frames.
+/// Remote Pool Hub ownership parsed from `HostFrame::HostStatus` (`poolOwner` + `poolMain`,
+/// `crates/goat2-host-ws/src/ws/phone_roster.rs:116-127`).
+struct LivePoolOwnerRecord: Sendable, Equatable {
+    let nodeID: String
+    let mainBotID: String?
+}
+
+/// Thread-safe host catalog store for projects, provider models, fleet peers, and Pool Hub ownership
+/// received over live `HostFrame::Projects`, `HostFrame::Providers`, `HostFrame::Fleet`,
+/// `HostFrame::FleetSummary`, `HostFrame::FleetDelta`, and `HostFrame::HostStatus` frames.
 final class LiveHostCatalogStore: @unchecked Sendable {
     private let lock = NSLock()
     private var projectsByEnv: [String: [LiveProjectDetail]] = [:]
     private var modelsByEnv: [String: NewTaskEnvironmentModels] = [:]
     private var providerInstanceByEnvAndModel: [String: [String: String]] = [:]
-    private var fleetPeersByNodeID: [String: LiveFleetPeerRecord] = [:]
+    private var fleetPeersByTransport: [String: [String: LiveFleetPeerRecord]] = [:]
+    private var fleetSummarySeqByTransport: [String: UInt64] = [:]
+    private var fleetHomeNodeIDByTransport: [String: String] = [:]
+    private var localNodeIDByTransport: [String: String] = [:]
+    private var poolOwnerByEnv: [String: LivePoolOwnerRecord] = [:]
+    private var botChatTabsSupportedByEnv: [String: Bool] = [:]
     private var composerConfigBaselineByScopedThread: [String: LiveThreadEngineConfig] = [:]
 
     func clearEnvironment(_ environmentID: String) {
@@ -41,9 +112,62 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             projectsByEnv.removeValue(forKey: environmentID)
             modelsByEnv.removeValue(forKey: environmentID)
             providerInstanceByEnvAndModel.removeValue(forKey: environmentID)
-            fleetPeersByNodeID = fleetPeersByNodeID.filter { $0.value.transportEnvironmentID != environmentID }
+            fleetPeersByTransport.removeValue(forKey: environmentID)
+            fleetSummarySeqByTransport.removeValue(forKey: environmentID)
+            fleetHomeNodeIDByTransport.removeValue(forKey: environmentID)
+            localNodeIDByTransport.removeValue(forKey: environmentID)
+            poolOwnerByEnv.removeValue(forKey: environmentID)
+            botChatTabsSupportedByEnv.removeValue(forKey: environmentID)
             composerConfigBaselineByScopedThread = composerConfigBaselineByScopedThread.filter { !$0.key.hasPrefix(scopedPrefix) }
         }
+    }
+
+    func updateBotChatTabsSupport(from root: [String: Any], environmentID: String) {
+        if let supported = root["botChatTabs"] as? Bool {
+            lock.withLock { botChatTabsSupportedByEnv[environmentID] = supported }
+            return
+        }
+        let helloObj = root["hello"] as? [String: Any]
+        if let caps = (helloObj?["capabilities"] as? [String]) ?? (root["capabilities"] as? [String]),
+           caps.contains("bot_chat_tabs") {
+            lock.withLock { botChatTabsSupportedByEnv[environmentID] = true }
+        }
+    }
+
+    func botChatTabsSupported(for environmentID: String) -> Bool {
+        lock.withLock { botChatTabsSupportedByEnv[environmentID] ?? false }
+    }
+
+    func recordLocalNodeID(_ nodeID: String, forTransport transportEnvironmentID: String) {
+        let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.withLock {
+            localNodeIDByTransport[transportEnvironmentID] = trimmed
+        }
+    }
+
+    func updatePoolOwner(from root: [String: Any], environmentID: String) {
+        guard let ownerObj = root["poolOwner"] as? [String: Any],
+              (Self.intValue(ownerObj["v"]) == 1),
+              (ownerObj["phase"] as? String)?.lowercased() == "ready",
+              let ownerNodeID = Self.nonEmpty(ownerObj["nodeId"]),
+              let mainObj = root["poolMain"] as? [String: Any],
+              let mainNodeID = Self.nonEmpty(mainObj["nodeId"]),
+              mainNodeID == ownerNodeID else {
+            lock.withLock { _ = poolOwnerByEnv.removeValue(forKey: environmentID) }
+            return
+        }
+        let record = LivePoolOwnerRecord(
+            nodeID: ownerNodeID,
+            mainBotID: Self.nonEmpty(mainObj["botId"])
+        )
+        lock.withLock {
+            poolOwnerByEnv[environmentID] = record
+        }
+    }
+
+    func poolOwner(for environmentID: String) -> LivePoolOwnerRecord? {
+        lock.withLock { poolOwnerByEnv[environmentID] }
     }
 
     func updateProjects(from root: [String: Any], environmentID: String) {
@@ -173,32 +297,151 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     func updateFleet(from root: [String: Any], transportEnvironmentID: String) {
         let snapshot = (root["snapshot"] as? [String: Any]) ?? root
         guard let machines = snapshot["machines"] as? [[String: Any]] else { return }
+        let homeNodeID = Self.nonEmpty((snapshot["home"] as? [String: Any])?["nodeId"])
+            ?? Self.nonEmpty((snapshot["controlPlane"] as? [String: Any])?["homeNodeId"])
+            ?? Self.nonEmpty(root["homeNodeId"])
         var discovered: [String: LiveFleetPeerRecord] = [:]
+        var detectedLocalNodeID: String?
         for entry in machines {
             guard let statusObj = entry["status"] as? [String: Any],
                   let machineObj = statusObj["machine"] as? [String: Any],
                   let nodeID = Self.nonEmpty(machineObj["nodeId"]) else { continue }
-            if (statusObj["hidden"] as? Bool) == true { continue }
-            if let enabled = statusObj["enabled"] as? Bool, !enabled { continue }
             // Exclude local host entry (host omits both `penNodeId` and `status.link` for itself).
             let penNodeID = Self.nonEmpty(entry["penNodeId"])
-            let hasLink = statusObj["link"] != nil
-            guard penNodeID != nil || hasLink else { continue }
+            let hasLink = statusObj["link"] != nil && !(statusObj["link"] is NSNull)
+            if penNodeID == nil && !hasLink {
+                detectedLocalNodeID = nodeID
+                continue
+            }
+            if (statusObj["hidden"] as? Bool) == true { continue }
+            let enabled = (statusObj["enabled"] as? Bool) ?? true
             let label = Self.nonEmpty(machineObj["name"]) ?? nodeID
-            let stateStr = (statusObj["state"] as? String)?.lowercased()
-            let online = (stateStr == "online")
+            let stateStr = (statusObj["state"] as? String)?.lowercased() ?? "offline"
+            let online = (stateStr == "online") && enabled
+            let routeKind = Self.parseRouteKind(
+                directRoute: statusObj["directRoute"] as? String,
+                path: statusObj["path"] as? String
+            )
+            let workObj = entry["work"] as? [String: Any]
+            let countersObj = workObj?["counters"] as? [String: Any]
+            let admissionObj = (entry["sample"] as? [String: Any])?["admission"] as? [String: Any]
+            let running = Self.intValue(countersObj?["running"])
+                ?? Self.intValue(workObj?["running"])
+                ?? Self.intValue(admissionObj?["running"])
+            let waiting = Self.intValue(countersObj?["attention"])
+                ?? Self.intValue(workObj?["attention"])
+                ?? Self.intValue(admissionObj?["waiting"])
+            let totalThreads = Self.intValue(countersObj?["total"])
+                ?? ((running != nil || waiting != nil) ? ((running ?? 0) + (waiting ?? 0)) : nil)
             discovered[nodeID] = LiveFleetPeerRecord(
                 nodeID: nodeID,
                 label: label,
                 transportEnvironmentID: transportEnvironmentID,
-                isOnline: online
+                isOnline: online,
+                state: stateStr,
+                isEnabled: enabled,
+                isHidden: false,
+                isHub: (homeNodeID == nodeID),
+                routeKind: routeKind,
+                hostAddress: "",
+                activeThreadCount: totalThreads,
+                waitingCount: waiting,
+                runningCount: running
             )
         }
         lock.withLock {
-            fleetPeersByNodeID = fleetPeersByNodeID.filter { $0.value.transportEnvironmentID != transportEnvironmentID }
-            for (nodeID, peer) in discovered {
-                fleetPeersByNodeID[nodeID] = peer
+            if let detectedLocalNodeID {
+                localNodeIDByTransport[transportEnvironmentID] = detectedLocalNodeID
             }
+            if let homeNodeID {
+                fleetHomeNodeIDByTransport[transportEnvironmentID] = homeNodeID
+            } else {
+                fleetHomeNodeIDByTransport.removeValue(forKey: transportEnvironmentID)
+            }
+            fleetPeersByTransport[transportEnvironmentID] = discovered
+        }
+    }
+
+    func updateFleetSummary(from root: [String: Any], transportEnvironmentID: String) {
+        guard let machines = root["machines"] as? [[String: Any]] else { return }
+        let seq = LiveGoatCoreClientProjections.uint64Value(root["seq"]) ?? 0
+        let homeNodeID = Self.nonEmpty(root["homeNodeId"])
+        var discovered: [String: LiveFleetPeerRecord] = [:]
+        for entry in machines {
+            guard let record = Self.parseCompactFleetMachine(
+                entry,
+                transportEnvironmentID: transportEnvironmentID,
+                homeNodeID: homeNodeID
+            ) else { continue }
+            discovered[record.nodeID] = record
+        }
+        lock.withLock {
+            if seq > 0 {
+                fleetSummarySeqByTransport[transportEnvironmentID] = seq
+            } else {
+                fleetSummarySeqByTransport.removeValue(forKey: transportEnvironmentID)
+            }
+            if let homeNodeID {
+                fleetHomeNodeIDByTransport[transportEnvironmentID] = homeNodeID
+            } else {
+                fleetHomeNodeIDByTransport.removeValue(forKey: transportEnvironmentID)
+            }
+            fleetPeersByTransport[transportEnvironmentID] = discovered
+        }
+    }
+
+    func updateFleetDelta(from root: [String: Any], transportEnvironmentID: String) {
+        let seq = LiveGoatCoreClientProjections.uint64Value(root["seq"]) ?? 0
+        let hasHomeKey = root.keys.contains("homeNodeId")
+        let explicitHome = Self.nonEmpty(root["homeNodeId"])
+        let removed = (root["removed"] as? [String]) ?? []
+        let updated = (root["updated"] as? [[String: Any]]) ?? []
+        lock.withLock {
+            if seq > 0, let lastSeq = fleetSummarySeqByTransport[transportEnvironmentID], seq <= lastSeq {
+                return
+            }
+            if seq > 0 {
+                fleetSummarySeqByTransport[transportEnvironmentID] = seq
+            }
+            if hasHomeKey {
+                if let explicitHome {
+                    fleetHomeNodeIDByTransport[transportEnvironmentID] = explicitHome
+                } else {
+                    fleetHomeNodeIDByTransport.removeValue(forKey: transportEnvironmentID)
+                }
+            }
+            let activeHome = fleetHomeNodeIDByTransport[transportEnvironmentID]
+            var peers = fleetPeersByTransport[transportEnvironmentID] ?? [:]
+            for nodeID in removed {
+                let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    peers.removeValue(forKey: trimmed)
+                }
+            }
+            for entry in updated {
+                guard let machineObj = entry["machine"] as? [String: Any],
+                      let nodeID = Self.nonEmpty(machineObj["nodeId"]) else { continue }
+                if (entry["hidden"] as? Bool) == true {
+                    peers.removeValue(forKey: nodeID)
+                    continue
+                }
+                if let record = Self.parseCompactFleetMachine(
+                    entry,
+                    transportEnvironmentID: transportEnvironmentID,
+                    homeNodeID: activeHome
+                ) {
+                    peers[nodeID] = record
+                }
+            }
+            if hasHomeKey {
+                for (nodeID, record) in peers {
+                    let shouldBeHub = (activeHome == nodeID)
+                    if record.isHub != shouldBeHub {
+                        peers[nodeID] = record.withIsHub(shouldBeHub)
+                    }
+                }
+            }
+            fleetPeersByTransport[transportEnvironmentID] = peers
         }
     }
 
@@ -225,11 +468,133 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     }
 
     func liveFleetPeers() -> [LiveFleetPeerRecord] {
-        lock.withLock { Array(fleetPeersByNodeID.values).sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending } }
+        lock.withLock {
+            var merged: [String: LiveFleetPeerRecord] = [:]
+            for (transportEnv, peers) in fleetPeersByTransport {
+                let localNodeID = localNodeIDByTransport[transportEnv]
+                for (nodeID, peer) in peers {
+                    if nodeID == transportEnv || nodeID == localNodeID || peer.isHidden { continue }
+                    if let existing = merged[nodeID] {
+                        if !existing.isOnline && peer.isOnline {
+                            merged[nodeID] = peer
+                        } else if existing.isOnline == peer.isOnline, existing.waitingCount == nil, peer.waitingCount != nil {
+                            merged[nodeID] = peer
+                        }
+                    } else {
+                        merged[nodeID] = peer
+                    }
+                }
+            }
+            return Array(merged.values).sorted { lhs, rhs in
+                if lhs.isHub != rhs.isHub { return lhs.isHub }
+                let cmp = lhs.label.localizedCaseInsensitiveCompare(rhs.label)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return lhs.nodeID < rhs.nodeID
+            }
+        }
     }
 
     func fleetPeer(nodeID: String) -> LiveFleetPeerRecord? {
-        lock.withLock { fleetPeersByNodeID[nodeID] }
+        lock.withLock {
+            var best: LiveFleetPeerRecord?
+            for (transportEnv, peers) in fleetPeersByTransport {
+                let localNodeID = localNodeIDByTransport[transportEnv]
+                guard nodeID != transportEnv, nodeID != localNodeID, let peer = peers[nodeID], !peer.isHidden else { continue }
+                if let current = best {
+                    if !current.isOnline && peer.isOnline {
+                        best = peer
+                    }
+                } else {
+                    best = peer
+                }
+            }
+            return best
+        }
+    }
+
+    func dependentFleetPeerLabels(
+        forTransport transportEnvironmentID: String,
+        excludingNodeIDs: Set<String> = []
+    ) -> [String] {
+        lock.withLock {
+            guard let peers = fleetPeersByTransport[transportEnvironmentID] else { return [] }
+            let localNodeID = localNodeIDByTransport[transportEnvironmentID]
+            let reachableElsewhere: Set<String> = Set(
+                fleetPeersByTransport
+                    .filter { $0.key != transportEnvironmentID }
+                    .values
+                    .flatMap(\.keys)
+            )
+            return peers.values
+                .filter { peer in
+                    !peer.isHidden
+                        && peer.nodeID != transportEnvironmentID
+                        && peer.nodeID != localNodeID
+                        && !excludingNodeIDs.contains(peer.nodeID)
+                        && !reachableElsewhere.contains(peer.nodeID)
+                }
+                .map(\.label)
+                .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        }
+    }
+
+    func fleetHomeNodeID(forTransport transportEnvironmentID: String) -> String? {
+        lock.withLock { fleetHomeNodeIDByTransport[transportEnvironmentID] }
+    }
+
+    private static func parseCompactFleetMachine(
+        _ entry: [String: Any],
+        transportEnvironmentID: String,
+        homeNodeID: String?
+    ) -> LiveFleetPeerRecord? {
+        guard let machineObj = entry["machine"] as? [String: Any],
+              let nodeID = Self.nonEmpty(machineObj["nodeId"]) else { return nil }
+        if (entry["hidden"] as? Bool) == true { return nil }
+        let enabled = (entry["enabled"] as? Bool) ?? true
+        let label = Self.nonEmpty(machineObj["name"]) ?? nodeID
+        let stateStr = (entry["state"] as? String)?.lowercased() ?? "offline"
+        let online = (stateStr == "online") && enabled
+        let routeKind = Self.parseRouteKind(directRoute: nil, path: entry["path"] as? String)
+        let countersObj = entry["counters"] as? [String: Any]
+        let running = Self.intValue(countersObj?["running"]) ?? Self.intValue(entry["running"])
+        let waiting = Self.intValue(countersObj?["attention"]) ?? Self.intValue(entry["waiting"])
+        let threads = Self.intValue(countersObj?["total"])
+            ?? Self.intValue(entry["threads"])
+            ?? ((running != nil || waiting != nil) ? ((running ?? 0) + (waiting ?? 0)) : nil)
+        return LiveFleetPeerRecord(
+            nodeID: nodeID,
+            label: label,
+            transportEnvironmentID: transportEnvironmentID,
+            isOnline: online,
+            state: stateStr,
+            isEnabled: enabled,
+            isHidden: false,
+            isHub: (homeNodeID == nodeID),
+            routeKind: routeKind,
+            hostAddress: "",
+            activeThreadCount: threads,
+            waitingCount: waiting,
+            runningCount: running
+        )
+    }
+
+    private static func parseRouteKind(directRoute: String?, path: String?) -> ConnectionRouteKind {
+        switch directRoute?.lowercased() {
+        case "tailscale": return .tailscaleDirect
+        case "lan": return .directLAN
+        default: break
+        }
+        switch path?.lowercased() {
+        case "direct": return .directLAN
+        default: return .penRelay
+        }
+    }
+
+    private static func intValue(_ raw: Any?) -> Int? {
+        if let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+            return num.intValue
+        }
+        return raw as? Int
     }
 
     func composerConfigBaseline(forScopedThread scoped: String) -> LiveThreadEngineConfig? {

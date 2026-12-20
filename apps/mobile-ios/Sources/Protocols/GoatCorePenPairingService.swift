@@ -232,6 +232,10 @@ public final class GoatCorePenPairingService: PenPairingService {
     }
 
     public func pairedMachines() async throws -> [PenPairedMachine] {
+        if let live = unwrapLiveClient(client) {
+            let direct = live.directPairedMachinesSnapshot()
+            if !direct.isEmpty { return direct }
+        }
         let snapshot = try await client.loadWorkspaceSnapshot()
         return snapshot.machines.map { machine in
             PenPairedMachine(
@@ -276,7 +280,21 @@ public final class GoatCorePairingHubStore: PairingHubStore {
         _ = try await client.selectMachine(id: pairedEnvironmentId)
     }
 
-    public func dependentLabels(hubEnvironmentId: String) -> [String] { [] }
+    public func dependentLabels(hubEnvironmentId: String) -> [String] {
+        unwrapLiveClient(client)?.dependentFleetPeerLabels(forHubEnvironmentID: hubEnvironmentId) ?? []
+    }
+}
+
+private func unwrapLiveClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
+    var current: any GoatCoreClientProtocol = client
+    while let gated = current as? CutoverGatedGoatCoreClient {
+        guard gated.cutoverGate.allowsClientStartupSync else { return nil }
+        current = gated.underlying
+    }
+    if let deferred = current as? DeferredLiveGoatCoreClient {
+        return deferred.resolvedClientIfReady() as? LiveGoatCoreClient
+    }
+    return current as? LiveGoatCoreClient
 }
 
 extension PairingServices {

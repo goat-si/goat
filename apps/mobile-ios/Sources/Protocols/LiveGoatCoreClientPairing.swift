@@ -111,6 +111,30 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    @discardableResult
+    public func savePhoneNoiseKeyB64(
+        _ noiseKeyB64: String,
+        forKeyRef keyRef: String,
+        accessibility: KeychainAccessibility = .whenUnlockedThisDeviceOnly
+    ) -> Bool {
+        let trimmedKey = noiseKeyB64.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRef = keyRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty, !trimmedRef.isEmpty else { return false }
+        cacheLock.withLock { memoryCache[trimmedRef] = trimmedKey }
+        let item = NativeKeychainWriteItem(
+            service: service,
+            logicalKey: trimmedRef,
+            valueData: Data(trimmedKey.utf8),
+            accessGroup: accessGroup,
+            accessibility: accessibility
+        )
+        let status = backend.upsert(item)
+        if status != errSecSuccess {
+            GoatCoreLog.warning("Keychain upsert for \(trimmedRef) returned OSStatus=\(status); retained in memory cache for session")
+        }
+        return status == errSecSuccess
+    }
+
     public func readMigratedString(forKey key: String) -> String? {
         guard let raw = readString(forKey: key),
               !raw.isEmpty,
@@ -492,5 +516,114 @@ enum LiveGoatCoreClientPairing {
             wsPath: "/ws",
             timeoutMs: 30_000
         )
+    }
+}
+
+extension LiveGoatCoreClient {
+    /// Admits or updates a Google/Cloud Account-approved host into `pairedMachines` without
+    /// overwriting or disconnecting other paired machines. Used by `LiveCloudAccountClient`.
+    func admitCloudAccountMachine(
+        environmentID: String,
+        nodeID: String,
+        displayName: String,
+        remoteNoisePubB64: String,
+        relays: [String],
+        phoneKey: String,
+        keyRef: String
+    ) throws {
+        guard keyRef.hasPrefix("goat.native.cloud.identity.") else {
+            throw GoatCoreError.rpcFailure(message: "Invalid cloud identity key reference.")
+        }
+        _ = machineStore.savePhoneNoiseKeyB64(phoneKey, forKeyRef: keyRef, accessibility: .whenUnlockedThisDeviceOnly)
+        let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let record = PersistedPairedMachineRecord(
+            environmentID: environmentID,
+            nodeID: nodeID,
+            displayName: trimmedName.isEmpty ? nodeID : trimmedName,
+            remoteNoisePubB64: remoteNoisePubB64,
+            relays: relays,
+            direct: [],
+            hostAddress: relays.first ?? "",
+            routeKindRaw: ConnectionRouteKind.penRelay.rawValue,
+            phoneKeyRef: keyRef
+        )
+        let (evictedEnvIDs, evictedSockets) = lock.withLock { () -> ([String], [String]) in
+            var closedSockets: [String] = []
+            let stale = pairedMachines.values
+                .filter { $0.nodeID == nodeID && $0.environmentID != environmentID }
+                .map(\.environmentID)
+            for oldEnv in stale {
+                pairedMachines.removeValue(forKey: oldEnv)
+                machineOrder.removeAll { $0 == oldEnv }
+                connectionStatusByEnv.removeValue(forKey: oldEnv)
+                subscribedThreadsByEnv.removeValue(forKey: oldEnv)
+                cachedBotsRawJSONByEnv.removeValue(forKey: oldEnv)
+                reconnectWorkItemByEnv.removeValue(forKey: oldEnv)?.cancel()
+                reconnectTokenByEnv.removeValue(forKey: oldEnv)
+                reconnectAttemptByEnv.removeValue(forKey: oldEnv)
+                revokedEnvIDs.remove(oldEnv)
+                if let oldSock = socketIDByEnv.removeValue(forKey: oldEnv) ?? pendingSocketIDByEnv.removeValue(forKey: oldEnv) {
+                    closedSockets.append(oldSock)
+                }
+            }
+            if pairedMachines[environmentID] != nil,
+               let oldSock = socketIDByEnv.removeValue(forKey: environmentID) ?? pendingSocketIDByEnv.removeValue(forKey: environmentID) {
+                closedSockets.append(oldSock)
+            }
+            pairedMachines[environmentID] = record
+            if !machineOrder.contains(environmentID) {
+                machineOrder.append(environmentID)
+            }
+            if activeMachineID == nil {
+                activeMachineID = environmentID
+            }
+            connectionStatusByEnv[environmentID] = .connecting
+            reconnectWorkItemByEnv.removeValue(forKey: environmentID)?.cancel()
+            reconnectTokenByEnv.removeValue(forKey: environmentID)
+            reconnectAttemptByEnv.removeValue(forKey: environmentID)
+            revokedEnvIDs.remove(environmentID)
+            return (stale, closedSockets)
+        }
+        for oldSock in evictedSockets {
+            bridge.closeManagedSocket(socketID: oldSock, reason: "replaced")
+        }
+        for oldEnv in evictedEnvIDs {
+            frames.clearEnvironment(oldEnv)
+        }
+        persistMachinesSnapshot()
+        machineStore.saveActiveMachineID(lock.withLock { activeMachineID })
+        try connectMachineSocket(record)
+        notifyWorkspaceChanged()
+    }
+
+    func dependentFleetPeerLabels(forHubEnvironmentID hubEnvironmentID: String) -> [String] {
+        let directNodeIDs = lock.withLock { () -> Set<String> in
+            var ids = Set<String>()
+            for (envID, rec) in pairedMachines where envID != hubEnvironmentID {
+                ids.insert(envID)
+                ids.insert(rec.nodeID)
+            }
+            return ids
+        }
+        return frames.catalog.dependentFleetPeerLabels(
+            forTransport: hubEnvironmentID,
+            excludingNodeIDs: directNodeIDs
+        )
+    }
+
+    func directPairedMachinesSnapshot() -> [PenPairedMachine] {
+        lock.withLock {
+            machineOrder.compactMap { envID -> PenPairedMachine? in
+                guard let rec = pairedMachines[envID] else { return nil }
+                let label = frames.hostLabel(for: envID) ?? rec.displayName
+                return PenPairedMachine(
+                    nodeId: rec.environmentID,
+                    label: label,
+                    environmentId: rec.environmentID,
+                    relayCount: max(1, rec.relays.count),
+                    refused: revokedEnvIDs.contains(envID)
+                )
+            }
+        }
     }
 }

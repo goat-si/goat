@@ -42,6 +42,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
     var maxSeqByScopedThread: [String: UInt64] = [:]
     var cachedBotsRawJSONByEnv: [String: String] = [:]
+    var cachedRemotePoolBotsByHub: [String: String] = [:]
     var botsCacheGenerationByEnv: [String: UInt64] = [:]
     var composerConfigByScopedThread: [String: ComposerConfiguration] = [:]
     var outboxScopeByEntryID: [String: (environmentID: String, threadID: String, clientRequestID: String, payloadJSON: String)] = [:]
@@ -177,9 +178,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
         if let activeID = lock.withLock({ activeMachineID }),
            lock.withLock({ socketIDByEnv[activeID] != nil }) {
+            let botSnap = frames.botSettings.snapshot(for: activeID)
+            let hasLiveCardBots = botSnap.botsSnapshotReady || !botSnap.botsByID.isEmpty
             let cachedRaw = lock.withLock { cachedBotsRawJSONByEnv[activeID] }
             let hasCachedBots = cachedRaw.map { !LiveGoatCoreClientProjections.projectBots(json: $0, environmentID: activeID).isEmpty } ?? false
-            if !hasCachedBots {
+            if !hasLiveCardBots && !hasCachedBots {
                 let gen = lock.withLock { () -> UInt64 in
                     let next = (botsCacheGenerationByEnv[activeID] ?? 0) &+ 1
                     botsCacheGenerationByEnv[activeID] = next
@@ -200,24 +203,29 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                 }
             }
         }
+        await fetchRemotePoolHubBotsIfNeeded()
 
         return buildWorkspaceSnapshot(shellCards: shellCards)
     }
 
     public func selectMachine(id: String) async throws -> WorkspaceSnapshot {
-        let machine = try lock.withLock { () -> PersistedPairedMachineRecord in
-            guard let found = pairedMachines[id] else {
-                throw GoatCoreError.rpcFailure(message: "Machine '\(id)' is not paired.")
+        let machineToConnect: PersistedPairedMachineRecord? = try lock.withLock { () -> PersistedPairedMachineRecord? in
+            if let found = pairedMachines[id] {
+                activeMachineID = id
+                return found
             }
-            activeMachineID = id
-            return found
+            if let peer = frames.catalog.fleetPeer(nodeID: id) {
+                activeMachineID = peer.nodeID
+                return pairedMachines[peer.transportEnvironmentID]
+            }
+            throw GoatCoreError.rpcFailure(message: "Machine '\(id)' is not paired.")
         }
         machineStore.saveActiveMachineID(id)
-        if lock.withLock({
-            socketIDByEnv[id] == nil
-                && pendingSocketIDByEnv[id] == nil
-                && reconnectWorkItemByEnv[id] == nil
-                && !revokedEnvIDs.contains(id)
+        if let machine = machineToConnect, lock.withLock({
+            socketIDByEnv[machine.environmentID] == nil
+                && pendingSocketIDByEnv[machine.environmentID] == nil
+                && reconnectWorkItemByEnv[machine.environmentID] == nil
+                && !revokedEnvIDs.contains(machine.environmentID)
         }) {
             _ = try? connectMachineSocket(machine)
         }
@@ -248,6 +256,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             connectionStatusByEnv.removeValue(forKey: id)
             subscribedThreadsByEnv.removeValue(forKey: id)
             cachedBotsRawJSONByEnv.removeValue(forKey: id)
+            cachedRemotePoolBotsByHub.removeValue(forKey: id)
+            if let hubOwner = frames.catalog.poolOwner(for: id) {
+                cachedRemotePoolBotsByHub.removeValue(forKey: hubOwner.nodeID)
+            }
             botsCacheGenerationByEnv[id] = (botsCacheGenerationByEnv[id] ?? 0) &+ 1
             reconnectWorkItemByEnv.removeValue(forKey: id)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: id)
@@ -437,9 +449,15 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                         closedSockets.append(oldSock)
                     }
                 }
+                let previousSameEnvSocket: String? = (pairedMachines[record.environmentID] != nil)
+                    ? (socketIDByEnv.removeValue(forKey: record.environmentID) ?? pendingSocketIDByEnv.removeValue(forKey: record.environmentID))
+                    : nil
+                if let previousSameEnvSocket {
+                    closedSockets.append(previousSameEnvSocket)
+                }
                 pairedMachines[record.environmentID] = record
                 if !machineOrder.contains(record.environmentID) {
-                    machineOrder.insert(record.environmentID, at: 0)
+                    machineOrder.append(record.environmentID)
                 }
                 activeMachineID = record.environmentID
                 connectionStatusByEnv[record.environmentID] = .connecting
@@ -458,6 +476,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             persistMachinesSnapshot()
             machineStore.saveActiveMachineID(record.environmentID)
             try connectMachineSocket(record)
+            notifyWorkspaceChanged()
             let liveStatus = lock.withLock { connectionStatusByEnv[record.environmentID] ?? .connecting }
             return record.toMachineSummary(status: liveStatus, activeThreadCount: 0)
 

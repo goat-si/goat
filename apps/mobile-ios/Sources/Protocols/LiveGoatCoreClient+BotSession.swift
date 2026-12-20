@@ -12,15 +12,27 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         try Task.checkCancellation()
         guard try requireAttachedSocket(for: env) == socket, resolveBotSettingsHomeState().channelsTargetID == env,
               saved == goatBotSelection() else { throw CancellationError() }
+        let liveThreadsByRawID = Dictionary(
+            frames.liveThreads(environmentID: env).map { (HostScopedThreadID.rawThreadID(from: $0.id), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let hostSupportsChatTabs = frames.catalog.botChatTabsSupported(for: env)
         let bots: [GoatBotFullBot] = profiles.compactMap { profile in
             guard let raw = profile["botId"] as? String, !raw.isEmpty, !raw.contains("::"),
                   let thread = profile["sessionThreadId"] as? String, !thread.isEmpty, !thread.contains("::"),
                   profile["archivedAt"] == nil || profile["archivedAt"] is NSNull else { return nil }
             let name = profile["name"] as? String ?? raw
+            let chats = Self.decodeOpenChats(
+                profile: profile,
+                sessionThreadID: thread,
+                botName: name,
+                liveThreadsByRawID: liveThreadsByRawID
+            )
+            let supportsTabs = hostSupportsChatTabs || chats.count > 1 || (profile["chatTabs"] is [[String: Any]])
             return GoatBotFullBot(id: HostScopedThreadID.format(environmentID: env, threadID: raw),
                 name: name, machineName: home.targets.first { $0.id == env }?.label ?? env,
-                machineID: env, isConnected: true, chats: [GoatBotChat(id: thread, title: name)],
-                chatTabsSupported: false, isMain: profile["role"] as? String == "main" || raw == "goat",
+                machineID: env, isConnected: true, chats: chats,
+                chatTabsSupported: supportsTabs, isMain: profile["role"] as? String == "main" || raw == "goat",
                 acceptsAttachments: false, maxUploadBytes: nil)
         }
         guard let main = bots.first(where: \.isMain), let thread = main.chats.first?.id else { return bots }
@@ -47,16 +59,25 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
               let json = frames.botSettings.snapshot(for: env).botsByID[raw],
               let profile = LiveGoatCoreClientProjections.parseJSONObject(json),
               profile["archivedAt"] == nil || profile["archivedAt"] is NSNull,
-              let current = profile["sessionThreadId"] as? String, !current.isEmpty, !current.contains("::"),
-              thread == nil || current == thread else {
+              let current = profile["sessionThreadId"] as? String, !current.isEmpty, !current.contains("::") else {
             throw GoatCoreError.rpcFailure(message: "This bot is no longer available on that computer.")
+        }
+        let openChatIDs = Self.openChatThreadIDs(profile: profile, sessionThreadID: current)
+        let resolvedThread: String
+        if let thread {
+            guard openChatIDs.contains(thread) else {
+                throw GoatCoreError.rpcFailure(message: "This bot is no longer available on that computer.")
+            }
+            resolvedThread = thread
+        } else {
+            resolvedThread = current
         }
         _ = try requireConnectedBotSettingsEnvironment(env)
         let saved = goatBotSelection().botRef
-        let matching = saved?.environmentId == env && saved?.threadId == current
-        let project = frames.threadCardMetadata(environmentID: env, rawThreadID: current)?.projectID
+        let matching = saved?.environmentId == env && saved?.threadId == resolvedThread
+        let project = frames.threadCardMetadata(environmentID: env, rawThreadID: resolvedThread)?.projectID
             ?? (matching ? saved?.projectId : nil) ?? "goat2-folder:/"
-        return SettingsGoatBotRef(environmentId: env, projectId: project, threadId: current)
+        return SettingsGoatBotRef(environmentId: env, projectId: project, threadId: resolvedThread)
     }
 
     public func goatBotLoadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot {
@@ -102,4 +123,134 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         let target = try confirmedBot(botID, thread: chatID)
         _ = try await stopThreadRun(threadID: HostScopedThreadID.format(environmentID: target.environmentId, threadID: chatID))
     }
+
+    public func goatBotOpenChat(botID: String) async throws -> GoatBotChat {
+        let env = try liveBotEnvironmentID(botID: botID)
+        let rawBotID = HostScopedThreadID.rawThreadID(from: botID)
+        _ = try confirmedBot(botID, thread: nil)
+        let params: [String: Any] = [
+            "botId": rawBotID,
+            "action": ["op": "open"],
+        ]
+        let raw = try await performCanonicalRPC(
+            environmentID: env,
+            method: "bot_chat_tab",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
+        if let updatedBot = root?["bot"] as? [String: Any] {
+            frames.botSettings.upsertBotProfileObject(environmentID: env, botObject: updatedBot)
+            notifyWorkspaceChanged()
+        }
+        guard let threadID = (root?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !threadID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Host did not return a thread ID for the new bot chat tab.")
+        }
+        let title = frames.liveThreads(environmentID: env)
+            .first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == threadID })?.title
+            ?? ((root?["bot"] as? [String: Any])?["name"] as? String)
+            ?? "New chat"
+        return GoatBotChat(id: threadID, title: title)
+    }
+
+    public func goatBotCloseChat(botID: String, chatID: String) async throws {
+        let target = try confirmedBot(botID, thread: chatID)
+        let rawBotID = HostScopedThreadID.rawThreadID(from: botID)
+        let params: [String: Any] = [
+            "botId": rawBotID,
+            "action": ["op": "close", "threadId": chatID],
+        ]
+        let raw = try await performCanonicalRPC(
+            environmentID: target.environmentId,
+            method: "bot_chat_tab",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+        if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+           let updatedBot = root["bot"] as? [String: Any] {
+            frames.botSettings.upsertBotProfileObject(environmentID: target.environmentId, botObject: updatedBot)
+            notifyWorkspaceChanged()
+        }
+    }
+
+    func goatBotReopenChat(botID: String, chatID: String? = nil) async throws -> GoatBotChat {
+        let env = try liveBotEnvironmentID(botID: botID)
+        let rawBotID = HostScopedThreadID.rawThreadID(from: botID)
+        _ = try confirmedBot(botID, thread: nil)
+        var action: [String: Any] = ["op": "reopen"]
+        if let chatID, !chatID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            action["threadId"] = chatID.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let params: [String: Any] = ["botId": rawBotID, "action": action]
+        let raw = try await performCanonicalRPC(
+            environmentID: env,
+            method: "bot_chat_tab",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
+        if let updatedBot = root?["bot"] as? [String: Any] {
+            frames.botSettings.upsertBotProfileObject(environmentID: env, botObject: updatedBot)
+            notifyWorkspaceChanged()
+        }
+        guard let threadID = (root?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !threadID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Host did not return a thread ID for the reopened bot chat tab.")
+        }
+        let title = frames.liveThreads(environmentID: env)
+            .first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == threadID })?.title
+            ?? ((root?["bot"] as? [String: Any])?["name"] as? String)
+            ?? threadID
+        return GoatBotChat(id: threadID, title: title)
+    }
+
+    /// Decodes the session thread plus ALL open `chatTabs` in wire order with zero client-side cap.
+    private static func decodeOpenChats(
+        profile: [String: Any],
+        sessionThreadID: String,
+        botName: String,
+        liveThreadsByRawID: [String: ThreadSummary]
+    ) -> [GoatBotChat] {
+        var chats: [GoatBotChat] = [GoatBotChat(id: sessionThreadID, title: botName)]
+        var seen: Set<String> = [sessionThreadID]
+        guard let rawTabs = profile["chatTabs"] as? [[String: Any]] else { return chats }
+        for tab in rawTabs {
+            if let closedAt = tab["closedAt"] as? String,
+               !closedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                continue
+            }
+            guard let tabThread = (tab["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !tabThread.isEmpty,
+                  !tabThread.contains("::"),
+                  seen.insert(tabThread).inserted else { continue }
+            let cardTitle = liveThreadsByRawID[tabThread]?.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTitle = (cardTitle?.isEmpty == false ? cardTitle : nil)
+                ?? (tab["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                ?? botName
+            chats.append(GoatBotChat(id: tabThread, title: resolvedTitle))
+        }
+        return chats
+    }
+
+    private static func openChatThreadIDs(profile: [String: Any], sessionThreadID: String) -> Set<String> {
+        var ids: Set<String> = [sessionThreadID]
+        if let rawTabs = profile["chatTabs"] as? [[String: Any]] {
+            for tab in rawTabs {
+                if let closedAt = tab["closedAt"] as? String,
+                   !closedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    continue
+                }
+                if let tabThread = (tab["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !tabThread.isEmpty, !tabThread.contains("::") {
+                    ids.insert(tabThread)
+                }
+            }
+        }
+        return ids
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

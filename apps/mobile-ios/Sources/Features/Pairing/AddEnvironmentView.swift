@@ -59,7 +59,15 @@ public struct AddEnvironmentView: View {
             viewModel.feedback.event == .success ? .success : .error
         }
         .task {
-            if !viewModel.pairingReady { await viewModel.load() }
+            let pairingModel = viewModel
+            pairingModel.accountCard?.onMachineConnected = { [weak pairingModel] in
+                await pairingModel?.refreshPairedMachines()
+            }
+            if !pairingModel.pairingReady { await pairingModel.load() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
+            guard viewModel.pairingReady else { return }
+            Task { await viewModel.refreshPairedMachines() }
         }
         .onDisappear {
             // 12C's approval sheet covers this screen without ending the pairing attempt.
