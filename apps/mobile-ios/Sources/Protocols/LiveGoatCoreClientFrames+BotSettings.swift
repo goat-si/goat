@@ -140,6 +140,8 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var poolOwner: LiveBotPoolOwner?
         /// Cached remote Pool Hub bot profiles indexed by `(hubNodeID -> botID -> JSON)` when relaying via a secondary.
         var remoteHubBotsByNodeID: [String: [String: String]] = [:]
+        /// Uploaded wire attachment JSON cached per `clientKey` so retries reuse identical attachment IDs.
+        var uploadedBotAttachmentsByClientKey: [String: String] = [:]
         var goatBotHomeClaim: GoatBotHomeClaim?
         var settingsReadIssuePresent = false
         var goatBotAlerts: SettingsBotAlertChoice = .needsYou
@@ -459,6 +461,35 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             var entry = byEnv[transportEnvironmentID] ?? EnvironmentSnapshot()
             entry.remoteHubBotsByNodeID[hubNodeID] = mapped
             byEnv[transportEnvironmentID] = entry
+        }
+    }
+
+    func cachedUploadedBotAttachments(environmentID: String, clientKey: String) -> [[String: Any]]? {
+        guard let raw = lock.withLock({ byEnv[environmentID]?.uploadedBotAttachmentsByClientKey[clientKey] }) else {
+            return nil
+        }
+        return LiveGoatCoreClientProjections.parseJSONArray(raw)
+    }
+
+    func saveUploadedBotAttachments(environmentID: String, clientKey: String, attachments: [[String: Any]]) {
+        guard JSONSerialization.isValidJSONObject(attachments),
+              let data = try? JSONSerialization.data(withJSONObject: attachments, options: [.sortedKeys]),
+              let encoded = String(data: data, encoding: .utf8) else {
+            return
+        }
+        lock.withLock {
+            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
+            if entry.uploadedBotAttachmentsByClientKey.count >= 64 {
+                entry.uploadedBotAttachmentsByClientKey.removeAll()
+            }
+            entry.uploadedBotAttachmentsByClientKey[clientKey] = encoded
+            byEnv[environmentID] = entry
+        }
+    }
+
+    func clearUploadedBotAttachments(environmentID: String, clientKey: String) {
+        lock.withLock {
+            _ = byEnv[environmentID]?.uploadedBotAttachmentsByClientKey.removeValue(forKey: clientKey)
         }
     }
 

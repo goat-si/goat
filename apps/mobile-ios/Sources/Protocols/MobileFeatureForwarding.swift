@@ -63,4 +63,7 @@ extension MobileBotForwarding {
     public func goatBotUpdateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState {
         try await mobileLiveClient(self).goatBotUpdateModel(botID: botID, chatID: chatID, configuration: configuration)
     }
+    public func goatBotLoadAvatar(environmentID: String, path: String) async throws -> Data {
+        try await mobileLiveClient(self).goatBotLoadAvatar(environmentID: environmentID, path: path)
+    }
 }

@@ -76,6 +76,30 @@ enum GoatBotPageProjection {
         for (index, entry) in rawEntries.enumerated() {
             let tag = ((entry["type"] as? String) ?? "").lowercased()
             switch tag {
+            case "checkpoint":
+                if let fold = entry["fold"] as? [String: Any] {
+                    let queued = (fold["queuedInputs"] as? [[String: Any]]) ?? []
+                    let steered = (fold["steeredInputs"] as? [[String: Any]]) ?? []
+                    for q in queued + steered {
+                        if let qid = nonEmpty(q["inputId"]) {
+                            let sourceKind = ((q["source"] as? [String: Any])?["kind"] as? String ?? "").lowercased()
+                            let createdBy = ((q["createdBy"] as? String) ?? "").lowercased()
+                            let isPerson = (sourceKind.isEmpty || sourceKind == "user") && createdBy != "agent" && createdBy != "system"
+                            if !isPerson { nonPersonInputIDs.insert(qid) }
+                        }
+                    }
+                    if let rid = nonEmpty(fold["activeRunId"]) {
+                        knownRunIDs.insert(rid)
+                        activeRunID = rid
+                        if let activeIDs = fold["activeRunInputIds"] as? [String] {
+                            for id in activeIDs { bindInput(id, to: rid) }
+                        }
+                        for q in steered {
+                            if let qid = nonEmpty(q["inputId"]) { bindInput(qid, to: rid) }
+                        }
+                    }
+                }
+
             case "input.accepted":
                 let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"]) ?? ""
                 if !inputID.isEmpty, !isPersonInput(entry) {
@@ -212,9 +236,18 @@ enum GoatBotPageProjection {
             activeStreamingTexts: activeStreamingTexts
         )
 
-        // Pass 3: emit ordered GoatBotChatRow list and open approvals.
+        // Pass 3: emit ordered GoatBotChatRow list and open approvals (guaranteeing unique row IDs).
         var rows: [GoatBotChatRow] = []
         rows.reserveCapacity(rawEntries.count)
+        var seenRowIDs: Set<String> = []
+        func uniqueRowID(_ base: String, seq: UInt64?, index: Int) -> String {
+            if seenRowIDs.insert(base).inserted { return base }
+            let withSeq = "\(base):\(seq.map(String.init) ?? String(index))"
+            if seenRowIDs.insert(withSeq).inserted { return withSeq }
+            let withIdx = "\(withSeq):\(index)"
+            seenRowIDs.insert(withIdx)
+            return withIdx
+        }
         var openApprovalsByID: [String: GoatBotApproval] = [:]
         var approvalOrder: [String] = []
         var pass3RunID: String?
@@ -273,12 +306,15 @@ enum GoatBotPageProjection {
                 }
                 guard isPersonInput(entry) else { continue }
                 let text = ((entry["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
-                let id = inputID ?? LiveGoatCoreClientProjections.uint64Value(entry["seq"]).map { "seq-\($0)" } ?? "in-\(index)"
+                let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"])
+                let displayText = text.isEmpty ? attachmentFallbackText(attachments) : text
+                guard !displayText.isEmpty else { continue }
+                let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
+                let baseID = inputID ?? seq.map { "seq-\($0)" } ?? "in-\(index)"
                 rows.append(GoatBotChatRow(
-                    id: id,
+                    id: uniqueRowID(baseID, seq: seq, index: index),
                     kind: .user,
-                    text: text,
+                    text: displayText,
                     createdAt: resolvedDate,
                     isStreaming: false,
                     delivery: .sent
@@ -293,7 +329,7 @@ enum GoatBotPageProjection {
                 let kind = ((entry["kind"] as? String) ?? "result").lowercased()
                 let isProactive = source == "proactive" || (kind == "notice" && source == "routine")
                 rows.append(GoatBotChatRow(
-                    id: "user-notified:\(seq)",
+                    id: uniqueRowID("user-notified:\(seq)", seq: seq, index: index),
                     kind: .bot,
                     text: text,
                     createdAt: resolvedDate,
@@ -318,11 +354,13 @@ enum GoatBotPageProjection {
                         continue
                     }
                     let text = ((nested["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else { continue }
+                    let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(nested["attachments"])
+                    let displayText = text.isEmpty ? attachmentFallbackText(attachments) : text
+                    guard !displayText.isEmpty else { continue }
                     rows.append(GoatBotChatRow(
-                        id: msgID,
+                        id: uniqueRowID(msgID, seq: seq, index: index),
                         kind: .user,
-                        text: text,
+                        text: displayText,
                         createdAt: itemDate,
                         isStreaming: false,
                         delivery: .sent
@@ -337,7 +375,7 @@ enum GoatBotPageProjection {
                     let isFinished = rid.map { finishedRunIDs.contains($0) } ?? false
                     let isStreaming = isFinished ? false : ((nested["streaming"] as? Bool) ?? false)
                     rows.append(GoatBotChatRow(
-                        id: itemID,
+                        id: uniqueRowID(itemID, seq: seq, index: index),
                         kind: .bot,
                         text: rawText,
                         createdAt: itemDate,
@@ -350,17 +388,21 @@ enum GoatBotPageProjection {
 
             case "user", "user_message":
                 let text = ((entry["text"] as? String) ?? (entry["body"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
-                let id = nonEmpty(entry["id"]) ?? LiveGoatCoreClientProjections.uint64Value(entry["seq"]).map { "seq-\($0)" } ?? "msg-\(index)"
-                rows.append(GoatBotChatRow(id: id, kind: .user, text: text, createdAt: resolvedDate, delivery: .sent))
+                let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"])
+                let displayText = text.isEmpty ? attachmentFallbackText(attachments) : text
+                guard !displayText.isEmpty else { continue }
+                let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
+                let baseID = nonEmpty(entry["id"]) ?? seq.map { "seq-\($0)" } ?? "msg-\(index)"
+                rows.append(GoatBotChatRow(id: uniqueRowID(baseID, seq: seq, index: index), kind: .user, text: displayText, createdAt: resolvedDate, delivery: .sent))
 
             case "assistant", "assistant_message":
                 let rawText = (entry["text"] as? String) ?? (entry["body"] as? String) ?? ""
                 let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty, !isPlaceholder(trimmed) else { continue }
-                let id = nonEmpty(entry["id"]) ?? LiveGoatCoreClientProjections.uint64Value(entry["seq"]).map { "seq-\($0)" } ?? "msg-\(index)"
+                let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
+                let baseID = nonEmpty(entry["id"]) ?? seq.map { "seq-\($0)" } ?? "msg-\(index)"
                 rows.append(GoatBotChatRow(
-                    id: id,
+                    id: uniqueRowID(baseID, seq: seq, index: index),
                     kind: .bot,
                     text: rawText,
                     createdAt: resolvedDate,
@@ -466,6 +508,15 @@ enum GoatBotPageProjection {
         }
         if nonEmpty(entry["senderThreadId"]) != nil { return false }
         return true
+    }
+
+    private static func attachmentFallbackText(_ attachments: [ThreadMessageAttachment]) -> String {
+        guard !attachments.isEmpty else { return "" }
+        let names = attachments.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if !names.isEmpty {
+            return names.joined(separator: ", ")
+        }
+        return attachments.count == 1 ? "1 attachment" : "\(attachments.count) attachments"
     }
 
     private static func isPlaceholder(_ text: String) -> Bool {

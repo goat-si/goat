@@ -260,17 +260,21 @@ public struct GoatBotModelState: Sendable, Equatable, Hashable {
     public let configuration: ComposerConfiguration
     public let availableModels: [ComposerModelOption]
     public let canChange: Bool
+    /// Whether the bot/chat supports editing `runtimeMode` (false for remote Pool Hub relay per `phone_roster.rs`).
+    public let canUpdateRuntime: Bool
 
     public init(
         providerID: String?,
         configuration: ComposerConfiguration,
         availableModels: [ComposerModelOption] = [],
-        canChange: Bool = true
+        canChange: Bool = true,
+        canUpdateRuntime: Bool = true
     ) {
         self.providerID = providerID
         self.configuration = configuration
         self.availableModels = availableModels
         self.canChange = canChange
+        self.canUpdateRuntime = canUpdateRuntime
     }
 }
 
@@ -394,6 +398,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let turnRunning: Bool
     /// The unread proactive briefing; only the main bot's main chat has one.
     public let briefing: GoatBotBriefing?
+    /// Active model/provider state for this specific chat tab, when known by the host.
+    public let modelState: GoatBotModelState?
 
     public init(
         botID: String,
@@ -402,7 +408,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         approvals: [GoatBotApproval] = [],
         liveStatus: GoatBotLivePhase? = nil,
         turnRunning: Bool = false,
-        briefing: GoatBotBriefing? = nil
+        briefing: GoatBotBriefing? = nil,
+        modelState: GoatBotModelState? = nil
     ) {
         self.botID = botID
         self.chatID = chatID
@@ -411,6 +418,7 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         self.liveStatus = liveStatus
         self.turnRunning = turnRunning
         self.briefing = briefing
+        self.modelState = modelState
     }
 }
 

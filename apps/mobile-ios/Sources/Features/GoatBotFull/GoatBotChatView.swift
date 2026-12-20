@@ -81,7 +81,7 @@ public struct GoatBotChatView: View {
                 models: models,
                 currentConfig: config,
                 initialStage: .effort,
-                canUpdateRuntime: state?.canChange ?? true,
+                canUpdateRuntime: state?.canUpdateRuntime ?? false,
                 mode: .twoStage
             ) { nextConfig in
                 viewModel.updateModel(nextConfig)

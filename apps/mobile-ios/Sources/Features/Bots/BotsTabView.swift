@@ -122,7 +122,10 @@ public struct BotsTabView: View {
                         now: context.date,
                         machines: workspace.snapshot?.machines ?? [],
                         loadAvatar: { [client = workspace.client] env, path in
-                            try await client.loadSettingsBotAvatar(environmentID: env, path: path)
+                            if let botCalls = client as? any GoatBotClientCalls {
+                                return try await botCalls.goatBotLoadAvatar(environmentID: env, path: path)
+                            }
+                            return try await client.loadSettingsBotAvatar(environmentID: env, path: path)
                         },
                         onOpen: { open($0) },
                         onPin: { viewModel.pin(botID: $0.id, in: bots) },

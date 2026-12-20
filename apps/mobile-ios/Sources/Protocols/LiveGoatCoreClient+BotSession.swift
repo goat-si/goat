@@ -249,9 +249,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
 
     public func goatBotLoadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot {
         let target = try confirmedBotTarget(botID, thread: chatID)
-        if target.remoteMachine == nil {
-            ensureThreadSubscribed(environmentID: target.transportEnvironmentID, rawThreadID: chatID)
-        }
+        ensureBotThreadSubscribed(target: target)
         var params: [String: Any] = [
             "threadId": chatID,
             "before": UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger),
@@ -265,18 +263,71 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             method: "read_page",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params)
         )
-        _ = try confirmedBotTarget(botID, thread: chatID)
-        let activeMarkdown = target.remoteMachine == nil
-            ? bridge.activeMarkdownSnapshot(environmentID: target.transportEnvironmentID, threadID: chatID)
-            : nil
-        let canOperate = frames.botSettings.snapshot(for: target.transportEnvironmentID).canOperate(connected: true)
-        return GoatBotPageProjection.project(
+        let confirmed = try confirmedBotTarget(botID, thread: chatID)
+        let activeMarkdown = bridge.activeMarkdownSnapshot(environmentID: confirmed.transportEnvironmentID, threadID: chatID)
+            ?? (confirmed.botEnvironmentID != confirmed.transportEnvironmentID
+                ? bridge.activeMarkdownSnapshot(environmentID: confirmed.botEnvironmentID, threadID: chatID)
+                : nil)
+        let envSnap = frames.botSettings.snapshot(for: confirmed.transportEnvironmentID)
+        let canOperate = envSnap.canOperate(connected: true)
+        let projected = GoatBotPageProjection.project(
             pageJSON: pageJSON,
             activeMarkdownOverride: activeMarkdown,
             botID: botID,
             chatID: chatID,
             canOperate: canOperate
         )
+        let catalogModels = resolvedBotModels(for: confirmed.transportEnvironmentID)
+        let isRemote = confirmed.remoteMachine != nil
+        let canChange = isRemote ? envSnap.canManageAccount : canOperate
+        let chatModelState = buildModelState(
+            profile: confirmed.profile,
+            chatThreadID: chatID,
+            sessionThreadID: confirmed.sessionThreadID,
+            transportEnvironmentID: confirmed.transportEnvironmentID,
+            catalogModels: catalogModels,
+            modelChoices: envSnap.modelChoices,
+            canChange: canChange,
+            canUpdateRuntime: !isRemote && canChange
+        )
+        return GoatBotChatSnapshot(
+            botID: projected.botID,
+            chatID: projected.chatID,
+            rows: projected.rows,
+            approvals: projected.approvals,
+            liveStatus: projected.liveStatus,
+            turnRunning: projected.turnRunning,
+            briefing: projected.briefing,
+            modelState: chatModelState
+        )
+    }
+
+    private func ensureBotThreadSubscribed(target: ConfirmedBotTarget) {
+        guard let remote = target.remoteMachine else {
+            ensureThreadSubscribed(environmentID: target.transportEnvironmentID, rawThreadID: target.threadID)
+            return
+        }
+        let subKey = "\(remote.nodeID)::\(target.threadID)"
+        let socketID: String? = lock.withLock {
+            guard let sock = socketIDByEnv[target.transportEnvironmentID] else { return nil }
+            var set = subscribedThreadsByEnv[target.transportEnvironmentID] ?? []
+            guard set.insert(subKey).inserted else { return nil }
+            subscribedThreadsByEnv[target.transportEnvironmentID] = set
+            return sock
+        }
+        if let socketID {
+            let params = LiveGoatCoreClientProjections.encodeJSON([
+                "threadId": target.threadID,
+                "machine": remote.wireObject,
+            ])
+            try? bridge.subscribeTopic(
+                socketID: socketID,
+                environmentID: target.transportEnvironmentID,
+                topic: "subscribe_thread",
+                paramsJSON: params,
+                cursor: nil
+            )
+        }
     }
 
     public func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error> {
@@ -321,29 +372,45 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         let transportEnv = target.transportEnvironmentID
         _ = try requireAttachedSocket(for: transportEnv)
 
+        let trimmedKey = clientKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestID = trimmedKey.isEmpty ? UUID().uuidString : trimmedKey
+
         var uploadedWire: [[String: Any]] = []
         if !attachments.isEmpty {
-            try Self.prevalidateAttachmentsForInput(attachments)
-            uploadedWire.reserveCapacity(attachments.count)
-            let uploadThreadID: String? = target.remoteMachine == nil ? chatID : nil
-            var totalUploadedImageBytes: UInt64 = 0
-            for item in attachments {
-                let uploaded = try await uploadComposerAttachment(
-                    transportEnvironmentID: transportEnv,
-                    threadID: uploadThreadID,
-                    attachment: item,
-                    progress: { _ in }
-                )
-                if uploaded.metadata.type == "image" {
-                    let (nextTotal, overflow) = totalUploadedImageBytes.addingReportingOverflow(uploaded.metadata.sizeBytes)
-                    guard !overflow, nextTotal <= Self.maxImageBytesPerInput else {
-                        throw GoatCoreError.rpcFailure(
-                            message: "Attached images exceed the 80 MB per-message limit."
-                        )
+            if !trimmedKey.isEmpty,
+               let cached = frames.botSettings.cachedUploadedBotAttachments(environmentID: transportEnv, clientKey: trimmedKey),
+               cached.count == attachments.count {
+                uploadedWire = cached
+            } else {
+                try Self.prevalidateAttachmentsForInput(attachments)
+                uploadedWire.reserveCapacity(attachments.count)
+                let uploadThreadID: String? = target.remoteMachine == nil ? chatID : nil
+                var totalUploadedImageBytes: UInt64 = 0
+                for item in attachments {
+                    let uploaded = try await uploadComposerAttachment(
+                        transportEnvironmentID: transportEnv,
+                        threadID: uploadThreadID,
+                        attachment: item,
+                        progress: { _ in }
+                    )
+                    if uploaded.metadata.type == "image" {
+                        let (nextTotal, overflow) = totalUploadedImageBytes.addingReportingOverflow(uploaded.metadata.sizeBytes)
+                        guard !overflow, nextTotal <= Self.maxImageBytesPerInput else {
+                            throw GoatCoreError.rpcFailure(
+                                message: "Attached images exceed the 80 MB per-message limit."
+                            )
+                        }
+                        totalUploadedImageBytes = nextTotal
                     }
-                    totalUploadedImageBytes = nextTotal
+                    uploadedWire.append(uploaded.metadata.wireDictionary())
                 }
-                uploadedWire.append(uploaded.metadata.wireDictionary())
+                if !trimmedKey.isEmpty {
+                    frames.botSettings.saveUploadedBotAttachments(
+                        environmentID: transportEnv,
+                        clientKey: trimmedKey,
+                        attachments: uploadedWire
+                    )
+                }
             }
         }
 
@@ -366,14 +433,15 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             payload["attachments"] = uploadedWire
         }
 
-        let trimmedKey = clientKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let requestID = trimmedKey.isEmpty ? UUID().uuidString : trimmedKey
         _ = try await performCanonicalRPC(
             environmentID: confirmed.transportEnvironmentID,
             method: "send_input",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
             clientRequestID: requestID
         )
+        if !trimmedKey.isEmpty {
+            frames.botSettings.clearUploadedBotAttachments(environmentID: confirmed.transportEnvironmentID, clientKey: trimmedKey)
+        }
         notifyThreadChanged(environmentID: confirmed.transportEnvironmentID, rawThreadID: chatID)
     }
 
@@ -534,6 +602,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
                 if let expectedOwner = target.expectedPoolOwner {
                     params["expectedPoolOwner"] = expectedOwner
                 }
+            } else {
+                params["runtimeMode"] = enriched.runtimeMode.rawValue
             }
             let raw = try await performCanonicalRPC(
                 environmentID: transportEnv,
@@ -567,8 +637,55 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             providerID: providerID,
             configuration: enriched,
             availableModels: Self.ensuringSelectedModel(enriched, providerID: providerID, in: catalogModels),
-            canChange: true
+            canChange: true,
+            canUpdateRuntime: target.remoteMachine == nil
         )
+    }
+
+    public func goatBotLoadAvatar(environmentID: String, path: String) async throws -> Data {
+        let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard BotFaceResolvedPresentation.isSafeAvatarSource(trimmedPath),
+              trimmedPath.hasPrefix("/api/bots/avatars/") || trimmedPath.hasPrefix("/api/media-gen/file/") else {
+            throw GoatCoreError.rpcFailure(message: "Refused non-host avatar path.")
+        }
+        let state = botSettingsMachineSnapshot()
+        if state.records[environmentID] != nil {
+            return try await loadSettingsBotAvatar(environmentID: environmentID, path: trimmedPath)
+        }
+        // Remote Pool Hub / fleet-relayed bot avatar: proxy through online secondary with `?machine=<hubNodeID>`.
+        var relayEnvID: String?
+        for envID in state.order where state.statuses[envID] == .online {
+            if let owner = frames.botSettings.snapshot(for: envID).poolOwner,
+               owner.isRemoteHub, owner.nodeID == environmentID {
+                relayEnvID = envID
+                break
+            }
+        }
+        if relayEnvID == nil,
+           let peer = frames.catalog.fleetPeer(nodeID: environmentID),
+           state.statuses[peer.transportEnvironmentID] == .online {
+            relayEnvID = peer.transportEnvironmentID
+        }
+        guard let transportEnv = relayEnvID else {
+            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+        }
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=?#+"))
+        let encodedMachine = environmentID.addingPercentEncoding(withAllowedCharacters: allowed) ?? environmentID
+        let sep = trimmedPath.contains("?") ? "&" : "?"
+        let proxyPath = "\(trimmedPath)\(sep)machine=\(encodedMachine)"
+        let req = try makePenHttpRequest(
+            environmentID: transportEnv,
+            method: "GET",
+            path: proxyPath,
+            headers: [:],
+            bodyText: nil,
+            timeoutMs: 30_000
+        )
+        let resp = try await bridge.penHttpFetchData(request: req, maxBytes: 10 * 1024 * 1024)
+        guard (200..<300).contains(resp.status), !resp.data.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Could not load remote bot avatar (\(resp.status)).")
+        }
+        return resp.data
     }
 
     public func goatBotOpenChat(botID: String) async throws -> GoatBotChat {
@@ -780,11 +897,13 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             let face = BotFaceDescriptor.decode(from: profile["face"] as? [String: Any], isMain: isMain)
             let modelState = buildModelState(
                 profile: profile,
+                chatThreadID: thread,
                 sessionThreadID: thread,
                 transportEnvironmentID: transportEnvironmentID,
                 catalogModels: catalogModels,
                 modelChoices: envSnap.modelChoices,
-                canChange: canChangeModel
+                canChange: canChangeModel,
+                canUpdateRuntime: !isRemoteHub && canChangeModel
             )
             return GoatBotFullBot(
                 id: HostScopedThreadID.format(environmentID: botEnvironmentID, threadID: raw),
@@ -819,19 +938,61 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
 
     private func buildModelState(
         profile: [String: Any],
+        chatThreadID: String,
         sessionThreadID: String,
         transportEnvironmentID: String,
         catalogModels: [ComposerModelOption],
         modelChoices: [SettingsBotModelChoice],
-        canChange: Bool
+        canChange: Bool,
+        canUpdateRuntime: Bool
     ) -> GoatBotModelState {
+        let isSecondaryTab = chatThreadID != sessionThreadID
+        let scoped = HostScopedThreadID.format(environmentID: transportEnvironmentID, threadID: chatThreadID)
+        let cardEngine = frames.threadCardMetadata(environmentID: transportEnvironmentID, rawThreadID: chatThreadID)?.engine
+
+        if isSecondaryTab {
+            if let stored = lock.withLock({ composerConfigByScopedThread[scoped] }) {
+                let enriched = LiveThreadEngineConfig.enrichLabel(for: stored, availableModels: catalogModels)
+                let matched = catalogModels.first(where: { $0.id == enriched.modelID })
+                let providerID = Self.resolveProviderID(
+                    modelID: enriched.modelID,
+                    instanceID: cardEngine?.providerInstanceID,
+                    matchedModel: matched,
+                    modelChoices: modelChoices
+                )
+                return GoatBotModelState(
+                    providerID: providerID,
+                    configuration: enriched,
+                    availableModels: Self.ensuringSelectedModel(enriched, providerID: providerID, in: catalogModels),
+                    canChange: canChange,
+                    canUpdateRuntime: canUpdateRuntime
+                )
+            }
+            if let cardEngine {
+                let cfg = cardEngine.toComposerConfiguration(availableModels: catalogModels)
+                let matched = catalogModels.first(where: { $0.id == cfg.modelID })
+                let providerID = Self.resolveProviderID(
+                    modelID: cfg.modelID,
+                    instanceID: cardEngine.providerInstanceID,
+                    matchedModel: matched,
+                    modelChoices: modelChoices
+                )
+                return GoatBotModelState(
+                    providerID: providerID,
+                    configuration: cfg,
+                    availableModels: Self.ensuringSelectedModel(cfg, providerID: providerID, in: catalogModels),
+                    canChange: canChange,
+                    canUpdateRuntime: canUpdateRuntime
+                )
+            }
+        }
+
         let sel = profile["defaultModelSelection"] as? [String: Any]
         let instanceID = (sel?["instanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let rawModelID = (sel?["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let runtimeModeRaw = (profile["runtimeMode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let runtimeMode = runtimeModeRaw.flatMap(ComposerRuntimeMode.init(rawValue:)) ?? .fullAccess
 
-        let cardEngine = frames.threadCardMetadata(environmentID: transportEnvironmentID, rawThreadID: sessionThreadID)?.engine
         let modelID = rawModelID ?? cardEngine?.modelID ?? catalogModels.first?.id ?? "default"
         let matchedModel = catalogModels.first(where: { $0.id == modelID })
         let providerID = Self.resolveProviderID(
@@ -869,7 +1030,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             providerID: providerID,
             configuration: enriched,
             availableModels: Self.ensuringSelectedModel(enriched, providerID: providerID, in: catalogModels),
-            canChange: canChange
+            canChange: canChange,
+            canUpdateRuntime: canUpdateRuntime
         )
     }
 

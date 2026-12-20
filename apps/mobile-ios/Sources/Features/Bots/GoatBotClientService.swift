@@ -23,6 +23,7 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotUpsertCheckIn(botID: String, botThreadID: String, timeOfDay: String, weekdays: [Int]) async throws
     func goatBotDeleteRoutine(botID: String, routineID: String) async throws
     func goatBotUpdateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState
+    func goatBotLoadAvatar(environmentID: String, path: String) async throws -> Data
 }
 
 private func unattached(_ operation: String) -> GoatCoreError { .coreBindingNotAttached(operation: operation) }
@@ -60,6 +61,9 @@ public extension GoatBotClientCalls {
     func goatBotDeleteRoutine(botID: String, routineID: String) async throws { throw unattached("deleteScheduledTask") }
     func goatBotUpdateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState {
         throw unattached("updateModel")
+    }
+    func goatBotLoadAvatar(environmentID: String, path: String) async throws -> Data {
+        throw unattached("loadBotAvatar")
     }
 }
 

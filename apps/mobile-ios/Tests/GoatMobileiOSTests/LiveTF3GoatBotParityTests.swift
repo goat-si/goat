@@ -667,4 +667,430 @@ final class LiveTF3GoatBotParityTests: XCTestCase {
         XCTAssertEqual(second, fakePNG)
         XCTAssertEqual(counter.count, 1, "Cached avatar image must not trigger duplicate Pen HTTP fetches")
     }
+
+    // MARK: - C-Gate R1 Regression Tests (P0 + P1s)
+
+    @MainActor
+    func testCGateR1_P0_UniqueUUIDClientKeyAcrossVisitsAndAttachmentRetryReuse() async throws {
+        // 1. Two independent ViewModels (simulating re-entering chat or switching bots) never collide on "local-1".
+        let service = ScriptedGoatBotService()
+        let vm1 = await GoatBotFullTestHarness.loaded(service)
+        vm1.apply(.turnRunning(false))
+        vm1.composerText = "first visit"
+        vm1.send()
+        await service.arrived("send", times: 1)
+
+        let vm2 = await GoatBotFullTestHarness.loaded(service)
+        vm2.apply(.turnRunning(false))
+        vm2.composerText = "second visit"
+        vm2.send()
+        await service.arrived("send", times: 2)
+
+        let sent = await service.sent
+        XCTAssertEqual(sent.count, 2)
+        let key1 = sent[0].2
+        let key2 = sent[1].2
+        XCTAssertNotEqual(key1, key2, "Separate ViewModels must NEVER collide on sequential local-1 clientRequestId")
+        XCTAssertTrue(key1.hasPrefix("local-"))
+        XCTAssertNotNil(UUID(uuidString: String(key1.dropFirst("local-".count))))
+        XCTAssertNotNil(UUID(uuidString: String(key2.dropFirst("local-".count))))
+
+        // 2. Retrying a failed bot send with attachments reuses the uploaded attachment IDs without re-uploading.
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        final class UploadState: @unchecked Sendable {
+            private let lock = NSLock()
+            var uploads = 0
+            var sends = 0
+            func nextUpload() -> Int { lock.withLock { uploads += 1; return uploads } }
+            func nextSend() -> Int { lock.withLock { sends += 1; return sends } }
+            var uploadCount: Int { lock.withLock { uploads } }
+        }
+        let uploadState = UploadState()
+        bridge.penHttpUploadHandler = { _ in
+            _ = uploadState.nextUpload()
+            return PenHttpUploadResponse(status: 200, body: #"{"ok":true}"#)
+        }
+        bridge.rpcResponder = { method, _ in
+            if method == "create_attachment_upload_url" {
+                let n = uploadState.uploadCount + 1
+                return (
+                    true,
+                    #"{"attachmentUpload":{"attachmentId":"att-srv-\#(n)","relativeUrl":"/api/attachments/upload/att-srv-\#(n)"}}"#,
+                    nil
+                )
+            }
+            if method == "send_input" {
+                if uploadState.nextSend() == 1 {
+                    return (false, nil, "transient_network_drop")
+                }
+                return (true, #"{"inputId":"in-retry-ok"}"#, nil)
+            }
+            return (false, nil, "local_ui_only")
+        }
+
+        let (_, sock) = try await Self.pairAndConnect(
+            client: client, bridge: bridge, environmentID: "env-att", label: "MBP", nodeByte: 0x41, pubByte: 0x51
+        )
+        bridge.emitInboundFrame(
+            environmentID: "env-att",
+            socketID: sock,
+            rawJSON: ##"{"type":"bot_changed","subId":"c","bot":{"botId":"goat","role":"main","name":"GOAT","purpose":"Main","sessionThreadId":"thr-att","face":{"shape":"classic","color":"#18181B","goat":true}}}"##
+        )
+        bridge.emitInboundFrame(environmentID: "env-att", socketID: sock, rawJSON: #"{"type":"cards_caught_up","subId":"c"}"#)
+        await client.waitForDrainIdle()
+
+        let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent("tf3b-retry-\(UUID().uuidString).txt")
+        try Data("hello".utf8).write(to: tmpFile)
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+
+        let attachment = ComposerAttachmentItem(
+            id: "att-1",
+            fileName: "note.txt",
+            mimeType: "text/plain",
+            sizeLabel: "5 B",
+            localURI: tmpFile.absoluteString
+        )
+        let retryKey = "local-\(UUID().uuidString)"
+        do {
+            try await client.goatBotSend(
+                botID: "env-att::goat",
+                chatID: "thr-att",
+                text: "see file",
+                attachments: [attachment],
+                clientKey: retryKey
+            )
+            XCTFail("Expected first send_input to fail")
+        } catch {
+            // Expected transient failure.
+        }
+        try await client.goatBotSend(
+            botID: "env-att::goat",
+            chatID: "thr-att",
+            text: "see file",
+            attachments: [attachment],
+            clientKey: retryKey
+        )
+
+        XCTAssertEqual(uploadState.uploadCount, 1, "Retry with same clientKey must reuse cached uploaded attachment IDs")
+        let sends = bridge.recordedRPCs.filter { $0.method == "send_input" }
+        XCTAssertEqual(sends.count, 2)
+        let p1 = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(sends[0].paramsJSON))
+        let p2 = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(sends[1].paramsJSON))
+        let a1 = try XCTUnwrap((p1["attachments"] as? [[String: Any]])?.first?["id"] as? String)
+        let a2 = try XCTUnwrap((p2["attachments"] as? [[String: Any]])?.first?["id"] as? String)
+        XCTAssertEqual(a1, "att-srv-1")
+        XCTAssertEqual(a2, "att-srv-1")
+    }
+
+    func testCGateR1_P1_RemotePoolHubAvatarProxyAndScopedBotIDHashParity() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        final class FetchRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var paths: [String] = []
+            func record(_ path: String) { lock.withLock { paths.append(path) } }
+            var recorded: [String] { lock.withLock { paths } }
+        }
+        let recorder = FetchRecorder()
+        let expectedPNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A])
+        bridge.penHttpFetchHandler = { req, _ in
+            recorder.record(req.path)
+            return PenHttpBinaryResponse(status: 200, data: expectedPNG)
+        }
+
+        let (_, sock) = try await Self.pairAndConnect(
+            client: client, bridge: bridge, environmentID: "env-sec-av", label: "Secondary", nodeByte: 0x33, pubByte: 0x43
+        )
+        bridge.emitInboundFrame(environmentID: "env-sec-av", socketID: sock, rawJSON: #"{"type":"cards_caught_up","subId":"c"}"#)
+        bridge.emitInboundFrame(
+            environmentID: "env-sec-av",
+            socketID: sock,
+            rawJSON: """
+            {"type":"host_status","subId":"hs",
+             "poolOwner":{"v":1,"phase":"ready","clusterId":"cls-av","nodeId":"node-hub-av","generation":"2","rosterRevision":"1","roster":{"origin/goat":"goat"}},
+             "poolMain":{"nodeId":"node-hub-av","botId":"goat"}}
+            """
+        )
+        await client.waitForDrainIdle()
+
+        let avatarPath = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png"
+        let fetched = try await client.goatBotLoadAvatar(environmentID: "node-hub-av", path: avatarPath)
+        XCTAssertEqual(fetched, expectedPNG)
+        XCTAssertEqual(
+            recorder.recorded,
+            ["\(avatarPath)?machine=node-hub-av"],
+            "Remote Pool Hub avatar must proxy over secondary Pen HTTP with ?machine=<hubNodeID>"
+        )
+
+        // Roster unscoped botID and Chat host-scoped botID must resolve to the exact same face presentation.
+        let rosterFace = BotFaceResolvedPresentation.resolve(face: nil, botID: "shuffle", isMain: false)
+        let chatFace = BotFaceResolvedPresentation.resolve(face: nil, botID: "env-sec-av::shuffle", isMain: false)
+        XCTAssertEqual(rosterFace, chatFace, "Scoped and unscoped bot IDs must hash identically")
+    }
+
+    func testCGateR1_P1_RemotePoolHubChatSubscribesWithMachineAndRuntimeFlagParity() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        bridge.rpcResponder = { method, paramsJSON in
+            let obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON)
+            if method == "list_bots",
+               let machine = obj?["machine"] as? [String: Any],
+               (machine["nodeId"] as? String) == "node-hub-sub" {
+                return (
+                    true,
+                    ##"{"bots":[{"botId":"goat","role":"main","name":"Hub GOAT","purpose":"Hub","sessionThreadId":"thr-hub-sub","defaultModelSelection":{"instanceId":"codex","model":"gpt-5.4"},"runtimeMode":"full-access"}]}"##,
+                    nil
+                )
+            }
+            if method == "read_page" { return (true, #"{"lines":[]}"#, nil) }
+            if method == "update_bot" {
+                return (
+                    true,
+                    ##"{"bot":{"botId":"goat","role":"main","name":"Hub GOAT","purpose":"Hub","sessionThreadId":"thr-hub-sub","defaultModelSelection":{"instanceId":"claude","model":"claude-opus-4-6"}}}"##,
+                    nil
+                )
+            }
+            return (false, nil, "local_ui_only")
+        }
+
+        let (_, sock) = try await Self.pairAndConnect(
+            client: client, bridge: bridge, environmentID: "env-sec-sub", label: "Secondary", nodeByte: 0x34, pubByte: 0x44
+        )
+        bridge.emitInboundFrame(environmentID: "env-sec-sub", socketID: sock, rawJSON: #"{"type":"cards_caught_up","subId":"c"}"#)
+        bridge.emitInboundFrame(
+            environmentID: "env-sec-sub",
+            socketID: sock,
+            rawJSON: """
+            {"type":"host_status","subId":"hs","botChatTabs":true,
+             "poolOwner":{"v":1,"phase":"ready","clusterId":"cls-sub","nodeId":"node-hub-sub","generation":"5","rosterRevision":"3","roster":{"origin/goat":"goat"}},
+             "poolMain":{"nodeId":"node-hub-sub","botId":"goat"}}
+            """
+        )
+        await client.waitForDrainIdle()
+
+        let bots = try await client.goatBotList()
+        let hubBot = try XCTUnwrap(bots.first(where: { $0.id == "node-hub-sub::goat" }))
+        XCTAssertEqual(hubBot.modelState?.canUpdateRuntime, false, "Remote Pool Hub bot must advertise canUpdateRuntime == false")
+
+        let snap = try await client.goatBotLoadChat(botID: hubBot.id, chatID: "thr-hub-sub")
+        XCTAssertEqual(snap.modelState?.canUpdateRuntime, false)
+
+        let remoteSub = bridge.subscribedTopics.first { sub in
+            sub.environmentID == "env-sec-sub"
+                && sub.topic == "subscribe_thread"
+                && (sub.paramsJSON?.contains("\"thr-hub-sub\"") == true)
+                && (sub.paramsJSON?.contains("\"node-hub-sub\"") == true)
+        }
+        XCTAssertNotNil(remoteSub, "Remote Pool Hub bot chat MUST subscribe_thread with machine: {nodeId, name}")
+
+        _ = try await client.goatBotUpdateModel(
+            botID: hubBot.id,
+            chatID: "thr-hub-sub",
+            configuration: ComposerConfiguration(modelID: "claude-opus-4-6", modelLabel: "Claude Opus 4.6", runtimeMode: .approvalRequired)
+        )
+        let remoteUpdate = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "update_bot" }))
+        let remoteParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(remoteUpdate.paramsJSON))
+        XCTAssertNil(remoteParams["runtimeMode"], "Remote Pool Hub update_bot must NOT send runtimeMode")
+    }
+
+    @MainActor
+    func testCGateR1_P1_LocalBotRuntimeUpdateAndPerChatTabModelStateRefresh() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        bridge.rpcResponder = { method, _ in
+            if method == "read_page" { return (true, #"{"lines":[]}"#, nil) }
+            if method == "update_bot" {
+                return (
+                    true,
+                    ##"{"bot":{"botId":"goat","role":"main","name":"GOAT","purpose":"Main","sessionThreadId":"thr-main","chatTabs":[{"threadId":"thr-tab-2","title":"Tab 2"}],"defaultModelSelection":{"instanceId":"claude-main","model":"claude-opus-4-6"},"runtimeMode":"approval-required"}}"##,
+                    nil
+                )
+            }
+            return (false, nil, "local_ui_only")
+        }
+
+        let (_, sock) = try await Self.pairAndConnect(
+            client: client, bridge: bridge, environmentID: "env-tab", label: "Local Mac", nodeByte: 0x35, pubByte: 0x45
+        )
+        bridge.emitInboundFrame(
+            environmentID: "env-tab",
+            socketID: sock,
+            rawJSON: """
+            {"type":"providers","subId":"p","providers":[
+              {"instanceId":"claude-main","driver":"claude","label":"Claude","models":[{"id":"claude-opus-4-6","label":"Claude Opus 4.6"}]},
+              {"instanceId":"codex-main","driver":"codex","label":"OpenAI","models":[{"id":"gpt-5.4","label":"GPT-5.4"}]}
+            ]}
+            """
+        )
+        bridge.emitInboundFrame(
+            environmentID: "env-tab",
+            socketID: sock,
+            rawJSON: """
+            {"type":"card_changed","subId":"c","card":{
+              "id":"thr-tab-2","title":"Tab 2","updatedAt":"2026-12-20T05:00:00Z",
+              "engine":{"providerInstanceId":"codex-main","modelSelection":{"instanceId":"codex-main","model":"gpt-5.4"},"runtimeMode":"full-access"}
+            }}
+            """
+        )
+        bridge.emitInboundFrame(
+            environmentID: "env-tab",
+            socketID: sock,
+            rawJSON: ##"{"type":"bot_changed","subId":"c","bot":{"botId":"goat","role":"main","name":"GOAT","purpose":"Main","sessionThreadId":"thr-main","chatTabs":[{"threadId":"thr-tab-2","title":"Tab 2"}],"defaultModelSelection":{"instanceId":"claude-main","model":"claude-opus-4-6"},"runtimeMode":"full-access"}}"##
+        )
+        bridge.emitInboundFrame(environmentID: "env-tab", socketID: sock, rawJSON: #"{"type":"host_status","subId":"hs","botChatTabs":true}"#)
+        bridge.emitInboundFrame(environmentID: "env-tab", socketID: sock, rawJSON: #"{"type":"cards_caught_up","subId":"c"}"#)
+        await client.waitForDrainIdle()
+
+        let vm = GoatBotFullViewModel(service: ClientGoatBotFullService(client: client))
+        await vm.start()
+        await vm.loadTask?.value
+        XCTAssertEqual(vm.activeModelState?.canUpdateRuntime, true, "Local bot must allow runtimeMode updates")
+        XCTAssertEqual(vm.activeModelState?.configuration.modelID, "claude-opus-4-6")
+
+        // Local update_bot sends runtimeMode when changed.
+        _ = try await client.goatBotUpdateModel(
+            botID: "env-tab::goat",
+            chatID: "thr-main",
+            configuration: ComposerConfiguration(modelID: "claude-opus-4-6", modelLabel: "Claude Opus 4.6", runtimeMode: .approvalRequired)
+        )
+        let localUpdate = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "update_bot" }))
+        let localParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(localUpdate.paramsJSON))
+        XCTAssertEqual(localParams["runtimeMode"] as? String, "approval-required")
+
+        // Switching to secondary chat tab must refresh activeModelState from the tab's engine (gpt-5.4).
+        vm.selectChat("thr-tab-2")
+        await vm.loadTask?.value
+        XCTAssertEqual(vm.activeModelState?.configuration.modelID, "gpt-5.4")
+        XCTAssertEqual(GoatProviderKind.resolve(vm.activeProviderID), .codex)
+    }
+
+    @MainActor
+    func testCGateR1_P1_RepeatedTextOptimisticReconciliationPreservesPendingAndFailedRows() async throws {
+        let service = ScriptedGoatBotService()
+        await service.setChat(GoatBotChatSnapshot(botID: "bot-goat", chatID: "chat-main", rows: [
+            GoatBotChatRow(id: "srv-existing-ok", kind: .user, text: "ok", createdAt: GoatBotFullFixtures.referenceDate)
+        ]))
+        let vm = await GoatBotFullTestHarness.loaded(service)
+        vm.apply(.turnRunning(false))
+
+        // Hold send so row stays .sending while a background snapshot arrives with the OLD single "ok".
+        await service.hold("send")
+        vm.composerText = "ok"
+        vm.send()
+        await service.arrived("send", times: 1)
+
+        vm.apply(.snapshot(GoatBotChatSnapshot(botID: "bot-goat", chatID: "chat-main", rows: [
+            GoatBotChatRow(id: "srv-existing-ok", kind: .user, text: "ok", createdAt: GoatBotFullFixtures.referenceDate)
+        ])))
+        XCTAssertEqual(
+            vm.rows.filter { $0.kind == .user && $0.text == "ok" }.count,
+            2,
+            "Background snapshot with pre-existing 'ok' MUST NOT drop the newly enqueued .sending 'ok'"
+        )
+
+        // Fail the in-flight send: row must become .failed and remain visible.
+        await service.setError("send", GoatCoreError.environmentOffline(environmentID: "mac-studio"))
+        await service.release("send")
+        for _ in 0..<100 {
+            if vm.rows.last(where: { $0.text == "ok" })?.delivery != .sending { break }
+            await Task.yield()
+        }
+        let failedLocal = try XCTUnwrap(vm.rows.last(where: { $0.text == "ok" }))
+        XCTAssertEqual(failedLocal.delivery, .failed(rejection: nil, reason: .connection))
+
+        // Retry succeeds, then server echoes TWO "ok" rows -> local row reconciles away cleanly.
+        await service.setError("send", nil)
+        vm.retry(rowID: failedLocal.id)
+        await service.arrived("send", times: 2)
+        for _ in 0..<100 {
+            if vm.rows.last(where: { $0.text == "ok" })?.delivery == .sent { break }
+            await Task.yield()
+        }
+        vm.apply(.snapshot(GoatBotChatSnapshot(botID: "bot-goat", chatID: "chat-main", rows: [
+            GoatBotChatRow(id: "srv-existing-ok", kind: .user, text: "ok", createdAt: GoatBotFullFixtures.referenceDate),
+            GoatBotChatRow(id: "srv-second-ok", kind: .user, text: "ok", createdAt: GoatBotFullFixtures.referenceDate),
+        ])))
+        XCTAssertEqual(vm.rows.filter { $0.kind == .user && $0.text == "ok" }.count, 2)
+        XCTAssertFalse(vm.rows.contains(where: { $0.id.hasPrefix("local-") }), "Echoed server row must reconcile local .sent row")
+    }
+
+    @MainActor
+    func testCGateR1_P1_CheckpointFoldWatermarkAttachmentOnlyUserAndDuplicateItemIDs() async throws {
+        let page: [String: Any] = [
+            "lines": [
+                [
+                    "v": 1, "seq": 9, "at": "2026-12-20T05:19:00Z",
+                    "type": "checkpoint",
+                    "fold": [
+                        "activeRunId": "run-folded",
+                        "activeRunInputIds": ["in-before-page"],
+                        "queuedInputs": [],
+                        "steeredInputs": []
+                    ]
+                ],
+                [
+                    "v": 1, "seq": 10, "at": "2026-12-20T05:19:30Z",
+                    "type": "user.notified", "runId": "run-folded",
+                    "kind": "result", "source": "session",
+                    "text": "체크포인트 이후 결과입니다."
+                ],
+                [
+                    "v": 1, "seq": 11, "at": "2026-12-20T05:20:00Z",
+                    "type": "item.completed", "runId": "run-folded",
+                    "item": ["id": "dup-id", "type": "assistant_message", "text": "전송 완료했습니다.", "streaming": false]
+                ],
+                [
+                    "v": 1, "seq": 12, "at": "2026-12-20T05:21:00Z",
+                    "type": "input.accepted", "inputId": "in-att-only",
+                    "from": ["kind": "user"], "mode": "followup",
+                    "text": "",
+                    "attachments": [[
+                        "id": "att-r1", "type": "image", "name": "receipt.png",
+                        "mimeType": "image/png", "sizeBytes": 128
+                    ]]
+                ],
+                [
+                    "v": 1, "seq": 13, "at": "2026-12-20T05:22:00Z",
+                    "type": "item.completed", "runId": "run-live",
+                    "item": ["id": "same-id", "type": "assistant_message", "text": "첫 번째 응답", "streaming": false]
+                ],
+                [
+                    "v": 1, "seq": 14, "at": "2026-12-20T05:22:01Z",
+                    "type": "item.completed", "runId": "run-live",
+                    "item": ["id": "same-id", "type": "assistant_message", "text": "두 번째 응답", "streaming": false]
+                ],
+            ]
+        ]
+        let snap = GoatBotPageProjection.project(
+            pageJSON: LiveGoatCoreClientProjections.encodeJSON(page),
+            activeMarkdownOverride: nil,
+            botID: "env::goat",
+            chatID: "thr-fold",
+            canOperate: true
+        )
+        XCTAssertFalse(
+            snap.rows.contains(where: { $0.text == "전송 완료했습니다." }),
+            "checkpoint.fold.lastResultByRun watermark must suppress post-result closing chatter"
+        )
+        XCTAssertTrue(
+            snap.rows.contains(where: { $0.kind == .user && $0.text == "receipt.png" }),
+            "Attachment-only user input must remain visible with filename fallback"
+        )
+        let ids = snap.rows.map(\.id)
+        XCTAssertEqual(Set(ids).count, ids.count, "Projected rows must always carry unique IDs")
+
+        // GoatBotFullViewModel must also survive duplicate row IDs in a raw snapshot without crashing.
+        let service = ScriptedGoatBotService()
+        let vm = await GoatBotFullTestHarness.loaded(service)
+        vm.apply(.snapshot(GoatBotChatSnapshot(botID: "bot-goat", chatID: "chat-main", rows: [
+            GoatBotChatRow(id: "dup", kind: .bot, text: "one", createdAt: GoatBotFullFixtures.referenceDate),
+            GoatBotChatRow(id: "dup", kind: .bot, text: "two", createdAt: GoatBotFullFixtures.referenceDate),
+        ])))
+        XCTAssertEqual(vm.rows.count, 2)
+    }
 }

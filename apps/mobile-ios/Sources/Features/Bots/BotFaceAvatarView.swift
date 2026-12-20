@@ -66,7 +66,8 @@ public enum BotFaceResolvedPresentation: Sendable, Equatable {
         botID: String,
         isMain: Bool
     ) -> BotFaceFallback {
-        let colorHex = resolveColorHex(face?.color, botID: botID)
+        let canonicalID = HostScopedThreadID.rawThreadID(from: botID)
+        let colorHex = resolveColorHex(face?.color, botID: canonicalID)
         if let face {
             if face.isGoat {
                 return .goatMark
@@ -81,7 +82,7 @@ public enum BotFaceResolvedPresentation: Sendable, Equatable {
             }
         }
         if !isMain {
-            let derived = BotFacePresets.face(from: botID)
+            let derived = BotFacePresets.face(from: canonicalID)
             let shapeIndex = max(0, min(derived.shapeIndex, BotFacePresets.shapes.count - 1))
             let effectiveColor = resolveExplicitColorHex(face?.color) ?? derived.colorHex
             return .preset(preset: BotFacePresets.shapes[shapeIndex], colorHex: effectiveColor)
@@ -225,6 +226,7 @@ public struct BotFaceAvatarView: View {
 
     @State private var loadedImageData: Data?
     @State private var loadedKey: String?
+    @State private var retryNonce = 0
 
     public init(
         face: BotFaceDescriptor?,
@@ -257,6 +259,7 @@ public struct BotFaceAvatarView: View {
         case .image(let path, let crop, let fallback):
             let env = machineID ?? ""
             let requestKey = "\(env)|\(path)"
+            let taskID = "\(requestKey)#\(retryNonce)"
             Group {
                 if loadedKey == requestKey, let data = loadedImageData, let image = Self.decodeImage(data) {
                     let radius = crop.cornerRadius(for: size)
@@ -270,8 +273,10 @@ public struct BotFaceAvatarView: View {
                     fallbackView(fallback)
                 }
             }
-            .task(id: requestKey) {
-                guard let loadAvatar, !env.isEmpty || path.hasPrefix("file://") || path.hasPrefix("data:image/") else {
+            .task(id: taskID) {
+                guard loadedKey != requestKey,
+                      let loadAvatar,
+                      !env.isEmpty || path.hasPrefix("file://") || path.hasPrefix("data:image/") else {
                     return
                 }
                 if let data = await BotAvatarImageCache.shared.load(
@@ -281,6 +286,12 @@ public struct BotFaceAvatarView: View {
                 ) {
                     loadedKey = requestKey
                     loadedImageData = data
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
+                // Retry once a cold-launch connecting socket finishes coming online.
+                if loadedKey != requestKey {
+                    retryNonce &+= 1
                 }
             }
 

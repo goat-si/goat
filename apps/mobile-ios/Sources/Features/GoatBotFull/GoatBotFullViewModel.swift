@@ -139,6 +139,7 @@ public final class GoatBotFullViewModel {
     var homeTask: Task<Void, Never>?
     var nextClientKey = 0
     var sentAttachmentsByKey: [String: [ComposerAttachmentItem]] = [:]
+    var optimisticBaselineUserCountByKey: [String: Int] = [:]
     let attachmentStagingDirectory: URL
 
     public let service: any GoatBotFullServicing
@@ -290,6 +291,7 @@ public final class GoatBotFullViewModel {
         composerText = ""
         discardStagedAttachments()
         sentAttachmentsByKey = [:]
+        optimisticBaselineUserCountByKey = [:]
         attachmentAlert = nil
         alert = nil
         pendingMemoryReset = false
@@ -342,8 +344,15 @@ public final class GoatBotFullViewModel {
     }
 
     func apply(snapshot: GoatBotChatSnapshot) {
-        let reconciled = Self.reconcileOptimisticRows(existing: rows, incoming: snapshot.rows)
+        let reconciled = Self.reconcileOptimisticRows(
+            existing: rows,
+            incoming: snapshot.rows,
+            baselineCounts: optimisticBaselineUserCountByKey
+        )
         replaceRows(reconciled)
+        if let snapModel = snapshot.modelState {
+            activeModelState = snapModel
+        }
         approvals = snapshot.approvals
         approvalsInFlight = approvalsInFlight.filter { id in snapshot.approvals.contains { $0.requestID == id } }
         closedApprovalIDs = closedApprovalIDs.filter { id in snapshot.approvals.contains { $0.requestID == id } }
@@ -456,8 +465,8 @@ public final class GoatBotFullViewModel {
         let previous = rows
         let previousIndices = rowIndexByID
         rows = next
-        rowIndexByID = Dictionary(uniqueKeysWithValues: next.enumerated().map { ($1.id, $0) })
-        heldUTF16 = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0.text.utf16.count) })
+        rowIndexByID = Dictionary(next.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        heldUTF16 = Dictionary(next.map { ($0.id, $0.text.utf16.count) }, uniquingKeysWith: { _, latest in latest })
         markdownByRowID = markdownByRowID.filter { rowIndexByID[$0.key] != nil }
         cardReplies = cardReplies.filter { rowIndexByID[$0.key] != nil }
         for row in next {
@@ -524,63 +533,6 @@ public final class GoatBotFullViewModel {
             approvalsInFlight.remove(requestID)
             let message = Self.message(for: error)
             approvalErrors[requestID] = message.isEmpty ? GoatBotApprovalCopy.failedFallback : message
-        }
-    }
-
-    // MARK: - Artifacts and chats
-
-    public func openArtifact(_ artifact: GoatBotArtifactRef) {
-        // An artifact without its own machine is the open chat's (RN passes the chat's environmentId,
-        // GoatBotNativeFeed.tsx:690-697).
-        let owned = artifact.machineID != nil ? artifact : GoatBotArtifactRef(
-            artifactID: artifact.artifactID, title: artifact.title, version: artifact.version,
-            machineLabel: artifact.machineLabel, machineID: bot?.machineID
-        )
-        presentedArtifact = owned
-        navigation.openArtifact(owned)
-    }
-
-    public func dismissArtifact() { presentedArtifact = nil }
-
-    /// RN shows the tab strip only with two or more open chats on a supporting host.
-    public var showsChatSwitcher: Bool { bot?.chatTabsSupported == true && chats.count > 1 }
-
-    public var canOpenNewChat: Bool { bot?.chatTabsSupported == true && bot?.isConnected == true }
-
-    public func newChat() async {
-        guard canOpenNewChat, let bot else { return }
-        let captured = generation
-        do {
-            let chat = try await service.openChat(botID: bot.id)
-            guard captured == generation else { return }
-            chats.append(chat)
-            selectChat(chat.id)
-        } catch {
-            guard captured == generation, !(error is CancellationError) else { return }
-            banner = Self.message(for: error)
-        }
-    }
-
-    /// Long press on any tab but the first asks first (MobileBotChatSwitcher.tsx:176-181).
-    public func requestCloseChat(_ id: String) {
-        guard let first = chats.first, first.id != id, chats.contains(where: { $0.id == id }) else { return }
-        pendingCloseChatID = id
-    }
-
-    public func cancelCloseChat() { pendingCloseChatID = nil }
-
-    public func confirmCloseChat() async {
-        guard let id = pendingCloseChatID, let bot else { return }
-        pendingCloseChatID = nil
-        let captured = generation
-        do {
-            try await service.closeChat(botID: bot.id, chatID: id)
-            guard captured == generation else { return }
-            chats.removeAll { $0.id == id }
-            if chatID == id, let first = chats.first { switchChat(to: first.id, clearRows: true) }
-        } catch {
-            guard captured == generation, !(error is CancellationError) else { return }
-            banner = Self.message(for: error)
         }
     }
 
